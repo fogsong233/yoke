@@ -2,6 +2,8 @@ import * as crypto from "crypto";
 import type * as http from "http";
 import type { AuthConfig } from "../config/config";
 
+export const LOGIN_BODY_LIMIT = 8192;
+
 // Cookie sessions for the one configured user. The config is read on every
 // call: config.toml hot-reloads.
 export class Auth {
@@ -29,7 +31,7 @@ export class Auth {
       let size = 0;
       req.on("data", (c: Buffer) => {
         size += c.length;
-        if (size > 8192) {
+        if (size > LOGIN_BODY_LIMIT) {
           res.statusCode = 413;
           res.end();
           req.destroy();

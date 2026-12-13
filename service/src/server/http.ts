@@ -6,6 +6,7 @@ import * as path from "path";
 import { pipeline } from "stream";
 import * as zlib from "zlib";
 import type { Auth } from "./auth";
+import { handleSettings } from "./settings";
 import { NotRegularFile, readFileView, resolveFilePath } from "../repo/files";
 import { changes, fileDiff, NotARepository } from "../repo/diff";
 import { openInVSCode, VSCodeUnavailable } from "../repo/vscode";
@@ -83,6 +84,11 @@ export class HttpHandler {
           res.end();
           return;
         }
+      }
+
+      if (pathname === "/api/settings") {
+        void handleSettings(req, res, this.baseDir, this.auth);
+        return;
       }
 
       if (req.method === "POST" && pathname === "/debug/snapshot") {

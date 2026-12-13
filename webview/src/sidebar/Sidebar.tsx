@@ -143,6 +143,7 @@ export interface SidebarProps {
   // Create a workspace in a group's folder (the "+" on the group header).
   onCreateIn: (cwd: string) => void;
   onReplayDemo: () => void;
+  onSettings?: () => void;
   // Save a layout snapshot on the server (see debugSnapshot.ts).
   onDebugSnapshot: () => void;
   // One project's archived sessions, or (null) those in no project.
@@ -436,6 +437,11 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           Workspaces {!p.connected && <span className="disconnected">offline</span>}
         </span>
         <span className="sidebar-actions">
+          {p.onSettings && (
+            <button title="Settings" aria-label="Settings" onClick={p.onSettings}>
+              <Icon name="settings" />
+            </button>
+          )}
           <button
             title="Replay rendering demo (synthetic events for visual review)"
             onClick={p.onReplayDemo}

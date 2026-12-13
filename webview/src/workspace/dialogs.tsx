@@ -6,7 +6,7 @@ import { isImageAvatar } from "./avatar";
 
 // Only dismiss on clicks that started on the backdrop itself (never after a
 // drag out of an input or a click that first closes a nested popover).
-function useOverlayDismiss(onClose: () => void, blocked = false) {
+export function useOverlayDismiss(onClose: () => void, blocked = false) {
   const ignoreRef = useRef(false);
   return {
     onMouseDown: (e: React.MouseEvent) => {
@@ -70,7 +70,7 @@ export function ConfirmDialog({
 // closures on every render (each stream frame); re-running the effect would
 // pull focus back. Capture phase, and marked handled: what is behind the
 // dialog (the board, a side panel) must not take the same Escape as its own.
-function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () => void): void {
+export function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () => void): void {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {

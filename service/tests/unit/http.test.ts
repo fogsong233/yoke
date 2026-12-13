@@ -9,6 +9,7 @@ import * as net from "net";
 import * as os from "os";
 import * as path from "path";
 import * as zlib from "zlib";
+import { expectPrivate } from "./private-files";
 import { Auth } from "../../src/server/auth";
 import { HttpHandler } from "../../src/server/http";
 import type { AuthConfig } from "../../src/config/config";
@@ -204,6 +205,118 @@ describe("static files", () => {
     expect(handler.buildId()).toBe(
       crypto.createHash("sha1").update("<html>app</html>").digest("hex").slice(0, 12),
     );
+  });
+});
+
+describe("settings", () => {
+  it.each([
+    ['cursor.api_key = "private"', "cursor", { api_key: null }],
+    ['cursor = { api_key = "private" }', "cursor", { api_key: null }],
+    ['projects.model = "deepseek-v4-pro"', "projects", { model: null }],
+    [
+      '[auth]\nusername="u"\npassword="p"\nsession_secret="s"',
+      "auth",
+      { password: "&".repeat(2800) },
+    ],
+  ] as const)(
+    "rejects unsafe edits to %s without overwriting the file",
+    async (raw, section, values) => {
+      const file = path.join(base, "config.toml");
+      fs.writeFileSync(file, raw);
+      const headers = {
+        "x-agent-team": "settings",
+        cookie: await login(),
+        origin: "http://127.0.0.1:" + port,
+        "content-type": "application/json",
+      };
+      const read = await request("/api/settings", { headers });
+      const { version } = JSON.parse(read.body.toString()) as { version: string };
+      const response = await request("/api/settings", {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ version, changes: [{ section, values }] }),
+      });
+      expect(response.status).toBe(400);
+      expect(fs.readFileSync(file, "utf8")).toBe(raw);
+    },
+  );
+
+  it("guards reads and writes, edits only requested fields and rejects stale drafts", async () => {
+    const file = path.join(base, "config.toml");
+    const raw = [
+      "# keep",
+      "[workspace]",
+      "archive_after_days = 14 # days",
+      "[auth]",
+      'username="u"',
+      'password="private1"',
+      'session_secret="private2"',
+      '[providers."my.llm"]',
+      'api_key="private3"',
+      'base_url="https://example.org/?token=private4"',
+      "[browser]",
+      'ws_endpoint="ws://localhost/private5"',
+      'token="private6"',
+      "[custom]",
+      "other=123",
+      "",
+    ].join("\r\n");
+    fs.writeFileSync(file, raw);
+    const headers = {
+      "x-agent-team": "settings",
+      cookie: await login(),
+      origin: "http://127.0.0.1:" + port,
+      "content-type": "application/json",
+    };
+    const endpoint = "/api/settings";
+    expect((await request(endpoint)).status).toBe(302);
+    expect(
+      (await request(endpoint, { headers: { ...headers, origin: "https://other.test" } })).status,
+    ).toBe(403);
+    const read = await request(endpoint, { headers });
+    expect(read.status).toBe(200);
+    expect(read.body.toString()).not.toContain("private");
+    const { version } = JSON.parse(read.body.toString()) as { version: string };
+    const save = (changes: unknown[], v = version) =>
+      request(endpoint, {
+        headers,
+        method: "PATCH",
+        body: JSON.stringify({ version: v, changes }),
+      });
+    for (const change of [
+      { section: "auth", values: { session_secret: "bad" } },
+      { section: "auth", values: { username: "invalid:name" } },
+      { section: "workspace", values: { archive_after_days: -1 } },
+      { section: "browser", values: { socket: "/tmp/socket" } },
+      { section: "providers", name: "my.llm", values: { base_url: "https://other.test" } },
+      { section: "projects", values: { model: "unknown" } },
+    ])
+      expect((await save([change])).status).toBe(400);
+    expect(fs.readFileSync(file, "utf8")).toBe(raw);
+    const updates = [
+      { section: "workspace", values: { archive_after_days: 0 } },
+      { section: "providers", name: "my.llm", values: { api_key: "private7" } },
+      { section: "accounts", name: "work", values: { oauth_token: "private8" } },
+      { section: "auth", values: { max_age_days: 7 } },
+    ];
+    const saved = await save(updates);
+    expect(saved.status).toBe(200);
+    expectPrivate(file);
+    expect(saved.body.toString()).not.toContain("private");
+    const result = fs.readFileSync(file, "utf8");
+    expect(result).toContain(
+      raw
+        .replace("14 # days", "0 # days")
+        .replace("private3", "private7")
+        .replace("[providers", "max_age_days = 7\r\n[providers"),
+    );
+    expect(result).toContain('oauth_token = "private8"');
+    expect((await save(updates)).status).toBe(409);
+    const fresh = JSON.parse(saved.body.toString()) as { version: string };
+    expect(
+      (await save([{ section: "accounts", name: "work", values: null }], fresh.version)).status,
+    ).toBe(200);
+    expect(fs.readFileSync(file, "utf8")).not.toContain("private8");
   });
 });
 

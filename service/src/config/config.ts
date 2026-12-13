@@ -85,6 +85,10 @@ export function loadConfig(baseDir: string): AppConfig {
     );
   }
   const raw = fs.readFileSync(configPath, "utf-8");
+  return parseConfig(raw);
+}
+
+export function parseConfig(raw: string): AppConfig {
   const parsed = TOML.parse(raw) as Record<string, unknown>;
 
   const serverSection = parsed.server as Record<string, unknown> | undefined;

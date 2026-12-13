@@ -32,6 +32,7 @@ import { formatRelative, shortModel } from "./format";
 import { MessageItem, MessageBoundary, originLabel, SessionLinkContext } from "./chat/messages";
 import { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
 import { Sidebar } from "./sidebar/Sidebar";
+import { SettingsDialog } from "./workspace/SettingsDialog";
 import { GitBar } from "./workspace/GitBar";
 import { ReportSwitch } from "./workspace/ReportSwitch";
 import { backendOfModel } from "./workspace/ModelPicker";
@@ -390,6 +391,7 @@ export function App() {
   const [cmdIdx, setCmdIdx] = useState(0);
   const [sidebarWidth, setSidebarWidth] = useState(260);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   // The drawer's overlay outlives it a moment: the second tap of a double
   // tap on a session lands on it, not on whatever the closing drawer uncovers.
   const [sidebarShield, setSidebarShield] = useState(false);
@@ -1356,6 +1358,7 @@ export function App() {
             onRenameProject={renameProject}
             onRestoreProject={onRestoreProject}
             onDebugSnapshot={takeSnapshot}
+            onSettings={() => setShowSettings(true)}
             onSetDefaultAccount={setDefaultAccount}
           />
         </div>
@@ -1767,6 +1770,7 @@ export function App() {
         )}
         {activeWs && <Rail className="side-rail" items={railItems} />}
 
+        {showSettings && <SettingsDialog models={models} onClose={() => setShowSettings(false)} />}
         {showCreate && (
           <CreateWorkspaceDialog
             hosts={hosts}
