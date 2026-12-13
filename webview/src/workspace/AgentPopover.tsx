@@ -8,6 +8,7 @@ import { formatTokens, shortModel } from "../format";
 import { sessionState } from "../panels/scope";
 import { AgentTasks, hasWork, workCount, type TaskActions } from "../panels/SessionTasks";
 import { Icon } from "../panels/Icon";
+import { PHONE } from "../viewport/viewport";
 
 export interface AgentPopoverActions extends TaskActions {
   onStop: (workspaceId: string) => void;
@@ -17,8 +18,6 @@ export interface AgentPopoverActions extends TaskActions {
   onSetModel: (workspaceId: string, agentId: string, model: string) => void;
   onSetEffort: (workspaceId: string, agentId: string, effort: string) => void;
 }
-
-const PHONE = "(max-width: 768px), (max-height: 500px)";
 
 // Floating inspector for the open session's agents and their background work.
 // Opened from the header agents chip or by clicking an agent's avatar in chat.

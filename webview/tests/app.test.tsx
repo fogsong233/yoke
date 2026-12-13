@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
-import { render, act, fireEvent } from "@testing-library/react";
+import { render, act, fireEvent, screen } from "@testing-library/react";
+import { startAppearance, themes, updateAppearance } from "../src/appearance";
 import { App } from "../src/App";
 import css from "../src/styles.css?raw";
 import { AUTO_RELOAD, type AgentInfo, type Message } from "../src/state/useServer";
@@ -157,6 +158,202 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+function attachImage(name: string) {
+  fireEvent.change(document.querySelector('input[type="file"]')!, {
+    target: { files: [new File(["image"], name, { type: "image/png" })] },
+  });
+}
+
+it("clears only permanently deleted drafts, including inactive workspaces", () => {
+  const socket = boot([settled(1)], { others: ["w2"] });
+  vi.spyOn(URL, "createObjectURL")
+    .mockReturnValueOnce("blob:first")
+    .mockReturnValueOnce("blob:second");
+  const release = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  fireEvent.change(composer(), { target: { value: "remove me" } });
+  fireEvent.click(document.querySelector(".btn-quote")!);
+  attachImage("first.png");
+  selectWorkspace("w2");
+  fireEvent.change(composer(), { target: { value: "keep me" } });
+  attachImage("second.png");
+  socket.receive({ type: "workspace_archived", workspaceId: "w1", archivedAt: 1 });
+  socket.receive({ type: "workspace_unarchived", workspaceId: "w1" });
+  selectWorkspace("w");
+  expect(composer().value).toBe("remove me");
+  expect(screen.getByAltText("first.png")).toBeTruthy();
+  expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+  selectWorkspace("w2");
+  expect(release).not.toHaveBeenCalled();
+  socket.receive({ type: "workspace_deleted", workspaceId: "w1" });
+  expect(release.mock.calls).toEqual([["blob:first"]]);
+  expect(composer().value).toBe("keep me");
+  expect(screen.getByAltText("second.png")).toBeTruthy();
+  openSocket(socket, [AGENT], ["w2"]);
+  selectWorkspace("w");
+  expect(composer().value).toBe("");
+  expect(document.querySelector(".image-preview-strip, .quote-bar")).toBeNull();
+  selectWorkspace("w2");
+  socket.receive({ type: "workspace_deleted", workspaceId: "w2" });
+  expect(release.mock.calls).toEqual([["blob:first"], ["blob:second"]]);
+  expect(composer().value).toBe("");
+});
+
+it("releases a deleted preview once even if an upload completes later", async () => {
+  const socket = boot([], { others: ["w2"] });
+  vi.spyOn(URL, "createObjectURL")
+    .mockReturnValueOnce("blob:preview")
+    .mockReturnValueOnce("blob:compress");
+  const release = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  let finish!: (response: Response) => void;
+  const fetch = vi.fn().mockReturnValue(
+    new Promise<Response>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  attachImage("pending.png");
+  fireEvent.keyDown(composer(), { key: "Enter" });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10000);
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  socket.receive({ type: "workspace_deleted", workspaceId: "w1" });
+  expect(release).toHaveBeenCalledWith("blob:preview");
+  await act(async () => {
+    finish(Response.json({ name: "pending.png", url: "uploaded" }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(release.mock.calls.filter(([url]) => url === "blob:preview")).toHaveLength(1);
+});
+
+it("lets a theme replace the entire UI without reconnecting or discarding settings", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ version: "v", groups: [] }));
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+  themes.push({
+    id: "minimal",
+    name: "Minimal",
+    defaults: { font: "system", size: 14 },
+    Root: ({ server, openSettings }) => (
+      <button onClick={openSettings}>Minimal workspace {server.workspaces[0].name}</button>
+    ),
+  });
+  try {
+    const socket = boot([settled(1)], { others: ["w2"] });
+    selectWorkspace("w2");
+    fireEvent.change(composer(), { target: { value: "other workspace" } });
+    selectWorkspace("w");
+    fireEvent.change(composer(), { target: { value: "unfinished" } });
+    fireEvent.click(document.querySelector(".btn-quote")!);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
+    const release = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    attachImage("draft.png");
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Settings"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(screen.getByLabelText(/Archive idle/), { target: { value: "42" } });
+    fireEvent.click(screen.getByText("Appearance"));
+    fireEvent.change(screen.getByLabelText("Theme"), { target: { value: "minimal" } });
+    expect(document.querySelector(".app")).toBeNull();
+    expect(screen.getByText("Minimal workspace w")).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    fireEvent.change(screen.getByLabelText("Theme"), { target: { value: "one-dark" } });
+    expect(document.querySelector(".app")).toBeTruthy();
+    expect(composer().value).toBe("unfinished");
+    expect(screen.getByAltText("draft.png").getAttribute("src")).toBe("blob:preview");
+    expect(release).not.toHaveBeenCalled();
+    expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+    selectWorkspace("w2");
+    expect(composer().value).toBe("other workspace");
+    expect(screen.queryByAltText("draft.png")).toBeNull();
+    expect(document.querySelector(".quote-bar")).toBeNull();
+    selectWorkspace("w");
+    expect(screen.getByAltText("draft.png")).toBeTruthy();
+    expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+    fireEvent.click(screen.getByText("General"));
+    expect(screen.getByLabelText<HTMLInputElement>(/Archive idle/).value).toBe("42");
+    expect(FakeSocket.instances).toEqual([socket]);
+    expect(socket.readyState).toBe(FakeSocket.OPEN);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    themes.pop();
+  }
+});
+
+it("keeps drafts when another tab or a breakpoint replaces the root", () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => media);
+  let stored: string | null = null;
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => (key === "agent-team.appearance" ? stored : null),
+    setItem: () => {},
+    removeItem: () => {},
+  });
+  const stop = startAppearance();
+  themes.push({ ...themes[0], id: "wide", devices: ["desktop"], Root: () => <div>Wide UI</div> });
+  try {
+    boot([]);
+    fireEvent.change(composer(), { target: { value: "stay here" } });
+    stored = JSON.stringify({ theme: "wide" });
+    fireEvent(window, new StorageEvent("storage", { key: "agent-team.appearance" }));
+    expect(screen.getByText("Wide UI")).toBeTruthy();
+    act(() => {
+      media.matches = true;
+      media.dispatchEvent(new Event("change"));
+    });
+    expect(composer().value).toBe("stay here");
+  } finally {
+    stored = null;
+    fireEvent(window, new StorageEvent("storage"));
+    themes.pop();
+    stop();
+  }
+});
+
+it("remeasures the draft and follows only the pinned end on local and remote type changes", () => {
+  let stored: string | null = null;
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => (key === "agent-team.appearance" ? stored : null),
+    setItem: () => {},
+    removeItem: () => {},
+  });
+  const stop = startAppearance();
+  try {
+    boot([settled(1)]);
+    const style = document.documentElement.style;
+    const large = () => style.getPropertyValue("--font-size") === "18px";
+    const box = scroller();
+    const geo = { top: 1000, height: 1500, client: 500 };
+    fakeGeometry(box, geo);
+    Object.defineProperty(box, "scrollHeight", { get: () => (large() ? 1860 : 1500) });
+    Object.defineProperty(composer(), "scrollHeight", {
+      get: () =>
+        style.getPropertyValue("--font-ui").startsWith("system-ui") ? 72 : large() ? 94 : 54,
+    });
+    fireEvent.change(composer(), { target: { value: "x".repeat(154) } });
+    expect(composer().style.height).toBe("54px");
+    act(() => updateAppearance({ size: 18 }));
+    expect(composer().style.height).toBe("94px");
+    expect(geo.top).toBe(1860);
+    geo.top = 300;
+    fireEvent.scroll(box);
+    stored = JSON.stringify({ theme: "one-dark", size: 18, font: "system" });
+    fireEvent(window, new StorageEvent("storage", { key: "agent-team.appearance" }));
+    expect(composer().style.height).toBe("72px");
+    expect(geo.top).toBe(300);
+    geo.top = 1360;
+    fireEvent.scroll(box);
+    stored = null;
+    fireEvent(window, new StorageEvent("storage"));
+    expect(composer().style.height).toBe("54px");
+    expect(geo.top).toBe(1500);
+  } finally {
+    stop();
+  }
 });
 
 describe("render cost of a live transcript", () => {

@@ -1,11 +1,24 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
+import {
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
+import {
+  getAppearance,
+  measureAppearanceChange,
+  subscribeAppearance,
+  type ThemeProps,
+} from "./appearance";
 import {
   AUTO_RELOAD,
   useServer,
   type Message,
   type AgentInfo,
   type IssueModules,
-  type MessageOrigin,
   type Project,
   type Workspace,
 } from "./state/useServer";
@@ -40,6 +53,7 @@ import { BoardPage, type SessionInfo } from "./project/BoardPage";
 import { HistoryHint } from "./chat/HistoryHint";
 import {
   viewportVars,
+  PHONE,
   fullHeight,
   keyboardOpen,
   isStandalone,
@@ -128,7 +142,129 @@ const JUMP_PAGE = 200;
 const NO_ISSUES: IssueModules = [];
 const JUMP_MAX_PAGES = 10;
 
+type DraftExtras = {
+  images: Array<{ file: File; preview: string }>;
+  quote: Pick<Message, "id" | "agentId" | "content" | "from"> | null;
+};
+const emptyExtras: DraftExtras = { images: [], quote: null };
+
+// The selected workspace and its unsent content must outlive a theme's root.
+function useDrafts(workspaces: Workspace[]) {
+  const [activeWsId, setActiveWsId] = useState<string | null>(() => readSetting("activeWsId"));
+  const activeWsIdRef = useRef(activeWsId);
+  activeWsIdRef.current = activeWsId;
+  const [hasInput, setHasInput] = useState(false);
+  const inputMapRef = useRef(new Map<string, string>());
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const sendingRef = useRef(false);
+  const [uploading, setUploading] = useState(false);
+  const [extras, setExtras] = useState(new Map<string, DraftExtras>());
+  // Streaming replaces the workspace array without changing membership.
+  const ids = workspaces.map((w) => w.id).join("\0");
+  const workspaceIds = useMemo(() => new Set(ids ? ids.split("\0") : []), [ids]);
+  useEffect(() => {
+    for (const id of inputMapRef.current.keys()) {
+      if (!workspaceIds.has(id)) inputMapRef.current.delete(id);
+    }
+    setExtras((all) => {
+      const kept = new Map(all);
+      for (const id of all.keys()) {
+        if (!workspaceIds.has(id)) kept.delete(id);
+      }
+      return kept.size === all.size ? all : kept;
+    });
+  }, [workspaceIds]);
+
+  // A send may finish after removal. Release previews only as they leave the drafts.
+  const previews = useRef(new Set<string>());
+  useEffect(() => {
+    const next = new Set<string>();
+    for (const draft of extras.values()) {
+      for (const image of draft.images) next.add(image.preview);
+    }
+    for (const url of previews.current) {
+      if (!next.has(url)) URL.revokeObjectURL(url);
+    }
+    previews.current = next;
+  }, [extras]);
+  const updateExtras = useCallback(
+    (change: (prev: DraftExtras) => DraftExtras) => {
+      if (!activeWsId) return;
+      setExtras((all) => {
+        const next = change(all.get(activeWsId) ?? emptyExtras);
+        const copy = new Map(all);
+        if (next.images.length || next.quote) copy.set(activeWsId, next);
+        else copy.delete(activeWsId);
+        return copy;
+      });
+    },
+    [activeWsId],
+  );
+  const { images: pendingImages, quote: quotedMsg } = extras.get(activeWsId ?? "") ?? emptyExtras;
+  return {
+    workspaceIds,
+    activeWsId,
+    setActiveWsId,
+    activeWsIdRef,
+    inputMapRef,
+    textareaRef,
+    hasInput,
+    setHasInput,
+    sendingRef,
+    uploading,
+    setUploading,
+    pendingImages,
+    quotedMsg,
+    updateExtras,
+  };
+}
+
+function resizeComposer(el: HTMLTextAreaElement) {
+  el.style.height = "36px";
+  el.style.height = Math.min(el.scrollHeight, 120) + "px";
+}
+
 export function App() {
+  const server = useServer();
+  const drafts = useDrafts(server.workspaces);
+  const { theme } = useSyncExternalStore(subscribeAppearance, getAppearance);
+  const [showSettings, setShowSettings] = useState(false);
+  const openSettings = () => setShowSettings(true);
+  return (
+    <>
+      {theme.Root ? (
+        <theme.Root server={server} openSettings={openSettings} />
+      ) : (
+        <DefaultUI server={server} openSettings={openSettings} drafts={drafts} />
+      )}
+      {showSettings && (
+        <SettingsDialog models={server.models} onClose={() => setShowSettings(false)} />
+      )}
+    </>
+  );
+}
+
+function DefaultUI({
+  server,
+  openSettings,
+  drafts,
+}: ThemeProps & { drafts: ReturnType<typeof useDrafts> }) {
+  const {
+    workspaceIds,
+    activeWsId,
+    setActiveWsId,
+    activeWsIdRef,
+    inputMapRef,
+    textareaRef,
+    hasInput,
+    setHasInput,
+    sendingRef,
+    uploading,
+    setUploading,
+    pendingImages,
+    quotedMsg,
+    updateExtras,
+  } = drafts;
   const {
     workspaces,
     projects,
@@ -172,7 +308,7 @@ export function App() {
     purgeArchived,
     archiveProject,
     archiveAfterDays,
-  } = useServer();
+  } = server;
   // Sessions and projects named in the chat, by their names as they are now;
   // recomputed only when one of those names changes.
   const namesKey = [...workspaces, ...projects].map((x) => `${x.id}\t${x.name}`).join("\n");
@@ -284,7 +420,7 @@ export function App() {
       document.removeEventListener("focusout", onFocusOut);
       clearTimeout(healTimer);
     };
-  }, []);
+  }, [textareaRef]);
   const appRef = useRef<HTMLDivElement>(null);
   // The side panels' heads are as tall as the chat header (styles.css).
   const headerRef = useCallback((el: HTMLDivElement | null) => {
@@ -296,18 +432,8 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  const [activeWsId, setActiveWsId] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem("activeWsId");
-    } catch {
-      return null;
-    }
-  });
-  const [hasInput, setHasInput] = useState(false);
-  const inputMapRef = useRef(new Map<string, string>());
   // Set when switching to a workspace whose draft should be typed on at once.
   const focusComposerRef = useRef(false);
-  const prevWsIdRef = useRef<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [createInPath, setCreateInPath] = useState<string | undefined>(undefined);
   // The workspace the Add Agent dialog is open for.
@@ -391,7 +517,6 @@ export function App() {
   const [cmdIdx, setCmdIdx] = useState(0);
   const [sidebarWidth, setSidebarWidth] = useState(260);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
   // The drawer's overlay outlives it a moment: the second tap of a double
   // tap on a session lands on it, not on whatever the closing drawer uncovers.
   const [sidebarShield, setSidebarShield] = useState(false);
@@ -403,22 +528,17 @@ export function App() {
     const t = setTimeout(() => setSidebarShield(false), 400);
     return () => clearTimeout(t);
   }, [sidebarOpen]);
-  const [pendingImages, setPendingImages] = useState<Array<{ file: File; preview: string }>>([]);
-  const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
   const compositionEndTsRef = useRef(0);
 
-  const [quotedMsg, setQuotedMsg] = useState<{
-    id: string;
-    agentId: string | null;
-    content: string;
-    from?: MessageOrigin;
-  } | null>(null);
-
-  const handleQuote = useCallback((msg: Message) => {
-    setQuotedMsg({ id: msg.id, agentId: msg.agentId, content: msg.content, from: msg.from });
-  }, []);
+  const handleQuote = useCallback(
+    (msg: Message) => {
+      const { id, agentId, content, from } = msg;
+      updateExtras((prev) => ({ ...prev, quote: { id, agentId, content, from } }));
+    },
+    [updateExtras],
+  );
 
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightMsgId, setHighlightMsgId] = useState<string | null>(null);
@@ -426,19 +546,30 @@ export function App() {
   const [finishedStatus, setFinishedStatus] = useState<Record<string, "done" | "failed">>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(
+    () =>
+      measureAppearanceChange(() => {
+        const box = messagesContainerRef.current;
+        const pinned = box && isAtBottom(box, 8);
+        return () => {
+          if (textareaRef.current) resizeComposer(textareaRef.current);
+          if (pinned) box.scrollTop = box.scrollHeight;
+        };
+      }),
+    [textareaRef],
+  );
+
+  const addImages = useCallback(
+    (files: File[]) => {
+      const images = files.map((file) => ({ file, preview: URL.createObjectURL(file) }));
+      updateExtras((prev) => ({ ...prev, images: [...prev.images, ...images] }));
+    },
+    [updateExtras],
+  );
 
   useEffect(
-    () =>
-      installMacCtrlClipboard(
-        () => textareaRef.current,
-        (files) =>
-          setPendingImages((prev) => [
-            ...prev,
-            ...files.map((file) => ({ file, preview: URL.createObjectURL(file) })),
-          ]),
-      ),
-    [],
+    () => installMacCtrlClipboard(() => textareaRef.current, addImages),
+    [addImages, textareaRef],
   );
   useEffect(() => installMacTextKeys(), []);
   const projectFolders = useMemo(
@@ -553,7 +684,6 @@ export function App() {
       return open;
     };
   }, [showFile, fileScope]);
-  const workspaceIds = useMemo(() => new Set(workspaces.map((w) => w.id)), [workspaces]);
   // Sidebar folder groups; explicit expand/collapse choices persist.
   const wsGroups = useMemo(() => groupWorkspaces(workspaces, projects), [workspaces, projects]);
   const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>(() => {
@@ -640,11 +770,14 @@ export function App() {
     [agentsLook],
   );
 
-  const onSelectWorkspace = useCallback((id: string) => {
-    setActiveWsId(id);
-    setSidebarOpen(false);
-    setAgentPopover(null);
-  }, []);
+  const onSelectWorkspace = useCallback(
+    (id: string) => {
+      setActiveWsId(id);
+      setSidebarOpen(false);
+      setAgentPopover(null);
+    },
+    [setActiveWsId],
+  );
   // Links to other sessions (message senders, the board, the lead) can
   // outlive the session they point at.
   const workspacesRef = useRef(workspaces);
@@ -677,7 +810,7 @@ export function App() {
       deleteWorkspace(id);
       setActiveWsId((cur) => (cur === id ? null : cur));
     },
-    [deleteWorkspace],
+    [deleteWorkspace, setActiveWsId],
   );
   const onCreateWorkspace = useCallback(() => {
     setCreateInPath(undefined);
@@ -691,7 +824,7 @@ export function App() {
     const wsId = startReplayDemo();
     setActiveWsId(wsId);
     setSidebarOpen(false);
-  }, [startReplayDemo]);
+  }, [startReplayDemo, setActiveWsId]);
   const onPurgeArchived = useCallback(
     (projectId: string | null) => setPurgeScope({ projectId }),
     [],
@@ -799,11 +932,14 @@ export function App() {
     msgId: string;
     pages: number;
   } | null>(null);
-  const jumpToMessage = useCallback((wsId: string, msgId: string) => {
-    setActiveWsId(wsId);
-    setSearchQuery("");
-    setPendingJump({ wsId, msgId, pages: 0 });
-  }, []);
+  const jumpToMessage = useCallback(
+    (wsId: string, msgId: string) => {
+      setActiveWsId(wsId);
+      setSearchQuery("");
+      setPendingJump({ wsId, msgId, pages: 0 });
+    },
+    [setActiveWsId],
+  );
 
   useEffect(() => {
     if (activeWsId) {
@@ -818,19 +954,14 @@ export function App() {
     if (activeWsId && workspaces.length > 0 && !workspaces.find((w) => w.id === activeWsId)) {
       setActiveWsId(sortedWorkspaces[0]?.id ?? null);
     }
-  }, [sortedWorkspaces, activeWsId, workspaces]);
+  }, [sortedWorkspaces, activeWsId, workspaces, setActiveWsId]);
 
-  useEffect(() => {
-    if (prevWsIdRef.current && prevWsIdRef.current !== activeWsId) {
-      inputMapRef.current.set(prevWsIdRef.current, textareaRef.current?.value ?? "");
-    }
-    prevWsIdRef.current = activeWsId;
+  useLayoutEffect(() => {
     const restored = activeWsId ? (inputMapRef.current.get(activeWsId) ?? "") : "";
     const el = textareaRef.current;
     if (el) {
       el.value = restored;
-      el.style.height = "36px";
-      el.style.height = Math.min(el.scrollHeight, 120) + "px";
+      resizeComposer(el);
       if (focusComposerRef.current) {
         focusComposerRef.current = false;
         el.focus();
@@ -845,7 +976,7 @@ export function App() {
     requestAnimationFrame(() => {
       messagesEndRef.current?.scrollIntoView();
     });
-  }, [activeWsId]);
+  }, [activeWsId, inputMapRef, setHasInput, textareaRef]);
 
   // Also on every reconnect: the newest page resyncs in place, without
   // touching the draft or the reader's scroll position.
@@ -1065,12 +1196,11 @@ export function App() {
         el.value = text;
         el.focus();
         el.selectionStart = el.selectionEnd = text.length;
-        el.style.height = "36px";
-        el.style.height = Math.min(el.scrollHeight, 120) + "px";
+        resizeComposer(el);
       }
       setHasInput(text.trim().length > 0);
     },
-    [activeWsId],
+    [activeWsId, inputMapRef, setHasInput, textareaRef],
   );
 
   // Lines picked in the Files panel, quoted into the composer under their
@@ -1091,13 +1221,11 @@ export function App() {
       if (window.matchMedia?.(PHONE).matches) setOpenPanel(null);
       setMaxFor(null);
     },
-    [setDivText],
+    [setDivText, textareaRef],
   );
 
   // From the board: open the project's lead with the objective named in the
   // composer, ready for the question.
-  const activeWsIdRef = useRef(activeWsId);
-  activeWsIdRef.current = activeWsId;
   const askLead = useCallback(
     (objectiveId: string) => {
       const leadId = projectsRef.current.find((p) => p.id === boardProjectId)?.leadWorkspaceId;
@@ -1119,7 +1247,7 @@ export function App() {
       focusComposerRef.current = true;
       openWorkspace(leadId);
     },
-    [boardProjectId, setDivText, openWorkspace],
+    [boardProjectId, setDivText, openWorkspace, activeWsIdRef, inputMapRef, textareaRef],
   );
   const openSessionFromBoard = useCallback(
     (id: string) => {
@@ -1135,7 +1263,7 @@ export function App() {
       setCmdQuery(null);
       textareaRef.current?.focus();
     },
-    [setDivText],
+    [setDivText, textareaRef],
   );
 
   const applyMention = useCallback(
@@ -1148,28 +1276,27 @@ export function App() {
       setMentionQuery(null);
       textareaRef.current?.focus();
     },
-    [setDivText],
+    [setDivText, textareaRef],
   );
 
-  const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    const newImages = files
-      .filter((f) => f.type.startsWith("image/"))
-      .map((file) => ({ file, preview: URL.createObjectURL(file) }));
-    setPendingImages((prev) => [...prev, ...newImages]);
-    e.target.value = "";
-  }, []);
+  const handleFileSelect = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(e.target.files || []);
+      addImages(files.filter((f) => f.type.startsWith("image/")));
+      e.target.value = "";
+    },
+    [addImages],
+  );
 
-  const removePendingImage = useCallback((index: number) => {
-    setPendingImages((prev) => {
-      URL.revokeObjectURL(prev[index].preview);
-      return prev.filter((_, i) => i !== index);
-    });
-  }, []);
+  const removePendingImage = useCallback(
+    (index: number) => {
+      updateExtras((prev) => ({ ...prev, images: prev.images.filter((_, i) => i !== index) }));
+    },
+    [updateExtras],
+  );
 
   // Set while a send is in flight (uploading, or waiting on a liveness probe)
   // so a second tap cannot send the same draft twice.
-  const sendingRef = useRef(false);
   const handleSend = useCallback(async () => {
     const text = (textareaRef.current?.value ?? "").trim();
     const ws = activeWsRef.current;
@@ -1204,16 +1331,15 @@ export function App() {
     }
     // Not sent: the draft, images and quote stay for another try.
     if (!sent) return;
-    if (pendingImages.length > 0) {
-      pendingImages.forEach((img) => URL.revokeObjectURL(img.preview));
-      setPendingImages([]);
-    }
-    setQuotedMsg(null);
-    inputMapRef.current.set(ws.id, "");
+    updateExtras((prev) => ({
+      images: prev.images.filter((image) => !pendingImages.includes(image)),
+      quote: prev.quote === quotedMsg ? null : prev.quote,
+    }));
+    if (inputMapRef.current.get(ws.id)?.trim() === text) inputMapRef.current.delete(ws.id);
     // A send held by a liveness probe can complete after the reader moved to
     // another workspace or kept typing: that draft is not the one sent.
     const el = textareaRef.current;
-    if (activeWsRef.current?.id !== ws.id) return;
+    if (activeWsIdRef.current !== ws.id) return;
     if (el && el.value.trim() !== text) {
       inputMapRef.current.set(ws.id, el.value);
       return;
@@ -1225,7 +1351,18 @@ export function App() {
       el.style.height = "36px";
     }
     setHasInput(false);
-  }, [sendMessage, pendingImages, quotedMsg]);
+  }, [
+    sendMessage,
+    pendingImages,
+    quotedMsg,
+    activeWsIdRef,
+    inputMapRef,
+    sendingRef,
+    setHasInput,
+    setUploading,
+    textareaRef,
+    updateExtras,
+  ]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (isImeKeyEvent(e, composingRef.current, compositionEndTsRef.current)) return;
@@ -1287,8 +1424,7 @@ export function App() {
     if (activeWsId) inputMapRef.current.set(activeWsId, val);
     setMentionTarget(val.match(/(?:^|\s)@(\S+)/)?.[1] ?? null);
 
-    el.style.height = "36px";
-    el.style.height = Math.min(el.scrollHeight, 120) + "px";
+    resizeComposer(el);
 
     const before = val.slice(0, el.selectionStart);
 
@@ -1358,7 +1494,7 @@ export function App() {
             onRenameProject={renameProject}
             onRestoreProject={onRestoreProject}
             onDebugSnapshot={takeSnapshot}
-            onSettings={() => setShowSettings(true)}
+            onSettings={openSettings}
             onSetDefaultAccount={setDefaultAccount}
           />
         </div>
@@ -1536,7 +1672,10 @@ export function App() {
                             {quotedMsg.content.length > 100 ? "..." : ""}
                           </span>
                         </div>
-                        <button className="quote-bar-close" onClick={() => setQuotedMsg(null)}>
+                        <button
+                          className="quote-bar-close"
+                          onClick={() => updateExtras((prev) => ({ ...prev, quote: null }))}
+                        >
                           ✕
                         </button>
                       </div>
@@ -1638,10 +1777,7 @@ export function App() {
                       const imgs = extractImageFiles(e.clipboardData);
                       if (imgs.length === 0) return;
                       e.preventDefault();
-                      setPendingImages((prev) => [
-                        ...prev,
-                        ...imgs.map((file) => ({ file, preview: URL.createObjectURL(file) })),
-                      ]);
+                      addImages(imgs);
                     }}
                     disabled={!hasAgents}
                     placeholder={
@@ -1770,7 +1906,6 @@ export function App() {
         )}
         {activeWs && <Rail className="side-rail" items={railItems} />}
 
-        {showSettings && <SettingsDialog models={models} onClose={() => setShowSettings(false)} />}
         {showCreate && (
           <CreateWorkspaceDialog
             hosts={hosts}
@@ -1897,8 +2032,6 @@ function purgeBody(workspaces: Workspace[], projects: Project[], projectId: stri
 
 type PanelId = "files" | "changes";
 const WORKSPACE_ROOT: FileRef = { path: "." };
-// Where side panels become full-screen sheets (styles.css).
-const PHONE = "(max-width: 768px), (max-height: 500px)";
 
 // The page is in front of the user: visible, focused, and touched in the
 // last few minutes (a desktop left on reads nothing for the phone).

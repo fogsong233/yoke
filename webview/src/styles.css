@@ -35,22 +35,75 @@
      together, the same on every device. */
   --font-mono: "Sarasa Mono SC", "Cascadia Code", Consolas, "JetBrains Mono", Menlo, monospace;
   --font-ui: var(--font-mono);
+  --font-size: 13px;
   --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.45);
   /* The lists' type: the sidebar, the side panels and the board. Names,
      their text, the details under them, tags and counts; phones take each a
      size up, the chat's 13px for text. */
-  --fs-name: 13px;
-  --fs-text: 12px;
-  --fs-meta: 11px;
-  --fs-tag: 10px;
+  --fs-name: var(--font-size);
+  --fs-text: calc(var(--font-size) * 12 / 13);
+  --fs-meta: calc(var(--font-size) * 11 / 13);
+  --fs-tag: calc(var(--font-size) * 10 / 13);
+}
+
+:root[data-theme="lagoon"] {
+  --bg-primary: #102832;
+  --bg-secondary: #0b202a;
+  --bg-tertiary: #071922;
+  --bg-elevated: #17333f;
+  --bg-hover: rgb(147 234 219 / 6%);
+  --bg-active: rgb(74 214 192 / 12%);
+  --text-strong: #e3f4f2;
+  --text-primary: #bfdbdc;
+  --text-secondary: #9abbbf;
+  --text-muted: #76979f;
+  --border: #061720;
+  --border-strong: #305362;
+  --accent: #2da99d;
+  --accent-hover: #77e3d3;
+  --accent-soft: rgb(74 214 192 / 16%);
+  --success: #86d6ab;
+  --warning: #f9c97d;
+  --error: #ff908b;
+  --purple: #cfacf9;
+  --radius: 14px;
+  --radius-sm: 9px;
+  --shadow-lg: 0 16px 48px rgb(0 10 20 / 55%);
 }
 
 @media (max-width: 768px), (max-height: 500px) {
+  :root[data-theme="ember"] {
+    --bg-primary: #281f25;
+    --bg-secondary: #20181e;
+    --bg-tertiary: #181218;
+    --bg-elevated: #352830;
+    --bg-hover: rgb(255 187 141 / 7%);
+    --bg-active: rgb(255 154 118 / 14%);
+    --text-strong: #fff1e8;
+    --text-primary: #e6cfc8;
+    --text-secondary: #c4a9ab;
+    --text-muted: #a18790;
+    --border: #130f13;
+    --border-strong: #60434b;
+    --accent: #dc704f;
+    --accent-hover: #ffb28d;
+    --accent-soft: rgb(255 154 118 / 16%);
+    --success: #a6d2a2;
+    --warning: #ffd08a;
+    --error: #ff8fa1;
+    --purple: #e9a9d8;
+    --radius: 16px;
+    --radius-sm: 10px;
+  }
+  :root[data-theme="ember"] .dialog-field select,
+  :root[data-theme="ember"] .dialog-field input {
+    min-height: 44px;
+  }
   :root {
-    --fs-name: 14px;
-    --fs-text: 13px;
-    --fs-meta: 12px;
-    --fs-tag: 11px;
+    --fs-name: calc(var(--font-size) * 14 / 13);
+    --fs-text: var(--font-size);
+    --fs-meta: calc(var(--font-size) * 12 / 13);
+    --fs-tag: calc(var(--font-size) * 11 / 13);
   }
 }
 
@@ -87,7 +140,7 @@ html {
 
 body {
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
   color: var(--text-primary);
   background: var(--bg-primary);
   /* Pinned to the visual viewport (size + pan offset, both set from JS) so
@@ -133,7 +186,7 @@ button {
 .btn-danger {
   border-radius: var(--radius-sm);
   padding: 6px 14px;
-  font-size: 13px;
+  font-size: var(--font-size);
   cursor: pointer;
   border: 1px solid transparent;
   transition:
@@ -173,7 +226,7 @@ button {
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   padding: 1px 6px;
   border-radius: 4px;
 }
@@ -185,7 +238,7 @@ button {
   background: transparent;
   border: 1px solid var(--border-strong);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   padding: 2px 9px;
   border-radius: var(--radius-sm);
   cursor: pointer;
@@ -246,7 +299,7 @@ button {
 
 .sidebar-header {
   padding: calc(12px + env(safe-area-inset-top, 0px)) 12px 10px 16px;
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.6px;
@@ -323,7 +376,7 @@ button {
   border: none;
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
   padding: 0 4px;
 }
 
@@ -756,7 +809,7 @@ button {
 }
 .dir-suggest-item {
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   font-family: var(--font-mono);
   cursor: pointer;
   white-space: nowrap;
@@ -795,7 +848,7 @@ button {
 }
 .panel-title {
   flex: 1 1 auto;
-  font-size: 13px;
+  font-size: var(--font-size);
   font-weight: 600;
   min-width: 0;
   overflow: hidden;
@@ -812,7 +865,7 @@ button {
   max-width: 50%;
   padding: 2px 10px 2px 3px;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
   background: var(--bg-primary);
   border: 1px solid var(--border);
@@ -884,7 +937,7 @@ button {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -893,7 +946,7 @@ button {
 }
 .ws-info-icon {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
 }
 .ws-info-branch {
   flex-shrink: 0;
@@ -915,7 +968,7 @@ button {
 }
 .git-badge {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
   line-height: 14px;
   padding: 0 5px;
   border-radius: 7px;
@@ -943,7 +996,7 @@ button {
   border-radius: var(--radius-sm);
   text-decoration: none;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: calc(var(--font-size) * 11.5 / 13);
   transition: border-color 0.15s;
   max-width: 40%;
   overflow: hidden;
@@ -956,7 +1009,7 @@ button {
 }
 .pr-state {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
   line-height: 14px;
   padding: 0 6px;
   border-radius: 7px;
@@ -1013,7 +1066,7 @@ button {
   background: rgba(229, 192, 123, 0.08);
   border: 1px solid rgba(229, 192, 123, 0.25);
   color: var(--warning);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
 }
 .archived-banner .btn-inline {
   color: var(--warning);
@@ -1040,7 +1093,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
   font-weight: 600;
 }
 
@@ -1117,7 +1170,7 @@ button {
   min-width: 0;
 }
 .message-author {
-  font-size: 13px;
+  font-size: var(--font-size);
   font-weight: 600;
 }
 .user-author {
@@ -1125,7 +1178,7 @@ button {
 }
 .message-model {
   padding: 0 6px;
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   line-height: 17px;
   border-radius: 4px;
   color: var(--mb-fg, var(--text-muted));
@@ -1134,7 +1187,7 @@ button {
   flex-shrink: 0;
 }
 .message-time {
-  font-size: 10.5px;
+  font-size: calc(var(--font-size) * 10.5 / 13);
   color: var(--text-muted);
   white-space: nowrap;
   flex-shrink: 0;
@@ -1149,7 +1202,7 @@ button {
   align-self: center;
 }
 .activity-label {
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   color: var(--accent);
   opacity: 0.85;
   min-width: 0;
@@ -1177,7 +1230,7 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 10.5px;
+  font-size: calc(var(--font-size) * 10.5 / 13);
   line-height: 16px;
   padding: 0 7px;
   border-radius: 8px;
@@ -1216,7 +1269,7 @@ button {
 .working-indicator {
   color: var(--text-muted);
   font-style: italic;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   animation: pulse 2s infinite;
 }
 .live-thinking {
@@ -1235,7 +1288,7 @@ button {
   position: relative;
   word-break: break-word;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--font-size);
 }
 .message-content p {
   margin: 4px 0;
@@ -1255,23 +1308,23 @@ button {
   font-weight: 600;
 }
 .message-content h1 {
-  font-size: 18px;
+  font-size: calc(var(--font-size) * 18 / 13);
 }
 .message-content h2 {
-  font-size: 16px;
+  font-size: calc(var(--font-size) * 16 / 13);
 }
 .message-content h3 {
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
 }
 .message-content h4 {
-  font-size: 13px;
+  font-size: var(--font-size);
 }
 .message-content code {
   background: var(--bg-tertiary);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 1px 5px;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   /* A path broken across lines stays two whole boxes. */
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
@@ -1284,7 +1337,7 @@ button {
   padding: 10px 12px;
   margin: 8px 0;
   overflow-x: auto;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   line-height: 1.5;
 }
 .message-content pre code {
@@ -1307,7 +1360,7 @@ button {
   border: 1px solid var(--border);
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 10.5px;
+  font-size: calc(var(--font-size) * 10.5 / 13);
   padding: 1px 7px;
   border-radius: 4px;
   margin: 6px 6px -100% -100%;
@@ -1429,7 +1482,7 @@ span.katex-display {
 .table-scroll-wrapper table {
   border-collapse: collapse;
   min-width: 100%;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   white-space: nowrap;
 }
 .table-scroll-wrapper th,
@@ -1465,7 +1518,7 @@ span.katex-display {
   flex-shrink: 0;
   align-self: center;
   margin-left: auto;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   line-height: 14px;
   padding: 1px 6px;
   background: var(--bg-elevated);
@@ -1506,7 +1559,7 @@ span.katex-display {
   gap: 6px;
   cursor: pointer;
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: calc(var(--font-size) * 11.5 / 13);
   user-select: none;
   padding: 2px 0;
   min-width: 0;
@@ -1515,7 +1568,7 @@ span.katex-display {
   color: var(--text-secondary);
 }
 .events-toggle {
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
   width: 10px;
   flex-shrink: 0;
 }
@@ -1530,7 +1583,7 @@ span.katex-display {
   flex-wrap: wrap;
 }
 .step-tools-more {
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
   color: var(--text-muted);
 }
 .events-list {
@@ -1543,7 +1596,7 @@ span.katex-display {
 .event {
   padding: 3px 0 3px 8px;
   border-left: 2px solid transparent;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   min-width: 0;
 }
 .event-row {
@@ -1562,7 +1615,7 @@ span.katex-display {
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
-  font-size: 10.5px;
+  font-size: calc(var(--font-size) * 10.5 / 13);
   font-weight: 600;
   line-height: 16px;
   padding: 0 7px;
@@ -1576,7 +1629,7 @@ span.katex-display {
   font-weight: 500;
   line-height: 14px;
   padding: 0 6px;
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
 }
 .chip-tool,
 .chip-panel {
@@ -1615,7 +1668,7 @@ span.katex-display {
   background: var(--bg-tertiary);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1632,7 +1685,7 @@ span.katex-display {
 .subagent-time {
   flex-shrink: 0;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -1650,7 +1703,7 @@ span.katex-display {
   opacity: 1;
 }
 .event-content {
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
   margin-top: 3px;
   min-width: 0;
@@ -1686,7 +1739,7 @@ span.katex-display {
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
   max-height: 420px;
   overflow-y: auto;
@@ -1695,7 +1748,7 @@ span.katex-display {
   background: var(--bg-tertiary);
   border-radius: 3px;
   padding: 0 4px;
-  font-size: 11.5px;
+  font-size: calc(var(--font-size) * 11.5 / 13);
 }
 .event-content pre code {
   background: none;
@@ -1720,7 +1773,7 @@ span.katex-display {
   margin: 5px 0;
   padding: 5px 10px;
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   border: 1px solid var(--border);
   background: var(--bg-secondary);
   color: var(--text-secondary);
@@ -1730,7 +1783,7 @@ span.katex-display {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -1754,7 +1807,7 @@ span.katex-display {
 .message-render-error {
   margin: 4px 20px;
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--error);
   border: 1px dashed var(--error);
   border-radius: var(--radius-sm);
@@ -1808,7 +1861,7 @@ span.katex-display {
 .banner-schedule .banner-icon,
 .banner-skill .banner-icon {
   background: transparent;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
 }
 .banner-skill {
   color: var(--text-secondary);
@@ -1822,7 +1875,7 @@ span.katex-display {
 .banner-action .banner-icon {
   background: transparent;
   color: var(--accent);
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
 }
 .action-target {
   flex-shrink: 0;
@@ -1905,7 +1958,7 @@ button.action-target:hover {
 }
 .banner-label {
   display: inline-block;
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.4px;
@@ -1921,7 +1974,7 @@ button.action-target:hover {
 .banner-text h1,
 .banner-text h2,
 .banner-text h3 {
-  font-size: 12.5px;
+  font-size: calc(var(--font-size) * 12.5 / 13);
   margin: 8px 0 2px;
 }
 .agent-status-dot.agent-status-sleeping {
@@ -1959,7 +2012,7 @@ button.action-target:hover {
   align-items: center;
   gap: 6px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   user-select: none;
   padding: 3px 0;
   min-width: 0;
@@ -1968,7 +2021,7 @@ button.action-target:hover {
   opacity: 0.85;
 }
 .subagent-status-icon {
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   flex-shrink: 0;
 }
 .subagent-icon-running {
@@ -2010,14 +2063,14 @@ button.action-target:hover {
 }
 .subagent-counts {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   white-space: nowrap;
   flex-shrink: 0;
 }
 .btn-cancel-subagent {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   padding: 1px 8px;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
@@ -2031,7 +2084,7 @@ button.action-target:hover {
 }
 .subagent-details {
   padding: 4px 0 4px 18px;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
 }
 .subagent-events {
   margin-bottom: 6px;
@@ -2060,7 +2113,7 @@ button.action-target:hover {
 }
 .subagent-usage {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   margin-top: 4px;
 }
 .subagent-prompt {
@@ -2070,13 +2123,13 @@ button.action-target:hover {
   background: rgba(198, 120, 221, 0.06);
   border-radius: 2px;
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
 }
 .subagent-prompt p {
   margin: 2px 0;
 }
 .subagent-prompt code {
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--bg-elevated);
@@ -2097,7 +2150,7 @@ button.action-target:hover {
   justify-content: center;
   padding: 4px 20px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   text-align: center;
 }
 .system-message p {
@@ -2121,7 +2174,7 @@ button.action-target:hover {
   border-radius: 10px;
   background: var(--accent);
   color: #fff;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   font-weight: 600;
   margin-right: 4px;
   vertical-align: baseline;
@@ -2135,7 +2188,7 @@ button.action-target:hover {
   border-bottom: 1px solid var(--border);
   background: var(--bg-secondary);
   font-weight: 600;
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
 }
 .empty-state {
   flex: 1;
@@ -2143,7 +2196,7 @@ button.action-target:hover {
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
   text-align: center;
   padding: 32px;
   line-height: 1.6;
@@ -2151,7 +2204,7 @@ button.action-target:hover {
 .history-hint {
   padding: 6px 16px 10px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   text-align: center;
   display: flex;
   align-items: center;
@@ -2176,7 +2229,7 @@ button.action-target:hover {
 .event-placeholder {
   color: var(--text-muted);
   font-style: italic;
-  font-size: 11.5px;
+  font-size: calc(var(--font-size) * 11.5 / 13);
   cursor: pointer;
   padding: 2px 0;
 }
@@ -2211,7 +2264,7 @@ button.action-target:hover {
   color: var(--text-primary);
   padding: 8px 6px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size);
   outline: none;
   min-height: 36px;
   max-height: 120px;
@@ -2234,7 +2287,7 @@ button.action-target:hover {
   border-radius: 8px;
   padding: 0 16px;
   height: 34px;
-  font-size: 13px;
+  font-size: var(--font-size);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -2262,7 +2315,7 @@ button.action-target:hover {
   display: none;
 }
 .btn-abort-others {
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   opacity: 0.85;
 }
 .btn-attach {
@@ -2296,7 +2349,7 @@ button.action-target:hover {
   border: 1px solid var(--border-strong);
   background: var(--bg-secondary);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   cursor: pointer;
   box-shadow: var(--shadow-lg);
   word-break: break-all;
@@ -2312,7 +2365,7 @@ button.action-target:hover {
   border: 1px solid rgba(224, 108, 117, 0.5);
   background: var(--bg-secondary);
   color: var(--error);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   cursor: pointer;
   box-shadow: var(--shadow-lg);
 }
@@ -2346,7 +2399,7 @@ button.action-target:hover {
   min-width: 20px !important;
   height: 20px !important;
   padding: 0 !important;
-  font-size: 14px !important;
+  font-size: calc(var(--font-size) * 14 / 13) !important;
   line-height: 1;
   background: rgba(0, 0, 0, 0.6) !important;
   color: #fff !important;
@@ -2407,20 +2460,20 @@ button.action-target:hover {
   background: var(--bg-active);
 }
 .command-name {
-  font-size: 13px;
+  font-size: var(--font-size);
   font-weight: 600;
   color: var(--text-primary);
   flex-shrink: 0;
   font-family: var(--font-mono);
 }
 .command-hint {
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   color: var(--accent-hover);
   flex-shrink: 0;
   font-family: var(--font-mono);
 }
 .command-desc {
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2428,12 +2481,12 @@ button.action-target:hover {
   margin-left: auto;
 }
 .mention-name {
-  font-size: 13px;
+  font-size: var(--font-size);
   font-weight: 600;
 }
 .mention-model {
   padding: 0 5px;
-  font-size: 10.5px;
+  font-size: calc(var(--font-size) * 10.5 / 13);
   line-height: 16px;
   border-radius: 4px;
   color: var(--mb-fg, var(--text-muted));
@@ -2449,7 +2502,7 @@ button.action-target:hover {
   margin-bottom: 4px;
   border-left: 2px solid var(--text-muted);
   border-radius: 2px;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
   background: var(--bg-secondary);
   overflow: hidden;
@@ -2494,12 +2547,12 @@ button.action-target:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   font-weight: 600;
   color: var(--text-primary);
 }
 .quote-bar-preview {
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2511,7 +2564,7 @@ button.action-target:hover {
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
   padding: 0 4px;
   line-height: 1;
 }
@@ -2527,7 +2580,7 @@ button.action-target:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
   padding: 0 6px;
   border-radius: 8px;
   border: 1px dashed var(--warning);
@@ -2539,7 +2592,7 @@ button.action-target:hover {
   border: none;
   color: var(--warning);
   cursor: pointer;
-  font-size: 10px;
+  font-size: calc(var(--font-size) * 10 / 13);
   /* A bigger target than the glyph, in the badge's room. */
   padding: 6px;
   margin: -6px -6px -6px -2px;
@@ -2577,12 +2630,12 @@ button.action-target:hover {
   max-width: 420px;
 }
 .dialog-title {
-  font-size: 15px;
+  font-size: calc(var(--font-size) * 15 / 13);
   font-weight: 600;
   margin-bottom: 16px;
 }
 .dialog-body {
-  font-size: 13px;
+  font-size: var(--font-size);
   color: var(--text-secondary);
   line-height: 1.5;
 }
@@ -2593,7 +2646,7 @@ button.action-target:hover {
   margin-bottom: 12px;
 }
 .dialog-field > span {
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
 }
 .dialog-field input,
@@ -2606,7 +2659,7 @@ button.action-target:hover {
   color: var(--text-strong);
   padding: 0 10px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size);
   outline: none;
   transition:
     border-color 0.12s,
@@ -2657,7 +2710,7 @@ button.action-target:hover {
   border-radius: var(--radius);
   cursor: pointer;
   border: 1px solid transparent;
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   color: var(--text-secondary);
   transition:
     background-color 0.12s,
@@ -2905,7 +2958,7 @@ button.action-target:hover {
   align-items: center;
   gap: 6px;
   padding: 0 0 6px;
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   color: var(--text-secondary);
 }
 .default-account-row select {
@@ -2914,7 +2967,7 @@ button.action-target:hover {
   border: 1px solid var(--border);
   border-radius: 4px;
   color: var(--text-primary);
-  font-size: 11px;
+  font-size: calc(var(--font-size) * 11 / 13);
   padding: 2px 4px;
   font-family: inherit;
 }
@@ -3099,7 +3152,7 @@ button.action-target:hover {
     display: none;
   }
   .archived-banner {
-    font-size: 11px;
+    font-size: calc(var(--font-size) * 11 / 13);
   }
 
   /* Follow the body box rather than the layout viewport: in a standalone
@@ -3150,7 +3203,7 @@ button.action-target:hover {
     height: 28px !important;
   }
   .message-content {
-    font-size: 13px;
+    font-size: var(--font-size);
   }
   .step-group {
     padding-left: 6px;
@@ -3162,7 +3215,7 @@ button.action-target:hover {
   .event-content pre,
   .event-summary-line {
     padding: 6px 8px;
-    font-size: 11.5px;
+    font-size: calc(var(--font-size) * 11.5 / 13);
   }
   .subagent-item {
     padding: 2px 6px;
@@ -3174,7 +3227,7 @@ button.action-target:hover {
     padding: 4px 8px;
   }
   .message-status .status-chip {
-    font-size: 10px;
+    font-size: calc(var(--font-size) * 10 / 13);
   }
   .ctx-bar {
     display: none;
@@ -3205,13 +3258,13 @@ button.action-target:hover {
     border-color: var(--border-strong);
   }
   .input-row .chat-input {
-    font-size: 16px;
+    font-size: max(16px, calc(var(--font-size) * 16 / 13));
     padding: 7px 6px;
     min-height: 34px;
     line-height: 1.35;
   }
   .input-row .chat-input::placeholder {
-    font-size: 14px;
+    font-size: calc(var(--font-size) * 14 / 13);
     opacity: 0.6;
   }
   .input-row button {
@@ -3220,7 +3273,7 @@ button.action-target:hover {
     height: 34px;
     padding: 0;
     border-radius: 50%;
-    font-size: 16px;
+    font-size: calc(var(--font-size) * 16 / 13);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3241,11 +3294,11 @@ button.action-target:hover {
     font-size: 22px !important;
   }
   .btn-abort {
-    font-size: 12px;
+    font-size: calc(var(--font-size) * 12 / 13);
   }
   .btn-abort-others {
     opacity: 1;
-    font-size: 13px;
+    font-size: var(--font-size);
   }
   .command-popup,
   .mention-popup {
@@ -3298,7 +3351,7 @@ button.action-target:hover {
   justify-content: center;
   background: var(--bg-elevated);
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
 }
 .from-author {
   min-width: 0;
@@ -3321,7 +3374,7 @@ button.action-target:hover {
   align-items: flex-start;
   gap: 8px;
   margin-bottom: 12px;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -3372,7 +3425,7 @@ button.action-target:hover {
 .bp-name-input {
   min-width: 0;
   font-family: inherit;
-  font-size: 14px;
+  font-size: calc(var(--font-size) * 14 / 13);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -3463,7 +3516,7 @@ button.action-target:hover {
   flex-shrink: 0;
   width: 26px;
   height: 26px;
-  font-size: 18px;
+  font-size: calc(var(--font-size) * 18 / 13);
   line-height: 1;
   color: var(--text-muted);
   background: none;
@@ -3946,7 +3999,7 @@ button.action-target:hover {
 }
 .bp-detail-title {
   margin: 12px 0 10px;
-  font-size: 16px;
+  font-size: calc(var(--font-size) * 16 / 13);
   line-height: 1.35;
   color: var(--text-strong);
 }
@@ -4622,7 +4675,7 @@ button.action-target:hover {
   right: 2px;
   min-width: 13px;
   padding: 0 3px;
-  font-size: 9px;
+  font-size: calc(var(--font-size) * 9 / 13);
   font-weight: 600;
   line-height: 13px;
   color: var(--accent);
@@ -4885,7 +4938,7 @@ button.action-target:hover {
   min-width: max-content;
   padding: 8px 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   line-height: 18px;
 }
 .code-gutter {
@@ -5050,7 +5103,7 @@ button.action-target:hover {
   min-width: max-content;
   padding: 6px 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   line-height: 18px;
 }
 .diff-row {
@@ -5685,7 +5738,7 @@ button.action-target:hover {
   .ap-agent-actions button {
     width: 40px;
     height: 40px;
-    font-size: 18px;
+    font-size: calc(var(--font-size) * 18 / 13);
   }
   .fp-bar {
     flex-wrap: wrap;

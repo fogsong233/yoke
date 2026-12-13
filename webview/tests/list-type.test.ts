@@ -37,7 +37,11 @@ const all = rules(css);
 const PHONE = "@media (max-width: 768px), (max-height: 500px)";
 const scale = (vars: string) =>
   Object.fromEntries(
-    [...vars.matchAll(/--(fs-\w+):\s*([\d.]+)px/g)].map((m) => [m[1], Number(m[2])]),
+    [
+      ...vars.matchAll(
+        /--(fs-\w+): (?:var\(--font-size\)|calc\(var\(--font-size\) \* (\d+) \/ 13\));/g,
+      ),
+    ].map((m) => [m[1], Number(m[2] ?? 13)]),
   );
 
 describe("the lists' type", () => {
@@ -67,7 +71,8 @@ describe("the lists' type", () => {
     for (const k of Object.keys(desktop)) expect(phone[k]).toBeGreaterThan(desktop[k]);
     // Text in a list reads like the chat beside it.
     const chat = all.find((r) => r.selectors.includes(".message-content") && r.media === PHONE)!;
-    expect(chat.body).toContain(`font-size: ${phone["fs-text"]}px`);
+    expect(phone["fs-text"]).toBe(13);
+    expect(chat.body).toContain("font-size: var(--font-size)");
   });
 
   it("cuts no text in a flex row: its own ellipsis would never show", () => {

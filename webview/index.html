@@ -11,6 +11,13 @@
          chrome, the status bar overlays the page (safe-area insets in CSS). -->
     <link rel="manifest" href="manifest.webmanifest" />
     <meta name="theme-color" content="#21252b" />
+    <script>
+      // Select the palette before the stylesheet paints, even while the app bundle loads.
+      try {
+        const id = JSON.parse(localStorage.getItem("agent-team.appearance"))?.theme;
+        if (typeof id === "string") document.documentElement.dataset.theme = id;
+      } catch {}
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

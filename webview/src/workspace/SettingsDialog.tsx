@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { ModelOption } from "../state/useServer";
 import { effortOf } from "./EffortSelect";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
+import { Appearance } from "./Appearance";
 import "./settings.css";
 
 type Values = Record<string, string | number | boolean | null>;
 type Group = { section: string; name?: string; values: Values };
 type Snapshot = { version: string; groups: Group[] };
 type Change = Omit<Group, "values"> & { values: Values | null };
-const tabs = ["General", "Accounts", "Providers", "Browser", "Login"];
+const tabs = ["General", "Appearance", "Accounts", "Providers", "Browser", "Login"];
 const id = (g: { section: string; name?: string }) => JSON.stringify([g.section, g.name]);
 
 async function request(body?: { version: string; changes: Change[] }, signal?: AbortSignal) {
@@ -34,6 +35,7 @@ export function SettingsDialog({
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [changes, setChanges] = useState<Change[]>([]);
   const [tab, setTab] = useState(tabs[0]);
+  const local = tab === "Appearance";
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -242,8 +244,9 @@ export function SettingsDialog({
             </button>
           ))}
         </div>
-        <fieldset key={tab} disabled={saving} className="settings-content">
-          {!snapshot && !error && <p className="dialog-body">Loading settings…</p>}
+        <fieldset key={tab} disabled={!local && saving} className="settings-content">
+          {local && <Appearance />}
+          {!local && !snapshot && !error && <p className="dialog-body">Loading settings…</p>}
           {snapshot && tab === "General" && (
             <>
               <p className="dialog-body">Defaults for new project leads and workers.</p>
@@ -360,9 +363,9 @@ export function SettingsDialog({
             </>
           )}
         </fieldset>
-        {error && <div role="alert">{error}</div>}
+        {!local && error && <div role="alert">{error}</div>}
         <div className="dialog-actions">
-          {error && (
+          {!local && error && (
             <button
               className="btn-secondary"
               onClick={() => {
@@ -378,13 +381,15 @@ export function SettingsDialog({
               Reload
             </button>
           )}
-          {saved && <span role="status">Saved</span>}
+          {!local && saved && <span role="status">Saved</span>}
           <button className="btn-secondary" disabled={saving} onClick={close}>
-            {dirty ? "Cancel" : "Close"}
+            {dirty && !local ? "Cancel" : "Close"}
           </button>
-          <button className="btn-primary" disabled={!dirty || saving} onClick={() => void save()}>
-            {saving ? "Saving…" : "Save changes"}
-          </button>
+          {!local && (
+            <button className="btn-primary" disabled={!dirty || saving} onClick={() => void save()}>
+              {saving ? "Saving…" : "Save changes"}
+            </button>
+          )}
         </div>
       </div>
     </div>

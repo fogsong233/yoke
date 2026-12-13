@@ -6,7 +6,9 @@ import "./fonts/sarasa-mono-sc/bold/result.css";
 import "./fonts/sarasa-mono-sc/italic/result.css";
 import "./fonts/sarasa-mono-sc/bold-italic/result.css";
 import "./styles.css";
+import { startAppearance } from "./appearance";
 
+startAppearance();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />

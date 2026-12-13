@@ -8,6 +8,7 @@
 }
 .settings-tabs {
   display: flex;
+  flex-wrap: wrap;
   overflow-x: auto;
   gap: 4px;
   border-bottom: 1px solid var(--border-strong);
@@ -15,7 +16,7 @@
 }
 .settings-tabs button {
   font: inherit;
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   color: var(--text-secondary);
   background: transparent;
   border: 0;
@@ -51,7 +52,7 @@
   gap: 10px;
   align-items: center;
   margin-bottom: 12px;
-  font-size: 13px;
+  font-size: var(--font-size);
   justify-content: space-between;
   overflow-wrap: anywhere;
 }
@@ -71,12 +72,12 @@
 }
 .settings-dialog [role="alert"] {
   color: var(--error);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   padding-top: 10px;
 }
 .settings-dialog [role="status"] {
   color: var(--success);
-  font-size: 12px;
+  font-size: calc(var(--font-size) * 12 / 13);
   margin-right: auto;
   align-self: center;
 }
@@ -91,10 +92,33 @@
   .settings-dialog {
     padding: 14px;
   }
-  .settings-tabs {
-    flex-wrap: wrap;
-  }
   .settings-tabs button {
     padding: 6px;
+  }
+}
+.appearance-field > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.appearance-reset {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.appearance-reset:enabled:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+  color: var(--accent-hover);
+}
+@media (hover: hover) and (pointer: fine) {
+  .appearance-field:not(:hover, :focus-within) .appearance-reset {
+    opacity: 0;
+    pointer-events: none;
   }
 }

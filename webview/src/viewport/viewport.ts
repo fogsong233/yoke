@@ -13,6 +13,8 @@ export interface ViewportVars {
 }
 
 export const KEYBOARD_THRESHOLD = 120;
+// Where side panels become full-screen sheets (styles.css).
+export const PHONE = "(max-width: 768px), (max-height: 500px)";
 
 // A short viewport is only trusted as the standalone bug when the gap is
 // toolbar-sized. Anything larger is a different situation (a rotated screen
