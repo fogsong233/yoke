@@ -23,8 +23,25 @@ for (const backend of ["claude", "codex", "cursor", "agy"] as Backend[]) {
   if (names.length === 0) continue;
   const fixtures = await Promise.all(names.map((n) => loadFixture(backend, n)));
   describe(backend, () => {
-    beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
-    afterEach(() => vi.useRealTimers());
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      // Pinned transcripts use the en-US clock even on hosts with a 24-hour locale.
+      for (const method of ["toLocaleString", "toLocaleTimeString"] as const) {
+        const original = Reflect.get(Date.prototype, method);
+        vi.spyOn(Date.prototype, method).mockImplementation(function (
+          this: Date,
+          locales,
+          options,
+        ) {
+          const useDefault = locales === undefined || (Array.isArray(locales) && !locales.length);
+          return original.call(this, useDefault ? "en-US" : locales, options);
+        });
+      }
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
     names.forEach((name, i) => {
       const fixture = fixtures[i];
       it(`${name}: ${fixture.description}`, async () => {

@@ -1,7 +1,8 @@
 // Prove a Codex model slug works through the session the server runs: the
-// pinned @openai/codex binary's app-server, one turn.
+// one turn through the configured app-server.
 // Usage: npm run smoke:codex -- <slug> [effort]
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import type { StreamEvent } from "../service/src/session/claude.ts";
 import { CodexSession } from "../service/src/session/codex.ts";
 import { codexBinary } from "../service/src/session/codex-rpc.ts";
@@ -15,7 +16,7 @@ if (!slug) {
 const bin = codexBinary();
 console.log(`binary: ${bin} (${execFileSync(bin, ["--version"], { encoding: "utf-8" }).trim()})`);
 
-const session = new CodexSession({ cwd: "/tmp", backend: "codex", model: slug, effort });
+const session = new CodexSession({ cwd: tmpdir(), backend: "codex", model: slug, effort });
 let text = "";
 session.on("event", (e: StreamEvent) => {
   if (e.kind === "text_delta") text += e.content;

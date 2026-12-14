@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "child_process";
 import * as path from "path";
+import { fromMsysPath } from "./dirs";
 
 // Branch/PR lookups run on a timer across every live workspace folder, so
 // they must never block the event loop and must tolerate failures quietly.
@@ -83,7 +84,9 @@ export function repositoryRoot(cwd: string): string {
       ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
       { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] },
     ).trim();
-    return path.basename(common) === ".git" ? path.dirname(common) : cwd;
+    return path.basename(common) === ".git"
+      ? path.dirname(path.normalize(fromMsysPath(common)))
+      : cwd;
   } catch {
     return cwd;
   }
@@ -92,7 +95,7 @@ export function repositoryRoot(cwd: string): string {
 export async function gitWorktrees(root: string): Promise<string[]> {
   const out = await run("git", ["worktree", "list", "--porcelain"], root, 5000);
   const paths = out === null ? [] : parseWorktrees(out);
-  return paths.length ? paths : [root];
+  return paths.length ? paths.map((p) => path.normalize(fromMsysPath(p))) : [root];
 }
 
 // The commit a folder is at, abbreviated; undefined outside git.

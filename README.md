@@ -100,36 +100,57 @@ them.
 - For Cursor models, a Cursor API key (`[cursor]` below); the SDK is an npm
   dependency, nothing to install on `PATH`
 
-Codex runs as the binary of the `@openai/codex` version pinned in
-`service/package.json`, not a `codex` on your `PATH`: bump it there when new
-model ids are rejected.
+Codex defaults to the version of `@openai/codex` pinned in `service/package.json`.
+To use an existing installation, set `AGENT_TEAM_CODEX_BIN` to the absolute
+path of its native executable (`codex.exe` on Windows) before running Pixi.
+The app-server protocol can change between versions.
 
-[pixi](https://pixi.sh) is used for the Node toolchain but is optional; plain
-`npm` works too.
+[Pixi](https://pixi.sh) manages Node and npm on Linux x64 and Windows x64.
+Use a Pixi release that reads lockfile v7 (tested with 0.86). With an older
+installation, prefix commands with `pixi exec --spec "pixi=0.86" --`, for
+example `pixi exec --spec "pixi=0.86" -- pixi run setup`.
 
 ## Getting started
 
-```bash
+```sh
 git clone https://github.com/16bit-ykiko/agent-team.git
 cd agent-team
-npm install
-
-cp config.example.toml config.toml
-$EDITOR config.toml          # see "Configuration" below
-
-npm run build                # webview, then service
-node dist/server.js          # http://localhost:9800
+pixi install --locked
+pixi run setup
 ```
 
-With pixi, `pixi run serve` builds and starts in one step.
+Copy `config.example.toml` to `config.toml` and replace the example password
+and session secret before starting the panel. For Codex, run the panel as
+the user who signed in to Codex. The bundled CLI uses that user's Codex home
+unless `CODEX_HOME` overrides it. To use Codex for new project leads and
+workers, set the following in `config.toml`:
+
+```toml
+[projects]
+model = "gpt-6.3-astra"
+effort = "medium"
+```
+
+`pixi run smoke-codex gpt-6.3-astra medium` sends one real prompt using
+your account. `pixi run serve` builds and starts the panel on port 9800.
+Run setup again after switching operating systems because npm installs
+platform-specific binaries. On Windows, agy's background commands and the
+VS Code Remote CLI use MSYS2 Bash. Put MSYS2's `bash`, `kill`, `ps` and `cat`
+on `PATH`. Stopping agy commands also uses PowerShell CIM. File permissions
+use Windows ACLs via Node's experimental `node:ffi` API.
+
+On Linux, keep the workspace on a filesystem that supports Unix permissions
+and sockets. The deployment scripts target Linux. VS Code Remote can discover
+Unix sockets automatically. On Windows, provide a live named pipe through
+`VSCODE_IPC_HOOK_CLI` and install the VS Code Remote CLI.
 
 ### Development
 
 ```bash
 pixi run dev-webview         # Vite dev server with HMR
-npm run check                # tsc (strict) + ESLint + prettier, zero tolerance
-npm test                     # service + webview (vitest)
-npm run fmt                  # prettier
+pixi run check               # tsc (strict) + ESLint + prettier, zero tolerance
+pixi run test                # service + webview (vitest)
+pixi run fmt                 # prettier
 ```
 
 To try the UI without touching your own data, seed a demo — a project with a
@@ -143,8 +164,8 @@ AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR=$PWD/.agent-team/dev node dist/server.j
 ```
 
 CI (`.github/workflows/ci.yml`) runs `check`, `test` and `build` on every push
-and pull request. Agent-facing project rules live in `.claude/CLAUDE.md`, with
-task-specific playbooks under `.claude/skills/` (deploy, capture-sdk,
+and pull request. Agent-facing project rules live in `AGENTS.md`, with
+task-specific playbooks under `.agents/skills/` (deploy, capture-sdk,
 stream-debug, add-model, review).
 
 Every backend's event mapping is tested against recorded real interactions
@@ -271,7 +292,8 @@ webview/src/     React UI (Vite)
 scripts/         start script, deferred deploy, Mac->Linux browser bridge, SDK capture +
                  smoke tests, demo seed, font and file-icon import
 skills/          skills bundled for agent sessions (browser-control)
-.claude/         CLAUDE.md + skills: the rules and playbooks agents load when working here
+AGENTS.md        project rules for agents
+.agents/skills/  task-specific playbooks for agents
 ```
 
 ## License

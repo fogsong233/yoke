@@ -1,5 +1,7 @@
+import { makePrivate, writePrivateFile } from "../private-files";
 import * as fs from "fs";
 import * as path from "path";
+import { fromMsysPath } from "../repo/dirs";
 import { HistoryDb } from "./history-db";
 import { Message, WorkspaceState } from "./workspace";
 import type { CommandInfo, StreamEvent } from "../session/claude";
@@ -30,18 +32,13 @@ function indexPath(baseDir: string): string {
   return path.join(dataRoot(baseDir), CACHE_DIR, INDEX_FILE);
 }
 
-let tmpCounter = 0;
-
 function writeJson(file: string, data: unknown): void {
-  const dir = path.dirname(file);
-  ensureDir(dir);
-  const tmp = `${file}.${process.pid}-${++tmpCounter}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writePrivateFile(file, JSON.stringify(data));
 }
 
 function readJson<T>(file: string): T | null {
   if (!fs.existsSync(file)) return null;
+  makePrivate(file);
   try {
     return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
   } catch {
@@ -126,13 +123,17 @@ export function loadAll(baseDir: string): WorkspaceState[] {
     const file = metaPath(baseDir, id);
     const ws = readJson<WorkspaceState>(file);
     if (!ws) continue;
+    ws.cwd = fromMsysPath(ws.cwd);
+    for (const agent of ws.agents ?? []) {
+      const config = agent.session?.config;
+      if (config?.cwd) config.cwd = fromMsysPath(config.cwd);
+    }
     // Saved before history.db: loaded as it is, the first save would drop
     // the history.
     if (ws.messages) {
       throw new Error(`${file} still holds its messages, from before history.db`);
     }
     if (stripProviderEnv(ws)) writeJson(file, ws);
-    else if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
     // Archived histories stay on disk until opened.
     if (!ws.archivedAt) {
       try {

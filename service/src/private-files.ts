@@ -79,3 +79,13 @@ export function writePrivateFile(file: string, content: string, beforeRename?: (
     if (staging) fs.rmdirSync(staging);
   }
 }
+
+export function prepareDatabase(file: string): void {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // SQLite creates and recreates WAL and SHM with the directory's ACL on Windows.
+  if (process.platform === "win32") restrictDirectory(dir);
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    if (fs.existsSync(file + suffix)) makePrivate(file + suffix);
+  }
+}

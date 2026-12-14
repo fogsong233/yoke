@@ -1,3 +1,4 @@
+import { makePrivate, writePrivateFile } from "../private-files";
 import { spawn } from "child_process";
 import { randomBytes, timingSafeEqual } from "crypto";
 import * as fs from "fs";
@@ -147,17 +148,13 @@ export function cd4aConfigPath(
 function writeSecretFile(filePath: string, content: string): boolean {
   try {
     if (fs.readFileSync(filePath, "utf-8") === content) {
-      fs.chmodSync(filePath, 0o600);
+      makePrivate(filePath);
       return false;
     }
   } catch {
     // Missing or unreadable: write fresh.
   }
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, content, { mode: 0o600 });
-  fs.renameSync(tmp, filePath);
+  writePrivateFile(filePath, content);
   return true;
 }
 

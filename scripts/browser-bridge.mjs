@@ -37,10 +37,10 @@ export function defaultChromeUserDataDir(
     };
     const folder = names[channel];
     if (!folder) throw new Error(`Unsupported Chrome channel: ${channel}`);
-    return path.join(homeDir, "Library", "Application Support", "Google", folder);
+    return path.posix.join(homeDir, "Library", "Application Support", "Google", folder);
   }
   if (platform === "win32") {
-    const localAppData = env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local");
+    const localAppData = env.LOCALAPPDATA || path.win32.join(homeDir, "AppData", "Local");
     const names = {
       stable: "Chrome",
       beta: "Chrome Beta",
@@ -49,7 +49,7 @@ export function defaultChromeUserDataDir(
     };
     const folder = names[channel];
     if (!folder) throw new Error(`Unsupported Chrome channel: ${channel}`);
-    return path.join(localAppData, "Google", folder, "User Data");
+    return path.win32.join(localAppData, "Google", folder, "User Data");
   }
   const names = {
     stable: "google-chrome",
@@ -59,7 +59,7 @@ export function defaultChromeUserDataDir(
   };
   const folder = names[channel];
   if (!folder) throw new Error(`Unsupported Chrome channel: ${channel}`);
-  return path.join(homeDir, ".config", folder);
+  return path.posix.join(homeDir, ".config", folder);
 }
 
 export function readDevToolsActivePort(userDataDir) {

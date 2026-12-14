@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,7 +10,8 @@ import {
   AgySession,
 } from "../../src/session/agy";
 import { createLogTailer, parseAgyRetryLog } from "../../src/session/acp";
-import { endedText, logTail } from "../../src/session/agy-tasks";
+import { ProcessGroup } from "../../src/session/process-group";
+import { endedText, logTail, ShellTask } from "../../src/session/agy-tasks";
 import { PanelMcpSocket } from "../../src/session/panel-mcp";
 import { HostRegistry, LocalHost } from "../../src/session/host";
 import { closeHistory, loadAll, saveIndex, saveWorkspace } from "../../src/workspace/state";
@@ -165,6 +166,18 @@ const used = (n: number) => ({ sessionUpdate: "usage_update", used: n, size: 100
 async function flush(): Promise<void> {
   for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 }
+
+function alive(pid: number) {
+  if (process.platform === "win32")
+    return spawnSync("kill.exe", ["-0", String(pid)], { windowsHide: true }).status === 0;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 5_000) => {
   const deadline = Date.now() + ms;
@@ -188,7 +201,7 @@ afterEach(() => {
 });
 
 function session(model = "agy/gemini-3.8-flash", effort: string | undefined = "low") {
-  const s = new AgySession({ cwd: "/tmp", backend: "agy", model, effort });
+  const s = new AgySession({ cwd: os.tmpdir(), backend: "agy", model, effort });
   const events: StreamEvent[] = [];
   const states: string[] = [];
   s.on("event", (e: StreamEvent) => events.push(e));
@@ -255,7 +268,7 @@ describe("AgySession", () => {
   it("resumes the conversation in a new process, and loads it when agy cannot resume it", async () => {
     const restored = AgySession.fromState({
       sessionId: "s1",
-      config: { cwd: "/tmp", backend: "agy", model: "agy/gemini-3.8-flash", effort: "low" },
+      config: { cwd: os.tmpdir(), backend: "agy", model: "agy/gemini-3.8-flash", effort: "low" },
       usage: {
         input_tokens: 0,
         output_tokens: 0,
@@ -288,7 +301,7 @@ describe("AgySession", () => {
   it("warns when agy no longer has the conversation it loads", async () => {
     const restored = AgySession.fromState({
       sessionId: "s1",
-      config: { cwd: "/tmp", backend: "agy", model: "agy/gemini-3.8-flash", effort: "low" },
+      config: { cwd: os.tmpdir(), backend: "agy", model: "agy/gemini-3.8-flash", effort: "low" },
       usage: {
         input_tokens: 0,
         output_tokens: 0,
@@ -422,10 +435,16 @@ describe("AgySession", () => {
     // bash execed in its place.
     AgySession.hooks = { ...AgySession.hooks, transport: () => fake.transport(process.pid) };
     const run = (line: string) => {
-      const child = spawn("bash", ["-c", line], { detached: true, stdio: "ignore" });
+      const child = spawn("bash", ["-c", line], {
+        detached: process.platform !== "win32",
+        windowsHide: true,
+        stdio: "ignore",
+      });
       return {
         child,
-        exited: new Promise<string | null>((r) => child.on("exit", (_c, sig) => r(sig))),
+        exited: new Promise<string | number | null>((r) =>
+          child.on("exit", (code, sig) => r(sig ?? code)),
+        ),
       };
     };
     const lone = run("sleep 31");
@@ -440,12 +459,14 @@ describe("AgySession", () => {
       agent("started"),
     ]);
     await flush();
+    // MSYS encodes the terminating signal in the high byte of the exit code.
+    const terminated = process.platform === "win32" ? 15 << 8 : "SIGTERM";
     try {
       await s.stopTask("c1");
-      expect(await lone.exited).toBe("SIGTERM");
+      expect(await lone.exited).toBe(terminated);
       expect(list.child.exitCode).toBeNull();
       await s.stopTask("c2");
-      expect(await list.exited).toBe("SIGTERM");
+      expect(await list.exited).toBe(terminated);
       await expect(s.stopTask("nope")).rejects.toThrow("No such command");
     } finally {
       lone.child.kill();
@@ -994,6 +1015,21 @@ describe("the panel's tasks", () => {
     fake.sent("session/prompt").map((p) => (p.prompt as Array<{ text: string }>)[0].text);
   const taskId = (text: string) => /as task (\S+),/.exec(text)![1];
 
+  it("stops a task immediately, even before bash reports its group", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy task "));
+    try {
+      const task = new ShellTask("early", "sleep 1; echo late", cwd, path.join(cwd, "out"));
+      task.stop();
+      const end = await task.ended;
+      expect(end.stopped).toBe(true);
+      expect(end.exitCode).not.toBe(0);
+      expect(end.output).toBe("");
+      expect(task.groupAlive()).toBe(false);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("answers a command that ends within its wait with its output: no card", async () => {
     const { s, events } = session();
     void s.send("go");
@@ -1118,7 +1154,8 @@ describe("the panel's tasks", () => {
     await flush();
     const text = await run(s, "r1", { command: "echo early; sleep 0.3", wait_seconds: 0 });
     const id = /as task (\S+),/.exec(text)![1];
-    await sleep(100);
+    const log = /its output in (.+?)\. The panel/.exec(text)![1];
+    await until(() => fs.readFileSync(log, "utf8").includes("early"));
     expect(await tool(s, "task_output").handler({ task_id: id })).toMatch(
       new RegExp(`^Task ${id} is still running[\\s\\S]*\\nearly$`),
     );
@@ -1217,7 +1254,7 @@ describe("the panel's tasks", () => {
     void s.send("go");
     await flush();
     const text = await run(s, "r1", { command: "sleep 30", wait_seconds: 0 });
-    const log = /its output in (\S+)\./.exec(text)![1];
+    const log = /its output in (.+?)\. The panel/.exec(text)![1];
     expect(fs.existsSync(log)).toBe(true);
     s.abort();
     // The workspace may drop the session's listeners right after.
@@ -1236,22 +1273,14 @@ describe("the panel's tasks", () => {
       wait_seconds: 0,
     });
     const id = taskId(text);
-    const log = /its output in (\S+)\./.exec(text)![1];
+    const log = /its output in (.+?)\. The panel/.exec(text)![1];
     // Its trap is set.
     await until(() => /ready/.test(fs.readFileSync(log, "utf8")));
     const child = Number(/pid=(\d+)/.exec(fs.readFileSync(log, "utf8"))![1]);
-    const alive = () => {
-      try {
-        process.kill(child, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
     await s.stopTask(id);
     await until(() => events.some((e) => e.kind === "subagent_done"));
-    expect(alive()).toBe(true);
-    await until(() => !alive(), 6_000);
+    expect(alive(child)).toBe(true);
+    await until(() => !alive(child), 6_000);
     s.abort();
   }, 10_000);
   it("ends what a command left running in its group with the session", async () => {
@@ -1263,17 +1292,9 @@ describe("the panel's tasks", () => {
       wait_seconds: 5,
     });
     const child = Number(/pid=(\d+)/.exec(text)![1]);
-    const alive = () => {
-      try {
-        process.kill(child, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    expect(alive()).toBe(true);
+    expect(alive(child)).toBe(true);
     s.abort();
-    await until(() => !alive());
+    await until(() => !alive(child));
   });
 
   it("drops a task's end the abort came for while its wake-up prompt waited on agy", async () => {
@@ -1375,25 +1396,22 @@ describe("the panel's tasks", () => {
       command: "( trap '' TERM; echo ready; exec sleep 60 ) & echo pid=$!; wait",
       wait_seconds: 0,
     });
-    const log = /its output in (\S+)\./.exec(text)![1];
+    const log = /its output in (.+?)\. The panel/.exec(text)![1];
     await until(() => /ready/.test(fs.readFileSync(log, "utf8")));
     const child = Number(/pid=(\d+)/.exec(fs.readFileSync(log, "utf8"))![1]);
+    const groups = vi.spyOn(ProcessGroup.prototype, "kill");
     const kill = vi.spyOn(process, "kill");
     try {
       s.abort();
+      expect(new Set(groups.mock.contexts).size).toBe(1);
+      expect(groups.mock.calls).toEqual([["SIGTERM"], ["SIGTERM"], ["SIGKILL"]]);
       expect(kill.mock.calls.some(([pid]) => pid === -empty)).toBe(false);
       expect(fs.existsSync(path.dirname(log))).toBe(false);
     } finally {
+      groups.mockRestore();
       kill.mockRestore();
     }
-    await until(() => {
-      try {
-        process.kill(child, 0);
-        return false;
-      } catch {
-        return true;
-      }
-    }, 1_000);
+    await until(() => !alive(child), 1_000);
   });
 
   it("matches agy's call with a property the run tool lacks", async () => {
@@ -1753,7 +1771,7 @@ describe("the workspace and an agy agent's tasks", () => {
   const workspace = () => {
     const registry = new HostRegistry();
     registry.register(new LocalHost("local", "Local"));
-    const ws = new Workspace("ws-agy", "t", "p", "local", "/tmp", registry, {
+    const ws = new Workspace("ws-agy", "t", "p", "local", os.tmpdir(), registry, {
       onNewMessage: () => {},
       onStreamEvent: () => {},
       onMessageDone: () => {},
@@ -2104,7 +2122,12 @@ describe("agy 1.5.27+ adaptations", () => {
   it("recovers with session/new when session/load or session/resume returns -32002", async () => {
     const state = {
       sessionId: "gone-1",
-      config: { cwd: "/tmp", backend: "agy" as const, model: "agy/gemini-4-carbon", effort: "low" },
+      config: {
+        cwd: os.tmpdir(),
+        backend: "agy" as const,
+        model: "agy/gemini-4-carbon",
+        effort: "low",
+      },
       usage: {
         input_tokens: 0,
         output_tokens: 0,
@@ -2263,11 +2286,11 @@ describe("agy 1.5.27+ adaptations", () => {
     expect(AGY_INSTRUCTIONS).toContain("invoke_subagent");
     expect(AGY_INSTRUCTIONS).toContain("/compact");
     const sizes = new Map<string, number>([
-      ["/tmp/a.mp4", 12 * 1024 * 1024],
-      ["/tmp/b.wav", 10 * 1024 * 1024],
-      ["/tmp/c.png", 5 * 1024 * 1024],
-      ["/tmp/d.mp4", 18 * 1024 * 1024],
-      ["/tmp/big.ts", 50 * 1024 * 1024],
+      [path.join(os.tmpdir(), "a.mp4"), 12 * 1024 * 1024],
+      [path.join(os.tmpdir(), "b.wav"), 10 * 1024 * 1024],
+      [path.join(os.tmpdir(), "c.png"), 5 * 1024 * 1024],
+      [path.join(os.tmpdir(), "d.mp4"), 18 * 1024 * 1024],
+      [path.join(os.tmpdir(), "big.ts"), 50 * 1024 * 1024],
     ]);
     AgySession.hooks = { ...AgySession.hooks, statSize: (p) => sizes.get(p) ?? null };
     const { s, events } = session();
@@ -2295,18 +2318,18 @@ describe("agy 1.5.27+ adaptations", () => {
     void s.send("inspect");
     await flush();
     // Non-media text file and failed media read never count.
-    readMedia("m0", "/tmp/big.ts");
-    readMedia("m0b", "/tmp/a.mp4", "failed");
-    readMedia("m1", "/tmp/a.mp4"); // 12 MB < 20 MB
+    readMedia("m0", path.join(os.tmpdir(), "big.ts"));
+    readMedia("m0b", path.join(os.tmpdir(), "a.mp4"), "failed");
+    readMedia("m1", path.join(os.tmpdir(), "a.mp4")); // 12 MB < 20 MB
     expect(events.filter((e) => e.kind === "notice")).toEqual([]);
-    readMedia("m2", "/tmp/b.wav"); // 22 MB >= 20 MB -> warns once
+    readMedia("m2", path.join(os.tmpdir(), "b.wav")); // 22 MB >= 20 MB -> warns once
     const warns = () => events.filter((e) => e.kind === "notice" && e.level === "warning");
     expect(warns()).toHaveLength(1);
     expect(warns()[0].content).toContain("2 media files");
     expect(warns()[0].content).toContain("22.0 MB raw");
     expect(warns()[0].content).toContain("/compact");
     // Adding 5 MB (27 MB < 40 MB) does not spam another warning.
-    readMedia("m3", "/tmp/c.png");
+    readMedia("m3", path.join(os.tmpdir(), "c.png"));
     expect(warns()).toHaveLength(1);
     fake.turn([agent("ok")]);
     await flush();
@@ -2320,7 +2343,7 @@ describe("agy 1.5.27+ adaptations", () => {
     restored.on("event", (e: StreamEvent) => rEvents.push(e));
     void restored.send("more");
     await flush();
-    readMedia("m4", "/tmp/d.mp4"); // 45 MB >= 40 MB -> warns again
+    readMedia("m4", path.join(os.tmpdir(), "d.mp4")); // 45 MB >= 40 MB -> warns again
     expect(rEvents.filter((e) => e.kind === "notice" && e.level === "warning")).toHaveLength(1);
     fake.turn([agent("done")]);
     await flush();
@@ -2336,7 +2359,7 @@ describe("agy 1.5.27+ adaptations", () => {
     void restored.send("next");
     await flush();
     fake.update({ sessionUpdate: "usage_update", used: 300_000, size: 1_048_576 });
-    readMedia("m5", "/tmp/a.mp4");
+    readMedia("m5", path.join(os.tmpdir(), "a.mp4"));
     expect(restored.getState().mediaContext?.bytes).toBe(12 * 1024 * 1024);
     fake.update({ sessionUpdate: "usage_update", used: 40_000, size: 1_048_576 });
     expect(restored.getState().mediaContext).toBeUndefined();
@@ -2452,7 +2475,12 @@ describe("agy 1.5.27+ adaptations", () => {
   it("ignores -32002 from a stale replaced open() without clobbering sessionId or emitting warnings", async () => {
     const state = {
       sessionId: "keep-me",
-      config: { cwd: "/tmp", backend: "agy" as const, model: "agy/gemini-4-carbon", effort: "low" },
+      config: {
+        cwd: os.tmpdir(),
+        backend: "agy" as const,
+        model: "agy/gemini-4-carbon",
+        effort: "low",
+      },
       usage: {
         input_tokens: 0,
         output_tokens: 0,
@@ -2480,8 +2508,8 @@ describe("agy 1.5.27+ adaptations", () => {
 
   it("resolves relative read_file paths, counts partial tool_call_update, respects leading-space /compact, and clears stale state on lost conversation or clearContext", async () => {
     const sizes = new Map<string, number>([
-      ["/tmp/media/clip.mp4", 15 * 1024 * 1024],
-      ["/tmp/media/clip2.wav", 10 * 1024 * 1024],
+      [path.join(os.tmpdir(), "media/clip.mp4"), 15 * 1024 * 1024],
+      [path.join(os.tmpdir(), "media/clip2.wav"), 10 * 1024 * 1024],
     ]);
     AgySession.hooks = { ...AgySession.hooks, statSize: (p) => sizes.get(p) ?? null };
     const { s, events } = session();
@@ -2527,7 +2555,7 @@ describe("agy 1.5.27+ adaptations", () => {
     // Lost conversation (-32002) clears stale pendingTaskNotes and mediaContext before session/new
     const restored = AgySession.fromState({
       sessionId: "lost-id",
-      config: { cwd: "/tmp", backend: "agy", model: "agy/gemini-4-carbon", effort: "low" },
+      config: { cwd: os.tmpdir(), backend: "agy", model: "agy/gemini-4-carbon", effort: "low" },
       usage: {
         input_tokens: 0,
         output_tokens: 0,
@@ -2568,7 +2596,7 @@ describe("agy 1.5.27+ adaptations", () => {
     // Empty reload() replay also clears stale pendingTaskNotes and mediaContext
     const restored2 = AgySession.fromState({
       sessionId: "empty-load",
-      config: { cwd: "/tmp", backend: "agy", model: "agy/gemini-4-carbon", effort: "low" },
+      config: { cwd: os.tmpdir(), backend: "agy", model: "agy/gemini-4-carbon", effort: "low" },
       usage: {
         input_tokens: 0,
         output_tokens: 0,
@@ -2813,7 +2841,7 @@ describe("agy 1.5.27+ adaptations", () => {
       status: "in_progress",
     });
     const text = await s.toolset.tools.find((t) => t.name === "run")!.handler(args);
-    const log = /its output in (\S+)\./.exec(text)![1];
+    const log = /its output in (.+?)\. The panel/.exec(text)![1];
     await until(() => /partial-line/.test(fs.readFileSync(log, "utf8")));
     fake.turn([agent("started")]);
     await flush();
@@ -2831,7 +2859,7 @@ describe("agy 1.5.27+ adaptations", () => {
 
   it("strips retry before empty-output diagnostic and round-trips agy restart state through Workspace + sqlite", async () => {
     let emitLog: ((line: string) => void) | undefined;
-    const sizes = new Map<string, number>([["/tmp/big.mp4", 12 * 1024 * 1024]]);
+    const sizes = new Map<string, number>([[path.join(os.tmpdir(), "big.mp4"), 12 * 1024 * 1024]]);
     AgySession.hooks = {
       ...AgySession.hooks,
       statSize: (p) => sizes.get(p) ?? null,
@@ -2842,7 +2870,7 @@ describe("agy 1.5.27+ adaptations", () => {
     };
     const registry = new HostRegistry();
     registry.register(new LocalHost("local", "Local"));
-    const ws = new Workspace("ws-rt", "t", "p", "local", "/tmp", registry, {
+    const ws = new Workspace("ws-rt", "t", "p", "local", os.tmpdir(), registry, {
       onNewMessage: () => {},
       onStreamEvent: () => {},
       onMessageDone: () => {},
@@ -2872,7 +2900,7 @@ describe("agy 1.5.27+ adaptations", () => {
       sessionUpdate: "tool_call",
       toolCallId: "rm-ws",
       name: "read_file",
-      args: { Path: "/tmp/big.mp4" },
+      args: { Path: path.join(os.tmpdir(), "big.mp4") },
       status: "completed",
     });
     const runArgs = { command: "sleep 30", wait_seconds: 0 };

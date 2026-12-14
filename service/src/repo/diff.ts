@@ -1,6 +1,7 @@
 import { execFile } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
+import { fromMsysPath } from "./dirs";
 
 // A branch's changes against where it left its base branch, the working
 // tree included: what a review of it would show, before it is even
@@ -65,8 +66,9 @@ function git(cwd: string, args: string[], ok: number[] = []): Promise<string | n
   });
 }
 
+// MSYS2 strips the braces in ^{commit} when native Node launches Git.
 const verify = async (top: string, ref: string) =>
-  (await git(top, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])) !== null;
+  (await git(top, ["rev-parse", "--verify", "--quiet", `${ref}^0`])) !== null;
 
 async function baseOf(top: string, prBase?: string | null): Promise<string | null> {
   const remoteHead = (
@@ -139,9 +141,14 @@ function lineCount(file: string): number | null {
   }
 }
 
-export async function changes(dir: string, prBase?: string | null): Promise<Changes> {
+async function topLevel(dir: string): Promise<string> {
   const top = (await git(dir, ["rev-parse", "--show-toplevel"]))?.trim();
   if (!top) throw new NotARepository(dir);
+  return path.normalize(fromMsysPath(top));
+}
+
+export async function changes(dir: string, prBase?: string | null): Promise<Changes> {
+  const top = await topLevel(dir);
   // Detached: none. Named even before the first commit.
   const branch = (await git(top, ["symbolic-ref", "--quiet", "--short", "HEAD"]))?.trim() || null;
   const base = await baseOf(top, prBase);
@@ -173,8 +180,8 @@ export async function changes(dir: string, prBase?: string | null): Promise<Chan
 
 // A path in the repository as the list gave it: relative, never out of it.
 function checkPath(p: string): string {
-  const n = path.posix.normalize(p);
-  if (!p || path.isAbsolute(p) || n.startsWith("../") || n === ".." || p.startsWith("-")) {
+  const n = path.posix.normalize(p.replaceAll(path.sep, "/"));
+  if (!p || path.parse(n).root || n.startsWith("../") || n === ".." || p.startsWith("-")) {
     throw new Error(`Not a path in the repository: ${p}`);
   }
   return n;
@@ -186,8 +193,7 @@ export async function fileDiff(
   against: string,
 ): Promise<FileDiff> {
   if (!/^([0-9a-f]{7,40}|HEAD)$/.test(against)) throw new Error(`Not a commit: ${against}`);
-  const top = (await git(dir, ["rev-parse", "--show-toplevel"]))?.trim();
-  if (!top) throw new NotARepository(dir);
+  const top = await topLevel(dir);
   const p = checkPath(file.path);
   const out = file.untracked
     ? await git(top, ["diff", "--no-index", "--no-color", "--", "/dev/null", p], [1])

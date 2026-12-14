@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "child_process";
+import { promisify } from "util";
+import { execFile, execFileSync, spawn, type ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -233,6 +234,52 @@ export function spawnAgy(opts: {
     },
     pid: child.pid,
   };
+}
+
+// MSYS processes launched by a native program have PPID 1 in MSYS.
+// Match Windows children to MSYS group leaders by WINPID. On exec, the
+// original bash.exe waits for the new Windows process, its direct child.
+export async function msysProcessGroups(agyPid: number) {
+  const { stdout } = await promisify(execFile)(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate
+    $all | Where-Object { $_.ParentProcessId -eq ${agyPid} -and $_.Name -eq 'bash.exe' } |
+      Sort-Object CreationDate,ProcessId | ForEach-Object {
+        $id = $_.ProcessId
+        $children = ($all | Where-Object { $_.ParentProcessId -eq $id }).ProcessId
+        "$id $children"
+      }`,
+    ],
+    { windowsHide: true, timeout: 5000 },
+  );
+  const leaders = new Map<number, number>();
+  const table = execFileSync("ps.exe", ["-l"], { windowsHide: true, encoding: "utf8" });
+  for (const row of table.split("\n")) {
+    const [pid, , group, winpid] = row.trim().split(/\s+/).map(Number);
+    if (pid > 1 && pid === group) leaders.set(winpid, pid);
+  }
+  const groups: Array<{ pid: number; argv: string[] }> = [];
+  for (const line of stdout.trim().split("\n")) {
+    const [bash, ...children] = line.trim().split(/\s+/).map(Number);
+    const candidates = children.filter((id) => leaders.has(id));
+    const pid =
+      leaders.get(bash) ?? (candidates.length === 1 ? leaders.get(candidates[0]) : undefined);
+    if (!pid) continue;
+    try {
+      const argv = execFileSync("cat.exe", [`/proc/${pid}/cmdline`], {
+        windowsHide: true,
+        encoding: "utf8",
+      }).split("\0");
+      groups.push({ pid, argv });
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return groups;
 }
 
 // The process groups agy leads, oldest first: each command it runs is

@@ -14,6 +14,11 @@ import { Auth } from "../../src/server/auth";
 import { HttpHandler } from "../../src/server/http";
 import type { AuthConfig } from "../../src/config/config";
 
+vi.mock("fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
+
 let base: string;
 let web: string;
 let uploads: string;
@@ -376,7 +381,9 @@ describe("file previews", () => {
   it("refuse a file that cannot be opened, and keep serving", async () => {
     const locked = path.join(dir, "locked.png");
     fs.writeFileSync(locked, "png");
-    fs.chmodSync(locked, 0o000);
+    if (process.platform === "win32") {
+      execFileSync("icacls.exe", [locked, "/deny", "*S-1-1-0:(RD)"]);
+    } else fs.chmodSync(locked, 0o000);
     expect((await get("file", locked)).status).toBe(200);
     expect((await get("file/raw", locked)).status).toBe(403);
     expect((await get("file/raw", locked)).status).toBe(403);
@@ -384,27 +391,27 @@ describe("file previews", () => {
   });
 
   it("do not open a pipe or a device, which would block the server", async () => {
-    const fifo = path.join(dir, "pipe");
-    execFileSync("mkfifo", [fifo]);
-    const view = await get("file", fifo);
-    expect(view.status).toBe(400);
-    expect(JSON.parse(view.body.toString())).toMatchObject({ error: "Not a regular file" });
-    expect((await get("file/raw", fifo)).status).toBe(400);
+    const special = process.platform === "win32" ? "\\\\.\\NUL" : path.join(dir, "pipe");
+    if (process.platform !== "win32") execFileSync("mkfifo", [special]);
+    for (const route of ["file", "file/raw"]) {
+      const view = await get(route, special);
+      expect(view.status).toBe(400);
+      expect(JSON.parse(view.body.toString())).toMatchObject({ error: "Not a regular file" });
+    }
   });
 
   it("close the file when a download is cancelled", async () => {
     const big = path.join(dir, "big.bin");
     fs.writeFileSync(big, Buffer.alloc(16 * 1024 * 1024));
-    const openOnBig = () =>
-      fs.readdirSync("/proc/self/fd").filter((fd) => {
-        try {
-          return fs.readlinkSync(`/proc/self/fd/${fd}`) === big;
-        } catch {
-          return false;
-        }
-      }).length;
+    const actual = await vi.importActual<typeof fs>("fs");
+    const opened: number[] = [];
     for (let i = 0; i < 3; i++) {
-      await new Promise<void>((resolve, reject) => {
+      vi.mocked(fs.createReadStream).mockImplementationOnce((file, options) => {
+        const stream = actual.createReadStream(file, options);
+        if (file === big) stream.once("open", (fd) => opened.push(fd));
+        return stream;
+      });
+      const status = await new Promise<number | undefined>((resolve, reject) => {
         const req = http.get(
           {
             host: "127.0.0.1",
@@ -413,12 +420,30 @@ describe("file previews", () => {
             headers: { Cookie: cookie },
             agent: false,
           },
-          (res) => res.once("data", () => (req.destroy(), resolve())),
+          (res) => res.once("data", () => (req.destroy(), resolve(res.statusCode))),
         );
         req.on("error", reject);
       });
+      expect(status).toBe(200);
+      expect(opened).toHaveLength(i + 1);
+      if (process.platform !== "linux") {
+        const fd = opened[i];
+        await vi.waitFor(() =>
+          expect(() => fs.fstatSync(fd)).toThrow(expect.objectContaining({ code: "EBADF" })),
+        );
+      }
     }
-    await vi.waitFor(() => expect(openOnBig()).toBe(0));
+    if (process.platform === "linux") {
+      const openOnBig = () =>
+        fs.readdirSync("/proc/self/fd").filter((fd) => {
+          try {
+            return fs.readlinkSync(`/proc/self/fd/${fd}`) === big;
+          } catch {
+            return false;
+          }
+        }).length;
+      await vi.waitFor(() => expect(openOnBig()).toBe(0));
+    }
   });
 
   it("list folders first even when the listing is cut short", async () => {

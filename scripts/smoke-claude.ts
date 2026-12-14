@@ -1,6 +1,7 @@
 // Prove a Claude model id works through the SDK binary the server actually
-// spawns (node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude), not
+// spawns from the platform package, not
 // the system CLI. Usage: npm run smoke:claude -- <model> [effort]
+import { tmpdir } from "node:os";
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 const [model, effort] = process.argv.slice(2);
@@ -14,7 +15,7 @@ const q = query({
   options: {
     model,
     ...(effort && { effort: effort as "low" | "medium" | "high" | "max" }),
-    cwd: "/tmp",
+    cwd: tmpdir(),
     permissionMode: "bypassPermissions",
     allowDangerouslySkipPermissions: true,
     tools: [],

@@ -1,7 +1,7 @@
 // A project's board reads and opens files of its notes and repository only:
 // the path rules, api/file with a project, api/open, and VS Code's CLI found
 // and pointed at a live window.
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import * as fs from "fs";
 import * as http from "http";
 import * as net from "net";
@@ -30,7 +30,7 @@ beforeAll(() => {
     fs.writeFileSync(path.join(notes, "rules", d, "dup.md"), "");
   }
   fs.writeFileSync(path.join(base, "secret.txt"), "no");
-  fs.symlinkSync(base, path.join(root, "out"));
+  fs.symlinkSync(base, path.join(root, "out"), "junction");
 });
 
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -39,6 +39,7 @@ describe("board paths", () => {
   it("lead notes/ to the notes, the rest into the repository, and nowhere else", () => {
     const r = (p: string) => resolveProjectPath(p, root, notes);
     expect(r("notes/rules/cli.md")).toBe(path.join(notes, "rules", "cli.md"));
+    expect(r(path.join("notes", "rules", "cli.md"))).toBe(path.join(notes, "rules", "cli.md"));
     expect(r("notes")).toBe(notes);
     expect(r("src/a.cpp")).toBe(path.join(root, "src", "a.cpp"));
     expect(r("./src/a.cpp")).toBe(path.join(root, "src", "a.cpp"));
@@ -59,7 +60,7 @@ describe("board paths", () => {
     );
     // A link to nowhere may come to point anywhere.
     const dangling = path.join(root, "dangling");
-    if (!fs.existsSync(dangling)) fs.symlinkSync(path.join(base, "nowhere"), dangling);
+    if (!fs.existsSync(dangling)) fs.symlinkSync(path.join(base, "nowhere"), dangling, "junction");
     expect(r("dangling/x.cpp")).toBeNull();
     // ./notes/ is the repository's own notes folder.
     expect(r("./notes/a.md")).toBe(path.join(root, "notes", "a.md"));
@@ -100,6 +101,7 @@ describe("a path missing from the repository", () => {
     execFileSync("git", ["add", "src", "docs", "notes"], { cwd: repo });
     fs.rmSync(path.join(repo, "src", "gone.cpp"));
     const find = async (p: string) => (await findBySuffix(p, repo, notes)).map((f) => f.ref);
+    expect(await find(path.join("sched", "batch.cpp"))).toEqual(["src/sched/batch.cpp"]);
     expect(await findBySuffix("sched/batch.cpp", repo, notes)).toEqual([
       { ref: "src/sched/batch.cpp", abs: path.join(repo, "src/sched/batch.cpp") },
     ]);
@@ -239,6 +241,30 @@ describe("api/file for a project whose folder is gone", () => {
   });
 });
 
+// Windows pipes have no directory entry. Keep the timestamped socket
+// names for discovery and route only the connection to a real pipe.
+function endpoint(file: string) {
+  if (process.platform !== "win32" || file.startsWith("\\\\.\\pipe\\")) return file;
+  return "\\\\.\\pipe\\" + file.replace(/[:\\/]/g, "-");
+}
+
+vi.mock("net", async (importOriginal) => {
+  const actual = await importOriginal<typeof net>();
+  if (process.platform !== "win32") return actual;
+  return { ...actual, connect: (file: string) => actual.connect(endpoint(file)) };
+});
+
+async function listen(server: net.Server, file: string) {
+  if (process.platform === "win32") fs.writeFileSync(file, "");
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(endpoint(file), () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+}
+
 describe("VS Code's CLI", () => {
   it("is called with the hook of a live window, the newest live socket first", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-vsc-"));
@@ -246,7 +272,7 @@ describe("VS Code's CLI", () => {
       const cli = path.join(dir, "server", "bin", "abc", "bin", "remote-cli", "code");
       fs.mkdirSync(path.dirname(cli), { recursive: true });
       const log = path.join(dir, "log");
-      fs.writeFileSync(cli, `#!/bin/sh\necho "$VSCODE_IPC_HOOK_CLI $*" > ${log}\n`, {
+      fs.writeFileSync(cli, `#!/bin/sh\necho "$VSCODE_IPC_HOOK_CLI $*" > "${log}"\n`, {
         mode: 0o755,
       });
       const run = path.join(dir, "run");
@@ -257,11 +283,11 @@ describe("VS Code's CLI", () => {
 
       const live = path.join(run, "vscode-ipc-live.sock");
       const window = net.createServer((c) => c.end());
-      await new Promise<void>((r) => window.listen(live, r));
+      await listen(window, live);
       // Left behind by a closed window, and newer.
       const dead = path.join(run, "vscode-ipc-dead.sock");
       const gone = net.createServer();
-      await new Promise<void>((r) => gone.listen(dead, r));
+      await listen(gone, dead);
       await new Promise<void>((r) => gone.close(() => r()));
       fs.writeFileSync(dead, "");
       fs.utimesSync(live, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
@@ -280,17 +306,24 @@ describe("VS Code's CLI", () => {
       const cli = path.join(dir, "server", "bin", "abc", "bin", "remote-cli", "code");
       fs.mkdirSync(path.dirname(cli), { recursive: true });
       const log = path.join(dir, "log");
-      fs.writeFileSync(cli, `#!/bin/sh\necho "$VSCODE_IPC_HOOK_CLI" > ${log}\n`, { mode: 0o755 });
+      fs.writeFileSync(cli, `#!/bin/sh\necho "$VSCODE_IPC_HOOK_CLI" > "${log}"\n`, { mode: 0o755 });
       const [run, tmp] = ["run", "tmp"].map((d) => path.join(dir, d));
       fs.mkdirSync(run);
       fs.mkdirSync(tmp);
       const live = path.join(tmp, "vscode-ipc-live.sock");
       const window = net.createServer((c) => c.end());
-      await new Promise<void>((r) => window.listen(live, r));
+      await listen(window, live);
       // The hook the server was started with, of a window closed since.
-      const env = { serverDir: path.join(dir, "server"), runtimeDirs: [run, tmp], hook: "/gone" };
+      const env = {
+        serverDir: path.join(dir, "server"),
+        runtimeDirs: [run, tmp],
+        hook: endpoint(path.join(run, "vscode-ipc-gone.sock")),
+      };
       await openInVSCode("/repo/a.cpp", undefined, env);
       expect(fs.readFileSync(log, "utf-8").trim()).toBe(live);
+      const hook = endpoint(live);
+      await openInVSCode("/repo/a.cpp", undefined, { ...env, hook, runtimeDirs: [] });
+      expect(fs.readFileSync(log, "utf-8").trim()).toBe(hook);
       await new Promise<void>((r) => window.close(() => r()));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -308,26 +341,26 @@ describe("VS Code's CLI", () => {
       fs.mkdirSync(path.dirname(cli), { recursive: true });
       const log = path.join(dir, "log");
       const pid = path.join(dir, "pid");
+      const printPid = process.platform === "win32" ? "cat /proc/$!/winpid" : "echo $!";
       fs.writeFileSync(
         cli,
-        `#!/bin/sh\nif [ "$VSCODE_IPC_HOOK_CLI" = "${hung}" ]; then sleep 30 & echo $! > ${pid}; wait; fi\necho "$VSCODE_IPC_HOOK_CLI" > ${log}\n`,
+        `#!/bin/sh\nif [ "$VSCODE_IPC_HOOK_CLI" = "${hung}" ]; then sleep 30 & ${printPid} > "${pid}"; wait; fi\necho "$VSCODE_IPC_HOOK_CLI" > "${log}"\n`,
         { mode: 0o755 },
       );
       const servers = [hung, live].map(() => net.createServer(() => {}));
-      await Promise.all(
-        servers.map((srv, i) => new Promise<void>((r) => srv.listen([hung, live][i], r))),
-      );
+      await Promise.all(servers.map((srv, i) => listen(srv, [hung, live][i])));
       fs.utimesSync(live, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
 
       await openInVSCode("/repo/a.cpp", undefined, {
         serverDir: path.join(dir, "server"),
         runtimeDirs: [run],
-        timeoutMs: 300,
+        timeoutMs: process.platform === "win32" ? 1000 : 300,
       });
       expect(fs.readFileSync(log, "utf-8").trim()).toBe(live);
       const sleeper = Number(fs.readFileSync(pid, "utf-8"));
+      expect(sleeper).toBeGreaterThan(0);
       await new Promise((r) => setTimeout(r, 100));
-      expect(() => process.kill(sleeper, 0)).toThrow();
+      expect(() => process.kill(sleeper, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       await Promise.all(servers.map((srv) => new Promise<void>((r) => srv.close(() => r()))));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -344,14 +377,14 @@ describe("VS Code's CLI", () => {
       const log = path.join(dir, "log");
       fs.writeFileSync(
         cli,
-        `#!/bin/sh\necho "$*" >> ${log}\n[ "$1" = "--goto" ] || exit 0\nexit 1\n`,
+        `#!/bin/sh\necho "$*" >> "${log}"\n[ "$1" = "--goto" ] || exit 0\nexit 1\n`,
         {
           mode: 0o755,
         },
       );
       const socks = ["a", "b", "c"].map((n) => path.join(run, `vscode-ipc-${n}.sock`));
       const servers = socks.map(() => net.createServer((c) => c.end()));
-      await Promise.all(servers.map((srv, i) => new Promise<void>((r) => srv.listen(socks[i], r))));
+      await Promise.all(servers.map((srv, i) => listen(srv, socks[i])));
       const env = { serverDir: path.join(dir, "server"), runtimeDirs: [run] };
 
       await expect(openInVSCode("/repo/a.cpp", 3, env)).rejects.toThrow();

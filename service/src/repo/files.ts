@@ -23,7 +23,7 @@ export type FileView =
 
 // "~/x" is under home, a relative path under the workspace directory.
 export function resolveFilePath(cwd: string, input: string): string {
-  const p = input.trim();
+  const p = input.trim().replaceAll(path.sep, "/");
   if (p === "~" || p.startsWith("~/")) return path.join(os.homedir(), p.slice(1));
   return path.resolve(cwd, p);
 }

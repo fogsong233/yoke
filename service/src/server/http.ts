@@ -222,12 +222,12 @@ export class HttpHandler {
     const own = resolveFilePath(this.cwdOf(ws) ?? os.homedir(), input || ".");
     const notes = this.notesOf(ws);
     if (!notes) return { abs: own };
-    const p = input.trim();
+    const p = input.trim().replaceAll(path.sep, "/");
     const abs =
       /^notes(\/|$)/.test(p) && !fs.existsSync(own)
         ? path.resolve(notes, p.slice("notes".length).replace(/^\/+/, "") || ".")
         : own;
-    const rel = path.relative(notes, abs);
+    const rel = path.relative(notes, abs).replaceAll(path.sep, "/");
     if (rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return { abs };
     return { abs, ref: rel ? `notes/${rel}` : "notes" };
   }
@@ -447,7 +447,7 @@ export class HttpHandler {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       const file = path.join(dir, `snapshot-${stamp}.json`);
       fs.writeFileSync(file, Buffer.concat(chunks));
-      const rel = path.relative(this.baseDir, file);
+      const rel = path.relative(this.baseDir, file).replaceAll(path.sep, "/");
       console.log(`[debug] snapshot saved ${rel} (${size} bytes)`);
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ path: rel }));

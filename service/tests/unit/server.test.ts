@@ -177,7 +177,11 @@ type = "local"
 }, 30000);
 
 afterAll(async () => {
-  child?.kill("SIGKILL");
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.kill("SIGKILL");
+    await exited;
+  }
   await new Promise<void>((r) => remote?.close(() => r()));
   fs.rmSync(base, { recursive: true, force: true });
 });

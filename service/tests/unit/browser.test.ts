@@ -1,3 +1,4 @@
+import { expectPrivate, expose } from "./private-files";
 import { describe, it, expect, beforeAll, afterEach } from "vitest";
 import * as fs from "fs";
 import * as http from "http";
@@ -158,10 +159,11 @@ describe("ensureBinOnPath and syncBrowserSkill", () => {
     const base = mkTmpDir("browser-bin-");
     const binDir = path.join(base, "node_modules", ".bin");
     fs.mkdirSync(binDir, { recursive: true });
-    const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
+    const original = ["/usr/bin", "/bin"].join(path.delimiter);
+    const env: NodeJS.ProcessEnv = { PATH: original };
 
     expect(ensureBinOnPath(base, env)).toBe(true);
-    expect(env.PATH).toBe(`${binDir}:/usr/bin:/bin`);
+    expect(env.PATH).toBe([binDir, original].join(path.delimiter));
     expect(env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS).toBe("1");
     expect(ensureBinOnPath(base, env)).toBe(false);
   });
@@ -254,7 +256,7 @@ describe("BrowserController and UnixSocketCdpProxy", () => {
     await ctrl.init(cfg);
 
     const file = cd4aConfigPath(home, env);
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expectPrivate(file);
     expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({
       autoConnect: true,
       userDataDir: chromeDir,
@@ -265,6 +267,11 @@ describe("BrowserController and UnixSocketCdpProxy", () => {
     expect(stops).toBe(1);
 
     await ctrl.apply({ ...cfg });
+    expect(stops).toBe(1);
+    ctrl.close();
+    expose(file);
+    await ctrl.apply({ ...cfg });
+    expectPrivate(file);
     expect(stops).toBe(1);
   });
 
@@ -291,6 +298,7 @@ describe("BrowserController and UnixSocketCdpProxy", () => {
       idle_timeout: "30m",
     });
 
+    expectPrivate(cd4aConfigPath(home, env));
     const parsed = JSON.parse(fs.readFileSync(cd4aConfigPath(home, env), "utf-8")) as Record<
       string,
       unknown
@@ -308,7 +316,10 @@ describe("BrowserController and UnixSocketCdpProxy", () => {
 
   it("enforces Bearer auth and bridges WebSocket + HTTP into a Unix socket", async () => {
     const dir = mkTmpDir("uds-proxy-");
-    const sockPath = path.join(dir, "remote-cdp.sock");
+    const sockPath =
+      process.platform === "win32"
+        ? path.join("\\\\.\\pipe", path.basename(dir))
+        : path.join(dir, "remote-cdp.sock");
     const userDataDir = path.join(dir, "chrome");
     const chrome = await startMockChrome(userDataDir, "/devtools/browser/uuid-1");
 
@@ -378,6 +389,12 @@ describe("BrowserController and UnixSocketCdpProxy", () => {
 
 describe("scripts/browser-bridge.mjs", () => {
   it("resolves default Chrome user data dirs and parses CLI args", () => {
+    expect(bridgeMod.defaultChromeUserDataDir("stable", "win32", "C:/Users/alice", {})).toBe(
+      "C:\\Users\\alice\\AppData\\Local\\Google\\Chrome\\User Data",
+    );
+    expect(bridgeMod.defaultChromeUserDataDir("stable", "linux", "/home/alice")).toBe(
+      "/home/alice/.config/google-chrome",
+    );
     expect(bridgeMod.defaultChromeUserDataDir("stable", "darwin", "/Users/alice")).toBe(
       "/Users/alice/Library/Application Support/Google/Chrome",
     );

@@ -1,6 +1,5 @@
+import { prepareDatabase, makePrivate } from "../private-files";
 import { createHash } from "crypto";
-import * as fs from "fs";
-import * as path from "path";
 import { DatabaseSync } from "node:sqlite";
 import type { Message } from "./workspace";
 
@@ -17,10 +16,9 @@ export class HistoryDb {
   private nextSeq = new Map<string, number>();
 
   constructor(readonly file: string) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    prepareDatabase(file);
     this.db = new DatabaseSync(file);
-    // Before WAL mode: SQLite gives its side files the file's permissions.
-    fs.chmodSync(file, 0o600);
+    makePrivate(file);
     this.db.exec(`
       pragma journal_mode = wal;
       pragma synchronous = normal;

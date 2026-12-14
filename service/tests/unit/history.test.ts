@@ -1,3 +1,4 @@
+import { expectPrivate } from "./private-files";
 // The history in history.db, its search index, and what a workspace marks
 // as changed for the next save.
 import { describe, it, expect, afterEach, vi } from "vitest";
@@ -202,10 +203,8 @@ describe("the search index", () => {
     historyOf(base).delete("w1");
     history.changed();
     expect(await find(history, "giraffe")).toEqual([]);
-    // Private, its side files too.
-    for (const f of [historyIndexFile(base), `${historyIndexFile(base)}-wal`]) {
-      expect(fs.statSync(f).mode & 0o077).toBe(0);
-    }
+    const db = historyIndexFile(base);
+    expectPrivate(db, db + "-wal", db + "-shm");
   });
 
   it("is rebuilt when its format changes, or when it is gone", async () => {

@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
+import { spawnBash } from "../session/process-group";
 
 // Opens a file in the user's VS Code, connected to this machine over Remote
 // (WSL, SSH, a dev container), through the `code` its server ships. The
@@ -70,22 +71,26 @@ export async function openInVSCode(
 // whole process group goes, or node would stay behind.
 function run(cli: string, args: string[], hook: string, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cli, args, {
-      env: { ...process.env, VSCODE_IPC_HOOK_CLI: hook },
-      detached: true,
-      stdio: ["ignore", "ignore", "pipe"],
-    });
+    const env = { ...process.env, VSCODE_IPC_HOOK_CLI: hook };
+    const { child, group } =
+      process.platform === "win32"
+        ? spawnBash([cli, ...args], { env, stdout: "ignore", stderr: "pipe" })
+        : {
+            child: spawn(cli, args, { env, detached: true, stdio: ["ignore", "ignore", "pipe"] }),
+            group: undefined,
+          };
     let stderr = "";
-    child.stderr.on("data", (c: Buffer) => (stderr += c.toString()));
+    child.stderr!.on("data", (c: Buffer) => (stderr += c.toString()));
     const timer = setTimeout(() => {
       try {
-        process.kill(-child.pid!, "SIGKILL");
+        if (group) group.kill("SIGKILL");
+        else process.kill(-child.pid!, "SIGKILL");
       } catch {
         // Gone already.
       }
       reject(new VSCodeUnavailable("VS Code did not answer"));
     }, timeoutMs);
-    child.on("error", (e) => {
+    child.on("error", (e: Error) => {
       clearTimeout(timer);
       reject(e);
     });

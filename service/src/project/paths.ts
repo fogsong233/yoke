@@ -8,7 +8,7 @@ import * as path from "path";
 // in its repository, absolute ones as they are. Null when it lands outside
 // both, by .. or through a symlink: the board reads and opens nothing else.
 export function resolveProjectPath(input: string, root: string, notesDir: string): string | null {
-  const p = input.trim();
+  const p = input.trim().replaceAll(path.sep, "/");
   if (p.length > MAX_PATH) return null;
   const abs = /^notes(\/|$)/.test(p)
     ? path.resolve(notesDir, p.slice("notes".length).replace(/^\/+/, "") || ".")
@@ -25,11 +25,12 @@ export function resolveProjectPath(input: string, root: string, notesDir: string
 // resolveProjectPath to the same file.
 export function boardRef(abs: string, root: string, notesDir: string): string {
   for (const notes of [notesDir, realOr(notesDir)]) {
-    if (within(notes, abs)) return path.join("notes", path.relative(notes, abs));
+    if (within(notes, abs))
+      return path.join("notes", path.relative(notes, abs)).replaceAll(path.sep, "/");
   }
   for (const repo of [root, realOr(root)]) {
     if (!within(repo, abs)) continue;
-    const rel = path.relative(repo, abs) || ".";
+    const rel = path.relative(repo, abs).replaceAll(path.sep, "/") || ".";
     return /^(notes|~)(\/|$)/.test(rel) ? `./${rel}` : rel;
   }
   return abs;
@@ -49,7 +50,7 @@ export async function findBySuffix(
   notesDir: string,
   limit = 20,
 ): Promise<Array<{ ref: string; abs: string }>> {
-  const t = input.trim();
+  const t = input.trim().replaceAll(path.sep, "/");
   const p = t.replace(/^\.\//, "").replace(/\/+$/, "");
   if (!p || p.length > MAX_PATH || /^(notes|\.\.|~)(\/|$)/.test(t) || path.isAbsolute(p)) return [];
   // Matches by the path they would have, many files of one folder one match.
@@ -110,7 +111,7 @@ function listFiles(dir: string, rel = ""): string[] {
   });
 }
 
-function within(dir: string, p: string): boolean {
+export function within(dir: string, p: string): boolean {
   const r = path.relative(dir, p);
   return r === "" || (r !== ".." && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
 }

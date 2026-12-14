@@ -106,7 +106,7 @@ describe("a branch's changes", () => {
   it("stays in the repository and says when there is none", async () => {
     const { work } = repo();
     const { against } = await changes(work);
-    for (const p of ["../origin/a.txt", "/etc/passwd", "-p"]) {
+    for (const p of ["../origin/a.txt", path.join("..", "origin", "a.txt"), "/etc/passwd", "-p"]) {
       await expect(fileDiff(work, { path: p }, against)).rejects.toThrow(
         "Not a path in the repository",
       );

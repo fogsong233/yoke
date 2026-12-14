@@ -2,6 +2,12 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { expect } from "vitest";
 
+export function expose(file: string): void {
+  if (process.platform === "win32") {
+    execFileSync("icacls.exe", [file, "/grant", "*S-1-1-0:R"], { windowsHide: true });
+  } else fs.chmodSync(file, 0o664);
+}
+
 export function expectPrivate(...files: string[]): void {
   if (process.platform !== "win32") {
     for (const file of files) expect(fs.statSync(file).mode & 0o777, file).toBe(0o600);

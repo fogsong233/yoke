@@ -390,7 +390,7 @@ describe("server restart with projects", () => {
     expect(saved.archivedAt).toBeNull();
     expect(saved.messages!.map((m) => m.id).slice(0, 2)).toEqual(["h1", "h2"]);
     expect(saved.messages!.some((m) => m.from?.role === "lead")).toBe(true);
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("shows a worker waiting for the user to a client that connects, and once restored", async () => {
@@ -462,7 +462,7 @@ describe("server restart with projects", () => {
       stop();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("has the projects check a worker whose turn ended or who went idle", async () => {
@@ -479,7 +479,7 @@ describe("server restart with projects", () => {
       idle.mockRestore();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("saves a worker's turn a shutdown cut off as cut by the restart, and what drove it", async () => {
@@ -499,7 +499,7 @@ describe("server restart with projects", () => {
     const saved = readState(base, "ws-live");
     const asked = saved.messages!.find((m) => m.content === "build it")!;
     expect(saved.agents[0].delivered).toMatchObject({ id: asked.id, stopped: "restart" });
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("retries the turns a rate limit paused before the restart, one at a time", async () => {
@@ -520,7 +520,7 @@ describe("server restart with projects", () => {
       log.mockRestore();
     }
     expect(readState(base, "ws-live").agents[0].pausedUntil).toBeUndefined();
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   }, 20_000);
 
   it("retries a turn whose limit has reset without waiting behind another's retry hours away", async () => {
@@ -533,7 +533,7 @@ describe("server restart with projects", () => {
       stop();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("starts a queued message and a due retry one slot apart", async () => {
@@ -548,7 +548,7 @@ describe("server restart with projects", () => {
       stop();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("runs no retry for a worker archived while it waited for it", async () => {
@@ -565,7 +565,7 @@ describe("server restart with projects", () => {
       log.mockRestore();
     }
     expect(readState(base, "ws-live").agents[0].pausedUntil).toBeUndefined();
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("archives a lead only with its project, which a session opened again brings back", async () => {
@@ -601,7 +601,7 @@ describe("server restart with projects", () => {
     }
     expect(readState(base, "ws-lead").archivedAt).toBeNull();
     expect(readState(base, "ws-live").archivedAt).toBeGreaterThan(0);
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("archives at startup the sessions an archived project still had live", async () => {
@@ -616,7 +616,7 @@ describe("server restart with projects", () => {
     for (const id of ["ws-lead", "ws-live"]) {
       expect(readState(base, id).archivedAt).toBeGreaterThan(0);
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("runs a new lead and the workers it starts on Opus 5.5 at xhigh unless asked otherwise", async () => {
@@ -645,7 +645,7 @@ describe("server restart with projects", () => {
       stop();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("purges archived workers but never an archived lead, and the board forgets them", async () => {
@@ -701,7 +701,7 @@ describe("server restart with projects", () => {
       again.stop();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 });
 
@@ -755,7 +755,7 @@ describe("rate limits on the server", () => {
       stop();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("waits a Codex weekly limit out to its reset, switching no Claude account", async () => {
@@ -835,7 +835,7 @@ describe("rate limits on the server", () => {
       stop();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("tells the agent to carry on after a limit on a turn the CLI started itself", async () => {
@@ -859,7 +859,7 @@ describe("rate limits on the server", () => {
     const saved = readState(base, "ws-live").agents[0];
     expect(saved.pausedUntil).toBeDefined();
     expect(saved.lastPrompt).toBeUndefined();
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("reports a wake-up the limit refuses while the retry waits, and keeps that retry", async () => {
@@ -902,7 +902,7 @@ describe("rate limits on the server", () => {
       pausedUntil: resetsAt * 1000 + 60_000,
       lastPrompt: "P",
     });
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("pauses for no 429 while no usage limit stands", async () => {
@@ -927,7 +927,7 @@ describe("rate limits on the server", () => {
     expect(reply?.events?.find((e) => e.kind === "error")?.content).toContain(
       "not your usage limit",
     );
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("waits half an hour, not a minute, when a refusal names a reset already past", async () => {
@@ -956,7 +956,7 @@ describe("rate limits on the server", () => {
     }
     const retryAt = readState(base, "ws-live").agents[0].pausedUntil!;
     expect(retryAt - before).toBeGreaterThanOrEqual(30 * 60_000);
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("saves the workspace once its retry has gone", async () => {
@@ -973,6 +973,6 @@ describe("rate limits on the server", () => {
       stop();
       log.mockRestore();
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   });
 });

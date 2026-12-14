@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
+import { fromMsysPath } from "../repo/dirs";
 
 // A project: one repository (with any worktrees, on any disk) that a lead
 // agent looks after. Its external memory lives here, in the server's data
@@ -34,6 +35,7 @@ export class ProjectStore {
       if (!fs.existsSync(file)) continue;
       try {
         const p = JSON.parse(fs.readFileSync(file, "utf-8")) as Project;
+        p.root = fromMsysPath(p.root);
         this.projects.set(p.id, p);
       } catch (e) {
         console.error(`[projects] ${file} unreadable; the project is skipped`, e);

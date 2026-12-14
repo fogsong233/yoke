@@ -1,8 +1,9 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { within } from "./paths";
 import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "../config/presets";
-import { resolveWorkspacePath } from "../repo/dirs";
+import { fromMsysPath, resolveWorkspacePath } from "../repo/dirs";
 import { gitCommitsSince, gitHead, gitStatus, gitWorktrees, repositoryRoot } from "../repo/git";
 import type { EntryInfo, EntryKind, SessionRow, SqlValue } from "../workspace/history-index";
 import type { HistoryService } from "../workspace/history-service";
@@ -897,7 +898,7 @@ export class ProjectManager {
     const project = this.require(projectId);
     const input =
       a.cwd === "~" || a.cwd.startsWith("~/") ? path.join(os.homedir(), a.cwd.slice(1)) : a.cwd;
-    const cwd = resolveWorkspacePath(path.resolve(project.root, input));
+    const cwd = resolveWorkspacePath(path.resolve(project.root, fromMsysPath(input)));
     if (!cwd) {
       throw new Error(
         `Not a directory: ${a.cwd}. Create it first (a worktree: git -C ${project.root} worktree add <path> -b <branch>).`,
@@ -995,7 +996,7 @@ export class ProjectManager {
   // (the repository, folders in it, its worktrees).
   private async history(projectId: string): Promise<Workspace[]> {
     const roots = await gitWorktrees(this.require(projectId).root);
-    const inside = (cwd: string) => roots.some((r) => cwd === r || cwd.startsWith(`${r}/`));
+    const inside = (cwd: string) => roots.some((r) => within(r, cwd));
     return [...this.host.workspaces()].filter(
       (w) => w.isArchived && !w.projectLink && inside(w.cwd),
     );
@@ -1034,7 +1035,7 @@ export class ProjectManager {
     const base = this.target(projectId, a.project) ?? this.require(projectId);
     const folder = a.folder && path.resolve(base.root, a.folder);
     const sessions = (await this.scope(projectId, a.project, a.session)).filter(
-      (w) => !folder || w.cwd === folder || w.cwd.startsWith(`${folder}/`),
+      (w) => !folder || within(folder, w.cwd),
     );
     const names = new Map(sessions.map((w) => [w.id, w.name]));
     const kinds: EntryKind[] =

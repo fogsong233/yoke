@@ -1,3 +1,4 @@
+import { expectPrivate, expose } from "./private-files";
 import { describe, it, expect, afterEach } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import * as fs from "fs";
@@ -16,6 +17,7 @@ import {
   saveWorkspace,
 } from "../../src/workspace/state";
 import { Message, WorkspaceState } from "../../src/workspace/workspace";
+import { ProjectStore } from "../../src/project/store";
 
 const bases: string[] = [];
 function tmpBase(): string {
@@ -73,6 +75,28 @@ function wsWithRaw(): WorkspaceState {
 }
 
 describe("loading", () => {
+  it("restores the project, lead and its session with the same native Git root", () => {
+    const base = tmpBase();
+    const cwd = "\\d\\agent-team";
+    const expected = process.platform === "win32" ? "D:\\agent-team" : cwd;
+    const project = new ProjectStore(base).create("agent-team", cwd);
+    const dir = path.join(base, ".agent-team", "cache", "workspaces");
+    fs.mkdirSync(dir, { recursive: true });
+    const ws = {
+      ...wsWithRaw(),
+      cwd,
+      messages: undefined,
+      projectLink: { projectId: project.id, role: "lead" },
+      agents: [{ session: { config: { cwd } } }],
+    };
+    fs.writeFileSync(path.join(dir, "ws-1.json"), JSON.stringify(ws));
+    saveIndex(base, ["ws-1"]);
+    const [restored] = loadAll(base);
+    expect(new ProjectStore(base).get(project.id)?.root).toBe(expected);
+    expect(restored.cwd).toBe(expected);
+    expect(restored.agents[0].session.config.cwd).toBe(expected);
+  });
+
   it("refuses a workspace file that still holds its messages, and leaves it as it is", () => {
     const base = tmpBase();
     const dir = path.join(base, ".agent-team", "cache", "workspaces");
@@ -203,9 +227,30 @@ describe("unloaded workspaces", () => {
     const base = tmpBase();
     saveWorkspace(base, wsWithRaw());
     const file = path.join(base, ".agent-team", "cache", "workspaces", "ws-1.json");
-    expect(fs.statSync(file).mode & 0o077).toBe(0);
-    for (const f of [historyFile(base), `${historyFile(base)}-wal`]) {
-      expect(fs.statSync(f).mode & 0o077).toBe(0);
+    const db = historyFile(base);
+    saveIndex(base, ["ws-1"]);
+    const index = path.join(path.dirname(db), "index.json");
+    expectPrivate(file, index, db, db + "-wal", db + "-shm");
+    closeHistory(base);
+    for (const f of [file, index, db]) expose(f);
+    expect(loadAll(base)).toHaveLength(1);
+    expectPrivate(file, index, db, db + "-wal", db + "-shm");
+  });
+
+  it("repairs existing SQLite side files when reopening a history", () => {
+    const base = tmpBase();
+    saveWorkspace(base, wsWithRaw());
+    const db = historyFile(base);
+    const reader = new DatabaseSync(db, { readOnly: true });
+    try {
+      reader.prepare("select count(*) from messages").get();
+      closeHistory(base);
+      expose(db + "-wal");
+      expose(db + "-shm");
+      historyOf(base);
+      expectPrivate(db, db + "-wal", db + "-shm");
+    } finally {
+      reader.close();
     }
   });
 
@@ -247,11 +292,11 @@ describe("unloaded workspaces", () => {
     ];
     delete ws.messages;
     fs.writeFileSync(file, JSON.stringify(ws), { mode: 0o664 });
-    fs.chmodSync(file, 0o664);
+    expose(file);
     saveIndex(base, ["ws-1"]);
     loadAll(base);
     expect(fs.readFileSync(file, "utf-8")).not.toContain("sk-old");
-    expect(fs.statSync(file).mode & 0o077).toBe(0);
+    expectPrivate(file);
   });
 });
 

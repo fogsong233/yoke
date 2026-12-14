@@ -20,6 +20,7 @@ import { AppServerClient, RpcRequestError, type Transport } from "./codex-rpc";
 import {
   parseAgyRetryLog,
   processGroups,
+  msysProcessGroups,
   spawnAgy,
   type ConfigOption,
   type PromptResponse,
@@ -34,6 +35,7 @@ import {
   type McpCallMeta,
   type StdioServer,
 } from "./panel-mcp";
+import { signalGroup } from "./process-group";
 import { findSubagentConversation } from "./agy-store";
 import {
   ShellTask,
@@ -847,26 +849,33 @@ export class AgySession extends EventEmitter {
   // its own, but bash execs a lone command (and a list's last) in place: a
   // group whose argv is not that is told by start order, when there are as
   // many as commands open.
-  stopTask(taskId: string): Promise<void> {
+  async stopTask(taskId: string): Promise<void> {
     const task = this.tasks.get(taskId);
     if (task) {
       if (task.end || !task.shell) {
-        return Promise.reject(new Error("No such command running in the background."));
+        throw new Error("No such command running in the background.");
       }
       task.shell.stop();
-      return Promise.resolve();
+      return;
     }
     // agy offers no way to stop a subagent: its card stops following it.
     const child = this.children.get(taskId);
     if (child && !child.done) {
       this.endChild(taskId, child, "stopped");
-      return Promise.resolve();
+      return;
     }
     const call = this.calls.get(taskId);
     if (!call?.background || call.done || !call.command) {
-      return Promise.reject(new Error("No such command running in the background."));
+      throw new Error("No such command running in the background.");
     }
-    const groups = this.agyPid ? processGroups(this.agyPid) : [];
+    const agyPid = this.agyPid;
+    const groups = !agyPid
+      ? []
+      : process.platform === "win32"
+        ? await msysProcessGroups(agyPid)
+        : processGroups(agyPid);
+    if (agyPid !== this.agyPid || this.calls.get(taskId) !== call || call.done)
+      throw new Error("The command's process is gone.");
     const open = [...this.calls.values()]
       .filter((c) => c.command && !c.done)
       .sort((a, b) => a.startedAt - b.startedAt);
@@ -879,13 +888,12 @@ export class AgySession extends EventEmitter {
         : groups.length === open.length
           ? groups[open.indexOf(call)]?.pid
           : undefined;
-    if (!pid) return Promise.reject(new Error("The command's process could not be told apart."));
+    if (!pid) throw new Error("The command's process could not be told apart.");
     try {
-      process.kill(-pid, "SIGTERM");
+      signalGroup(pid, "SIGTERM");
     } catch {
-      return Promise.reject(new Error("The command's process is gone."));
+      throw new Error("The command's process is gone.");
     }
-    return Promise.resolve();
   }
 
   // Stops the running turn and a command a `run` of it waits on (not a

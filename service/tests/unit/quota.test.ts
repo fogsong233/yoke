@@ -58,7 +58,15 @@ vi.mock("../../src/session/codex", () => ({
 import { QuotaMonitor, parseAgyQuota, type QuotaEntry } from "../../src/server/quota";
 
 const flush = () => new Promise((r) => setTimeout(r, 5));
-const ENV_KEYS = ["HOME", "CODEX_HOME", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"];
+const ENV_KEYS = [
+  "HOME",
+  "USERPROFILE",
+  "CODEX_HOME",
+  "https_proxy",
+  "HTTPS_PROXY",
+  "http_proxy",
+  "HTTP_PROXY",
+];
 let savedEnv: Record<string, string | undefined>;
 let home: string;
 
@@ -77,6 +85,7 @@ beforeEach(() => {
     JSON.stringify({ claudeAiOauth: { accessToken: "tok-local" } }),
   );
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
   net.replies.clear();
   net.requests.length = 0;
 });

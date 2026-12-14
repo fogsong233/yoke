@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { completeDirs, resolveWorkspacePath } from "../../src/repo/dirs";
+import { completeDirs, fromMsysPath, resolveWorkspacePath } from "../../src/repo/dirs";
 
 let root: string;
 
@@ -19,30 +19,41 @@ afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+it("recognizes MSYS drive paths only on Windows and leaves UNC paths intact", () => {
+  const win = process.platform === "win32";
+  for (const input of ["/d/agent-team", "\\d\\agent-team"]) {
+    expect(fromMsysPath(input)).toBe(win ? "D:\\agent-team" : input);
+  }
+  expect(fromMsysPath("/d/")).toBe(win ? "D:\\" : "/d/");
+  for (const input of ["D:\\agent-team", "\\\\d\\share", "//d/share", "/data/repo"]) {
+    expect(fromMsysPath(input)).toBe(input);
+  }
+});
+
 describe("completeDirs", () => {
   it("lists all visible directories for a trailing-slash prefix", () => {
     const dirs = completeDirs(root + "/");
     expect(dirs).toEqual([
-      path.join(root, "alpha") + "/",
-      path.join(root, "alps") + "/",
-      path.join(root, "beta") + "/",
+      path.join(root, "alpha") + path.sep,
+      path.join(root, "alps") + path.sep,
+      path.join(root, "beta") + path.sep,
     ]);
   });
 
   it("filters by partial name and excludes files", () => {
     const dirs = completeDirs(path.join(root, "alp"));
     // "alpine.txt" is a file and must not appear even though it matches.
-    expect(dirs).toEqual([path.join(root, "alpha") + "/", path.join(root, "alps") + "/"]);
+    expect(dirs).toEqual([path.join(root, "alpha") + path.sep, path.join(root, "alps") + path.sep]);
   });
 
   it("shows hidden directories only when the partial starts with a dot", () => {
-    expect(completeDirs(root + "/")).not.toContain(path.join(root, ".hidden") + "/");
-    expect(completeDirs(path.join(root, ".hi"))).toEqual([path.join(root, ".hidden") + "/"]);
+    expect(completeDirs(root + "/")).not.toContain(path.join(root, ".hidden") + path.sep);
+    expect(completeDirs(path.join(root, ".hi"))).toEqual([path.join(root, ".hidden") + path.sep]);
   });
 
   it("descends into subdirectories", () => {
-    expect(completeDirs(path.join(root, "alpha") + "/")).toEqual([
-      path.join(root, "alpha", "nested") + "/",
+    expect(completeDirs(path.join(root, "alpha") + path.sep)).toEqual([
+      path.join(root, "alpha", "nested") + path.sep,
     ]);
   });
 
@@ -53,6 +64,8 @@ describe("completeDirs", () => {
 
   it("expands ~ to the home directory", () => {
     const dirs = completeDirs("~/");
+    expect(completeDirs("~" + path.sep)).toEqual(dirs);
+    expect(completeDirs("~")).toEqual(dirs);
     expect(dirs.every((d) => d.startsWith(os.homedir() + path.sep))).toBe(true);
   });
 });

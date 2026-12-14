@@ -49,14 +49,16 @@ beforeEach(() => {
   } as unknown as typeof ClaudeSession.sdk;
 });
 
-afterEach(() => {
+afterEach(async () => {
   ClaudeSession.sdk = null;
   vi.restoreAllMocks();
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true });
+  for (const b of bases.splice(0)) {
+    await fs.promises.rm(b, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 const until = async (cond: () => boolean, what: string) => {
@@ -379,10 +381,13 @@ describe("a real server saving histories", () => {
     db.close();
     const { stop } = await start(base, web);
     stop();
-    expect(
-      new DatabaseSync(historyFile(base), { readOnly: true })
-        .prepare("select id from messages where session = 'ws-a' order by seq")
-        .all(),
-    ).toEqual([{ id: "a1" }, { id: "a2" }]);
+    const saved = new DatabaseSync(historyFile(base), { readOnly: true });
+    try {
+      expect(
+        saved.prepare("select id from messages where session = 'ws-a' order by seq").all(),
+      ).toEqual([{ id: "a1" }, { id: "a2" }]);
+    } finally {
+      saved.close();
+    }
   });
 });

@@ -1,6 +1,7 @@
-import { spawn, type ChildProcess } from "child_process";
+import type { ChildProcess } from "child_process";
 import * as fs from "fs";
 import { z } from "zod";
+import { spawnBash, type ProcessGroup } from "./process-group";
 import type { PanelTool } from "../project/tools";
 
 // Commands the panel runs for an agy agent, through its `run` tool. agy's
@@ -27,10 +28,9 @@ export interface TaskEnd {
 export class ShellTask {
   readonly startedAt = Date.now();
   readonly ended: Promise<TaskEnd>;
-  private child: ChildProcess | null = null;
+  private group?: ProcessGroup;
   private stopped = false;
   private done = false;
-  private groupGone = false;
 
   constructor(
     readonly id: string,
@@ -42,11 +42,9 @@ export class ShellTask {
     try {
       const fd = fs.openSync(log, "w");
       try {
-        child = spawn("bash", ["-c", command], {
-          cwd,
-          detached: true,
-          stdio: ["ignore", fd, fd],
-        });
+        const spawned = spawnBash(["-c", command], { cwd, log: fd });
+        child = spawned.child;
+        this.group = spawned.group;
       } finally {
         fs.closeSync(fd);
       }
@@ -57,7 +55,6 @@ export class ShellTask {
       );
       return;
     }
-    this.child = child;
     this.ended = new Promise((resolve) => {
       child.once("error", (e) => {
         this.done = true;
@@ -89,32 +86,16 @@ export class ShellTask {
   // SIGKILL at once too). A group found empty once is never signalled
   // again: its id may be another's by then.
   killGroup(now = false): void {
-    if (!this.groupAlive()) return;
-    const pid = this.child!.pid!;
-    const kill = (signal: NodeJS.Signals) => {
-      try {
-        if (this.groupAlive()) process.kill(-pid, signal);
-      } catch {
-        // gone
-      }
-    };
-    kill("SIGTERM");
+    const group = this.group;
+    if (!group?.alive()) return;
+    group.kill("SIGTERM");
     // The group outlives bash when a child of it ignores SIGTERM.
-    if (now) kill("SIGKILL");
-    else setTimeout(() => kill("SIGKILL"), KILL_AFTER_MS).unref();
+    if (now) group.kill("SIGKILL");
+    else setTimeout(() => group.kill("SIGKILL"), KILL_AFTER_MS).unref();
   }
 
   groupAlive(): boolean {
-    const pid = this.child?.pid;
-    if (!pid || this.groupGone) return false;
-    if (!this.done) return true;
-    try {
-      process.kill(-pid, 0);
-      return true;
-    } catch {
-      this.groupGone = true;
-      return false;
-    }
+    return this.group?.alive() ?? false;
   }
 
   private end(exitCode: number | null, signal: string | null, error?: string): TaskEnd {
