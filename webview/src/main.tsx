@@ -6,6 +6,11 @@ import "./fonts/sarasa-mono-sc/bold/result.css";
 import "./fonts/sarasa-mono-sc/italic/result.css";
 import "./fonts/sarasa-mono-sc/bold-italic/result.css";
 import "./styles.css";
+import "./bloom/palettes.css";
+import "./bloom/styles.css";
+import "./bloom/agents.css";
+import "./bloom/panels.css";
+import "./bloom/drawer.css";
 import { startAppearance } from "./appearance";
 
 startAppearance();

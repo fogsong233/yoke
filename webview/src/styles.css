@@ -263,6 +263,7 @@ button {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--text-muted);
 }
 .report-switch.on::before {
@@ -576,6 +577,7 @@ button {
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  corner-shape: round;
   margin-top: 5px;
   background: var(--text-muted);
   opacity: 0.5;
@@ -906,6 +908,7 @@ button {
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  corner-shape: round;
   flex-shrink: 0;
 }
 .agent-status-dot.agent-status-online {
@@ -1033,6 +1036,7 @@ button {
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  corner-shape: round;
 }
 .pr-checks-success {
   background: var(--success);
@@ -1078,6 +1082,7 @@ button {
 
 .agent-avatar {
   border-radius: 50%;
+  corner-shape: round;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1088,6 +1093,7 @@ button {
   width: 32px;
   height: 32px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--accent);
   color: #fff;
   display: flex;
@@ -1146,6 +1152,7 @@ button {
   background: none;
   border: none;
   border-radius: 50%;
+  corner-shape: round;
   cursor: pointer;
   transition: box-shadow 0.12s;
 }
@@ -1196,6 +1203,7 @@ button {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--accent);
   animation: pulse 1s infinite;
   flex-shrink: 0;
@@ -1554,6 +1562,11 @@ span.katex-display {
   border-left-color: var(--accent-soft);
 }
 .step-header {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  text-align: start;
+  line-height: inherit;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1783,6 +1796,7 @@ span.katex-display {
   width: 16px;
   height: 16px;
   border-radius: 50%;
+  corner-shape: round;
   font-size: calc(var(--font-size) * 10 / 13);
   font-weight: 700;
   display: inline-flex;
@@ -2161,6 +2175,7 @@ button.action-target:hover {
   height: 16px;
   margin-right: 6px;
   border-radius: 50%;
+  corner-shape: round;
   object-fit: cover;
   align-self: center;
 }
@@ -2221,6 +2236,7 @@ button.action-target:hover {
   width: 12px;
   height: 12px;
   border-radius: 50%;
+  corner-shape: round;
   border: 2px solid var(--border-strong);
   border-top-color: var(--accent);
   animation: spin 0.9s linear infinite;
@@ -2405,6 +2421,7 @@ button.action-target:hover {
   color: #fff !important;
   border: none !important;
   border-radius: 50% !important;
+  corner-shape: round;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2846,6 +2863,7 @@ button.action-target:hover {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  corner-shape: round;
   flex-shrink: 0;
   background: var(--mb-fg);
 }
@@ -3273,6 +3291,7 @@ button.action-target:hover {
     height: 34px;
     padding: 0;
     border-radius: 50%;
+    corner-shape: round;
     font-size: calc(var(--font-size) * 16 / 13);
     display: flex;
     align-items: center;
@@ -4091,6 +4110,7 @@ button.action-target:hover {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--text-muted);
 }
 .bp-session.ss-working .bp-session-dot {
@@ -4819,6 +4839,21 @@ button.action-target:hover {
 }
 
 /* Files panel */
+.image-ref {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  gap: 5px;
+  max-width: min(22em, 80%);
+}
+.image-ref svg {
+  flex: none;
+}
+.image-ref span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .file-ref {
   cursor: pointer;
 }

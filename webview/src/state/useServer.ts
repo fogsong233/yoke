@@ -1178,14 +1178,14 @@ export function useServer() {
       },
       [send, handleServerMessage],
     ),
-    // Plays the synthetic rendering-review fixture through the same dispatch
-    // path as live server frames. Returns the demo workspace id.
-    startReplayDemo: useCallback(() => {
-      void import("../dev/replayFixture").then(({ startDemoReplay }) =>
-        startDemoReplay(handleServerMessage).catch((e) => console.error("[replay-demo]", e)),
-      );
-      return "replay-demo";
-    }, [handleServerMessage]),
+    startReplayDemo: useCallback(
+      (onOpen: (id: string) => void) => {
+        void import("../dev/replayFixture")
+          .then(({ startDemoReplay }) => startDemoReplay(handleServerMessage, onOpen))
+          .catch((e) => console.error("[replay-demo]", e));
+      },
+      [handleServerMessage],
+    ),
     createWorkspace: useCallback(
       (name: string, path: string, hostId?: string, projectName?: string) =>
         send({ type: "create_workspace", name, path, hostId, projectName }),

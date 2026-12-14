@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, fireEvent, act } from "@testing-library/react";
-import { EventItem, MessageItem } from "../src/chat/messages";
+import { BloomMessage } from "../src/bloom/PressCopy";
+import { EventItem, MessageItem, StepGroup } from "../src/chat/messages";
 import { MdBlock } from "../src/chat/markdown";
 import { FileOpenContext } from "../src/chat/fileRef";
 import type { AgentInfo, Message, StreamEvent } from "../src/state/useServer";
@@ -268,6 +269,114 @@ describe("copying a selection from a reply", () => {
   });
 });
 
+describe("ViewImage tool previews", () => {
+  const event = (path: string): StreamEvent => ({
+    kind: "tool_use",
+    toolName: "ViewImage",
+    content: "**ViewImage** `" + path + "`",
+    toolResult: "done",
+  });
+  it.each([
+    ["D:\\Work Photos\\进度 #5.png", "D:/Work Photos/进度 #5.png"],
+    ["/tmp/a b/100%20.png", "/tmp/a b/100%20.png"],
+    ["assets/card.webp", "assets/card.webp"],
+  ])(
+    "opens %s from the expanded chip and path, keeping the step and result controls separate",
+    (path, expected) => {
+      const open = vi.fn();
+      const { container } = render(
+        <FileOpenContext.Provider value={open}>
+          <StepGroup group={{ step: 1, events: [event(path)] }} />
+        </FileOpenContext.Provider>,
+      );
+      const toggle = container.querySelector(".step-header")!;
+      expect(toggle.querySelector("button,[role=button]")).toBeNull();
+      fireEvent.click(toggle);
+      expect(open).not.toHaveBeenCalled();
+      const chip = container.querySelector("button.event-chip")!;
+      expect(chip.textContent).toBe("ViewImage");
+      fireEvent.click(chip);
+      const code = container.querySelector("code.file-ref")!;
+      expect(code.textContent).toBe(path);
+      fireEvent.click(code);
+      fireEvent.keyDown(code, { key: "Enter" });
+      fireEvent.keyDown(code, { key: " " });
+      fireEvent.click(container.querySelector(".btn-diff")!);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(container.querySelector(".event-result")?.textContent).toContain("done");
+      expect(open.mock.calls).toEqual([[expected], [expected], [expected], [expected]]);
+    },
+  );
+  it("links intact history once and leaves truncated, remote and unrelated tool rows as text", () => {
+    const open = vi.fn(),
+      load = vi.fn();
+    const complete = event("/work/shot.png");
+    const row = (ev: StreamEvent) => (
+      <FileOpenContext.Provider value={open}>
+        <EventItem ev={ev} onLoadDetails={load} />
+      </FileOpenContext.Provider>
+    );
+    const { container, rerender } = render(<EventItem ev={complete} />);
+    expect(container.querySelector(".file-ref")).toBeNull();
+    for (const ev of [
+      { ...complete, content: "**ViewImage** `/work/lo…", bodyLength: 250 },
+      event("https://example.test/photo.png"),
+      event("//host/path/file.png"),
+      { ...complete, toolName: "Read" },
+      { ...complete, content: complete.content + "\ntrailing content" },
+    ]) {
+      rerender(row(ev));
+      expect(
+        container.querySelector(".event-row .file-ref,.event-summary-line .file-ref"),
+      ).toBeNull();
+    }
+    rerender(row({ ...complete, bodyLength: complete.content.length, toolName: undefined }));
+    fireEvent.click(container.querySelector(".event-summary-line .file-ref")!);
+    expect(open).toHaveBeenCalledExactlyOnceWith("/work/shot.png");
+    expect(load).not.toHaveBeenCalled();
+  });
+  it("copies the original Bloom path on hold without previewing on release", async () => {
+    vi.useFakeTimers();
+    const open = vi.fn(),
+      writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const path = "D:\\工作\\one.png";
+      const { container } = render(
+        <BloomMessage.Provider value>
+          <FileOpenContext.Provider value={open}>
+            <EventItem ev={event(path)} />
+          </FileOpenContext.Provider>
+        </BloomMessage.Provider>,
+      );
+      const code = container.querySelector("code.file-ref")!;
+      const down = () =>
+        fireEvent(
+          code,
+          Object.assign(new Event("pointerdown", { bubbles: true }), {
+            pointerId: 1,
+            clientX: 24,
+            clientY: 21,
+            button: 0,
+            isPrimary: true,
+          }),
+        );
+      down();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(path);
+      fireEvent.click(code, { detail: 1 });
+      expect(open).not.toHaveBeenCalled();
+      down();
+      fireEvent.click(code, { detail: 1 });
+      expect(open).toHaveBeenCalledExactlyOnceWith("D:/工作/one.png");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("selecting a file reference", () => {
   const renderRef = (open: (ref: string) => void) =>
     render(
@@ -455,5 +564,114 @@ describe("Copy buttons", () => {
     fireEvent.click(getByText(/^Result ·/));
     await click(container.querySelector(".event-result .copy-btn")!);
     expect(writeText).toHaveBeenCalledWith("a_b.ts");
+  });
+});
+
+describe("Bloom tool call folding", () => {
+  function expanded(bloom = true) {
+    const open = vi.fn();
+    const events: StreamEvent[] = [
+      {
+        kind: "tool_use",
+        toolName: "Read",
+        content: "**Read** `src/call.ts`",
+        toolResult: "output",
+      },
+      { kind: "tool_use", toolName: "ViewImage", content: "**ViewImage** `assets/a.png`" },
+    ];
+    const { container } = render(
+      <BloomMessage.Provider value={bloom}>
+        <FileOpenContext.Provider value={open}>
+          <StepGroup group={{ step: 1, events }} />
+        </FileOpenContext.Provider>
+      </BloomMessage.Provider>,
+    );
+    const find = (selector: string) => container.querySelector(selector)!;
+    const header = find(".step-header");
+    fireEvent.click(header);
+    return {
+      find,
+      open,
+      body: find(".event-summary-line code"),
+      isOpen: () => header.getAttribute("aria-expanded") === "true",
+    };
+  }
+  const point = (x = 21, y = 30) => ({ clientX: x, clientY: y, identifier: 1 });
+  function tap(el: Element, p = point()) {
+    fireEvent.touchStart(el, { touches: [p] });
+    return fireEvent.touchEnd(el, { touches: [], changedTouches: [p] });
+  }
+  it("folds from a browser double click inside the result, leaving selection and nested controls alone", () => {
+    const { find, open, isOpen, body } = expanded();
+    const file = find("code.file-ref");
+    fireEvent.click(file);
+    expect(open).toHaveBeenCalledExactlyOnceWith("assets/a.png");
+    for (const el of [file, find(".event-chip.file-ref"), find(".btn-diff"), find(".copy-btn")])
+      fireEvent.doubleClick(el);
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    select(range);
+    fireEvent.doubleClick(body);
+    expect(isOpen()).toBe(true);
+    window.getSelection()!.removeAllRanges();
+    fireEvent.click(find(".btn-diff"));
+    const result = find(".event-result code");
+    fireEvent.click(result);
+    expect(isOpen()).toBe(true);
+    fireEvent.doubleClick(result);
+    expect(isOpen()).toBe(false);
+    fireEvent.click(find(".step-header"));
+    expect(isOpen()).toBe(true);
+  });
+  it("accepts two nearby short touches without a synthetic double click and cancels the compatibility click", () => {
+    const { find, body, isOpen } = expanded();
+    tap(find("code.file-ref"));
+    tap(find("code.file-ref"));
+    tap(body);
+    expect(isOpen()).toBe(true);
+    expect(tap(body, point(25, 31))).toBe(false);
+    expect(isOpen()).toBe(false);
+  });
+  it("ignores drags, scrolling, cancellation, multiple fingers, long presses and distant or late taps", () => {
+    vi.useFakeTimers();
+    try {
+      const { body, isOpen } = expanded();
+      const start = () => fireEvent.touchStart(body, { touches: [point()] });
+      const end = () => fireEvent.touchEnd(body, { touches: [], changedTouches: [point()] });
+      tap(body);
+      fireEvent.scroll(body);
+      tap(body);
+      start();
+      fireEvent.touchMove(body, { touches: [point(55)] });
+      end();
+      tap(body);
+      start();
+      fireEvent.touchCancel(body);
+      tap(body);
+      fireEvent.touchStart(body, { touches: [point(), { ...point(45), identifier: 2 }] });
+      end();
+      tap(body);
+      start();
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      end();
+      tap(body);
+      tap(body, point(80));
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      tap(body, point(80));
+      expect(isOpen()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("does not change other themes", () => {
+    const { body, isOpen } = expanded(false);
+    fireEvent.doubleClick(body);
+    tap(body);
+    tap(body);
+    expect(isOpen()).toBe(true);
   });
 });

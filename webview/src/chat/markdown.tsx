@@ -1,3 +1,4 @@
+import { CommandBody, useHoldCopy } from "../bloom/PressCopy";
 import {
   Fragment,
   createContext,
@@ -15,7 +16,14 @@ import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import { rehypeCodeHighlight } from "./highlight";
 import { prepareSource } from "./mdSource";
-import { FILE_EXT, FILE_NAME, FileOpenContext, linkFileRef, parseFileRef } from "./fileRef";
+import {
+  FILE_EXT,
+  FILE_NAME,
+  FileOpenContext,
+  inlineFileRef,
+  linkFileRef,
+  parseFileRef,
+} from "./fileRef";
 import { codeText, copyText } from "./clipboard";
 import "highlight.js/styles/github-dark.css";
 
@@ -43,10 +51,12 @@ export function CodeBlock({ children, node: _node, ...rest }: ComponentProps<"pr
     const code = preRef.current?.querySelector("code");
     return code ? codeText(code) : "";
   };
+  const hold = useHoldCopy(text, useContext(CommandBody));
   // The button sits outside the <pre>: inside, it scrolled away with a wide
   // block's lines.
   return (
-    <div className="code-block">
+    <div className="code-block" {...hold.bind}>
+      {hold.notice}
       <CopyButton text={text} />
       <pre {...rest} ref={preRef}>
         {children}
@@ -219,12 +229,14 @@ function IssueLink({ id, children }: { id: string; children: ReactNode }) {
   );
 }
 
-function FileRefCode({
+export function FileRefCode({
+  hold,
   target,
   title,
   className,
   children,
 }: {
+  hold?: ReturnType<typeof useHoldCopy>["bind"];
   target: string;
   title?: string;
   className?: string;
@@ -236,6 +248,7 @@ function FileRefCode({
   const pressedAt = useRef<{ x: number; y: number } | null>(null);
   return (
     <code
+      {...hold}
       className={className ? `${className} file-ref` : "file-ref"}
       title={title}
       role="button"
@@ -289,21 +302,50 @@ function Link({ href, children, node: _node, ...rest }: ComponentProps<"a"> & Ex
   );
 }
 
+function ImageRef({ src, alt, title }: ComponentProps<"img">) {
+  const inLink = useContext(InLink);
+  const href = typeof src === "string" ? src : "";
+  const label = alt?.trim() || title || linkFileRef(href)?.split("/").pop() || "Image";
+  const chip = (
+    <span className="image-ref">
+      <svg
+        viewBox="0 0 16 16"
+        width="14"
+        height="14"
+        fill="none"
+        stroke="currentColor"
+        aria-hidden="true"
+      >
+        <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+        <circle cx="5" cy="6" r="1" />
+        <path d="M2 12l4-3 2 1.5 3-4 3.5 4" />
+      </svg>
+      <span>{label}</span>
+    </span>
+  );
+  if (inLink) return chip;
+  if (/^https?:\/\//i.test(href)) {
+    return (
+      <Link href={href} title={title ?? href}>
+        <code>{chip}</code>
+      </Link>
+    );
+  }
+  if (!linkFileRef(href)) return <code title="Image unavailable">{chip}</code>;
+  return <Link href={href}>{chip}</Link>;
+}
+
 // Inline code naming a file ("src/a.ts:12", "/tmp/report.md") opens it.
 function InlineCode({ children, node: _node, ...rest }: ComponentProps<"code"> & ExtraProps) {
   const openable = useOpenable();
   const inLink = useContext(InLink);
   const text = typeof children === "string" ? children : null;
-  if (
-    openable &&
-    !inLink &&
-    text &&
-    !text.includes("\n") &&
-    !rest.className &&
-    parseFileRef(text) &&
-    openable(text)
-  ) {
-    return <FileRefCode target={text}>{children}</FileRefCode>;
+  const target =
+    openable && !inLink && text && !text.includes("\n") && !rest.className
+      ? inlineFileRef(text)
+      : null;
+  if (target && openable?.(target)) {
+    return <FileRefCode target={target}>{children}</FileRefCode>;
   }
   return <code {...rest}>{children}</code>;
 }
@@ -402,7 +444,13 @@ function remarkDetails() {
   return walk;
 }
 
-const mdComponents = { pre: CodeBlock, table: ScrollTable, a: Link, code: InlineCode };
+const mdComponents = {
+  pre: CodeBlock,
+  table: ScrollTable,
+  a: Link,
+  img: ImageRef,
+  code: InlineCode,
+};
 // CommonMark opens **…** only where the ** is not stuck between a letter
 // and punctuation: in Chinese prose ("状态是**“done”**。") it stayed literal.
 const mdRemarkPlugins: Options["remarkPlugins"] = [

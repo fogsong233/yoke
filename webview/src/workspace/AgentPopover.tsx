@@ -1,3 +1,6 @@
+import { Surface } from "../ui/Surface";
+import { BloomIcon } from "../bloom/Art";
+import { ModelMeter } from "../bloom/ModelMeter";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { AgentInfo, ContextUsage, ModelOption, Workspace } from "../state/useServer";
 import { AgentAvatar } from "./avatar";
@@ -9,6 +12,7 @@ import { sessionState } from "../panels/scope";
 import { AgentTasks, hasWork, workCount, type TaskActions } from "../panels/SessionTasks";
 import { Icon } from "../panels/Icon";
 import { PHONE } from "../viewport/viewport";
+import { SheetHandle, useSheetDismiss } from "../bloom/Sheet";
 
 export interface AgentPopoverActions extends TaskActions {
   onStop: (workspaceId: string) => void;
@@ -22,6 +26,7 @@ export interface AgentPopoverActions extends TaskActions {
 // Floating inspector for the open session's agents and their background work.
 // Opened from the header agents chip or by clicking an agent's avatar in chat.
 export function AgentPopover({
+  bloom,
   session: w,
   connected,
   models,
@@ -29,8 +34,11 @@ export function AgentPopover({
   anchor,
   align,
   initialAgentId = null,
-  onClose,
+  onFilterAgent,
+  onMessageAgent,
+  onClose: close,
 }: {
+  bloom?: boolean;
   session: Workspace;
   connected: boolean;
   models: ModelOption[];
@@ -38,11 +46,18 @@ export function AgentPopover({
   anchor: HTMLElement | null;
   align: "left" | "right";
   initialAgentId?: string | null;
+  onFilterAgent?: (agentId: string | null) => void;
+  onMessageAgent?: (name: string) => void;
   onClose: () => void;
 }) {
   const [focusId, setFocusId] = useState<string | null>(initialAgentId);
+  const chooseAgent = (id: string | null) => {
+    setFocusId(id);
+    onFilterAgent?.(id);
+  };
   const [pos, setPos] = useState<CSSProperties | undefined>(undefined);
   const popRef = useRef<HTMLDivElement>(null);
+  const onClose = useSheetDismiss(popRef, close, bloom ?? false);
 
   useEffect(() => {
     setFocusId(initialAgentId);
@@ -54,6 +69,13 @@ export function AgentPopover({
   const state = sessionState(w);
   const archived = state === "archived";
   const tasks = workCount([w]);
+
+  useLayoutEffect(() => {
+    if (bloom)
+      popRef.current
+        ?.querySelector(".ap-tab.active")
+        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeFocus, bloom]);
 
   useLayoutEffect(() => {
     const place = () => {
@@ -129,6 +151,7 @@ export function AgentPopover({
 
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
+      if (bloom) return;
       const target = e.target as Node | null;
       if (!target) return;
       if (popRef.current?.contains(target)) return;
@@ -147,18 +170,19 @@ export function AgentPopover({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [anchor, onClose]);
+  }, [anchor, bloom, onClose]);
 
   return (
     <div className="agent-popover-layer">
       <div className="agent-popover-scrim" aria-hidden="true" onClick={onClose} />
-      <div
+      <Surface
         ref={popRef}
         role="dialog"
         aria-label="Session agents"
         className="agent-popover"
         style={pos}
       >
+        {bloom && <SheetHandle title="Session activity" close={onClose} />}
         {w.agents.length > 1 && (
           <div className="ap-tabs" role="tablist" aria-label="Filter agents">
             <button
@@ -166,7 +190,7 @@ export function AgentPopover({
               role="tab"
               aria-selected={activeFocus === null}
               className={`ap-tab${activeFocus === null ? " active" : ""}`}
-              onClick={() => setFocusId(null)}
+              onClick={() => chooseAgent(null)}
             >
               All · {w.agents.length}
             </button>
@@ -177,9 +201,9 @@ export function AgentPopover({
                 role="tab"
                 aria-selected={activeFocus === a.id}
                 className={`ap-tab${activeFocus === a.id ? " active" : ""}`}
-                onClick={() => setFocusId(a.id)}
+                onClick={() => chooseAgent(a.id)}
               >
-                <AgentAvatar agent={a} size={15} />
+                <AgentAvatar bloom={bloom} agent={a} size={15} workspace={w} />
                 <span className="clip" style={{ color: a.color }}>
                   {a.name}
                 </span>
@@ -198,7 +222,9 @@ export function AgentPopover({
               return (
                 <section key={a.id} className="ap-agent-section" aria-label={a.name}>
                   <AgentRow
+                    bloom={bloom}
                     agent={a}
+                    workspace={w}
                     connected={connected}
                     archived={archived}
                     models={models}
@@ -227,9 +253,28 @@ export function AgentPopover({
               className="panel-btn ap-add"
               onClick={() => actions.onAddAgent(w.id)}
             >
-              + Agent
+              {bloom ? (
+                <>
+                  <BloomIcon name="add" />
+                  Add agent
+                </>
+              ) : (
+                "+ Agent"
+              )}
             </button>
             <span className="ap-actions">
+              {bloom && activeFocus && onMessageAgent && (
+                <button
+                  type="button"
+                  className="panel-btn ap-compose"
+                  onClick={() => {
+                    onMessageAgent(shownAgents[0].name);
+                    onClose();
+                  }}
+                >
+                  <BloomIcon name="edit" /> Message {shownAgents[0].name}
+                </button>
+              )}
               {tasks > 0 && (
                 <button
                   type="button"
@@ -244,15 +289,16 @@ export function AgentPopover({
                 <button
                   type="button"
                   className="panel-btn danger"
+                  title={bloom ? "Interrupt running turns in this session" : undefined}
                   onClick={() => actions.onStop(w.id)}
                 >
-                  Stop
+                  {bloom ? "Stop turns" : "Stop"}
                 </button>
               )}
             </span>
           </footer>
         )}
-      </div>
+      </Surface>
     </div>
   );
 }
@@ -280,7 +326,9 @@ function ContextChip({ ctx }: { ctx?: ContextUsage | null }) {
 }
 
 function AgentRow({
+  bloom,
   agent: a,
+  workspace,
   connected,
   archived,
   models,
@@ -289,7 +337,9 @@ function AgentRow({
   onModel,
   onEffort,
 }: {
+  bloom?: boolean;
   agent: AgentInfo;
+  workspace: Workspace;
   connected: boolean;
   archived: boolean;
   models: ModelOption[];
@@ -305,39 +355,62 @@ function AgentRow({
   const canSwitchEffort = !archived && connected && !!a.effortLevels?.length;
   const staticEffort = !canSwitchEffort ? a.effort : null;
   const hasState = archived || state !== "idle" || !connected;
-  const hasStatus = Boolean(
-    canSwitchEffort || staticEffort || a.fast || a.account || contextPct(a.context) != null,
+  const effort = canSwitchEffort ? (
+    <label className="ap-status-chip ap-effort-chip" title={`${a.name}'s reasoning effort`}>
+      {!bloom && <span className="ap-chip-k">effort</span>}
+      <EffortSelect
+        className="ap-effort-select ap-effort"
+        levels={a.effortLevels!}
+        fallback={effortOf(models, a.model).fallback}
+        value={a.effort ?? ""}
+        onChange={(level) => level && onEffort(level)}
+        label={`${a.name}'s reasoning effort`}
+      />
+    </label>
+  ) : (
+    staticEffort && (
+      <span className="ap-status-chip" title={bloom ? "Reasoning effort" : undefined}>
+        {!bloom && "effort "}
+        {staticEffort}
+      </span>
+    )
   );
-  const hasExtra = hasState || !!a.goal || hasStatus;
+  const hasStatus = Boolean(
+    (!bloom && effort) || a.fast || a.account || (!bloom && contextPct(a.context) != null),
+  );
+  const model = (
+    <>
+      {canSwitchModel ? (
+        <select
+          className={`ap-model mb-${backend}`}
+          aria-label={`${a.name}'s model`}
+          title="Switch model; the conversation carries over"
+          value={a.model}
+          onChange={(e) => onModel(e.target.value)}
+        >
+          {modelChoices.map((id) => (
+            <option key={id} value={id}>
+              {shortModel(id)}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span className={`ap-model-static mb-${backend}`} title={a.model}>
+          {shortModel(a.model)}
+        </span>
+      )}
+    </>
+  );
+  const hasExtra = bloom || hasState || !!a.goal || hasStatus;
   return (
     <div className={`ap-agent as-${state}${hasExtra ? "" : " single"}`}>
-      <AgentAvatar agent={a} size={32} />
+      <AgentAvatar bloom={bloom} agent={a} size={32} workspace={workspace} />
       <div className="ap-agent-main">
         <div className="ap-agent-top">
           <span className="ap-agent-name" style={{ color: a.color }}>
             {a.name}
           </span>
-          <span className="ap-meta">
-            {canSwitchModel ? (
-              <select
-                className={`ap-model mb-${backend}`}
-                aria-label={`${a.name}'s model`}
-                title="Switch model; the conversation carries over"
-                value={a.model}
-                onChange={(e) => onModel(e.target.value)}
-              >
-                {modelChoices.map((id) => (
-                  <option key={id} value={id}>
-                    {shortModel(id)}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className={`ap-model-static mb-${backend}`} title={a.model}>
-                {shortModel(a.model)}
-              </span>
-            )}
-          </span>
+          {!bloom && <span className="ap-meta">{model}</span>}
           {!archived && (
             <div className="ap-agent-actions">
               <button
@@ -346,7 +419,7 @@ function AgentRow({
                 aria-label={`Clear ${a.name}'s context`}
                 onClick={onClear}
               >
-                <Icon name="clear" />
+                {bloom ? <BloomIcon name="refresh" /> : <Icon name="clear" />}
               </button>
               <button
                 type="button"
@@ -354,42 +427,33 @@ function AgentRow({
                 aria-label={`Remove ${a.name}`}
                 onClick={onRemove}
               >
-                <Icon name="close" />
+                {bloom ? <BloomIcon name="close" /> : <Icon name="close" />}
               </button>
             </div>
           )}
         </div>
+        {bloom && (
+          <ModelMeter context={a.context}>
+            <span className="ap-model-config">
+              {model}
+              {effort}
+            </span>
+          </ModelMeter>
+        )}
         {hasState && (
           <div className="ap-agent-state">{archived ? "archived" : stateLabel(a, connected)}</div>
         )}
         {a.goal && <div className="ap-goal">🎯 {a.goal}</div>}
         {hasStatus && (
           <div className="ap-agent-status">
-            {canSwitchEffort ? (
-              <label
-                className="ap-status-chip ap-effort-chip"
-                title={`${a.name}'s reasoning effort`}
-              >
-                <span className="ap-chip-k">effort</span>
-                <EffortSelect
-                  className="ap-effort-select ap-effort"
-                  levels={a.effortLevels!}
-                  fallback={effortOf(models, a.model).fallback}
-                  value={a.effort ?? ""}
-                  onChange={(level) => level && onEffort(level)}
-                  label={`${a.name}'s reasoning effort`}
-                />
-              </label>
-            ) : (
-              staticEffort && <span className="ap-status-chip">effort {staticEffort}</span>
-            )}
+            {!bloom && effort}
             {a.fast && (
               <span className="ap-status-chip fast-chip" title="Fast mode">
                 ⚡ fast
               </span>
             )}
             {a.account && <span className="ap-status-chip">@{a.account}</span>}
-            <ContextChip ctx={a.context} />
+            {!bloom && <ContextChip ctx={a.context} />}
           </div>
         )}
       </div>

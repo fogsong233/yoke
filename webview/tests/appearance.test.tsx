@@ -66,7 +66,7 @@ it("filters both ways and restores the saved mobile theme after a desktop fallba
     expect(options()).toEqual(["one-dark", "lagoon", "wide"]);
     change("Theme", "wide");
     resize(true);
-    expect(options()).toEqual(["one-dark", "lagoon", "ember"]);
+    expect(options()).toEqual(["one-dark", "lagoon", "ember", "bloom"]);
     expect(select.value).toBe("one-dark");
     change("Theme", "ember");
     expect(root.dataset.theme).toBe("ember");

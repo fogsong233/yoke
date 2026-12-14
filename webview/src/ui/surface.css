@@ -1,0 +1,47 @@
+:root {
+  --surface-curve: superellipse(1.5);
+}
+
+:where([data-surface="smooth"]) {
+  border-radius: var(--radius);
+}
+:where([data-surface="round"]) {
+  border-radius: 50%;
+}
+
+/* Existing controls keep their own radii, including asymmetric and animated corners. */
+:where(
+  [data-surface],
+  div,
+  button,
+  section,
+  aside,
+  article,
+  dialog,
+  header,
+  footer,
+  nav,
+  form,
+  input,
+  select,
+  textarea,
+  summary,
+  label,
+  a,
+  pre,
+  code,
+  mark,
+  .msg-images img,
+  .image-preview-item img,
+  .sent-image img,
+  .message-content img,
+  span,
+  strong
+),
+.panel-header::after {
+  corner-shape: var(--surface-curve);
+}
+
+[data-surface="round"] {
+  corner-shape: round;
+}

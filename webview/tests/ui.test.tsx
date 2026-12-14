@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, fireEvent, act } from "@testing-library/react";
+import { BloomMessage } from "../src/bloom/PressCopy";
+import bloomCss from "../src/bloom/styles.css?raw";
 import { EventItem, BannerItem, StepGroup, MessageItem } from "../src/chat/messages";
 import { Sidebar, SidebarProps, SystemStatusPanel } from "../src/sidebar/Sidebar";
 import { ConfirmDialog } from "../src/workspace/dialogs";
@@ -73,6 +75,81 @@ describe("EventItem", () => {
     expect(container.querySelector(".chip-thinking")!.textContent).toBe(
       "Thought for 13.7s · 1.2k tokens",
     );
+  });
+});
+
+describe("Bloom timeline notices", () => {
+  it("uses the same event surfaces for errors, warnings, retries, compactions and read-only Markdown checklists", () => {
+    const events = [
+      ev("error", { content: "Connection lost" }),
+      ev("compact", { content: "Context compacted: 1000 → 500" }),
+      ev("notice", { level: "warning", content: "Blocked: `run`" }),
+      ev("retry", { content: "Retry 2/5 in 4s" }),
+      ev("notice", { level: "info", content: "**Before release**\n- [x] Review\n- [ ] Ship" }),
+    ];
+    const { container } = render(
+      <BloomMessage.Provider value>
+        <StepGroup group={{ step: 1, events }} />
+      </BloomMessage.Provider>,
+    );
+    expect(container.querySelectorAll(".banner + .banner")).toHaveLength(4);
+    expect(container.querySelectorAll(".banner-icon svg[aria-hidden=true]")).toHaveLength(5);
+    expect(container.querySelector(".banner-error .banner-label")?.textContent).toBe("Error");
+    expect(container.querySelector(".banner-compact .banner-text")?.textContent).toBe(
+      "Context compacted: 1000 → 500",
+    );
+    expect(container.querySelector(".banner-warning code")?.textContent).toBe("run");
+    expect(bloomCss).toMatch(
+      /:not\(pre\) > code \{[^}]*display: inline-block;[^}]*max-width: 100%/,
+    );
+    expect(container.querySelector(".banner-retry")?.textContent).toContain("Retry 2/5 in 4s");
+    expect(container.querySelector(".banner-info strong")?.textContent).toBe("Before release");
+    const checks = container.querySelectorAll<HTMLInputElement>(
+      ".banner-info .task-list-item input",
+    );
+    expect(Array.from(checks, (c) => [c.type, c.checked, c.disabled])).toEqual([
+      ["checkbox", true, true],
+      ["checkbox", false, true],
+    ]);
+    expect(bloomCss).toContain("&:has(+ .banner)");
+    expect(bloomCss).toContain("color-mix(in srgb, var(--error) 11%, var(--pane))");
+    expect(bloomCss).toContain("color-mix(in srgb, var(--warning) 10%, var(--pane))");
+    expect(bloomCss).toMatch(
+      /\.task-list-item input\[type="checkbox"\] \{[^}]*opacity: 1;[^}]*@media \(forced-colors: none\)/,
+    );
+  });
+  it("shows a clock in both Wake-up chips and in the notice, preserving folding and other themes", () => {
+    const events = [
+      ev("tool_use", {
+        toolName: "ScheduleWakeup",
+        content: "**ScheduleWakeup** in 5m\n\n> Run tests",
+      }),
+      ev("notice", { level: "wakeup", content: "Review results\n\nCheck the report." }),
+    ];
+    const row = (bloom: boolean) => (
+      <BloomMessage.Provider value={bloom}>
+        <StepGroup group={{ step: 2, events }} />
+      </BloomMessage.Provider>
+    );
+    const { container, rerender } = render(row(true));
+    const header = container.querySelector(".step-header")!;
+    const chip = () => container.querySelector(".chip-schedule")!;
+    expect(chip().textContent).toBe("Wake-up");
+    expect(chip().querySelector("svg")).toBeTruthy();
+    fireEvent.click(header);
+    expect(chip().closest(".event-row")).toBeTruthy();
+    expect(chip().querySelector("svg")).toBeTruthy();
+    expect(container.textContent).not.toContain("⏰");
+    expect(container.querySelector(".banner-wakeup .banner-icon svg")).toBeTruthy();
+    const toggle = container.querySelector(".banner-toggle")!;
+    expect(container.textContent).not.toContain("Check the report.");
+    fireEvent.click(toggle);
+    expect(container.textContent).toContain("Check the report.");
+    fireEvent.click(toggle);
+    expect(container.textContent).not.toContain("Check the report.");
+    rerender(row(false));
+    expect(chip().textContent).toBe("⏰ Wake-up");
+    expect(container.querySelector(".banner-icon")?.textContent).toBe("⏰");
   });
 });
 
@@ -519,6 +596,18 @@ describe("message status row and timestamps", () => {
     status: "done",
     events: [],
   };
+
+  it("uses a centered compression symbol only for Bloom compaction banners", () => {
+    const msg = { ...base, events: [ev("compact", { content: "Context compacted" })] };
+    const { container, rerender } = render(<MessageItem msg={msg} agents={[agent]} bloom />);
+    const icon = () => container.querySelector(".banner-compact .banner-icon")!;
+    expect(icon().querySelector("svg[aria-hidden=true] path")?.getAttribute("stroke-width")).toBe(
+      "2.8",
+    );
+    expect(container.querySelector(".banner-text")?.textContent).toBe("Context compacted");
+    rerender(<MessageItem msg={msg} agents={[agent]} />);
+    expect(icon().textContent).toBe("⇢");
+  });
 
   it("shows effort and context occupancy under the header, colored by pressure", () => {
     const { container, rerender } = render(

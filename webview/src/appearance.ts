@@ -11,7 +11,12 @@ export const sizes = [12, 13, 14, 15, 16, 17, 18];
 
 type Typography = { font: keyof typeof fonts; size: number };
 type Device = "mobile" | "desktop";
-type Preferences = { theme: string } & Partial<Typography>;
+export const tones = ["Iris", "Jade", "Rose", "Amber"];
+type Preferences = { theme: string; tone?: number; night?: boolean } & Partial<Typography>;
+export const bloomFont = {
+  name: "Google Sans Flex",
+  family: '"Google Sans Flex", system-ui, sans-serif',
+};
 export type ThemeProps = {
   server: ReturnType<typeof useServer>;
   openSettings: () => void;
@@ -19,7 +24,7 @@ export type ThemeProps = {
 export type Theme = {
   id: string;
   name: string;
-  defaults: Typography;
+  defaults: { font: Typography["font"] | "bloom"; size: number };
   devices?: readonly Device[];
   Root?: ComponentType<ThemeProps>;
 };
@@ -33,6 +38,12 @@ export const themes: Theme[] = [
     name: "Ember (Mobile)",
     devices: ["mobile"],
     defaults: { font: "system", size: 15 },
+  },
+  {
+    id: "bloom",
+    name: "Bloom (Mobile)",
+    devices: ["mobile"],
+    defaults: { font: "bloom", size: 15 },
   },
 ];
 
@@ -56,6 +67,8 @@ function read(): Preferences | undefined {
     const prefs: Preferences = { theme: theme.id };
     if (typeof raw.font === "string" && Object.hasOwn(fonts, raw.font)) prefs.font = raw.font;
     if (typeof raw.size === "number" && sizes.includes(raw.size)) prefs.size = raw.size;
+    if (typeof raw.tone === "number" && tones[raw.tone]) prefs.tone = raw.tone;
+    if (typeof raw.night === "boolean") prefs.night = raw.night;
     return prefs;
   } catch {
     return { theme: themes[0].id };
@@ -74,7 +87,17 @@ function apply(next: typeof current) {
   const { theme, prefs } = current;
   const root = document.documentElement;
   root.dataset.theme = theme.id;
-  root.style.setProperty("--font-ui", fonts[prefs.font ?? theme.defaults.font].family);
+  if (theme.id === "bloom") {
+    root.dataset.tone = String(prefs.tone ?? 0);
+    root.dataset.night = prefs.night ? "1" : "0";
+    root.style.setProperty("--reading-size", `${prefs.size ?? 13}px`);
+  } else {
+    delete root.dataset.tone;
+    delete root.dataset.night;
+    root.style.removeProperty("--reading-size");
+  }
+  const font = prefs.font ?? theme.defaults.font;
+  root.style.setProperty("--font-ui", (font === "bloom" ? bloomFont : fonts[font]).family);
   root.style.setProperty("--font-size", `${prefs.size ?? theme.defaults.size}px`);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) meta.content = getComputedStyle(root).getPropertyValue("--bg-secondary").trim();
@@ -119,6 +142,8 @@ export function updateAppearance(change: Partial<Preferences>) {
   const prefs = { ...(current.saved ? (read() ?? current.prefs) : current.prefs), ...change };
   if (prefs.font === undefined) delete prefs.font;
   if (prefs.size === undefined) delete prefs.size;
+  if (prefs.tone === undefined) delete prefs.tone;
+  if (prefs.night === undefined) delete prefs.night;
   let saved = true;
   try {
     localStorage.setItem(key, JSON.stringify(prefs));

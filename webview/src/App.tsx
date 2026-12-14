@@ -1,3 +1,5 @@
+import { Surface } from "./ui/Surface";
+import { useDraftStorage } from "./state/drafts";
 import {
   useState,
   useRef,
@@ -36,7 +38,7 @@ import {
   sessionState,
   stateSummary,
 } from "./panels/scope";
-import { FileOpenContext, parseFileRef, type FileRef } from "./chat/fileRef";
+import { FileOpenContext, fileTarget, type FileRef } from "./chat/fileRef";
 import { extractImageFiles, installMacCtrlClipboard } from "./chat/clipboard";
 import { installMacTextKeys } from "./chat/textKeys";
 import { isImeKeyEvent } from "./chat/ime";
@@ -45,6 +47,12 @@ import { formatRelative, shortModel } from "./format";
 import { MessageItem, MessageBoundary, originLabel, SessionLinkContext } from "./chat/messages";
 import { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
 import { Sidebar } from "./sidebar/Sidebar";
+import { useEdgeStretch } from "./bloom/stretch";
+import { BloomIcon, bloomPanelIcon } from "./bloom/Art";
+
+import { LookSheet } from "./bloom/Sheet";
+import { type SentPull, useDrawerSwipe } from "./bloom/gestures";
+import { BloomFab, dismissSent, sentDestination, SentMessages } from "./bloom/SentMessages";
 import { SettingsDialog } from "./workspace/SettingsDialog";
 import { GitBar } from "./workspace/GitBar";
 import { ReportSwitch } from "./workspace/ReportSwitch";
@@ -142,80 +150,48 @@ const JUMP_PAGE = 200;
 const NO_ISSUES: IssueModules = [];
 const JUMP_MAX_PAGES = 10;
 
-type DraftExtras = {
-  images: Array<{ file: File; preview: string }>;
-  quote: Pick<Message, "id" | "agentId" | "content" | "from"> | null;
-};
-const emptyExtras: DraftExtras = { images: [], quote: null };
-
 // The selected workspace and its unsent content must outlive a theme's root.
 function useDrafts(workspaces: Workspace[]) {
   const [activeWsId, setActiveWsId] = useState<string | null>(() => readSetting("activeWsId"));
   const activeWsIdRef = useRef(activeWsId);
   activeWsIdRef.current = activeWsId;
   const [hasInput, setHasInput] = useState(false);
-  const inputMapRef = useRef(new Map<string, string>());
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const sendingRef = useRef(false);
   const [uploading, setUploading] = useState(false);
-  const [extras, setExtras] = useState(new Map<string, DraftExtras>());
   // Streaming replaces the workspace array without changing membership.
   const ids = workspaces.map((w) => w.id).join("\0");
   const workspaceIds = useMemo(() => new Set(ids ? ids.split("\0") : []), [ids]);
-  useEffect(() => {
-    for (const id of inputMapRef.current.keys()) {
-      if (!workspaceIds.has(id)) inputMapRef.current.delete(id);
-    }
-    setExtras((all) => {
-      const kept = new Map(all);
-      for (const id of all.keys()) {
-        if (!workspaceIds.has(id)) kept.delete(id);
-      }
-      return kept.size === all.size ? all : kept;
-    });
-  }, [workspaceIds]);
-
-  // A send may finish after removal. Release previews only as they leave the drafts.
-  const previews = useRef(new Set<string>());
-  useEffect(() => {
-    const next = new Set<string>();
-    for (const draft of extras.values()) {
-      for (const image of draft.images) next.add(image.preview);
-    }
-    for (const url of previews.current) {
-      if (!next.has(url)) URL.revokeObjectURL(url);
-    }
-    previews.current = next;
-  }, [extras]);
-  const updateExtras = useCallback(
-    (change: (prev: DraftExtras) => DraftExtras) => {
-      if (!activeWsId) return;
-      setExtras((all) => {
-        const next = change(all.get(activeWsId) ?? emptyExtras);
-        const copy = new Map(all);
-        if (next.images.length || next.quote) copy.set(activeWsId, next);
-        else copy.delete(activeWsId);
-        return copy;
-      });
-    },
-    [activeWsId],
-  );
-  const { images: pendingImages, quote: quotedMsg } = extras.get(activeWsId ?? "") ?? emptyExtras;
+  const storage = useDraftStorage(activeWsId, workspaceIds);
   return {
     workspaceIds,
     activeWsId,
     setActiveWsId,
     activeWsIdRef,
-    inputMapRef,
+    ...storage,
     textareaRef,
     hasInput,
     setHasInput,
     sendingRef,
     uploading,
     setUploading,
-    pendingImages,
-    quotedMsg,
-    updateExtras,
+  };
+}
+
+function addressedTo(text: string) {
+  return text.match(/(?:^|\s)@(\S+)/)?.[1] ?? null;
+}
+
+function memberThread(ws: Workspace, member: AgentInfo) {
+  return {
+    ...ws,
+    agents: [member],
+    messages: ws.messages.filter((m) => {
+      if (m.kind === "agent") return m.agentId === member.id;
+      if (m.kind !== "user" || m.from) return false;
+      const to = addressedTo(m.content);
+      return to === member.name || to === member.id;
+    }),
   };
 }
 
@@ -235,7 +211,12 @@ export function App() {
       {theme.Root ? (
         <theme.Root server={server} openSettings={openSettings} />
       ) : (
-        <DefaultUI server={server} openSettings={openSettings} drafts={drafts} />
+        <DefaultUI
+          server={server}
+          openSettings={openSettings}
+          drafts={drafts}
+          bloom={theme.id === "bloom"}
+        />
       )}
       {showSettings && (
         <SettingsDialog models={server.models} onClose={() => setShowSettings(false)} />
@@ -248,7 +229,8 @@ function DefaultUI({
   server,
   openSettings,
   drafts,
-}: ThemeProps & { drafts: ReturnType<typeof useDrafts> }) {
+  bloom,
+}: ThemeProps & { drafts: ReturnType<typeof useDrafts>; bloom: boolean }) {
   const {
     workspaceIds,
     activeWsId,
@@ -320,6 +302,10 @@ function DefaultUI({
   // those in no project.
   const [purgeScope, setPurgeScope] = useState<{ projectId: string | null } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (drafts.failed)
+      setNotice("Browser storage unavailable. Your latest draft may not survive a reload.");
+  }, [drafts.failed]);
   useEffect(() => {
     if (!notice) return;
     const t = setTimeout(() => setNotice(null), 8000);
@@ -397,17 +383,38 @@ function DefaultUI({
       const scroller = messagesContainerRef.current;
       const focused = document.activeElement === textareaRef.current;
       // Measured before the box changes: whether to stay glued to the end.
-      const atBottom = scroller ? scroller.clientHeight > 0 && isAtBottom(scroller) : false;
+      const inBloom = el.dataset.theme === "bloom";
+      const atBottom =
+        !!scroller && scroller.clientHeight > 0 && isAtBottom(scroller, inBloom ? 8 : 4);
+      appRef.current?.toggleAttribute("data-keyboard-open", keyboard);
       const vars = viewportVars(f);
       if (vars.height) el.style.setProperty("--app-height", vars.height);
       else el.style.removeProperty("--app-height");
       if (vars.offset) el.style.setProperty("--app-offset", vars.offset);
       else el.style.removeProperty("--app-offset");
-      if (focused && scroller) scroller.scrollTop = scroller.scrollHeight;
+      if ((inBloom ? atBottom : focused) && scroller) scroller.scrollTop = scroller.scrollHeight;
       if (keyboard !== keyboardWasOpen) {
         // The scroller's box just changed height: see settleScroller.
         keyboardWasOpen = keyboard;
-        requestAnimationFrame(() => settleScroller(scroller, atBottom || focused));
+        if (
+          focused &&
+          keyboard &&
+          inBloom &&
+          !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+        ) {
+          textareaRef.current
+            ?.closest(".input-row")
+            ?.animate?.(
+              [
+                { transform: "translateY(15px) scale(.97,1.07)" },
+                { transform: "translateY(-5px) scale(1.01,.965)", offset: 0.52 },
+                { transform: "translateY(1px) scale(.998,1.01)", offset: 0.8 },
+                { transform: "none" },
+              ],
+              { duration: 420, easing: "cubic-bezier(.22,.65,.3,1)" },
+            );
+        }
+        requestAnimationFrame(() => settleScroller(scroller, atBottom || (focused && !inBloom)));
       }
     };
     apply();
@@ -517,6 +524,15 @@ function DefaultUI({
   const [cmdIdx, setCmdIdx] = useState(0);
   const [sidebarWidth, setSidebarWidth] = useState(260);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [showLook, setShowLook] = useState(false);
+  const openLook = useCallback(() => setShowLook(true), []);
+  const closeDrawer = useCallback(() => setSidebarOpen(false), []);
+  useEffect(() => {
+    if (!bloom) setShowLook(false);
+  }, [bloom]);
+  const [sent, setSent] = useState<{ wsId: string; pull?: SentPull } | null>(null);
+  useEffect(() => setSent(null), [activeWsId, bloom]);
+  const showingSent = bloom && sent !== null && sent.wsId === activeWsId;
   // The drawer's overlay outlives it a moment: the second tap of a double
   // tap on a session lands on it, not on whatever the closing drawer uncovers.
   const [sidebarShield, setSidebarShield] = useState(false);
@@ -591,6 +607,33 @@ function DefaultUI({
     [workspaces],
   );
   const activeWs = workspaces.find((w) => w.id === activeWsId);
+  const [filters, setFilters] = useState(() => new Map<string, string>());
+  const selectMember = useCallback(
+    (id: string | null) => {
+      if (!activeWsId) return;
+      setFilters((prev) => {
+        const next = new Map(prev);
+        if (id) next.set(activeWsId, id);
+        else next.delete(activeWsId);
+        return next;
+      });
+    },
+    [activeWsId],
+  );
+  const filterId = activeWs && bloom ? filters.get(activeWs.id) : undefined;
+  const member =
+    filterId && activeWs && activeWs.agents.length > 1
+      ? activeWs.agents.find((a) => a.id === filterId)
+      : undefined;
+  useEffect(() => {
+    if (filterId && !member) selectMember(null);
+  }, [filterId, member, selectMember]);
+  const thread = useMemo(
+    () => (activeWs && member ? memberThread(activeWs, member) : activeWs),
+    [activeWs, member],
+  );
+  const memberId = member?.id;
+  useEdgeStretch(appRef, bloom ? (activeWs?.id ?? "empty") : undefined);
   const activeProject = activeWs?.projectLink
     ? projects.find((p) => p.id === activeWs.projectLink!.projectId)
     : undefined;
@@ -631,7 +674,7 @@ function DefaultUI({
     () => scopeSessions(activeWs, workspaces, activeProject),
     [activeWs, workspaces, activeProject],
   );
-  const activeWorkCount = activeWs ? workCount([activeWs]) : 0;
+  const activeWorkCount = thread ? workCount([thread]) : 0;
   const railItems: RailItem[] = [
     ...(activeProject
       ? [
@@ -678,7 +721,7 @@ function DefaultUI({
     return (wsId: string) => {
       let open = byWs.get(wsId);
       if (!open) {
-        open = (ref) => showFile(wsId, parseFileRef(ref) ?? { path: ref }, fileScope);
+        open = (ref) => showFile(wsId, fileTarget(ref), fileScope);
         byWs.set(wsId, open);
       }
       return open;
@@ -821,10 +864,8 @@ function DefaultUI({
     setShowCreate(true);
   }, []);
   const onReplayDemo = useCallback(() => {
-    const wsId = startReplayDemo();
-    setActiveWsId(wsId);
-    setSidebarOpen(false);
-  }, [startReplayDemo, setActiveWsId]);
+    startReplayDemo(onSelectWorkspace);
+  }, [startReplayDemo, onSelectWorkspace]);
   const onPurgeArchived = useCallback(
     (projectId: string | null) => setPurgeScope({ projectId }),
     [],
@@ -932,6 +973,35 @@ function DefaultUI({
     msgId: string;
     pages: number;
   } | null>(null);
+  const closeSent = useCallback(
+    (id?: string, card?: HTMLElement) => {
+      const view = appRef.current?.querySelector<HTMLElement>(".sent-view");
+      if (view?.dataset.leaving) return;
+      const chat = messagesContainerRef.current;
+      const target = id && card && chat ? sentDestination(chat, id, card) : undefined;
+      dismissSent(
+        view,
+        () => {
+          if (target) {
+            stuckToBottomRef.current = false;
+            userScrolledUpRef.current = true;
+            setPendingJump(null);
+          } else if (id && activeWsId) setPendingJump({ wsId: activeWsId, msgId: id, pages: 0 });
+          setSent(null);
+        },
+        target,
+      );
+    },
+    [activeWsId],
+  );
+  const showSent = useCallback(
+    (open: boolean, pull?: SentPull) => {
+      if (open && activeWsId) setSent({ wsId: activeWsId, pull });
+      else closeSent();
+    },
+    [activeWsId, closeSent],
+  );
+  useDrawerSwipe(appRef, bloom, setSidebarOpen, showSent);
   const jumpToMessage = useCallback(
     (wsId: string, msgId: string) => {
       setActiveWsId(wsId);
@@ -957,6 +1027,17 @@ function DefaultUI({
   }, [sortedWorkspaces, activeWsId, workspaces, setActiveWsId]);
 
   useLayoutEffect(() => {
+    if (!hasActive) return;
+    composingRef.current = false;
+    if (
+      !focusComposerRef.current &&
+      textareaRef.current?.closest(".input-area:has(.bloom-write)")
+    ) {
+      textareaRef.current.blur();
+      setEditing(false);
+    }
+    setMentionQuery(null);
+    setCmdQuery(null);
     const restored = activeWsId ? (inputMapRef.current.get(activeWsId) ?? "") : "";
     const el = textareaRef.current;
     if (el) {
@@ -969,14 +1050,25 @@ function DefaultUI({
       }
     }
     setHasInput(restored.trim().length > 0);
-    setMentionTarget(restored.match(/(?:^|\s)@(\S+)/)?.[1] ?? null);
+    setMentionTarget(addressedTo(restored));
     userScrolledUpRef.current = false;
     stuckToBottomRef.current = true;
     prevMsgCountRef.current = 0;
     requestAnimationFrame(() => {
       messagesEndRef.current?.scrollIntoView();
     });
-  }, [activeWsId, inputMapRef, setHasInput, textareaRef]);
+    // Some mobile IMEs replace the value without sending a final input event.
+    const drafts = inputMapRef.current;
+    const flush = () => {
+      if (activeWsId && el && el.value !== (drafts.get(activeWsId) ?? ""))
+        drafts.set(activeWsId, el.value);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [activeWsId, hasActive, inputMapRef, setHasInput, textareaRef]);
 
   // Also on every reconnect: the newest page resyncs in place, without
   // touching the draft or the reader's scroll position.
@@ -1001,10 +1093,10 @@ function DefaultUI({
   const anchorRef = useRef<{ wsId: string; firstId: string; height: number; top: number } | null>(
     null,
   );
-  const onMessagesScroll = useCallback(() => {
+  const loadEarlier = useCallback(() => {
     const el = messagesContainerRef.current;
-    if (!el || !activeWs || activeWs.loadingOlder) return;
-    if (el.scrollTop < 80 && activeWs.hasMore) {
+    if (!connected || !el || !activeWs || activeWs.loadingOlder) return;
+    if (activeWs.hasMore) {
       const oldest = activeWs.messages[0];
       if (oldest) {
         anchorRef.current = {
@@ -1016,17 +1108,7 @@ function DefaultUI({
         loadMessages(activeWs.id, oldest.timestamp);
       }
     }
-  }, [activeWs, loadMessages]);
-
-  const firstMsgId = activeWs?.messages[0]?.id;
-  useLayoutEffect(() => {
-    const a = anchorRef.current;
-    const el = messagesContainerRef.current;
-    if (!a || !el || !activeWs || a.wsId !== activeWs.id) return;
-    if (firstMsgId === a.firstId) return;
-    anchorRef.current = null;
-    el.scrollTop = a.top + (el.scrollHeight - a.height);
-  }, [firstMsgId, activeWs]);
+  }, [activeWs, connected, loadMessages]);
 
   const prevMsgCountRef = useRef(0);
   const userScrolledUpRef = useRef(false);
@@ -1037,6 +1119,47 @@ function DefaultUI({
   const lastScrollTopRef = useRef(0);
   const wasStreamingRef = useRef(false);
 
+  const fillMemberPage = useRef(false);
+  useLayoutEffect(() => {
+    anchorRef.current = null;
+    fillMemberPage.current = !!memberId;
+    prevMsgCountRef.current = 0;
+    userScrolledUpRef.current = false;
+    stuckToBottomRef.current = true;
+    lastScrollTopRef.current = 0;
+  }, [activeWsId, memberId]);
+
+  useEffect(() => {
+    const el = messagesContainerRef.current;
+    if (
+      !fillMemberPage.current ||
+      !connected ||
+      !activeWs?.messagesLoaded ||
+      activeWs.loadingOlder ||
+      pendingJump ||
+      showingSent ||
+      !el?.clientHeight
+    )
+      return;
+    // One automatic page per selection. Sparse history can span thousands of unrelated turns.
+    fillMemberPage.current = false;
+    if (el.scrollHeight <= el.clientHeight + 1) loadEarlier();
+  }, [activeWs, memberId, connected, pendingJump, showingSent, loadEarlier]);
+
+  const firstMsgId = activeWs?.messages[0]?.id;
+  useLayoutEffect(() => {
+    const a = anchorRef.current;
+    const el = messagesContainerRef.current;
+    if (!a || !el || !activeWs || a.wsId !== activeWs.id) return;
+    if (firstMsgId === a.firstId) return;
+    anchorRef.current = null;
+    el.scrollTop = a.top + (el.scrollHeight - a.height);
+    if (memberId && prevMsgCountRef.current && el.scrollHeight > el.clientHeight) {
+      userScrolledUpRef.current = true;
+      stuckToBottomRef.current = false;
+    }
+  }, [firstMsgId, activeWs, memberId]);
+
   const onMessagesScrollTrack = useCallback(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
@@ -1046,9 +1169,10 @@ function DefaultUI({
     else if (el.scrollTop < lastScrollTopRef.current || userScrolledUpRef.current) {
       stuckToBottomRef.current = false;
     }
+    const readingBack = el.scrollTop < lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
-    onMessagesScroll();
-  }, [onMessagesScroll]);
+    if (el.scrollTop < 80 && !showingSent && (!memberId || readingBack)) loadEarlier();
+  }, [loadEarlier, showingSent, memberId]);
 
   // The composer growing (a long draft, the command list) takes the
   // transcript's room from below: a reader at the end stays there. Keyed on
@@ -1057,13 +1181,16 @@ function DefaultUI({
   useEffect(() => {
     const el = messagesContainerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    let height = el.clientHeight;
+    const available = () => el.clientHeight - (messagesEndRef.current?.offsetHeight ?? 0);
+    let height = available();
     const ro = new ResizeObserver(() => {
       // At the end in the old box (content that grew meanwhile, a box the
       // reader opened, says not); a pixel short is settleScroller's nudge.
-      const wasAtEnd = el.scrollHeight - el.scrollTop - height <= 8;
-      const shrank = el.clientHeight < height;
-      height = el.clientHeight;
+      const next = available();
+      const wasAtEnd =
+        Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight + next - height) <= 8;
+      const shrank = next < height;
+      height = next;
       if (shrank && wasAtEnd && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
         el.scrollTop = el.scrollHeight;
       }
@@ -1077,12 +1204,13 @@ function DefaultUI({
   // while something streams (or just finished): a reply growing because the
   // reader opened a box must stay where they tapped.
   useLayoutEffect(() => {
-    const msgs = activeWs?.messages ?? [];
+    const msgs = thread?.messages ?? [];
     const prevCount = prevMsgCountRef.current;
     prevMsgCountRef.current = msgs.length;
     const streaming = msgs.some((m) => m.status === "streaming");
     const wasStreaming = wasStreamingRef.current;
     wasStreamingRef.current = streaming;
+    if (showingSent) return;
     if (prevCount === 0 && msgs.length > 0) {
       messagesEndRef.current?.scrollIntoView();
     } else if (msgs.length > prevCount) {
@@ -1093,7 +1221,7 @@ function DefaultUI({
       const el = messagesContainerRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     }
-  }, [activeWs?.messages]);
+  }, [thread?.messages, showingSent]);
 
   useEffect(() => {
     const jump = pendingJump;
@@ -1105,12 +1233,20 @@ function DefaultUI({
     }
     if (!activeWs || !activeWs.messagesLoaded) return;
     if (activeWs.messages.some((m) => m.id === jump.msgId)) {
+      if (memberId && !thread?.messages.some((m) => m.id === jump.msgId)) {
+        selectMember(null);
+        return;
+      }
       setPendingJump(null);
       setHighlightMsgId(jump.msgId);
       setTimeout(() => {
-        document
-          .getElementById(`msg-${jump.msgId}`)
-          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+        document.getElementById(`msg-${jump.msgId}`)?.scrollIntoView({
+          behavior:
+            bloom && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+              ? "instant"
+              : "smooth",
+          block: "center",
+        });
         setTimeout(() => setHighlightMsgId(null), 2000);
       }, 100);
       return;
@@ -1127,22 +1263,61 @@ function DefaultUI({
       setPendingJump(null);
       setNotice("That message is no longer in the history.");
     }
-  }, [pendingJump, activeWsId, activeWs, loadMessages]);
+  }, [pendingJump, activeWsId, activeWs, loadMessages, bloom, memberId, thread, selectMember]);
 
   const isAnyRunning = activeWs?.agents.some(isAgentActive) ?? false;
   const hasAgents = (activeWs?.agents.length ?? 0) > 0;
 
   // The agent a Send would go to: first @mention in the draft, else the
-  // default agent. The primary button morphs to Stop while it is busy.
+  // default agent.
   const [mentionTarget, setMentionTarget] = useState<string | null>(null);
   const targetAgent = useMemo(() => {
     if (!activeWs || activeWs.agents.length === 0) return null;
     if (mentionTarget) {
-      const hit = activeWs.agents.find((a) => a.name === mentionTarget);
+      const hit = activeWs.agents.find((a) => a.name === mentionTarget || a.id === mentionTarget);
       if (hit) return hit;
     }
-    return activeWs.agents.find((a) => a.isDefault) ?? activeWs.agents[0];
-  }, [activeWs, mentionTarget]);
+    return member ?? activeWs.agents.find((a) => a.isDefault) ?? activeWs.agents[0];
+  }, [activeWs, mentionTarget, member]);
+  const [editing, setEditing] = useState(false);
+  const emptyComposer = !hasInput && !pendingImages.length && !quotedMsg;
+  const floating = bloom && !editing && emptyComposer;
+  const focusBloom = () => {
+    const box = messagesContainerRef.current;
+    if (box) stuckToBottomRef.current = isAtBottom(box, 8);
+    setEditing(true);
+  };
+  useLayoutEffect(() => {
+    // Opening swaps the floating clearance for an in-flow composer before
+    // visualViewport sees the first keyboard frame.
+    const box = messagesContainerRef.current;
+    if (bloom && editing && box && stuckToBottomRef.current) box.scrollTop = box.scrollHeight;
+  }, [bloom, editing]);
+  useEffect(() => {
+    if (!bloom || !editing || !emptyComposer) return;
+    const collapse = () => {
+      textareaRef.current?.blur();
+      setEditing(false);
+    };
+    const onPage = () => {
+      if (document.visibilityState === "hidden") collapse();
+    };
+    const outside = (e: PointerEvent) => {
+      if (
+        e.target instanceof Element &&
+        !e.target.closest(".input-area,.bloom-interrupts,button,a,[role=button]")
+      )
+        collapse();
+    };
+    window.addEventListener("blur", collapse);
+    document.addEventListener("visibilitychange", onPage);
+    document.addEventListener("pointerdown", outside, true);
+    return () => {
+      window.removeEventListener("blur", collapse);
+      document.removeEventListener("visibilitychange", onPage);
+      document.removeEventListener("pointerdown", outside, true);
+    };
+  }, [bloom, editing, emptyComposer, textareaRef]);
   const targetBusy = !!targetAgent && agentQueues(targetAgent);
   const othersRunning = activeWs?.agents.some((a) => a.busy && a.id !== targetAgent?.id) ?? false;
 
@@ -1199,8 +1374,9 @@ function DefaultUI({
         resizeComposer(el);
       }
       setHasInput(text.trim().length > 0);
+      setMentionTarget(addressedTo(text));
     },
-    [activeWsId, inputMapRef, setHasInput, textareaRef],
+    [activeWsId, inputMapRef, setHasInput, setMentionTarget, textareaRef],
   );
 
   // Lines picked in the Files panel, quoted into the composer under their
@@ -1268,10 +1444,17 @@ function DefaultUI({
 
   const applyMention = useCallback(
     (agentName: string) => {
-      const val = textareaRef.current?.value ?? "";
-      const atIdx = val.lastIndexOf("@");
+      const el = textareaRef.current;
+      if (!el) return;
+      const before = el.value.slice(0, el.selectionStart);
+      const atIdx = before.lastIndexOf("@");
       if (atIdx !== -1) {
-        setDivText(val.slice(0, atIdx) + `@${agentName} `);
+        const prefix = before.slice(0, atIdx) + "@" + agentName;
+        const tail = el.value.slice(el.selectionEnd);
+        const space = tail.startsWith(" ") ? "" : " ";
+        setDivText(prefix + space + tail);
+        const cursor = prefix.length + 1;
+        el.setSelectionRange(cursor, cursor);
       }
       setMentionQuery(null);
       textareaRef.current?.focus();
@@ -1317,9 +1500,11 @@ function DefaultUI({
           setUploading(false);
         }
       }
+      const recipient =
+        member && !addressedTo(text) ? (/\s/.test(member.name) ? member.id : member.name) : null;
       sent = await sendMessage(
         ws.id,
-        text,
+        recipient ? ("@" + recipient + " " + text).trim() : text,
         undefined,
         images,
         quotedMsg
@@ -1331,6 +1516,23 @@ function DefaultUI({
     }
     // Not sent: the draft, images and quote stay for another try.
     if (!sent) return;
+    if (
+      bloom &&
+      activeWsIdRef.current === ws.id &&
+      !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
+      textareaRef.current
+        ?.closest(".input-row")
+        ?.animate?.(
+          [
+            { transform: "scale(1)" },
+            { transform: "scale(.97,1.04)" },
+            { transform: "translateY(-5px) scale(1.01,.96)" },
+            { transform: "none" },
+          ],
+          { duration: 410, easing: "cubic-bezier(.2,.8,.24,1)" },
+        );
+    }
     updateExtras((prev) => ({
       images: prev.images.filter((image) => !pendingImages.includes(image)),
       quote: prev.quote === quotedMsg ? null : prev.quote,
@@ -1350,9 +1552,16 @@ function DefaultUI({
       el.value = "";
       el.style.height = "36px";
     }
+    if (bloom) {
+      setMentionTarget(null);
+      setEditing(false);
+      el?.blur();
+    }
     setHasInput(false);
   }, [
     sendMessage,
+    bloom,
+    member,
     pendingImages,
     quotedMsg,
     activeWsIdRef,
@@ -1416,19 +1625,18 @@ function DefaultUI({
     }
   };
 
-  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const el = e.target;
+  const handleTextareaChange = (el: HTMLTextAreaElement) => {
     const val = el.value;
     const has = val.trim().length > 0;
     if (has !== hasInput) setHasInput(has);
     if (activeWsId) inputMapRef.current.set(activeWsId, val);
-    setMentionTarget(val.match(/(?:^|\s)@(\S+)/)?.[1] ?? null);
+    setMentionTarget(addressedTo(val));
 
     resizeComposer(el);
 
     const before = val.slice(0, el.selectionStart);
 
-    const atMatch = before.match(/@(\w*)$/);
+    const atMatch = before.match(/(?:^|\s)@([^\s@]*)$/);
     if (atMatch) {
       setMentionQuery(atMatch[1]);
       setMentionIdx(0);
@@ -1445,6 +1653,107 @@ function DefaultUI({
     }
   };
 
+  const avatars = thread && (
+    <span className="agents-chip-avatars">
+      {thread.agents.slice(0, 3).map((a) => (
+        <AgentAvatar
+          bloom={bloom}
+          key={a.id}
+          agent={a}
+          size={bloom ? 18 : 20}
+          workspace={activeWs}
+        />
+      ))}
+    </span>
+  );
+  const stopActions =
+    activeWs && (othersRunning || targetBusy) ? (
+      <>
+        {othersRunning && (
+          <button
+            className="btn-abort btn-abort-others"
+            aria-label={bloom ? "Stop all" : undefined}
+            title="Stop what every agent is doing now; background tasks keep going"
+            onClick={() => interrupt(activeWs.id)}
+          >
+            <span className="btn-text">Stop all</span>
+            <span className="btn-icon" aria-hidden="true">
+              {bloom ? <BloomIcon name="stop_all" /> : "⏹"}
+            </span>
+          </button>
+        )}
+        {targetBusy && (
+          <button
+            className="btn-abort"
+            aria-label={bloom ? `Stop ${targetAgent.name}` : undefined}
+            title={`Stop ${targetAgent.name}'s turn; background tasks keep going`}
+            onClick={() => interrupt(activeWs.id, targetAgent.id)}
+          >
+            {bloom ? <BloomIcon name="stop" /> : "◼"}
+          </button>
+        )}
+      </>
+    ) : null;
+  const headerRail = (
+    <Rail
+      className="header-rail"
+      items={railItems}
+      renderIcon={bloom ? bloomPanelIcon : undefined}
+    />
+  );
+  const sessionLabel = thread ? chipLabel(thread, connected) : "";
+  const stateLabel = thread && bloom ? bloomSessionLabel(thread, connected) : "";
+  const compactLabel = member
+    ? ["@" + member.name, stateLabel].filter(Boolean).join(" · ")
+    : stateLabel;
+  const connectionLabel = connected ? "online" : "offline";
+  const sessionButton = activeWs && thread && (
+    <button
+      ref={agentsChipRef}
+      aria-label={bloom ? "Session agents & background tasks" : undefined}
+      aria-describedby={bloom ? "bloom-session-state" : undefined}
+      className={bloom ? "agents-chip bloom-presence" : "agents-chip"}
+      data-connected={bloom ? connected : undefined}
+      aria-expanded={!!agentPopover}
+      aria-pressed={!!agentPopover}
+      title="Session agents & background tasks"
+      onClick={toggleAgentsPopover}
+    >
+      {bloom && !activeWs.agents.length ? <BloomIcon name="group" /> : avatars}
+      {bloom ? (
+        <>
+          <span hidden id="bloom-session-state">
+            {member && "@" + member.name + " · "}
+            {sessionLabel.includes(connectionLabel)
+              ? sessionLabel
+              : connectionLabel + " · " + sessionLabel}
+            {activeWorkCount > 0 && ` · ${activeWorkCount} background item(s)`}
+          </span>
+          {thread.agents.length > 3 && (
+            <span className="agents-more">+{thread.agents.length - 3}</span>
+          )}
+          {!compactLabel && headerTitle(activeWs) !== activeWs.name && (
+            <span className="bloom-project">{activeWs.project}</span>
+          )}
+          {compactLabel && (
+            <span className="agents-chip-label" title={compactLabel}>
+              {compactLabel}
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <span className={`agent-status-dot agent-status-${chipDot(activeWs, connected)}`} />
+          <span className="agents-chip-label">{sessionLabel}</span>
+        </>
+      )}
+      {activeWorkCount > 0 && (
+        <span className="agents-chip-count" title={`${activeWorkCount} background item(s)`}>
+          {activeWorkCount}
+        </span>
+      )}
+    </button>
+  );
   return (
     <SessionLinkContext.Provider value={sessionLinks}>
       <div className="app" ref={appRef}>
@@ -1469,6 +1778,8 @@ function DefaultUI({
           style={{ width: sidebarWidth }}
         >
           <Sidebar
+            onAppearance={bloom ? openLook : undefined}
+            onCloseDrawer={bloom ? closeDrawer : undefined}
             workspaces={workspaces}
             projects={projects}
             activeWsId={activeWsId}
@@ -1492,6 +1803,8 @@ function DefaultUI({
             onPurgeArchived={onPurgeArchived}
             onArchiveProject={onArchiveProject}
             onRenameProject={renameProject}
+            onArchiveWorkspace={archiveWorkspace}
+            onRestoreWorkspace={unarchiveWorkspace}
             onRestoreProject={onRestoreProject}
             onDebugSnapshot={takeSnapshot}
             onSettings={openSettings}
@@ -1504,52 +1817,47 @@ function DefaultUI({
         <div className="main-panel">
           {activeWs ? (
             <>
-              <div className="panel-header" ref={headerRef}>
+              <div className="panel-header" ref={headerRef} inert={showingSent}>
                 <div className="panel-header-top">
-                  <button className="mobile-menu-btn" onClick={() => setSidebarOpen(true)}>
-                    &#9776;
-                  </button>
-                  <span className="panel-title" title={headerTitle(activeWs)}>
-                    {headerTitle(activeWs)}
-                  </span>
                   <button
-                    ref={agentsChipRef}
-                    className="agents-chip"
-                    aria-expanded={!!agentPopover}
-                    aria-pressed={!!agentPopover}
-                    title="Session agents & background tasks"
-                    onClick={toggleAgentsPopover}
+                    className="mobile-menu-btn"
+                    aria-label="Open workspaces"
+                    onClick={() => setSidebarOpen(true)}
                   >
-                    <span className="agents-chip-avatars">
-                      {activeWs.agents.slice(0, 3).map((a) => (
-                        <AgentAvatar key={a.id} agent={a} size={20} />
-                      ))}
-                    </span>
-                    <span
-                      className={`agent-status-dot agent-status-${chipDot(activeWs, connected)}`}
-                    />
-                    <span className="agents-chip-label">{chipLabel(activeWs, connected)}</span>
-                    {activeWorkCount > 0 && (
-                      <span
-                        className="agents-chip-count"
-                        title={`${activeWorkCount} background item(s)`}
-                      >
-                        {activeWorkCount}
-                      </span>
-                    )}
+                    {bloom ? <BloomIcon name="menu" /> : "☰"}
                   </button>
+                  {bloom ? (
+                    <span key={activeWs.id} className="panel-title" title={headerTitle(activeWs)}>
+                      {activeWs.name}
+                      {compactLabel && headerTitle(activeWs) !== activeWs.name && (
+                        <span className="bloom-project"> · {activeWs.project}</span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="panel-title" title={headerTitle(activeWs)}>
+                      {headerTitle(activeWs)}
+                    </span>
+                  )}
+                  {bloom ? headerRail : sessionButton}
                 </div>
-                <div className="workspace-info-bar">
+                <div
+                  className="workspace-info-bar"
+                  data-short-branch={
+                    bloom && activeWs.git?.branch && activeWs.git.branch.length <= 10
+                      ? ""
+                      : undefined
+                  }
+                >
                   <span className="ws-info-item" title={activeWs.cwd}>
                     <span className="ws-info-icon">&#128193;</span>
                     <span className="ws-info-path">
                       <bdi>{activeWs.cwd}</bdi>
                     </span>
                   </span>
+                  {bloom && sessionButton}
                   <GitBar git={activeWs.git ?? null} pr={activeWs.pr ?? null} />
                   <span className="ws-info-spacer" />
-                  {/* Phones: the panels' rail shares the branch's line. */}
-                  <Rail className="header-rail" items={railItems} />
+                  {!bloom && headerRail}
                   <ReportSwitch
                     link={activeWs.projectLink}
                     onSet={(reports) => setReporting(activeWs.id, reports)}
@@ -1580,17 +1888,22 @@ function DefaultUI({
                 )}
               </div>
 
-              <div className="messages" ref={messagesContainerRef} onScroll={onMessagesScrollTrack}>
+              <div
+                className="messages"
+                ref={messagesContainerRef}
+                onScroll={onMessagesScrollTrack}
+                inert={showingSent}
+              >
                 <FileOpenContext.Provider value={fileOpener(activeWs.id)}>
                   {(() => {
-                    const msgs = activeWs.messages;
+                    const msgs = thread?.messages ?? [];
                     const total = msgs.length;
                     if (!activeWs.messagesLoaded) {
                       return (
                         <HistoryHint hasMore={false} loading={false} loaded={false} count={0} />
                       );
                     }
-                    if (total === 0) {
+                    if (total === 0 && !member) {
                       return (
                         <div className="empty-state">
                           {activeWs.agents.length === 0
@@ -1601,12 +1914,29 @@ function DefaultUI({
                     }
                     return (
                       <>
-                        <HistoryHint
-                          hasMore={!!activeWs.hasMore}
-                          loading={!!activeWs.loadingOlder}
-                          loaded
-                          count={total}
-                        />
+                        {member && activeWs.hasMore && !activeWs.loadingOlder ? (
+                          <div className="history-hint">
+                            <button
+                              className="btn-inline"
+                              disabled={!connected}
+                              onClick={loadEarlier}
+                            >
+                              Load earlier messages for @{member.name}
+                            </button>
+                          </div>
+                        ) : (
+                          <HistoryHint
+                            hasMore={!!activeWs.hasMore}
+                            loading={!!activeWs.loadingOlder}
+                            loaded
+                            count={total}
+                          />
+                        )}
+                        {member && total === 0 && !activeWs.loadingOlder && (
+                          <div className="empty-state">
+                            No messages for @{member.name} in loaded history.
+                          </div>
+                        )}
                         {msgs.map((msg, i) => {
                           const prev = i > 0 ? msgs[i - 1] : null;
                           const compact =
@@ -1617,6 +1947,7 @@ function DefaultUI({
                             msg.turnId === prev.turnId;
                           const item = (
                             <MessageItem
+                              bloom={bloom}
                               msg={msg}
                               agents={msg.status === "streaming" ? activeWs.agents : settledAgents}
                               compact={compact}
@@ -1647,10 +1978,33 @@ function DefaultUI({
                     );
                   })()}
                 </FileOpenContext.Provider>
-                <div ref={messagesEndRef} />
+                <div ref={messagesEndRef} className={floating ? "bloom-clearance" : undefined} />
               </div>
 
-              <div className="input-area">
+              {bloom && !showingSent && (
+                <button className="sent-entry" onClick={() => showSent(true)}>
+                  My messages
+                </button>
+              )}
+              {showingSent && (
+                <SentMessages
+                  key={activeWs.id}
+                  workspace={activeWs}
+                  messages={thread?.messages}
+                  memberName={member?.name}
+                  transcript={messagesContainerRef}
+                  connected={connected}
+                  onEarlier={loadEarlier}
+                  pull={sent.pull}
+                  onClose={() => closeSent()}
+                  onJump={closeSent}
+                  stopActions={stopActions}
+                />
+              )}
+              <div
+                className={floating ? "input-area bloom-idle" : "input-area"}
+                inert={showingSent}
+              >
                 {quotedMsg &&
                   (() => {
                     const qa = activeWs.agents.find((a) => a.id === quotedMsg.agentId);
@@ -1659,7 +2013,12 @@ function DefaultUI({
                         <div className="quote-bar-content">
                           <span className="quote-bar-agent">
                             {qa ? (
-                              <AgentAvatar agent={qa} size={16} />
+                              <AgentAvatar
+                                bloom={bloom}
+                                agent={qa}
+                                size={16}
+                                workspace={activeWs}
+                              />
                             ) : quotedMsg.from ? (
                               "◆"
                             ) : (
@@ -1712,7 +2071,7 @@ function DefaultUI({
                           applyMention(a.name);
                         }}
                       >
-                        <AgentAvatar agent={a} size={20} />
+                        <AgentAvatar bloom={bloom} agent={a} size={20} workspace={activeWs} />
                         <span className="mention-name">{a.name}</span>
                         <span
                           className={`mention-model mb-${backendOfModel(a.model, models)}`}
@@ -1739,7 +2098,28 @@ function DefaultUI({
                     ))}
                   </div>
                 )}
-                <div className="input-row">
+                {bloom && !floating && stopActions && (
+                  <div
+                    className="bloom-interrupts"
+                    onPointerDown={(e) => {
+                      if (e.button === 0) e.preventDefault();
+                    }}
+                  >
+                    {stopActions}
+                  </div>
+                )}
+                <Surface className="input-row">
+                  {bloom && (
+                    <BloomFab
+                      icon="edit"
+                      className="bloom-write"
+                      aria-label="Write message"
+                      aria-expanded={!floating}
+                      aria-hidden={!floating}
+                      disabled={!hasAgents || !floating}
+                      onClick={() => textareaRef.current?.focus({ preventScroll: true })}
+                    />
+                  )}
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1750,21 +2130,39 @@ function DefaultUI({
                   />
                   <button
                     className="btn-attach"
+                    onPointerDown={
+                      bloom
+                        ? (e) => {
+                            if (e.button === 0 && document.activeElement === textareaRef.current)
+                              e.preventDefault();
+                          }
+                        : undefined
+                    }
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={!hasAgents}
+                    disabled={!hasAgents || floating}
+                    aria-hidden={floating || undefined}
                     title="Attach image"
                   >
-                    +
+                    {bloom ? <BloomIcon name="attach" /> : "+"}
                   </button>
+                  {member && !mentionTarget && !floating && (
+                    <span className="bloom-auto-mention" title={"@" + member.name}>
+                      @{member.name}
+                    </span>
+                  )}
                   <textarea
                     ref={textareaRef}
+                    onFocus={bloom ? focusBloom : undefined}
+                    onBlur={bloom ? () => setEditing(false) : undefined}
+                    tabIndex={floating ? -1 : undefined}
+                    aria-hidden={floating || undefined}
                     className="chat-input"
                     name="chat-message"
                     autoComplete="off"
                     autoCorrect="off"
                     autoCapitalize="off"
                     spellCheck={false}
-                    onChange={handleTextareaChange}
+                    onChange={(e) => handleTextareaChange(e.currentTarget)}
                     onKeyDown={handleKeyDown}
                     onCompositionStart={() => {
                       composingRef.current = true;
@@ -1772,6 +2170,7 @@ function DefaultUI({
                     onCompositionEnd={(e) => {
                       composingRef.current = false;
                       compositionEndTsRef.current = e.timeStamp;
+                      handleTextareaChange(e.currentTarget);
                     }}
                     onPaste={(e) => {
                       const imgs = extractImageFiles(e.clipboardData);
@@ -1781,39 +2180,24 @@ function DefaultUI({
                     }}
                     disabled={!hasAgents}
                     placeholder={
-                      window.matchMedia?.(PHONE).matches
-                        ? activeWs.agents.length > 1
-                          ? "Message, or @ an agent"
-                          : "Message, or / for commands"
-                        : activeWs.agents.length > 1
-                          ? "Type / for commands, @ to mention an agent..."
-                          : "Type / for commands, or send a message..."
+                      member && !mentionTarget
+                        ? "Message"
+                        : bloom && targetAgent
+                          ? `${targetBusy || othersRunning ? "To" : "Message"} ${targetAgent.name}`
+                          : window.matchMedia?.(PHONE).matches
+                            ? activeWs.agents.length > 1
+                              ? "Message, or @ an agent"
+                              : "Message, or / for commands"
+                            : activeWs.agents.length > 1
+                              ? "Type / for commands, @ to mention an agent..."
+                              : "Type / for commands, or send a message..."
                     }
                     rows={1}
                   />
-                  {othersRunning && (
-                    <button
-                      className="btn-abort btn-abort-others"
-                      title="Stop what every agent is doing now; background tasks keep going"
-                      onClick={() => interrupt(activeWs.id)}
-                    >
-                      <span className="btn-text">Stop all</span>
-                      <span className="btn-icon" aria-hidden="true">
-                        ⏹
-                      </span>
-                    </button>
-                  )}
-                  {targetBusy && (
-                    <button
-                      className="btn-abort"
-                      title={`Stop ${targetAgent.name}'s turn; background tasks keep going`}
-                      onClick={() => interrupt(activeWs.id, targetAgent.id)}
-                    >
-                      ◼
-                    </button>
-                  )}
+                  {(!bloom || floating) && stopActions}
                   <button
                     className="btn-primary-slot"
+                    aria-hidden={floating || undefined}
                     onClick={() => {
                       void handleSend();
                     }}
@@ -1830,17 +2214,29 @@ function DefaultUI({
                       {uploading ? "Uploading..." : targetBusy ? "Queue" : "Send"}
                     </span>
                     <span className="btn-icon" aria-hidden="true">
-                      {uploading ? "…" : targetBusy ? "⇥" : "↑"}
+                      {uploading ? (
+                        "…"
+                      ) : bloom ? (
+                        <BloomIcon name={targetBusy ? "queue" : "send"} />
+                      ) : targetBusy ? (
+                        "⇥"
+                      ) : (
+                        "↑"
+                      )}
                     </span>
                   </button>
-                </div>
+                </Surface>
               </div>
             </>
           ) : (
             <>
               <div className="empty-header mobile-only">
-                <button className="mobile-menu-btn" onClick={() => setSidebarOpen(true)}>
-                  &#9776;
+                <button
+                  className="mobile-menu-btn"
+                  aria-label="Open workspaces"
+                  onClick={() => setSidebarOpen(true)}
+                >
+                  {bloom ? <BloomIcon name="menu" /> : "☰"}
                 </button>
                 <span>Agent Team</span>
               </div>
@@ -1929,15 +2325,33 @@ function DefaultUI({
           />
         )}
 
+        {bloom && showLook && <LookSheet close={() => setShowLook(false)} />}
         {activeWs && agentPopover && (
           <AgentPopover
+            bloom={bloom}
             session={activeWs}
             connected={connected}
             models={models}
             actions={agentActions}
             anchor={agentPopover.anchor}
             align={agentPopover.align}
-            initialAgentId={agentPopover.agentId}
+            initialAgentId={agentPopover.agentId ?? memberId}
+            onFilterAgent={bloom ? selectMember : undefined}
+            onMessageAgent={
+              bloom
+                ? (name) => {
+                    const current = textareaRef.current?.value ?? "";
+                    const prev = current.match(/^@(\S+)(?:\s|$)/);
+                    const body =
+                      prev && activeWs.agents.some((a) => a.name === prev[1])
+                        ? current.slice(prev[0].length)
+                        : current;
+                    setMentionQuery(null);
+                    setCmdQuery(null);
+                    setDivText("@" + name + " " + body);
+                  }
+                : undefined
+            }
             onClose={closeAgentPopover}
           />
         )}
@@ -1994,6 +2408,7 @@ function DefaultUI({
 
         {addAgentFor && (
           <AddAgentDialog
+            bloom={bloom}
             presets={presets}
             models={models}
             accounts={accounts}
@@ -2127,6 +2542,14 @@ function chipLabel(ws: Workspace, connected: boolean): string {
     }),
   );
   return `${ws.agents.length} agents · ${busy}`;
+}
+
+function bloomSessionLabel(ws: Workspace, connected: boolean) {
+  if (!ws.agents.length) return "No agents";
+  if (!connected || !ws.agents.some((a) => agentState(a) !== "idle")) return "";
+  return ws.agents.length === 1
+    ? pillLabel(ws.agents[0], connected)
+    : stateSummary(ws.agents.map(agentState));
 }
 
 function chipDot(ws: Workspace, connected: boolean): string {

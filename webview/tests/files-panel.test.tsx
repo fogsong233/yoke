@@ -9,7 +9,7 @@ import {
 } from "../src/panels/FilesPanel";
 import { fileRoots } from "../src/panels/scope";
 import { autoPanelWidth } from "../src/panels/SidePanel";
-import { FileOpenContext, parseFileRef } from "../src/chat/fileRef";
+import { FileOpenContext, fileTarget, parseFileRef } from "../src/chat/fileRef";
 import { MdBlock } from "../src/chat/markdown";
 import type { Workspace } from "../src/state/useServer";
 
@@ -157,6 +157,26 @@ describe("FilesPanel", () => {
     fireEvent.click(getByText("Preview"));
     fireEvent.click(container.querySelector(".file-markdown .file-ref")!);
     await waitFor(() => expect(requested.at(-1)).toBe("/w/docs/api/ref.md"));
+  });
+
+  it("resolves images beside Windows markdown and reports a broken preview", async () => {
+    views = {
+      "guide.md": {
+        kind: "text",
+        path: "D:\\docs\\guide.md",
+        size: 30,
+        content: "![chart](../plots/a%23b.png)",
+        truncated: false,
+      },
+      "D:/plots/a#b.png": { kind: "image", path: "D:\\plots\\a#b.png", size: 10 },
+    };
+    const { container, findByText, findByAltText } = open("guide.md");
+    fireEvent.click(await findByText("chart"));
+    const image = await findByAltText("D:\\plots\\a#b.png");
+    expect(requested).toEqual(["guide.md", "D:/plots/a#b.png"]);
+    fireEvent.error(image);
+    expect(container.querySelector(".file-error")?.textContent).toContain("Image unavailable");
+    expect(container.querySelector("a[href*='file/raw']")).not.toBeNull();
   });
 
   it("reads a note's paths as the board does: notes/, ./ from the note, the rest from the session", async () => {
@@ -410,6 +430,57 @@ describe("file references in replies", () => {
     unmount();
     return { calls: open.mock.calls.map((c: unknown[]) => c[0]), html };
   };
+
+  it("opens local images and document links through the same file viewer", () => {
+    const result = refs(
+      [
+        "![chart](plots/chart.png)",
+        "![](<file:///D:/My%20Plots/趋势.png>)",
+        "[report](sandbox:/mnt/data/report.pdf)",
+        "![plot](D:\\plots\\chart.png)",
+        "[code](D:/repo/app.ts#L3)",
+        "`C:\\plots\\chart.png`",
+        "`sandbox:/mnt/data/chart.png`",
+      ].join(" "),
+    );
+    expect(result.html).not.toContain("<img");
+    expect(result.calls).toEqual([
+      "plots/chart.png",
+      "D:/My Plots/趋势.png",
+      "/mnt/data/report.pdf",
+      "D:/plots/chart.png",
+      "D:/repo/app.ts#L3",
+      "C:/plots/chart.png",
+      "/mnt/data/chart.png",
+    ]);
+  });
+
+  it("keeps line numbers on Windows links and strips section anchors from code", () => {
+    expect(fileTarget("D:/My Project/app.ts#L2-L6")).toEqual({
+      path: "D:/My Project/app.ts",
+      line: 2,
+      endLine: 6,
+    });
+    expect(refs("`docs/guide.md#install` `plots\\result.png`").calls).toEqual([
+      "docs/guide.md",
+      "plots/result.png",
+    ]);
+  });
+
+  it("keeps web images compact and leaves linked images with a single action", () => {
+    const result = refs("![remote](https://example.org/p.png) [![thumb](small.png)](full.png)");
+    expect(result.html).not.toContain("<img");
+    expect(result.html).toContain('href="https://example.org/p.png"');
+    expect(result.calls).toEqual(["full.png"]);
+  });
+
+  it("does not open unsupported image schemes or network shares", () => {
+    const result = refs(
+      "![x](javascript:alert) ![y](file://server/share.png) ![z](%5C%5Cserver%5Cfile.png) [a](unknown:/tmp/file)",
+    );
+    expect(result.calls).toEqual([]);
+    expect(result.html).not.toMatch(/<img|<a /);
+  });
 
   it("opens links whose target has a line, or a file:// scheme", () => {
     expect(refs("[a](a.ts:12) and [b](file:///home/me/b.ts)").calls).toEqual([

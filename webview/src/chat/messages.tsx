@@ -1,5 +1,11 @@
+import { Surface } from "../ui/Surface";
+import { BloomActivity } from "../bloom/Activity";
+import { BloomIcon } from "../bloom/Art";
+import { BloomMessage, CommandBody, CommandSummary, useHoldCopy } from "../bloom/PressCopy";
+import { Reveal } from "../bloom/Reveal";
 import {
   useState,
+  useRef,
   useCallback,
   useMemo,
   memo,
@@ -8,12 +14,14 @@ import {
   createContext,
   useContext,
 } from "react";
+import { ModelMeter } from "../bloom/ModelMeter";
 import type { ReactNode } from "react";
 import type { Message, MessageOrigin, AgentInfo, StreamEvent } from "../state/useServer";
 import { splitEvents, timelineBlocks } from "./events";
 import { toolNameOf, toolSummary } from "../state/stream";
 import { copySelectionAsMarkdown } from "./clipboard";
-import { CodeBlock, CopyButton, MdBlock, StreamingMdBlock } from "./markdown";
+import { FileOpenContext, linkFileRef } from "./fileRef";
+import { CodeBlock, CopyButton, FileRefCode, MdBlock, StreamingMdBlock } from "./markdown";
 import { AgentAvatar, Avatar } from "../workspace/avatar";
 import { shortModel, formatTokens, formatDuration, formatRunTime } from "../format";
 import { backendOfModel } from "../workspace/ModelPicker";
@@ -65,6 +73,16 @@ const BANNER_LABEL: Record<string, string> = {
   error: "Error",
 };
 
+const noticeIcons: Record<string, Parameters<typeof BloomIcon>[0]["name"]> = {
+  compact: "compact",
+  retry: "refresh",
+  error: "error",
+  warning: "warning",
+  wakeup: "alarm",
+  schedule: "alarm",
+  skill: "mark",
+};
+
 export function bannerFirstLine(content: string): string {
   const line = (content ?? "").split("\n").find((l) => l.trim()) ?? "";
   const plain = line.replace(/[*_`#>]/g, "").trim();
@@ -87,6 +105,7 @@ export const BannerItem = memo(function BannerItem({
   // Summary pages cap banner bodies; opening one fetches the full message.
   onLoadDetails?: () => void;
 }) {
+  const bloom = useContext(BloomMessage);
   const [open, setOpen] = useState(false);
   const level =
     ev.kind === "compact"
@@ -116,7 +135,9 @@ export const BannerItem = memo(function BannerItem({
       className={`banner banner-${level}${folds && !open ? " banner-folded" : ""}`}
       data-kind={ev.kind}
     >
-      <span className="banner-icon">{icon}</span>
+      <span className="banner-icon">
+        {bloom ? <BloomIcon name={noticeIcons[level] ?? "info"} /> : icon}
+      </span>
       <div className="banner-text">
         {label && <span className="banner-label">{label}</span>}
         {folds && !open ? (
@@ -194,6 +215,7 @@ export const PanelActionItem = memo(function PanelActionItem({
 }) {
   const [open, setOpen] = useState(false);
   const links = useContext(SessionLinkContext);
+  const bloom = useContext(BloomMessage);
   const { head, quote } = actionParts(ev.content);
   const failed = !!ev.toolResultIsError;
   const result = ev.toolResult ?? "";
@@ -216,7 +238,15 @@ export const PanelActionItem = memo(function PanelActionItem({
       className={`banner banner-action${open ? "" : " banner-folded"}${failed ? " banner-failed" : ""}${pending ? " banner-pending" : ""}`}
       data-action={action}
     >
-      <span className="banner-icon">{failed ? "!" : "◆"}</span>
+      <span className="banner-icon">
+        {bloom ? (
+          <BloomIcon name={failed ? "error" : action === "finish_task" ? "checklist" : "reply"} />
+        ) : failed ? (
+          "!"
+        ) : (
+          "◆"
+        )}
+      </span>
       <div className="banner-text">
         <span className="banner-label">{ACTION_LABEL[action] ?? action}</span>
         {target &&
@@ -270,15 +300,50 @@ function chipClassFor(toolName: string | null, kind: string): string {
 
 // MCP tools arrive as mcp__<server>__<tool>; the panel's own read as plain
 // names.
-export function chipLabelFor(toolName: string): string {
-  if (toolName === "ScheduleWakeup") return "⏰ Wake-up";
+export function chipLabelFor(toolName: string, bloom = false): string {
+  if (toolName === "ScheduleWakeup") return bloom ? "Wake-up" : "⏰ Wake-up";
   const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
   if (mcp) return mcp[1] === "panel" ? mcp[2] : `${mcp[1]} · ${mcp[2]}`;
   return toolName;
 }
 
+function toolChip(toolName: string, bloom: boolean) {
+  const text = chipLabelFor(toolName, bloom);
+  return bloom && SCHEDULE_TOOLS.has(toolName) ? (
+    <>
+      <BloomIcon name="alarm" />
+      {text}
+    </>
+  ) : (
+    text
+  );
+}
+
 // Effort, fast mode and context occupancy line under an agent message
 // header. Thinking time and tokens show on the blocks in the steps.
+function Effort({ msg, bloom }: { msg: Message; bloom?: boolean }) {
+  return (
+    <>
+      {msg.effort && (
+        <span className="status-chip" title="Reasoning effort">
+          {bloom ? <span className="effort-label">effort </span> : "effort "}
+          {msg.effort}
+        </span>
+      )}
+      {msg.fast && (
+        <span className="status-chip fast-chip" title="Fast mode">
+          {bloom ? (
+            <>
+              ⚡<span className="fast-label"> fast</span>
+            </>
+          ) : (
+            "⚡ fast"
+          )}
+        </span>
+      )}
+    </>
+  );
+}
 export function MessageStatus({ msg }: { msg: Message }) {
   if (!msg.effort && !msg.fast && !msg.context) return null;
   const ctx = msg.context;
@@ -287,16 +352,7 @@ export function MessageStatus({ msg }: { msg: Message }) {
   const tone = pct == null ? "" : pct >= 90 ? " ctx-high" : pct >= 70 ? " ctx-warn" : "";
   return (
     <div className="message-status">
-      {msg.effort && (
-        <span className="status-chip" title="Reasoning effort">
-          effort {msg.effort}
-        </span>
-      )}
-      {msg.fast && (
-        <span className="status-chip fast-chip" title="Fast mode">
-          ⚡ fast
-        </span>
-      )}
+      <Effort msg={msg} />
       {ctx && pct != null && (
         <span
           className={`status-chip ctx-chip${tone}`}
@@ -340,6 +396,18 @@ function formatSize(len: number): string {
   return len > 1000 ? `${(len / 1000).toFixed(len < 10000 ? 1 : 0)}k chars` : `${len} chars`;
 }
 
+function ImageToolPath({ target, text, bloom }: { target: string; text: string; bloom: boolean }) {
+  const { bind, notice } = useHoldCopy(() => text, bloom);
+  return (
+    <>
+      <FileRefCode target={target} title="Open image" hold={bind}>
+        {text}
+      </FileRefCode>
+      {notice}
+    </>
+  );
+}
+
 export const EventItem = memo(function EventItem({
   ev,
   onLoadDetails,
@@ -349,6 +417,8 @@ export const EventItem = memo(function EventItem({
   // bodies get fetched.
   onLoadDetails?: () => void;
 }) {
+  const bloom = useContext(BloomMessage);
+  const openFile = useContext(FileOpenContext);
   const [resultOpen, setResultOpen] = useState(false);
   const [bodyOpen, setBodyOpen] = useState(false);
   const summarized = !!onLoadDetails;
@@ -369,7 +439,7 @@ export const EventItem = memo(function EventItem({
   const toolName = isToolUse ? toolNameOf(ev) : null;
   const summary = isToolUse ? toolSummary(ev) : "";
   const label = toolName
-    ? chipLabelFor(toolName)
+    ? toolChip(toolName, bloom)
     : ev.kind === "thinking"
       ? thinkingLabel(ev)
       : (KIND_LABEL[ev.kind] ?? ev.kind);
@@ -390,6 +460,16 @@ export const EventItem = memo(function EventItem({
     summarized && isToolUse && showBodyByDefault && bodyLen > ev.content.length;
   // A summary page cuts a long first line short: nothing whole to copy yet.
   const summaryCut = summarized && ev.content.endsWith("…");
+  const path =
+    toolName === "ViewImage" &&
+    !multiLine &&
+    !summaryCut &&
+    /^\*\*ViewImage\*\* `([^\r\n]+)`$/.exec(ev.content)?.[1];
+  // ViewImage reports a filesystem path. Preserve literal #, ? and % in filenames.
+  const image =
+    path &&
+    openFile &&
+    linkFileRef(path.replaceAll("%", "%25").replaceAll("#", "%23").replaceAll("?", "%3F"));
   const toggleResult = () => {
     if (summarized) onLoadDetails?.();
     setResultOpen((v) => !v);
@@ -402,7 +482,18 @@ export const EventItem = memo(function EventItem({
   return (
     <div className={`event event-${ev.kind}`}>
       <div className="event-row">
-        <span className={`event-chip ${chipClass}`}>{label}</span>
+        {image && openFile ? (
+          <button
+            type="button"
+            className={`event-chip ${chipClass} file-ref`}
+            title={`Open image ${image}`}
+            onClick={() => openFile(image)}
+          >
+            {label}
+          </button>
+        ) : (
+          <span className={`event-chip ${chipClass}`}>{label}</span>
+        )}
         {isToolUse && ev.durationMs != null && (
           <span className="event-time" title="From the call to its result">
             {formatRunTime(ev.durationMs)}
@@ -425,10 +516,14 @@ export const EventItem = memo(function EventItem({
         )}
       </div>
       {isToolUse && summary && (
-        <div className="event-summary-line">
+        <CommandSummary enabled={bloom && !summaryCut} text={summary}>
           {!summaryCut && <CopyButton text={() => summary} />}
-          <code>{summary}</code>
-        </div>
+          {image ? (
+            <ImageToolPath target={image} text={summary} bloom={bloom} />
+          ) : (
+            <code>{summary}</code>
+          )}
+        </CommandSummary>
       )}
       {(bodyMissing || (toolBodyMissing && !bodyOpen)) && (
         <div
@@ -439,9 +534,8 @@ export const EventItem = memo(function EventItem({
         </div>
       )}
       {isResult ? (
-        resultOpen &&
         ev.content && (
-          <div className="event-content event-result">
+          <Reveal open={resultOpen} className="event-content event-result">
             {ev.isMarkdown ? (
               <MdBlock>{ev.content}</MdBlock>
             ) : (
@@ -449,17 +543,19 @@ export const EventItem = memo(function EventItem({
                 <code>{ev.content}</code>
               </CodeBlock>
             )}
-          </div>
+          </Reveal>
         )
       ) : (
         <>
-          {!bodyMissing && !toolBodyMissing && (!isToolUse || showBodyByDefault || bodyOpen) && (
-            <div className="event-content">
-              <MdBlock>{summary ? afterFirstLine(ev.content) : ev.content}</MdBlock>
-            </div>
+          {!bodyMissing && !toolBodyMissing && (
+            <Reveal open={!isToolUse || showBodyByDefault || bodyOpen} className="event-content">
+              <CommandBody.Provider value={bloom && isToolUse}>
+                <MdBlock>{summary ? afterFirstLine(ev.content) : ev.content}</MdBlock>
+              </CommandBody.Provider>
+            </Reveal>
           )}
-          {hasResult && resultOpen && ev.toolResult != null && (
-            <div className="event-content event-result">
+          {hasResult && ev.toolResult != null && (
+            <Reveal open={resultOpen} className="event-content event-result">
               {ev.toolResultIsMarkdown ? (
                 <MdBlock>{ev.toolResult}</MdBlock>
               ) : (
@@ -467,7 +563,7 @@ export const EventItem = memo(function EventItem({
                   <code>{ev.toolResult}</code>
                 </CodeBlock>
               )}
-            </div>
+            </Reveal>
           )}
         </>
       )}
@@ -580,56 +676,54 @@ export const SubAgentItem = memo(function SubAgentItem({
           </button>
         )}
       </div>
-      {open && (
-        <div className="subagent-details">
-          {sa.prompt && (
-            <div className="subagent-prompt">
-              <MdBlock>{sa.prompt}</MdBlock>
-            </div>
-          )}
-          {(needsLoad || (!sa.prompt && sa.hasPrompt) || (!sa.summary && sa.summaryLength)) && (
-            <div className="subagent-loading">Loading…</div>
-          )}
-          {allInner.length > 0 && (
-            <div className="subagent-events">
-              {timelineBlocks(allInner).map((block, bi) => {
-                if (block.kind === "steps") {
-                  return block.events.map((ie, i) => (
-                    <EventItem key={`${bi}-${i}`} ev={ie} onLoadDetails={onLoadDetails} />
-                  ));
-                }
-                if (block.kind === "banner")
-                  return <BannerItem key={`b${bi}`} ev={block.ev} onLoadDetails={onLoadDetails} />;
-                if (block.kind === "action") {
-                  return (
-                    <PanelActionItem
-                      key={`a${bi}`}
-                      ev={block.ev}
-                      action={block.action}
-                      onLoadDetails={onLoadDetails}
-                    />
-                  );
-                }
+      <Reveal open={open} className="subagent-details">
+        {sa.prompt && (
+          <div className="subagent-prompt">
+            <MdBlock>{sa.prompt}</MdBlock>
+          </div>
+        )}
+        {(needsLoad || (!sa.prompt && sa.hasPrompt) || (!sa.summary && sa.summaryLength)) && (
+          <div className="subagent-loading">Loading…</div>
+        )}
+        {allInner.length > 0 && (
+          <div className="subagent-events">
+            {timelineBlocks(allInner).map((block, bi) => {
+              if (block.kind === "steps") {
+                return block.events.map((ie, i) => (
+                  <EventItem key={`${bi}-${i}`} ev={ie} onLoadDetails={onLoadDetails} />
+                ));
+              }
+              if (block.kind === "banner")
+                return <BannerItem key={`b${bi}`} ev={block.ev} onLoadDetails={onLoadDetails} />;
+              if (block.kind === "action") {
                 return (
-                  <SubAgentItem
-                    key={block.ev.subagent!.taskId}
+                  <PanelActionItem
+                    key={`a${bi}`}
                     ev={block.ev}
-                    onLoadEvents={onLoadEvents}
-                    onCancel={onCancel}
+                    action={block.action}
                     onLoadDetails={onLoadDetails}
                   />
                 );
-              })}
-            </div>
-          )}
-          {sa.summary && (
-            <div className="subagent-summary">
-              <MdBlock>{sa.summary}</MdBlock>
-            </div>
-          )}
-          {usageStr && <div className="subagent-usage">{usageStr}</div>}
-        </div>
-      )}
+              }
+              return (
+                <SubAgentItem
+                  key={block.ev.subagent!.taskId}
+                  ev={block.ev}
+                  onLoadEvents={onLoadEvents}
+                  onCancel={onCancel}
+                  onLoadDetails={onLoadDetails}
+                />
+              );
+            })}
+          </div>
+        )}
+        {sa.summary && (
+          <div className="subagent-summary">
+            <MdBlock>{sa.summary}</MdBlock>
+          </div>
+        )}
+        {usageStr && <div className="subagent-usage">{usageStr}</div>}
+      </Reveal>
     </div>
   );
 });
@@ -678,6 +772,92 @@ function useElapsed(since: number | undefined): number {
   return since == null ? 0 : Math.max(0, Math.floor((now - since) / 1000));
 }
 
+function useToolCollapse(enabled: boolean, close: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = ref.current;
+    if (!enabled || !box) return;
+    const eligible = (target: EventTarget | null) => {
+      if (
+        !(target instanceof Element) ||
+        target.closest(".step-group") !== box ||
+        !target.closest(".events-list") ||
+        target.closest(
+          "a,button,input,textarea,select,summary,[role=button],[role=link],[contenteditable],.event-placeholder",
+        )
+      )
+        return false;
+      const selection = window.getSelection();
+      return !selection || selection.isCollapsed;
+    };
+    let lastTouch = -Infinity;
+    const canClick = (e: MouseEvent) =>
+      e.button === 0 && performance.now() - lastTouch > 500 && eligible(e.target);
+    const down = (e: MouseEvent) => {
+      // The browser would otherwise select a word before dispatching dblclick.
+      if (e.detail === 2 && canClick(e)) e.preventDefault();
+    };
+    const double = (e: MouseEvent) => {
+      if (canClick(e)) close();
+    };
+    type Tap = { x: number; y: number; at: number; id: number };
+    let first: Tap | undefined;
+    let current: Tap | undefined;
+    const reset = () => {
+      current = first = undefined;
+    };
+    const start = (e: TouchEvent) => {
+      lastTouch = performance.now();
+      if (e.touches.length !== 1 || !eligible(e.target)) return reset();
+      const p = e.touches[0];
+      current = { x: p.clientX, y: p.clientY, id: p.identifier, at: lastTouch };
+    };
+    const moved = (p: Touch) =>
+      !current ||
+      current.id !== p.identifier ||
+      Math.hypot(p.clientX - current.x, p.clientY - current.y) > 9;
+    const move = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || moved(e.touches[0])) reset();
+    };
+    const end = (e: TouchEvent) => {
+      lastTouch = performance.now();
+      if (
+        !current ||
+        e.touches.length ||
+        !eligible(e.target) ||
+        lastTouch - current.at > 250 ||
+        (e.changedTouches?.length && moved(e.changedTouches[0]))
+      )
+        return reset();
+      if (
+        first &&
+        lastTouch - first.at <= 330 &&
+        Math.hypot(current.x - first.x, current.y - first.y) <= 24
+      ) {
+        reset();
+        // Stop a compatibility click from landing on content exposed by the fold.
+        if (e.cancelable) e.preventDefault();
+        close();
+        return;
+      }
+      first = { ...current, at: lastTouch };
+      current = undefined;
+    };
+    const controller = new AbortController();
+    const signal = controller.signal;
+    box.addEventListener("mousedown", down, { signal });
+    box.addEventListener("dblclick", double, { signal });
+    box.addEventListener("touchstart", start, { signal, passive: true });
+    box.addEventListener("touchmove", move, { signal, passive: true });
+    box.addEventListener("touchend", end, { signal, passive: false });
+    box.addEventListener("touchcancel", reset, { signal });
+    box.addEventListener("scroll", reset, { signal, capture: true });
+    box.addEventListener("contextmenu", reset, { signal });
+    return () => controller.abort();
+  }, [enabled, close]);
+  return ref;
+}
+
 // One collapsible box for a run of ordinary events (thinking, tool calls).
 // A thinking block streaming in is its last item: the box opens for it and
 // folds again once it is done, unless the reader toggled it.
@@ -700,13 +880,24 @@ function StepBox({
     setToggled(!open);
   };
   const tools = stepTools(events);
+  const bloom = useContext(BloomMessage);
+  const canCollapse =
+    bloom && open && events.some((e) => e.kind === "tool_use" || e.kind === "tool_result");
+  const close = useCallback(() => setToggled(false), []);
+  const ref = useToolCollapse(canCollapse, close);
   // The block streaming in counts as the thinking it will be: the header
   // reads the same before and after, and is never empty.
   const counted: StreamEvent[] = live ? [...events, { kind: "thinking", content: "" }] : events;
   return (
-    <div className={`step-group${open ? " open" : ""}`}>
-      <div className="step-header" onClick={toggle}>
-        <span className="events-toggle">{open ? "▾" : "▸"}</span>
+    <Surface
+      ref={ref}
+      style={canCollapse ? { touchAction: "manipulation" } : undefined}
+      className={`step-group${open ? " open" : ""}`}
+    >
+      <button type="button" className="step-header" aria-expanded={open} onClick={toggle}>
+        <span className="events-toggle" aria-hidden="true">
+          {open ? "▾" : "▸"}
+        </span>
         {/* Open, the block's own row shows its time. */}
         {live && !open && <LiveChip secs={secs} />}
         {counted.length > 0 && <span className="step-summary">{stepSummary(counted)}</span>}
@@ -714,22 +905,20 @@ function StepBox({
           <span className="step-tools">
             {tools.slice(0, 6).map((t) => (
               <span key={t} className={`event-chip chip-mini ${chipClassFor(t, "tool_use")}`}>
-                {chipLabelFor(t)}
+                {toolChip(t, bloom)}
               </span>
             ))}
             {tools.length > 6 && <span className="step-tools-more">+{tools.length - 6}</span>}
           </span>
         )}
-      </div>
-      {open && (
-        <div className="events-list">
-          {events.map((ev, i) => (
-            <EventItem key={i} ev={ev} onLoadDetails={onLoadDetails} />
-          ))}
-          {live && <LiveThinking text={live.text} secs={secs} />}
-        </div>
-      )}
-    </div>
+      </button>
+      <Reveal open={open} className="events-list">
+        {events.map((ev, i) => (
+          <EventItem key={i} ev={ev} onLoadDetails={onLoadDetails} />
+        ))}
+        {live && <LiveThinking text={live.text} secs={secs} />}
+      </Reveal>
+    </Surface>
   );
 }
 
@@ -916,6 +1105,7 @@ function systemAvatar(content: string): [string | null, string] {
 }
 
 export const MessageItem = memo(function MessageItem({
+  bloom,
   msg,
   agents,
   compact,
@@ -928,6 +1118,7 @@ export const MessageItem = memo(function MessageItem({
   onOpenWorkspace,
   onOpenAgent,
 }: {
+  bloom?: boolean;
   msg: Message;
   agents: AgentInfo[];
   compact?: boolean;
@@ -972,6 +1163,10 @@ export const MessageItem = memo(function MessageItem({
       ? runningCall(msg.events ?? [])
       : null;
   const waited = useElapsed(waitingOn?.startedAt);
+  const hold = useHoldCopy(
+    () => msg.content,
+    !!bloom && msg.kind === "user" && !msg.from && !!msg.content,
+  );
 
   if (msg.kind === "system") {
     const [avatar, text] = systemAvatar(msg.content);
@@ -986,6 +1181,20 @@ export const MessageItem = memo(function MessageItem({
   const isUser = msg.kind === "user";
   const from = isUser ? msg.from : undefined;
   const agent = !isUser ? agents.find((a) => a.id === msg.agentId) : null;
+  const model = msg.model ?? agent?.model;
+  const showMeter = !!model || (msg.context && msg.context.window > 0);
+  const bloomStatus = !isUser && bloom && (showMeter || msg.effort || msg.fast) && (
+    <div className="message-status">
+      <Effort msg={msg} bloom />
+      {showMeter && (
+        <ModelMeter context={msg.context}>
+          <span className="message-model" title={model}>
+            {model ? shortModel(model) : "Context"}
+          </span>
+        </ModelMeter>
+      )}
+    </div>
+  );
   const streaming = msg.status === "streaming";
   const thinkingLive = streaming && msg.liveThinking != null;
 
@@ -994,7 +1203,7 @@ export const MessageItem = memo(function MessageItem({
     ? null
     : (agent?.activity ??
       (waitingOn && waited >= CALL_SHOWN_AFTER_S
-        ? `${chipLabelFor(toolNameOf(waitingOn) ?? "tool")} · ${formatDuration(waited * 1000)}`
+        ? `${chipLabelFor(toolNameOf(waitingOn) ?? "tool", bloom)} · ${formatDuration(waited * 1000)}`
         : null));
   const detailEvents = events.filter(
     (e) => e.kind !== "text" && e.kind !== "text_delta" && e.kind !== "thinking_delta",
@@ -1070,190 +1279,202 @@ export const MessageItem = memo(function MessageItem({
   const quoteButton =
     !isUser && onQuote && segments.length > 0 ? (
       <button className="btn-quote" title="Quote this message" onClick={() => onQuote(msg)}>
-        ↩
+        {bloom ? <BloomIcon name="reply" /> : "↩"}
       </button>
     ) : null;
 
+  const gutter = (
+    <div className="message-gutter">
+      {compact ? null : from ? (
+        <div className="avatar-user avatar-from">{ORIGIN_GLYPH[from.role]}</div>
+      ) : isUser ? (
+        <div className="avatar-user">
+          <img
+            src="avatars/ykiko.jpg"
+            alt="You"
+            style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }}
+          />
+        </div>
+      ) : agent ? (
+        onOpenAgent ? (
+          <button
+            type="button"
+            className="message-avatar-btn"
+            title={`Inspect ${agent.name}`}
+            aria-label={`Inspect ${agent.name}`}
+            onClick={(e) => onOpenAgent(agent.id, e.currentTarget)}
+          >
+            <AgentAvatar agent={agent} size={32} bloom={bloom} message={msg} />
+          </button>
+        ) : (
+          <AgentAvatar agent={agent} size={32} bloom={bloom} message={msg} />
+        )
+      ) : (
+        <div className="avatar-user">?</div>
+      )}
+    </div>
+  );
+  const actions =
+    bloom && !isUser ? (
+      <span className="bloom-message-action">
+        {streaming
+          ? (compact || !agent) && <BloomActivity agent={agent ?? undefined} message={msg} />
+          : quoteButton}
+      </span>
+    ) : null;
   return (
     <SessionLinkContext.Provider value={sessionLinks}>
-      <TurnRunningContext.Provider value={streaming}>
-        <div
-          id={`msg-${msg.id}`}
-          className={`message${isUser ? " message-user" : " message-agent"}${compact ? " message-compact" : ""}${highlight ? " message-highlight" : ""}${msg.status === "queued" ? " message-queued" : ""}${msg.status === "error" ? " message-error" : ""}`}
-        >
-          <div className="message-gutter">
-            {compact ? null : from ? (
-              <div className="avatar-user avatar-from">{ORIGIN_GLYPH[from.role]}</div>
-            ) : isUser ? (
-              <div className="avatar-user">
-                <img
-                  src="avatars/ykiko.jpg"
-                  alt="You"
-                  style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }}
-                />
-              </div>
-            ) : agent ? (
-              onOpenAgent ? (
-                <button
-                  type="button"
-                  className="message-avatar-btn"
-                  title={`Inspect ${agent.name}`}
-                  aria-label={`Inspect ${agent.name}`}
-                  onClick={(e) => onOpenAgent(agent.id, e.currentTarget)}
-                >
-                  <AgentAvatar agent={agent} size={32} />
-                </button>
-              ) : (
-                <AgentAvatar agent={agent} size={32} />
-              )
-            ) : (
-              <div className="avatar-user">?</div>
-            )}
-          </div>
-          <div className="message-body">
-            {!compact && (
-              <div className="message-header">
-                {isUser ? (
-                  <>
-                    {from ? (
-                      <button
-                        className="message-author from-author"
-                        title="Open that session"
-                        onClick={() => onOpenWorkspace?.(from.workspaceId)}
-                      >
-                        {originLabel(from)}
-                      </button>
-                    ) : (
-                      <span className="message-author user-author">You</span>
-                    )}
-                    {msg.status === "queued" && (
-                      <span
-                        className="queued-badge"
-                        title={msg.steering ? "Sent into the running turn" : undefined}
-                      >
-                        queued
-                        {onCancelQueued && !msg.steering && (
-                          <button
-                            className="queued-cancel"
-                            title="Remove from queue"
-                            onClick={() => onCancelQueued(msg.id)}
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </span>
-                    )}
-                  </>
-                ) : agent ? (
-                  <>
-                    <span className="message-author" style={{ color: agent.color }}>
-                      {agent.name}
-                    </span>
-                    {(() => {
-                      const modelId = msg.model ?? agent.model;
-                      return (
-                        <span
-                          className={`message-model mb-${backendOfModel(modelId)}`}
-                          title={modelId}
+      <BloomMessage.Provider value={!!bloom}>
+        <TurnRunningContext.Provider value={streaming}>
+          <div
+            id={`msg-${msg.id}`}
+            className={`message${bloom && from ? " message-handoff" : ""}${isUser ? " message-user" : " message-agent"}${compact ? " message-compact" : ""}${highlight ? " message-highlight" : ""}${msg.status === "queued" ? " message-queued" : ""}${msg.status === "error" ? " message-error" : ""}`}
+          >
+            {!bloom && gutter}
+            <Surface className="message-body" {...hold.bind}>
+              {hold.notice}
+              {!compact && (
+                <div className="message-header">
+                  {actions && gutter}
+                  {isUser ? (
+                    <>
+                      {from ? (
+                        <button
+                          className="message-author from-author"
+                          title="Open that session"
+                          onClick={() => onOpenWorkspace?.(from.workspaceId)}
                         >
-                          {shortModel(modelId)}
+                          {bloom && <BloomIcon name="group" />}
+                          {originLabel(from)}
+                        </button>
+                      ) : (
+                        <span className="message-author user-author">You</span>
+                      )}
+                      {msg.status === "queued" && (
+                        <span
+                          className="queued-badge"
+                          title={msg.steering ? "Sent into the running turn" : undefined}
+                        >
+                          queued
+                          {onCancelQueued && !msg.steering && (
+                            <button
+                              className="queued-cancel"
+                              title="Remove from queue"
+                              onClick={() => onCancelQueued(msg.id)}
+                            >
+                              ✕
+                            </button>
+                          )}
                         </span>
-                      );
-                    })()}
-                  </>
-                ) : null}
-                <span className="message-time">{time}</span>
-                {streaming && <span className="streaming-dot" />}
-                {activity && <span className="activity-label">{activity}</span>}
-                {!streaming && quoteButton}
-              </div>
-            )}
-            {compact && (
-              <div className="compact-header">
-                <span className="message-time">{time}</span>
-                {streaming && <span className="streaming-dot" />}
-                {activity && <span className="activity-label">{activity}</span>}
-                {!streaming && quoteButton}
-              </div>
-            )}
-            {!isUser && <MessageStatus msg={msg} />}
+                      )}
+                    </>
+                  ) : agent ? (
+                    <>
+                      <span className="message-author" style={{ color: agent.color }}>
+                        {agent.name}
+                      </span>
+                      {!bloom && model && (
+                        <span className={`message-model mb-${backendOfModel(model)}`} title={model}>
+                          {shortModel(model)}
+                        </span>
+                      )}
+                    </>
+                  ) : null}
 
-            {msg.forwardRef && (
-              <div className="forward-ref">
-                <span className="forward-ref-icon">↩</span>
-                <span className="forward-ref-agent">
-                  <Avatar
-                    avatar={msg.forwardRef.fromAvatar}
-                    color={
-                      agents.find((a) => a.name === msg.forwardRef!.fromAgent)?.color ??
-                      "transparent"
-                    }
-                    name={msg.forwardRef.fromAgent}
-                    size={16}
-                  />
-                  {msg.forwardRef.fromAgent}
-                </span>
-                <span className="forward-ref-preview">{msg.forwardRef.preview}</span>
-              </div>
-            )}
+                  <span className="message-time">{time}</span>
+                  {bloomStatus}
+                  {!actions && streaming && <span className="streaming-dot" />}
+                  {activity && <span className="activity-label">{activity}</span>}
+                  {actions ?? (!streaming && quoteButton)}
+                </div>
+              )}
+              {compact && (
+                <div className="compact-header">
+                  <span className="message-time">{time}</span>
+                  {bloomStatus}
+                  {!actions && streaming && <span className="streaming-dot" />}
+                  {activity && <span className="activity-label">{activity}</span>}
+                  {actions ?? (!streaming && quoteButton)}
+                </div>
+              )}
+              {!isUser && !bloom && <MessageStatus msg={msg} />}
+              {msg.forwardRef && (
+                <div className="forward-ref">
+                  <span className="forward-ref-icon">↩</span>
+                  <span className="forward-ref-agent">
+                    <Avatar
+                      avatar={msg.forwardRef.fromAvatar}
+                      color={
+                        agents.find((a) => a.name === msg.forwardRef!.fromAgent)?.color ??
+                        "transparent"
+                      }
+                      name={msg.forwardRef.fromAgent}
+                      size={16}
+                    />
+                    {msg.forwardRef.fromAgent}
+                  </span>
+                  <span className="forward-ref-preview">{msg.forwardRef.preview}</span>
+                </div>
+              )}
 
-            {streaming &&
-              !thinkingLive &&
-              !msg.content &&
-              detailEvents.length === 0 &&
-              (activity ? (
-                <div className="working-indicator">{activity}</div>
-              ) : (
-                <WaitingIndicator progress="start" immediate />
-              ))}
-
-            {msg.images && msg.images.length > 0 && (
-              <div className="msg-images">
-                {msg.images.map((img, i) => (
-                  <a key={i} href={img.url} target="_blank" rel="noopener noreferrer">
-                    <img src={img.url} alt={img.name} />
-                  </a>
+              {streaming &&
+                !thinkingLive &&
+                !msg.content &&
+                detailEvents.length === 0 &&
+                (activity ? (
+                  <div className="working-indicator">{activity}</div>
+                ) : (
+                  <WaitingIndicator progress="start" immediate />
                 ))}
-              </div>
-            )}
 
-            {isUser
-              ? msg.content && (
-                  <div className="message-content" onCopy={copySelectionAsMarkdown}>
-                    {renderMentionContent(msg.content, agents)}
-                  </div>
-                )
-              : segments.length > 0 && (
-                  <div className="message-content" onCopy={copySelectionAsMarkdown}>
-                    {segments.map((seg, si) => (
-                      <div key={si}>
-                        {seg.text &&
-                          (streaming ? (
-                            <StreamingMdBlock>{seg.text}</StreamingMdBlock>
-                          ) : (
-                            <MdBlock>{seg.text}</MdBlock>
-                          ))}
-                        {(seg.events.length > 0 || si === liveAt) && (
-                          <StepGroup
-                            group={{ step: si, events: seg.events }}
-                            onLoadEvents={handleLoadEvents}
-                            onCancelSubagent={handleCancelSubagent}
-                            onLoadDetails={handleLoadDetails}
-                            live={si === liveAt ? liveBlock : undefined}
-                          />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-            {streaming &&
-              !thinkingLive &&
-              !activity &&
-              (msg.content || detailEvents.length > 0) &&
-              !workInFlight(detailEvents) && <WaitingIndicator progress={progressOf(msg)} />}
+              {msg.images && msg.images.length > 0 && (
+                <div className="msg-images">
+                  {msg.images.map((img, i) => (
+                    <a key={i} href={img.url} target="_blank" rel="noopener noreferrer">
+                      <img src={img.url} alt={img.name} />
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              {isUser
+                ? msg.content && (
+                    <div className="message-content" onCopy={copySelectionAsMarkdown}>
+                      {renderMentionContent(msg.content, agents)}
+                    </div>
+                  )
+                : segments.length > 0 && (
+                    <div className="message-content" onCopy={copySelectionAsMarkdown}>
+                      {segments.map((seg, si) => (
+                        <div key={si}>
+                          {seg.text &&
+                            (streaming ? (
+                              <StreamingMdBlock>{seg.text}</StreamingMdBlock>
+                            ) : (
+                              <MdBlock>{seg.text}</MdBlock>
+                            ))}
+                          {(seg.events.length > 0 || si === liveAt) && (
+                            <StepGroup
+                              group={{ step: si, events: seg.events }}
+                              onLoadEvents={handleLoadEvents}
+                              onCancelSubagent={handleCancelSubagent}
+                              onLoadDetails={handleLoadDetails}
+                              live={si === liveAt ? liveBlock : undefined}
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+              {streaming &&
+                !thinkingLive &&
+                !activity &&
+                (msg.content || detailEvents.length > 0) &&
+                !workInFlight(detailEvents) && <WaitingIndicator progress={progressOf(msg)} />}
+            </Surface>
           </div>
-        </div>
-      </TurnRunningContext.Provider>
+        </TurnRunningContext.Provider>
+      </BloomMessage.Provider>
     </SessionLinkContext.Provider>
   );
 });

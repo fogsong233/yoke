@@ -627,9 +627,14 @@ function frameDelay(frame: Frame): number {
 
 export async function startDemoReplay(
   dispatch: (msg: Record<string, unknown>) => void,
+  onOpen: (id: string) => void,
 ): Promise<void> {
   for (const frame of buildFrames()) {
     dispatch(frame);
+    // Replace a previous run before the workspace selector can fall back to another session.
+    if (frame.type === "workspace_deleted") continue;
+    if (frame.type === "workspace_created" && (frame.workspace as { id: string }).id === DEMO_WS_ID)
+      onOpen(DEMO_WS_ID);
     await new Promise((r) => setTimeout(r, frameDelay(frame)));
   }
   console.log("[replay-demo] finished");

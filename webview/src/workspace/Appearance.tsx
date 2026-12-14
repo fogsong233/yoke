@@ -1,6 +1,7 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import {
   fonts,
+  bloomFont,
   getAppearance,
   sizes,
   subscribeAppearance,
@@ -8,8 +9,9 @@ import {
   updateAppearance,
 } from "../appearance";
 import { Icon } from "../panels/Icon";
+import { BloomOptions } from "../bloom/Controls";
 
-export function Appearance() {
+export function Appearance({ quick = false }: { quick?: boolean }) {
   const { theme, prefs, saved, device } = useSyncExternalStore(subscribeAppearance, getAppearance);
 
   function field(id: "font" | "size", label: string, options: ReactNode) {
@@ -53,21 +55,28 @@ export function Appearance() {
       {!saved && (
         <div role="alert">Browser storage unavailable. Changes will last until reload.</div>
       )}
-      <label className="dialog-field">
-        <span>Theme</span>
-        <select value={theme.id} onChange={(e) => updateAppearance({ theme: e.target.value })}>
-          {availableThemes(device).map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!quick && (
+        <label className="dialog-field">
+          <span>Theme</span>
+          <select value={theme.id} onChange={(e) => updateAppearance({ theme: e.target.value })}>
+            {availableThemes(device).map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {theme.id === "bloom" && <BloomOptions />}
       {field(
         "font",
         "Font",
         <>
-          <option value="">Theme default ({fonts[theme.defaults.font].name})</option>
+          <option value="">
+            {theme.defaults.font === "bloom"
+              ? bloomFont.name + " (default)"
+              : `Theme default (${fonts[theme.defaults.font].name})`}
+          </option>
           {Object.entries(fonts).map(([id, font]) => (
             <option key={id} value={id}>
               {font.name}

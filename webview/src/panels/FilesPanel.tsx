@@ -12,7 +12,7 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { highlightTree } from "../chat/highlight";
 import { copyText } from "../chat/clipboard";
 import { MdBlock } from "../chat/markdown";
-import { FileOpenContext, parseFileRef, type FileRef } from "../chat/fileRef";
+import { DRIVE, FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
 import {
@@ -122,9 +122,12 @@ export function languageFor(path: string): string | null {
 }
 
 function parentOf(path: string): string {
+  if (DRIVE.test(path)) path = path.replaceAll("\\", "/");
   const trimmed = path.replace(/\/+$/, "");
   // Not yet resolved by the server (still loading, or failed).
-  if (!trimmed.startsWith("/")) return trimmed === "." ? ".." : `${trimmed}/..`;
+  if (DRIVE.test(path) && trimmed.lastIndexOf("/") <= 2) return path.slice(0, 3);
+  if (!trimmed.startsWith("/") && !DRIVE.test(path))
+    return trimmed === "." ? ".." : `${trimmed}/..`;
   const cut = trimmed.lastIndexOf("/");
   return cut <= 0 ? "/" : trimmed.slice(0, cut);
 }
@@ -141,13 +144,25 @@ function shownPath(path: string, root: FileRoot | undefined, picker: boolean): s
 
 // A reference found inside a previewed file, relative to that file's folder.
 function resolveFrom(dir: string, ref: string): string {
-  if (ref.startsWith("/") || ref.startsWith("~")) return ref;
-  const parts = dir.split("/");
+  if (DRIVE.test(ref) || ref.startsWith("/") || ref.startsWith("~")) return ref;
+  const root = DRIVE.test(dir) ? dir.slice(0, 3) : "/";
+  const parts = dir.slice(root.length).split("/").filter(Boolean);
   for (const seg of ref.split("/")) {
     if (seg === "..") parts.pop();
     else if (seg && seg !== ".") parts.push(seg);
   }
-  return parts.join("/") || "/";
+  return root + parts.join("/");
+}
+
+function ImagePreview({ src, path }: { src: string; path: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? (
+    <div className="file-note file-error">Image unavailable. Try opening the raw file.</div>
+  ) : (
+    <div className="file-image">
+      <img src={src} alt={path} onError={() => setFailed(true)} />
+    </div>
+  );
 }
 
 export function CodeView({
@@ -347,7 +362,7 @@ export function FilesPanel({
     return /^\.\.?\//.test(p) ? resolveFrom(parentOf(path), p) : p;
   };
   const openRef = (r: string) => {
-    const parsed = parseFileRef(r) ?? { path: r };
+    const parsed = fileTarget(r);
     go({
       ...parsed,
       path: view?.ref ? noteRef(parsed.path) : resolveFrom(parentOf(path), parsed.path),
@@ -521,11 +536,7 @@ export function FilesPanel({
             Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
           </div>
         )}
-        {view?.kind === "image" && (
-          <div className="file-image">
-            <img src={raw} alt={path} />
-          </div>
-        )}
+        {view?.kind === "image" && <ImagePreview key={raw} src={raw} path={path} />}
         {view?.kind === "binary" && (
           <div className="file-note">
             Binary file · {formatSize(view.size)} ·{" "}

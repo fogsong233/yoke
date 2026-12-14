@@ -1,0 +1,386 @@
+@media (max-width: 768px), (max-height: 500px) {
+  :root[data-theme="bloom"] .sent-entry {
+    position: absolute;
+    z-index: 1;
+    inset: auto 16px var(--fab-bottom) auto;
+    border: 0;
+    border-radius: 28px;
+    padding: 14px 20px;
+    background: var(--sel);
+    color: var(--selink);
+  }
+  :root[data-theme="bloom"] .sent-entry:not(:focus-visible) {
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+  :root[data-theme="bloom"]
+    .app:not([data-sent-drag="back"])
+    .main-panel:has(> .sent-view:not([data-leaving]))
+    > :is(.panel-header, .input-area),
+  :root[data-theme="bloom"]
+    .app:not([data-sent-drag="back"])
+    .main-panel:has(> .sent-view:not([data-leaving]))
+    .messages
+    > :not(.message-agent, .message-handoff, .system-message, .history-hint) {
+    visibility: hidden;
+  }
+  :root[data-theme="bloom"] .sent-view {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    isolation: isolate;
+    color: var(--ink);
+    --sent-right: calc(16px + env(safe-area-inset-right, 0px));
+    --sent-left: calc(16px + env(safe-area-inset-left, 0px));
+  }
+  :root[data-theme="bloom"] .sent-view::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--bg);
+    z-index: -1;
+  }
+  :root[data-theme="bloom"] .sent-view button {
+    border: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+  :root[data-theme="bloom"] .sent-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) var(--sent-right) 10px
+      calc(var(--sent-left) - 6px);
+  }
+  :root[data-theme="bloom"] .sent-heading > div {
+    flex: 1;
+    min-width: 0;
+  }
+  :root[data-theme="bloom"] .sent-heading .clip {
+    display: block;
+    margin-top: 2px;
+    color: var(--dim);
+    font-size: var(--fs-meta);
+  }
+  :root[data-theme="bloom"] .sent-heading h2 {
+    font-size: clamp(16px, 5vw, 22px);
+    margin: 0;
+    letter-spacing: -0.02em;
+    font-weight: 660;
+    line-height: 1.15;
+  }
+  :root[data-theme="bloom"] .sent-back,
+  :root[data-theme="bloom"] .sent-field button {
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    corner-shape: round;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    padding: 0;
+    background: var(--pane);
+  }
+  :root[data-theme="bloom"] .sent-back svg {
+    rotate: 90deg;
+  }
+  :root[data-theme="bloom"] .sent-count {
+    background: var(--sel);
+    color: var(--selink);
+    padding: 5px 11px;
+    border-radius: 18px;
+    font-weight: 620;
+    font-variant-numeric: tabular-nums;
+  }
+  :root[data-theme="bloom"] .sent-list {
+    min-height: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    gap: 8px;
+    padding: 4px var(--sent-right) var(--fab-space) var(--sent-left);
+    scroll-padding-bottom: var(--fab-space);
+    overflow-anchor: none;
+  }
+  :root[data-theme="bloom"] .sent-list[data-filtered="false"] {
+    padding-top: calc(4px + var(--sent-before, 0px));
+    padding-bottom: calc(var(--fab-space) + var(--sent-after, 0px));
+  }
+  :root[data-theme="bloom"] .sent-you {
+    position: absolute;
+    opacity: 0;
+    translate: calc(-100% - 6px) 0;
+  }
+  :root[data-theme="bloom"] .sent-list > * {
+    flex: none;
+  }
+  :root[data-theme="bloom"] .sent-list .sent-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    text-align: start;
+    padding: 14px 17px 11px;
+    border-radius: 24px;
+    background: var(--sel);
+    color: var(--selink);
+    font-size: var(--font-size);
+    line-height: 1.48;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    transform-origin: top left;
+    outline-offset: -3px;
+  }
+  :root[data-theme="bloom"] .sent-card:active {
+    background: color-mix(in srgb, var(--accent) 14%, var(--sel));
+  }
+  :root[data-theme="bloom"] .sent-body,
+  :root[data-theme="bloom"] .sent-quote,
+  :root[data-theme="bloom"] .sent-image span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 5;
+    overflow: hidden;
+  }
+  :root[data-theme="bloom"] .sent-quote,
+  :root[data-theme="bloom"] .sent-image span {
+    -webkit-line-clamp: 2;
+    font-size: var(--fs-meta);
+  }
+  :root[data-theme="bloom"] .sent-quote {
+    border-inline-start: 3px solid var(--accent);
+    padding-left: 9px;
+  }
+  :root[data-theme="bloom"] .sent-image {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  :root[data-theme="bloom"] .sent-image img {
+    object-fit: cover;
+    border-radius: 10px;
+    flex: none;
+  }
+  :root[data-theme="bloom"] .sent-card mark {
+    border-radius: 5px;
+    background: var(--accent);
+    color: var(--on);
+  }
+  :root[data-theme="bloom"] .sent-date {
+    align-self: flex-end;
+    color: var(--strong);
+    font-size: var(--fs-tag);
+    font-weight: 540;
+  }
+  :root[data-theme="bloom"] .sent-empty,
+  :root[data-theme="bloom"] .sent-list .sent-earlier {
+    align-self: center;
+    color: var(--dim);
+    text-align: center;
+    font-size: var(--fs-meta);
+  }
+  :root[data-theme="bloom"] .sent-list .sent-earlier {
+    padding: 6px 12px;
+  }
+  :root[data-theme="bloom"] .sent-search {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    bottom: var(--fab-bottom);
+    inset-inline: var(--sent-left) var(--sent-right);
+    pointer-events: none;
+    height: 56px;
+  }
+  :root[data-theme="bloom"] .sent-search .bloom-interrupts {
+    pointer-events: auto;
+    flex: none;
+  }
+  :root[data-theme="bloom"] .sent-search[data-open="false"] .bloom-interrupts {
+    position: absolute;
+    right: 66px;
+  }
+  :root[data-theme="bloom"] .sent-view .sent-find {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    background: var(--accent);
+    box-shadow:
+      0 4px 10px #12133425,
+      0 2px 4px #12133415;
+    pointer-events: auto;
+  }
+  :root[data-theme="bloom"] .sent-find[data-filtered="true"]::after {
+    content: "";
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    corner-shape: round;
+    background: var(--on);
+  }
+  :root[data-theme="bloom"] .sent-search[data-open="true"] .sent-find {
+    opacity: 0;
+    scale: 0.7;
+    rotate: 28deg;
+    pointer-events: none;
+  }
+  :root[data-theme="bloom"] .sent-field {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    align-items: center;
+    gap: 10px;
+    border-radius: 28px;
+    padding: 6px 6px 6px 16px;
+    background: var(--pane);
+    color: var(--strong);
+    box-shadow: 0 4px 18px #12133422;
+    clip-path: inset(0 0 0 calc(100% - 56px) round 28px);
+    opacity: 0;
+  }
+  :root[data-theme="bloom"] .sent-search[data-open="true"] .sent-field {
+    clip-path: inset(-20px round 28px);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  :root[data-theme="bloom"] .sent-field input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    font: inherit;
+    font-size: max(16px, var(--font-size));
+    height: 40px;
+    background: none;
+    border: 0;
+    outline: none;
+    color: var(--ink);
+  }
+  :root[data-theme="bloom"] .sent-field:focus-within {
+    box-shadow:
+      inset 0 0 0 2px var(--accent),
+      0 4px 18px #12133422;
+  }
+  :root[data-theme="bloom"] .bloom-fab:is(.sent-find, .bloom-write) {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    corner-shape: round;
+    color: var(--on);
+  }
+  :root[data-theme="bloom"] .bloom-fab .bloom-icon {
+    width: 28px;
+    height: 28px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :root[data-theme="bloom"] .message-user:not(.message-handoff) .message-body {
+      transition: border-bottom-right-radius 0.3s var(--ease);
+    }
+    :root[data-theme="bloom"] .message-user:not(.message-handoff) .user-author {
+      transition: opacity 0.23s ease;
+    }
+    :root[data-theme="bloom"]
+      .app[data-sent-drag="open"]
+      .message-user:not(.message-handoff)
+      .message-body {
+      border-bottom-right-radius: calc(7px + 17px * var(--sent-phase));
+      transition: none;
+    }
+    :root[data-theme="bloom"]
+      .app[data-sent-drag="open"]
+      .message-user:not(.message-handoff)
+      .user-author {
+      opacity: calc(1 - var(--sent-phase));
+      transition: none;
+    }
+    :root[data-theme="bloom"]
+      .messages
+      > :is(.message-agent, .message-handoff, .system-message, .history-hint),
+    :root[data-theme="bloom"] .sent-view {
+      transition:
+        translate 0.38s var(--ease),
+        opacity 0.22s;
+    }
+    :root[data-theme="bloom"]
+      .app[data-sent-drag="open"]
+      .messages
+      > :is(.message-agent, .message-handoff, .system-message, .history-hint) {
+      translate: calc(-1 * var(--sent-x)) 0;
+      opacity: var(--sent-fade);
+      transition: none;
+    }
+    :root[data-theme="bloom"]
+      .app:not([data-sent-drag="back"])
+      .main-panel:has(> .sent-view:not([data-leaving]))
+      .messages
+      > :is(.message-agent, .message-handoff, .system-message, .history-hint) {
+      opacity: 0;
+      translate: -28% 0;
+      transition:
+        translate 0.28s ease-out,
+        opacity 0.22s ease-out;
+    }
+    :root[data-theme="bloom"] .sent-view[data-leaving="jump"] .sent-card:not([data-returning]) {
+      animation: sent-others-out 0.28s ease-in both;
+    }
+    :root[data-theme="bloom"] .sent-view::before {
+      animation: sent-surface-in 0.25s ease-out;
+    }
+    :root[data-theme="bloom"] .sent-empty {
+      animation: sent-heading-in 0.24s ease-out;
+    }
+    :root[data-theme="bloom"] .app[data-sent-drag="back"] .sent-view {
+      translate: var(--sent-x) 0;
+      transition: none;
+    }
+    :root[data-theme="bloom"] .sent-field {
+      transition:
+        clip-path 0.39s cubic-bezier(0.19, 0.88, 0.25, 1),
+        opacity 0.16s;
+    }
+    :root[data-theme="bloom"] .sent-search .sent-find {
+      animation: sent-tool-in 0.42s var(--ease);
+      transition:
+        scale 0.32s var(--ease),
+        rotate 0.32s var(--ease),
+        opacity 0.14s;
+    }
+    :root[data-theme="bloom"] .sent-heading {
+      animation: sent-heading-in 0.35s ease-out;
+    }
+  }
+}
+@keyframes sent-surface-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sent-tool-in {
+  from {
+    transform: rotate(-44deg) scale(0.76);
+  }
+}
+@keyframes sent-heading-in {
+  from {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
+}
+
+@keyframes sent-others-out {
+  to {
+    translate: 28% 0;
+    opacity: 0;
+  }
+}

@@ -56,8 +56,11 @@ export function settleScroller(el: HTMLElement | null, stickToBottom: boolean): 
   const max = Math.max(0, el.scrollHeight - el.clientHeight);
   const target = stickToBottom ? max : Math.min(Math.max(0, el.scrollTop), max);
   el.scrollTop = target === max ? Math.max(0, target - 1) : target + 1;
+  const nudged = el.scrollTop;
   requestAnimationFrame(() => {
-    el.scrollTop = target;
+    // A drag, a new token or the next keyboard frame may already have moved the end.
+    if (el.scrollTop !== nudged) return;
+    el.scrollTop = stickToBottom ? Math.max(0, el.scrollHeight - el.clientHeight) : target;
   });
 }
 

@@ -14,7 +14,15 @@ export interface RailItem {
 
 // The panel buttons: a column at the window's right edge on desktop, a row
 // in the chat header on phones (the same items, two placements).
-export function Rail({ items, className }: { items: RailItem[]; className: string }) {
+export function Rail({
+  items,
+  className,
+  renderIcon,
+}: {
+  items: RailItem[];
+  className: string;
+  renderIcon?: (id: string) => React.ReactNode;
+}) {
   return (
     <nav className={className} aria-label="Panels">
       {items.map((i) => (
@@ -26,7 +34,7 @@ export function Rail({ items, className }: { items: RailItem[]; className: strin
           title={i.label}
           onClick={i.onClick}
         >
-          <Icon name={i.icon} />
+          {renderIcon ? renderIcon(i.id) : <Icon name={i.icon} />}
           {!!i.badge && <span className="rail-badge">{i.badge}</span>}
         </button>
       ))}

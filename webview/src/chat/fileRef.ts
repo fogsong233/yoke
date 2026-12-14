@@ -17,7 +17,7 @@ export const FILE_EXT =
 // Files known by name alone.
 export const FILE_NAME =
   /^(Makefile|GNUmakefile|Dockerfile|Containerfile|Justfile|LICENSE|README|CHANGELOG|\.gitignore|\.gitattributes|\.gitmodules|\.editorconfig|\.prettierrc|\.prettierignore|\.npmrc|\.nvmrc|\.clang-format|\.clang-tidy|\.clangd|\.env(\.\w+)?)$/;
-// Regexes, globs, shell and Windows paths (the server resolves POSIX ones).
+// Keep the prose matcher conservative. Explicit links and code can name drives.
 const NOT_A_PATH = /[\\*+?^$|(){}<>"'`,;]|^[A-Za-z]:\//;
 // "example.com/index.html" is a site, not a folder.
 const DOMAIN = /^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|app|ai|co|cn|me|so)$/i;
@@ -27,9 +27,8 @@ const DOMAIN = /^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|app|ai|co|cn|me|so)$/i;
 export function parseFileRef(text: string): FileRef | null {
   const s = text.trim();
   if (!s || /\s/.test(s) || s.includes("://") || NOT_A_PATH.test(s)) return null;
-  const m = /^(.+?)(?::(\d+)(?:-(\d+))?(?::\d+)?|#L?(\d+)(?:-L?(\d+))?|#[\w.-]*)?$/.exec(s);
-  if (!m) return null;
-  const path = m[1];
+  const ref = fileTarget(s.replace(/#(?!L?\d)[\w.-]*$/, ""));
+  const { path } = ref;
   const anchored = /^(\/|~\/|\.\.?\/)/.test(path);
   const segments = path.split("/");
   const last = segments.at(-1) ?? "";
@@ -40,6 +39,14 @@ export function parseFileRef(text: string): FileRef | null {
   if (!anchored && !path.endsWith("/") && !FILE_EXT.test(last) && !FILE_NAME.test(last)) {
     return null;
   }
+  return ref;
+}
+
+// Explicit links can name paths with spaces, drive letters and arbitrary extensions.
+export function fileTarget(s: string): FileRef {
+  const m = /^(.+?)(?::(\d+)(?:-(\d+))?(?::\d+)?|#L?(\d+)(?:-L?(\d+))?)?$/.exec(s);
+  if (!m) return { path: s };
+  const path = m[1];
   const line = Number(m[2] ?? m[4]) || undefined;
   const endLine = Number(m[3] ?? m[5]) || undefined;
   return { path, ...(line && { line }), ...(endLine && endLine > (line ?? 0) && { endLine }) };
@@ -49,15 +56,34 @@ export function parseFileRef(text: string): FileRef | null {
 // decoded, without "file://" or a query. Null for other schemes and for
 // anchors within the page.
 export function linkFileRef(href: string): string | null {
-  let s = href.replace(/^file:\/\//i, "");
+  let s = href
+    .trim()
+    .replace(/\?[^#]*/, "")
+    .replace(/#(?!L?\d).*$/, "");
   try {
-    s = decodeURI(s);
+    s = decodeURIComponent(s);
   } catch {
-    // Not percent-encoded after all.
+    // A literal percent sign in the filename.
   }
-  s = s.replace(/\?[^#]*/, "");
-  if (!s || s.startsWith("#")) return null;
-  s = s.replace(/#(?!L?\d)[^#]*$/, "");
-  if (/^[a-z][a-z0-9+-]*:(?!\d)/i.test(s)) return null;
+  s = s.trim().replaceAll("\\", "/");
+  if (/^file:\/\//i.test(s)) {
+    s = s.slice(7).replace(/^localhost\//i, "/");
+    if (!s.startsWith("/") && !DRIVE.test(s)) return null;
+  } else {
+    s = s.replace(/^(?:sandbox|file):(?=\/)/i, "");
+  }
+  s = s.replace(/^\/(?=[a-z]:\/)/i, "");
+  if (!s || s.startsWith("#") || s.startsWith("//") || /[\0\r\n]/.test(s)) return null;
+  if (!DRIVE.test(s) && /^[a-z][a-z0-9+-]*:(?!\d)/i.test(s)) return null;
   return s;
+}
+
+export const DRIVE = /^[a-z]:[\\/]/i;
+
+export function inlineFileRef(text: string): string | null {
+  if (/^(?:file|sandbox):\//i.test(text)) return linkFileRef(text);
+  const s = text.replaceAll("\\", "/");
+  if (s.startsWith("//")) return null;
+  if (!DRIVE.test(s) && !parseFileRef(s)) return null;
+  return s.replace(/#(?!L?\d)[\w.-]*$/, "");
 }

@@ -1,3 +1,5 @@
+import { BloomSprite } from "../bloom/Sprite";
+import { SheetHandle, useSheetDismiss } from "../bloom/Sheet";
 import { useState, useRef, useEffect, type RefObject } from "react";
 import { EffortSelect, effortOf } from "./EffortSelect";
 import { ModelPicker, defaultModelId } from "./ModelPicker";
@@ -86,12 +88,14 @@ export function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () 
 }
 
 export function AddAgentDialog({
+  bloom,
   presets,
   models,
   accounts,
-  onClose,
+  onClose: close,
   onAdd,
 }: {
+  bloom?: boolean;
   presets: AgentPreset[];
   models: ModelOption[];
   accounts: string[];
@@ -122,25 +126,30 @@ export function AddAgentDialog({
   const onAccount = models.find((m) => m.id === model)?.backend === "claude";
   const finalName = customName || preset?.name || "Agent";
   const nameRef = useRef<HTMLInputElement>(null);
-  useDialogKeys(nameRef, () => (modelOpen ? setModelOpen(false) : onClose()));
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const onClose = useSheetDismiss(sheetRef, close, bloom ?? false);
+  useDialogKeys(bloom ? sheetRef : nameRef, () => (modelOpen ? setModelOpen(false) : onClose()));
   const overlay = useOverlayDismiss(onClose, modelOpen);
 
-  return (
-    <div className="dialog-overlay" {...overlay}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="dialog-title">Add Agent</div>
-
-        <div className="preset-grid">
-          {presets.map((p, i) => (
-            <div
-              key={p.name}
-              className={`preset-item ${i === selectedPreset ? "selected" : ""}`}
-              onClick={() => {
-                setSelectedPreset(i);
-                setCustomName("");
-              }}
-            >
-              <div
+  const Preset = bloom ? "button" : "div";
+  const fields = (
+    <>
+      <div className="preset-grid">
+        {presets.map((p, i) => (
+          <Preset
+            aria-label={bloom ? p.name : undefined}
+            aria-pressed={bloom ? i === selectedPreset : undefined}
+            key={p.name}
+            className={`preset-item ${i === selectedPreset ? "selected" : ""}`}
+            onClick={() => {
+              setSelectedPreset(i);
+              setCustomName("");
+            }}
+          >
+            {bloom ? (
+              <BloomSprite agent={p} size={36} />
+            ) : (
+              <span
                 className="agent-avatar"
                 style={{
                   width: 36,
@@ -158,58 +167,79 @@ export function AddAgentDialog({
                 ) : (
                   p.avatar
                 )}
-              </div>
-              <span>{p.name}</span>
-            </div>
-          ))}
-        </div>
-
+              </span>
+            )}
+            <span>{p.name}</span>
+          </Preset>
+        ))}
+      </div>
+      <label className="dialog-field">
+        <span>Name (or use preset)</span>
+        <input
+          ref={nameRef}
+          value={customName}
+          onChange={(e) => setCustomName(e.target.value)}
+          placeholder={preset?.name}
+        />
+      </label>
+      <div className="dialog-field">
+        <span>Model</span>
+        <ModelPicker
+          models={models}
+          value={model}
+          open={modelOpen}
+          onOpenChange={setModelOpen}
+          onChange={chooseModel}
+        />
+      </div>
+      {effortOf(models, model).levels.length > 0 && (
         <label className="dialog-field">
-          <span>Name (or use preset)</span>
-          <input
-            ref={nameRef}
-            value={customName}
-            onChange={(e) => setCustomName(e.target.value)}
-            placeholder={preset?.name}
+          <span>Effort</span>
+          <EffortSelect
+            {...effortOf(models, model)}
+            value={effort}
+            onChange={setEffort}
+            label="Reasoning effort"
+            fresh
           />
         </label>
-
-        <div className="dialog-field">
-          <span>Model</span>
-          <ModelPicker
-            models={models}
-            value={model}
-            open={modelOpen}
-            onOpenChange={setModelOpen}
-            onChange={chooseModel}
-          />
-        </div>
-
-        {effortOf(models, model).levels.length > 0 && (
-          <label className="dialog-field">
-            <span>Effort</span>
-            <EffortSelect
-              {...effortOf(models, model)}
-              value={effort}
-              onChange={setEffort}
-              label="Reasoning effort"
-              fresh
-            />
-          </label>
-        )}
-
-        {accounts.length > 0 && onAccount && (
-          <label className="dialog-field">
-            <span>Account</span>
-            <select value={account} onChange={(e) => setAccount(e.target.value)}>
-              <option value="">local (default)</option>
-              {accounts.map((a) => (
-                <option key={a} value={a}>
-                  {a}
-                </option>
-              ))}
-            </select>
-          </label>
+      )}
+      {accounts.length > 0 && onAccount && (
+        <label className="dialog-field">
+          <span>Account</span>
+          <select value={account} onChange={(e) => setAccount(e.target.value)}>
+            <option value="">local (default)</option>
+            {accounts.map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </>
+  );
+  return (
+    <div className="dialog-overlay" {...overlay}>
+      <div
+        ref={sheetRef}
+        role={bloom ? "dialog" : undefined}
+        aria-modal={bloom || undefined}
+        aria-label={bloom ? "Add Agent" : undefined}
+        tabIndex={bloom ? -1 : undefined}
+        className={bloom ? "dialog bloom-sheet bloom-add-agent" : "dialog"}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {bloom ? (
+          <>
+            <SheetHandle title="Add Agent" close={onClose} />
+            <div className="bloom-scroll">{fields}</div>
+          </>
+        ) : (
+          <>
+            <div className="dialog-title">Add Agent</div>
+            {fields}
+          </>
         )}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
@@ -219,6 +249,7 @@ export function AddAgentDialog({
             type="button"
             className="btn-primary"
             onClick={() => {
+              if (sheetRef.current?.inert) return;
               onAdd(
                 finalName,
                 model,

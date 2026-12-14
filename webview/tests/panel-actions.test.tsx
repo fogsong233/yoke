@@ -2,6 +2,7 @@
 // failed), a report to the lead — each a line of its own, not a step.
 import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent } from "@testing-library/react";
+import bloomCss from "../src/bloom/styles.css?raw";
 import { MessageItem } from "../src/App";
 import { SessionLinkContext } from "../src/chat/messages";
 import type { Message, StreamEvent } from "../src/state/useServer";
@@ -77,6 +78,36 @@ describe("the panel's actions in a reply", () => {
     );
   });
 
+  it("centers More on the folded Bloom progress line and keeps the full report reachable", () => {
+    const report = call(
+      "report_progress",
+      "**report_progress**\n\n> Working through the list.\n> Second line.",
+      { toolResult: "Sent to the lead." },
+    );
+    const { container } = render(
+      <MessageItem msg={{ ...msg, events: [report] }} agents={[]} bloom />,
+    );
+    const row = container.querySelector<HTMLElement>('[data-action="report_progress"]')!;
+    const button = row.querySelector("button.banner-toggle")!;
+    expect(row.matches(".banner-folded")).toBe(true);
+    expect(row.querySelector(".banner-label")?.textContent).toBe("Progress to lead");
+    expect(button.textContent).toBe("more");
+    expect(row.textContent).not.toContain("Second line.");
+    expect(bloomCss).toMatch(
+      /\.banner-folded,\s*\.banner-folded \.banner-text \{\s*align-items: center;/,
+    );
+    expect(bloomCss).toMatch(/\.banner-folded \.banner-icon \{\s*margin-top: 0/);
+    expect(bloomCss).toMatch(
+      /\.banner-folded \.banner-toggle \{[^}]*align-self: center;[^}]*align-items: center;[^}]*min-width: 40px/,
+    );
+    expect(bloomCss).toMatch(/\.banner-folded \.action-target \{[^}]*flex-shrink: 1/);
+    fireEvent.click(button);
+    expect(row.matches(".banner-folded")).toBe(false);
+    expect(row.textContent).toContain("Second line.");
+    expect(button.textContent).toBe("less");
+    fireEvent.click(button);
+    expect(row.matches(".banner-folded")).toBe(true);
+  });
   it("name sessions as they are called now, from a history page too", () => {
     // A summary page: no answer yet for the new session, the message's
     // answer cut; the names come from the sessions the panel knows.

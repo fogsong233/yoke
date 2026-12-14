@@ -1,4 +1,5 @@
-import { memo, useState } from "react";
+import { Surface } from "../ui/Surface";
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Workspace, Project, SystemStatus, SearchHit } from "../state/useServer";
 import {
   groupWorkspaces,
@@ -12,6 +13,28 @@ import { DEFAULT_BRANCH } from "../panels/scope";
 import { formatBytes, formatRelative, formatResetTime } from "../format";
 import { RoleTag } from "../workspace/RoleTag";
 import { NameInput } from "../project/NameInput";
+import { WorkspaceActivity } from "../bloom/Activity";
+import { BloomGroup, WorkspaceRow } from "./BloomGroup";
+import { BloomIcon } from "../bloom/Art";
+
+function DrawerNotice({ unread, awaits }: { unread: number; awaits: boolean }) {
+  const label = [unread && `${unread} unread`, awaits && "Waiting for your reply"]
+    .filter(Boolean)
+    .join(", ");
+  return (
+    <span className="drawer-notice" role="img" aria-label={label} title={label}>
+      {unread > 0 && <span className="unread-badge">{unread > 99 ? "99+" : unread}</span>}
+      {awaits && (
+        <span className="drawer-reply">
+          <span>your turn</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+            <path d="M10 4 2 11l8 7v-4q7-1 12 6 0-12-12-12Z" />
+          </svg>
+        </span>
+      )}
+    </span>
+  );
+}
 
 function gitTitle(git: { dirty: number; ahead: number; behind: number }): string {
   const parts: string[] = [];
@@ -27,9 +50,181 @@ function quotaBarColor(pct: number): string {
   return "var(--accent)";
 }
 
-function StatusBar({ label, pct, extra }: { label: string; pct: number; extra?: string }) {
+// Unroll both halves of the ring outwards. Width comes from the live CSS
+// transition, so a second tap or a resize needs no animation restart.
+function usagePath(width: number, full: number) {
+  const progress = Math.max(0, Math.min(1, (width - 26) / Math.max(1, full - 26)));
+  if (Math.round(width) >= full && full > 26) return `M3 14H${width - 3}`;
+  const angle = Math.PI * (1 - progress);
+  const reach = 10 * Math.sin(angle);
+  const inset = 3 + (angle > Math.PI / 2 ? 10 : reach);
+  const rise = 5 * (1 - Math.cos(angle));
+  return `M${inset - reach} ${14 + rise} A10 10 0 0 1 ${inset} ${14 - rise} H${width - inset} A10 10 0 0 1 ${width - inset + reach} ${14 + rise}`;
+}
+
+function UsageRing({ value }: { value: number }) {
+  const pct = Math.max(0, Math.min(value, 100));
+  const svg = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => {
+    const el = svg.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      const full = el.parentElement?.clientWidth;
+      if (!full || !width) return;
+      const d = usagePath(width, full);
+      el.setAttribute("viewBox", `0 0 ${width} 28`);
+      for (const path of el.querySelectorAll("path")) path.setAttribute("d", d);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const ring = usagePath(26, 26);
   return (
-    <div className="status-item">
+    <span className="usage-track">
+      <svg
+        ref={svg}
+        aria-hidden="true"
+        className="usage-ring"
+        width={26}
+        height={28}
+        viewBox="0 0 26 28"
+        fill="none"
+        strokeWidth={4}
+        strokeLinecap="round"
+      >
+        <path d={ring} stroke="var(--rule)" />
+        <path
+          d={ring}
+          stroke={quotaBarColor(pct)}
+          pathLength={100}
+          strokeDasharray={`${pct} 100`}
+          opacity={pct ? 1 : 0}
+        />
+      </svg>
+    </span>
+  );
+}
+
+function orderedLimits(quota: SystemStatus["quota"]) {
+  return quota
+    .map((q) => {
+      const account =
+        q.label || (q.source === "codex" ? "Codex" : q.source === "agy" ? "agy" : "Claude");
+      return (
+        [
+          ["5h", q.fiveHour],
+          ["7d", q.sevenDay],
+        ] as const
+      ).flatMap(([period, limit]) =>
+        limit
+          ? [
+              {
+                key: `${q.source}-${account}-${period}`,
+                account,
+                period,
+                utilization: limit.utilization,
+                resetAt: limit.resetsAt,
+              },
+            ]
+          : [],
+      );
+    })
+    .filter((group) => group.length > 0)
+    .sort(([a], [b]) =>
+      a.period === b.period ? b.utilization - a.utilization : a.period === "5h" ? -1 : 1,
+    )
+    .flat();
+}
+
+type Limit = ReturnType<typeof orderedLimits>[number];
+
+function LimitLabel({ limit }: { limit: Limit }) {
+  return (
+    <>
+      <span className="usage-label status-label" title={`${limit.account} ${limit.period}`}>
+        <span>{limit.account}</span> {limit.period}
+      </span>
+      <span className="status-reset">Resets {formatResetTime(limit.resetAt)}</span>
+    </>
+  );
+}
+
+function UsageSummary({
+  status,
+  memPct,
+  peak,
+}: {
+  status: SystemStatus;
+  memPct: number;
+  peak?: Limit;
+}) {
+  const used = formatBytes(status.memUsed);
+  const total = formatBytes(status.memTotal);
+  const shared = used.slice(-3) === total.slice(-3);
+  return (
+    <summary title="Usage and accounts">
+      <span className="usage-plot" data-pair={!peak || undefined}>
+        <span className="usage-stat">
+          <UsageRing value={status.cpuUsage} />
+          <span className="usage-label status-label">CPU</span>
+          <strong className="status-pct">{status.cpuUsage}%</strong>
+        </span>
+        <span className="usage-stat usage-mem">
+          <UsageRing value={memPct} />
+          <span className="usage-label status-label">Mem</span>
+          <span className="usage-memory" title={`${used} / ${total}`}>
+            {shared ? used.slice(0, -3) : used} / {total}
+          </span>
+          <strong className="status-pct">{memPct}%</strong>
+        </span>
+        {peak && (
+          <span
+            className="usage-stat usage-peak"
+            title={`Highest ${peak.period} usage for ${peak.account}`}
+          >
+            <UsageRing value={Math.round(100 * peak.utilization)} />
+            <LimitLabel limit={peak} />
+            <strong className="status-pct">{Math.round(100 * peak.utilization)}%</strong>
+          </span>
+        )}
+      </span>
+      <span className="usage-toggle">
+        <BloomIcon name="expand_more" />
+      </span>
+    </summary>
+  );
+}
+
+function LimitRow({ limit }: { limit: Limit }) {
+  const pct = Math.round(100 * limit.utilization);
+  return (
+    <div className="status-item" data-long={limit.account.length > 9 || undefined}>
+      <LimitLabel limit={limit} />
+      <span className="status-bar">
+        <span
+          className="status-bar-fill"
+          style={{ width: `${pct}%`, background: quotaBarColor(pct) }}
+        />
+      </span>
+      <span className="status-pct">{pct}%</span>
+    </div>
+  );
+}
+
+function StatusBar({
+  label,
+  pct,
+  extra,
+  resetAt,
+}: {
+  label: string;
+  pct: number;
+  extra?: string;
+  resetAt?: number;
+}) {
+  return (
+    <div className="status-item" data-long={label.length > 12 || undefined}>
       <span className="status-label">{label}</span>
       <span className="status-value">
         <span className="status-bar">
@@ -38,7 +233,15 @@ function StatusBar({ label, pct, extra }: { label: string; pct: number; extra?: 
             style={{ width: `${pct}%`, background: quotaBarColor(pct) }}
           />
         </span>
-        <span className="status-pct">{extra ?? `${pct}%`}</span>
+        <span className="status-pct">
+          {extra ?? `${pct}%`}
+          {resetAt !== undefined && (
+            <>
+              {" "}
+              · <span className="status-reset">{formatResetTime(resetAt)}</span>
+            </>
+          )}
+        </span>
       </span>
     </div>
   );
@@ -49,32 +252,59 @@ export function SystemStatusPanel({
   accounts,
   defaultAccount,
   onSetDefault,
+  tools,
 }: {
+  tools?: ReactNode;
   status: SystemStatus;
   accounts: string[];
   defaultAccount: string | null;
   onSetDefault: (account: string | null) => void;
 }) {
-  const memPct = Math.round((status.memUsed / status.memTotal) * 100);
+  const memPct = status.memTotal > 0 ? Math.round((status.memUsed / status.memTotal) * 100) : 0;
 
+  const quota = status.quota ?? [];
+  const accountRow = accounts.length > 0 && (
+    <div className="default-account-row">
+      <span>Account</span>
+      <select
+        title="Account used by agents without an explicit one"
+        aria-label="Account"
+        value={defaultAccount ?? ""}
+        onChange={(e) => onSetDefault(e.target.value || null)}
+      >
+        <option value="">local</option>
+        {accounts.map((a) => (
+          <option key={a} value={a}>
+            {a}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+  if (tools) {
+    const [peak, ...remaining] = orderedLimits(quota);
+    return (
+      <details className="drawer-usage">
+        <UsageSummary status={status} memPct={memPct} peak={peak} />
+        <div className="usage-details">
+          <div className="usage-scroll">
+            {remaining.length > 0 && (
+              <div className="system-status-grid">
+                {remaining.map((limit) => (
+                  <LimitRow key={limit.key} limit={limit} />
+                ))}
+              </div>
+            )}
+            {accountRow}
+          </div>
+          {tools}
+        </div>
+      </details>
+    );
+  }
   return (
     <div className="system-status-panel">
-      {accounts.length > 0 && (
-        <div className="default-account-row" title="Account used by agents without an explicit one">
-          <span>Account</span>
-          <select
-            value={defaultAccount ?? ""}
-            onChange={(e) => onSetDefault(e.target.value || null)}
-          >
-            <option value="">local</option>
-            {accounts.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      {accountRow}
       <div className="system-status-grid">
         <StatusBar label="CPU" pct={status.cpuUsage} />
         <StatusBar
@@ -82,12 +312,12 @@ export function SystemStatusPanel({
           pct={memPct}
           extra={`${formatBytes(status.memUsed)} / ${formatBytes(status.memTotal)}`}
         />
-        {status.quota.flatMap((q) => {
+        {quota.flatMap((q) => {
           // One Claude login is "Opus"; several go by their account names.
           // Codex and agy's pools by theirs.
           const isClaude = (e: typeof q) =>
             (e.source ?? "claude") === "claude" && e.label !== "Codex";
-          const claude = status.quota.filter(isClaude).length;
+          const claude = quota.filter(isClaude).length;
           const tag = !isClaude(q) || claude > 1 ? q.label : "Opus";
           const items = [];
           if (q.fiveHour) {
@@ -97,7 +327,7 @@ export function SystemStatusPanel({
                 key={`${q.label}-5h`}
                 label={`${tag} 5h`}
                 pct={pct}
-                extra={`${pct}% · ${formatResetTime(q.fiveHour.resetsAt)}`}
+                resetAt={q.fiveHour.resetsAt}
               />,
             );
           }
@@ -108,7 +338,7 @@ export function SystemStatusPanel({
                 key={`${q.label}-7d`}
                 label={`${tag} 7d`}
                 pct={pct}
-                extra={`${pct}% · ${formatResetTime(q.sevenDay.resetsAt)}`}
+                resetAt={q.sevenDay.resetsAt}
               />,
             );
           }
@@ -144,19 +374,41 @@ export interface SidebarProps {
   onCreateIn: (cwd: string) => void;
   onReplayDemo: () => void;
   onSettings?: () => void;
+  onAppearance?: () => void;
+  onCloseDrawer?: () => void;
   // Save a layout snapshot on the server (see debugSnapshot.ts).
   onDebugSnapshot: () => void;
   // One project's archived sessions, or (null) those in no project.
   onPurgeArchived: (projectId: string | null) => void;
   onArchiveProject?: (projectId: string) => void;
+  onArchiveWorkspace?: (id: string) => void;
+  onRestoreWorkspace?: (id: string) => void;
   onRenameProject?: (projectId: string, name: string) => void;
   onRestoreProject?: (projectId: string) => void;
   onSetDefaultAccount: (account: string | null) => void;
 }
 
 export const Sidebar = memo(function Sidebar(p: SidebarProps) {
+  const bloom = !!p.onCloseDrawer;
+  const arrow = (expanded: boolean) =>
+    bloom ? (
+      <svg className="drawer-arrow" aria-hidden="true" viewBox="0 0 24 24" data-open={expanded}>
+        <path
+          d="M9 6l6 6-6 6"
+          stroke="currentColor"
+          strokeWidth="2.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+        />
+      </svg>
+    ) : expanded ? (
+      "▾"
+    ) : (
+      "▸"
+    );
   const now = p.now ?? Date.now();
-  const known = new Set((p.projects ?? []).map((pr) => pr.id));
+  const known = new Map((p.projects ?? []).map((pr) => [pr.id, pr.name]));
   // A lead takes its project with it; one whose project is unknown (its
   // project.json unreadable) is just a workspace.
   const deleteButton = (ws: Workspace) => {
@@ -166,15 +418,30 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       <button
         className="task-delete"
         title={project ? "Delete project" : "Delete"}
+        aria-label={
+          bloom
+            ? project
+              ? `Delete project ${known.get(project)}`
+              : `Delete ${ws.name}`
+            : undefined
+        }
         onClick={(e) => {
           e.stopPropagation();
           if (project && p.onDeleteProject) p.onDeleteProject(project);
           else p.onDelete(ws.id);
         }}
       >
-        <Icon name="close" />
+        {bloom ? <BloomIcon name="close" /> : <Icon name="close" />}
       </button>
     );
+  };
+  const sessionAction = (ws: Workspace, isLead = false) => {
+    if (bloom) {
+      const unread = ws.unread ?? 0;
+      const awaits = !!ws.awaitsUser && ws.id !== p.activeWsId && !ws.agents.some(isAgentActive);
+      return unread > 0 || awaits ? <DrawerNotice unread={unread} awaits={awaits} /> : null;
+    }
+    return isLead ? null : deleteButton(ws);
   };
   const groups = groupWorkspaces(p.workspaces, p.projects);
   const archived = archivedWorkspaces(p.workspaces, p.projects);
@@ -198,11 +465,31 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       return next;
     });
 
+  const workspaceActions = (ws: Workspace) => {
+    if (!bloom) return {};
+    const link = ws.projectLink;
+    const lead = link?.role === "lead";
+    return {
+      onArchive:
+        !lead && ws.archivedAt == null && p.onArchiveWorkspace
+          ? () => p.onArchiveWorkspace?.(ws.id)
+          : undefined,
+      onRestore:
+        ws.archivedAt != null && p.onRestoreWorkspace
+          ? () => p.onRestoreWorkspace?.(ws.id)
+          : undefined,
+      onDelete: lead && known.has(link.projectId) ? undefined : () => p.onDelete(ws.id),
+      busy: ws.agents.some(isAgentActive),
+    };
+  };
   const archivedItem = (ws: Workspace, folder: string | null) => (
-    <div
+    <WorkspaceRow
+      bloom={!!bloom}
+      name={ws.name}
+      {...workspaceActions(ws)}
       key={ws.id}
       className={`task-item task-item-archived ${ws.id === p.activeWsId ? "active" : ""}`}
-      onClick={() => p.onSelect(ws.id)}
+      onSelect={() => p.onSelect(ws.id)}
       title={ws.cwd}
     >
       <div className="task-status idle" />
@@ -211,15 +498,19 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           <span className="task-name-text">
             <span className="clip">{ws.name}</span>
           </span>
-          <span className="task-time">{formatRelative(ws.lastMessageAt ?? ws.createdAt, now)}</span>
+          {!bloom && (
+            <span className="task-time">
+              {formatRelative(ws.lastMessageAt ?? ws.createdAt, now)}
+            </span>
+          )}
         </div>
         {folder && <div className="task-meta">{folder}</div>}
       </div>
       <span className="task-hover">
         <span className="task-time">{formatRelative(ws.lastMessageAt ?? ws.createdAt, now)}</span>
-        {deleteButton(ws)}
+        {sessionAction(ws)}
       </span>
-    </div>
+    </WorkspaceRow>
   );
 
   // A group's archived sessions, folded until asked for (or one is open).
@@ -234,7 +525,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           aria-expanded={open}
           onClick={() => toggleArchive(g.key)}
         >
-          <span className="events-toggle">{open ? "▾" : "▸"}</span>
+          <span className="events-toggle">{arrow(open)}</span>
           <span>Archived</span>
           {open && <span className="ws-group-count">{list.length}</span>}
           {open && g.project && (
@@ -261,8 +552,6 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     );
   };
 
-  // A folder's group or a project's (its row is its lead), with its archived
-  // sessions folded under it; `shelf` for an archived project's.
   const renderGroup = (g: WorkspaceGroup, shelf = false) => {
     const expanded = isGroupExpanded(
       g,
@@ -271,22 +560,117 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       [...g.workspaces, ...g.archived].some((w) => w.id === p.activeWsId),
     );
     const toggle = () => p.onToggleGroup(g.key, !expanded);
-    // A project's own row is its lead, archived with it or not: it opens the
-    // lead, which is not listed again under it; the arrow folds the sessions
-    // it started.
     const lead = g.project
       ? [...g.workspaces, ...g.archived].find((w) => w.projectLink?.role === "lead")
       : undefined;
-    const items = g.workspaces.filter((w) => w !== lead);
+    const workers = g.workspaces.filter((w) => w !== lead);
+    const items = bloom && lead ? [lead, ...workers] : workers;
     const past = g.archived.filter((w) => w !== lead);
     const leadUnread = lead?.unread ?? 0;
+    const leadAwaits =
+      !!lead?.awaitsUser && lead.id !== p.activeWsId && !lead.agents.some(isAgentActive);
     const hasContent = items.length > 0 || past.length > 0;
     // A project of archived sessions only (its lead archived too) has no live one.
     const git = (g.workspaces[0] ?? g.archived[0])?.git;
+    const branch = git?.branch && !DEFAULT_BRANCH.test(git.branch) && (
+      <span className="ws-group-branch" title={gitTitle(git)}>
+        {git.branch}
+      </span>
+    );
+    const active =
+      bloom && g.running ? g.workspaces.find((w) => w.agents.some(isAgentActive)) : undefined;
+    const indicators = (
+      <>
+        {!expanded && workers.length > 0 && (
+          <span className="ws-group-count">{workers.length}</span>
+        )}
+        {active ? (
+          <WorkspaceActivity workspace={active} />
+        ) : (
+          g.running && <span className="streaming-dot" />
+        )}
+      </>
+    );
     // The group of the open session: on touch only its row offers a new one.
     const current = [...g.workspaces, ...g.archived].some((w) => w.id === p.activeWsId);
+    const sessions = () => (
+      <div className="ws-group-items">
+        {items.map((ws) => {
+          const isLead = ws === lead;
+          const running = ws.agents.some(isAgentActive);
+          const unread = ws.unread ?? 0;
+          const awaits = ws.awaitsUser && !running && ws.id !== p.activeWsId;
+          return (
+            <WorkspaceRow
+              bloom={!!bloom}
+              name={ws.name}
+              {...workspaceActions(ws)}
+              key={ws.id}
+              className={`task-item ${ws.id === p.activeWsId ? "active" : ""}${isLead ? " drawer-lead" : ""}${running ? " task-item-active" : ""}`}
+              onSelect={() => p.onSelect(ws.id)}
+            >
+              <div
+                className={`task-status ${running ? "running" : (p.finishedStatus[ws.id] ?? "idle")}`}
+              >
+                {bloom && running && <WorkspaceActivity workspace={ws} />}
+              </div>
+              <div className="task-info">
+                <div className="task-name">
+                  <span className="task-name-text">
+                    <RoleTag link={ws.projectLink} name={isLead ? ws.name : undefined} />
+                    <span className="clip" title={ws.name}>
+                      {ws.name}
+                    </span>
+                    {isLead && ws.archivedAt != null && (
+                      <span className="task-role-tag">Archived</span>
+                    )}
+                    {!bloom && awaits && (
+                      <span className="awaits-tag" title="Waiting for your reply">
+                        your turn
+                      </span>
+                    )}
+                    {!bloom && unread > 0 && ws.id !== p.activeWsId && (
+                      <span className="unread-badge">{unread}</span>
+                    )}
+                  </span>
+                </div>
+              </div>
+              <span className="task-hover">
+                <span className="task-time">
+                  {formatRelative(ws.lastMessageAt ?? ws.createdAt, now)}
+                </span>
+                {sessionAction(ws, isLead)}
+              </span>
+            </WorkspaceRow>
+          );
+        })}
+        {past.length > 0 && archiveList(g, past)}
+      </div>
+    );
+    if (bloom) {
+      return (
+        <BloomGroup
+          key={g.key}
+          group={g}
+          expanded={expanded}
+          current={current}
+          toggle={toggle}
+          actions={p}
+          sessions={sessions}
+        >
+          <span className="drawer-name">
+            <span className="ws-group-label">{g.label}</span>
+            {!expanded && (leadUnread > 0 || leadAwaits) && (
+              <DrawerNotice unread={leadUnread} awaits={leadAwaits} />
+            )}
+            {indicators}
+          </span>
+          {branch && <span className="drawer-details">{branch}</span>}
+        </BloomGroup>
+      );
+    }
     return (
-      <div key={g.key} className="ws-group">
+      <Surface key={g.key} className="ws-group">
         <div
           className={`ws-group-header${g.project ? " ws-group-project" : ""}${lead && lead.id === p.activeWsId ? " active" : ""}${current ? " current" : ""}`}
           title={lead ? `Open the lead of ${g.label}` : (g.project?.root ?? g.key)}
@@ -305,10 +689,10 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
                 toggle();
               }}
             >
-              {expanded ? "▾" : "▸"}
+              {arrow(expanded)}
             </button>
           ) : (
-            <span className="events-toggle">{expanded ? "▾" : "▸"}</span>
+            <span className="events-toggle">{arrow(expanded)}</span>
           )}
           {g.project && renaming === g.project.id ? (
             <NameInput
@@ -338,11 +722,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           {leadUnread > 0 && lead!.id !== p.activeWsId && (
             <span className="unread-badge">{leadUnread}</span>
           )}
-          {git?.branch && !DEFAULT_BRANCH.test(git.branch) && (
-            <span className="ws-group-branch" title={gitTitle(git)}>
-              {git.branch}
-            </span>
-          )}
+          {branch}
           <button
             className="ws-group-add"
             title={g.project ? `New session in ${g.project.name}` : `New workspace in ${g.key}`}
@@ -353,8 +733,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           >
             <Icon name="plus" />
           </button>
-          {!expanded && items.length > 0 && <span className="ws-group-count">{items.length}</span>}
-          {g.running && <span className="streaming-dot" />}
+          {indicators}
           {!shelf && g.project && p.onArchiveProject && (
             <button
               className="ws-group-pill ws-group-archive"
@@ -381,96 +760,94 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           )}
           {lead && deleteButton(lead)}
         </div>
-        {expanded && hasContent && (
-          <div className="ws-group-items">
-            {items.map((ws) => {
-              const running = ws.agents.some(isAgentActive);
-              const unread = ws.unread ?? 0;
-              const awaits = ws.awaitsUser && !running && ws.id !== p.activeWsId;
-              return (
-                <div
-                  key={ws.id}
-                  className={`task-item ${ws.id === p.activeWsId ? "active" : ""}${running ? " task-item-active" : ""}`}
-                  onClick={() => p.onSelect(ws.id)}
-                >
-                  <div
-                    className={`task-status ${running ? "running" : (p.finishedStatus[ws.id] ?? "idle")}`}
-                  />
-                  <div className="task-info">
-                    <div className="task-name">
-                      <span className="task-name-text">
-                        <RoleTag link={ws.projectLink} />
-                        <span className="clip" title={ws.name}>
-                          {ws.name}
-                        </span>
-                        {awaits && (
-                          <span className="awaits-tag" title="Waiting for your reply">
-                            your turn
-                          </span>
-                        )}
-                        {unread > 0 && ws.id !== p.activeWsId && (
-                          <span className="unread-badge">{unread}</span>
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                  <span className="task-hover">
-                    <span className="task-time">
-                      {formatRelative(ws.lastMessageAt ?? ws.createdAt, now)}
-                    </span>
-                    {deleteButton(ws)}
-                  </span>
-                </div>
-              );
-            })}
-            {past.length > 0 && archiveList(g, past)}
-          </div>
-        )}
-      </div>
+        {expanded && hasContent && sessions()}
+      </Surface>
     );
   };
 
+  const replay = (
+    <button
+      title="Replay rendering demo (synthetic events for visual review)"
+      onClick={p.onReplayDemo}
+    >
+      <Icon name="play" />
+      {bloom && "Replay"}
+    </button>
+  );
+  const debug = (
+    <button
+      className="sidebar-debug"
+      title="Save a layout debug snapshot (viewport, geometry, DOM) on the server"
+      onClick={p.onDebugSnapshot}
+    >
+      <Icon name="snapshot" />
+      {bloom && "Layout snapshot"}
+    </button>
+  );
+  const tools = bloom && (
+    <span className="drawer-tools drawer-diagnostics">
+      {replay}
+      {debug}
+    </span>
+  );
   return (
     <>
       <div className="sidebar-header">
+        {p.onAppearance && (
+          <button
+            className="bloom-brand"
+            title="Open appearance"
+            aria-label="Bloom appearance"
+            onClick={p.onAppearance}
+          >
+            <BloomIcon name="mark" />
+          </button>
+        )}
         <span className="sidebar-title">
           Workspaces {!p.connected && <span className="disconnected">offline</span>}
         </span>
         <span className="sidebar-actions">
           {p.onSettings && (
             <button title="Settings" aria-label="Settings" onClick={p.onSettings}>
-              <Icon name="settings" />
+              {bloom ? <BloomIcon name="settings" /> : <Icon name="settings" />}
             </button>
           )}
-          <button
-            title="Replay rendering demo (synthetic events for visual review)"
-            onClick={p.onReplayDemo}
-          >
-            <Icon name="play" />
-          </button>
-          <button title="New workspace" onClick={p.onCreate}>
-            <Icon name="plus" />
-          </button>
-          <button
-            className="sidebar-debug"
-            title="Save a layout debug snapshot (viewport, geometry, DOM) on the server"
-            onClick={p.onDebugSnapshot}
-          >
-            <Icon name="snapshot" />
-          </button>
+          {!bloom && replay}
+          {!p.onCloseDrawer && (
+            <button title="New workspace" onClick={p.onCreate}>
+              <Icon name="plus" />
+            </button>
+          )}
+          {!bloom && debug}
+          {p.onCloseDrawer && (
+            <button title="Close workspaces" onClick={p.onCloseDrawer}>
+              <BloomIcon name="close" />
+            </button>
+          )}
         </span>
       </div>
       <div className="search-bar">
+        {p.onCloseDrawer && <BloomIcon name="search" />}
         <input
           type="text"
           value={p.searchQuery}
+          aria-label={bloom ? "Search messages" : undefined}
           onChange={(e) => p.onSearchChange(e.target.value)}
           placeholder="Search messages…"
           autoComplete="off"
         />
         {p.searchQuery && (
-          <button className="search-clear" onClick={() => p.onSearchChange("")}>
-            ×
+          <button
+            className="search-clear"
+            aria-label={bloom ? "Clear search" : undefined}
+            onClick={() => p.onSearchChange("")}
+          >
+            {bloom ? <BloomIcon name="close" /> : "×"}
+          </button>
+        )}
+        {bloom && (
+          <button className="drawer-create" title="New workspace" onClick={p.onCreate}>
+            <BloomIcon name="add" />
           </button>
         )}
       </div>
@@ -514,7 +891,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
                 onClick={() => setShelfOpen((v) => !v)}
                 title="Projects filed away. Their leads and history are still there."
               >
-                <span className="events-toggle">{showShelf ? "▾" : "▸"}</span>
+                <span className="events-toggle">{arrow(showShelf)}</span>
                 <span className="ws-group-label">Archived projects</span>
                 <span className="ws-group-count">{shelved.length}</span>
               </div>
@@ -528,7 +905,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
                 onClick={() => setArchivedOpen((v) => !v)}
                 title="Idle workspaces. History stays on disk; sending a message restores one."
               >
-                <span className="events-toggle">{showArchived ? "▾" : "▸"}</span>
+                <span className="events-toggle">{arrow(showArchived)}</span>
                 <span className="ws-group-label">Archived</span>
                 {showArchived && <span className="ws-group-count">{archived.length}</span>}
                 {showArchived && (
@@ -553,13 +930,16 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           )}
         </div>
       )}
-      {p.systemStatus && (
+      {p.systemStatus ? (
         <SystemStatusPanel
           status={p.systemStatus}
           accounts={p.accounts}
           defaultAccount={p.defaultAccount}
           onSetDefault={p.onSetDefaultAccount}
+          tools={tools}
         />
+      ) : (
+        tools
       )}
     </>
   );

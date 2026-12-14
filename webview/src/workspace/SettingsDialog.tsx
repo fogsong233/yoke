@@ -1,3 +1,4 @@
+import { Surface } from "../ui/Surface";
 import { useEffect, useRef, useState } from "react";
 import type { ModelOption } from "../state/useServer";
 import { effortOf } from "./EffortSelect";
@@ -175,7 +176,7 @@ export function SettingsDialog({
         {list.map((n) => {
           const g = editor(section, n);
           return (
-            <div key={n} className="settings-group">
+            <Surface key={n} className="settings-group">
               <div className="settings-row">
                 <strong>{n}</strong>
                 <button
@@ -194,7 +195,7 @@ export function SettingsDialog({
                 ) : (
                   g.field("oauth_token", "OAuth token", "password")
                 ))}
-            </div>
+            </Surface>
           );
         })}
         <div className="settings-field">
@@ -279,7 +280,7 @@ export function SettingsDialog({
                   </select>
                 </label>
               )}
-              <div className="settings-group">
+              <Surface className="settings-group">
                 {editor("workspace").field(
                   "archive_after_days",
                   "Archive idle workspaces after (days, 0 disables)",
@@ -291,7 +292,7 @@ export function SettingsDialog({
                   "url",
                   "Optional",
                 )}
-              </div>
+              </Surface>
             </>
           )}
           {snapshot && tab === "Accounts" && (

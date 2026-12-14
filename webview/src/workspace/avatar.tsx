@@ -1,4 +1,6 @@
-import type { AgentInfo } from "../state/useServer";
+import { liveMessage } from "../bloom/Activity";
+import { BloomSprite } from "../bloom/Sprite";
+import type { AgentInfo, Message, Workspace } from "../state/useServer";
 
 export function isImageAvatar(avatar: string): boolean {
   return (
@@ -47,7 +49,23 @@ export function Avatar({
   );
 }
 
-export function AgentAvatar({ agent, size = 28 }: { agent: AgentInfo; size?: number }) {
+export function AgentAvatar({
+  agent,
+  size = 28,
+  bloom,
+  message,
+  workspace,
+}: {
+  agent: AgentInfo;
+  size?: number;
+  bloom?: boolean;
+  message?: Message;
+  workspace?: Workspace;
+}) {
+  if (bloom) {
+    const source = message ?? (workspace && liveMessage(workspace, agent));
+    return <BloomSprite agent={agent} message={source} size={size} />;
+  }
   return (
     <Avatar
       avatar={agent.avatar}

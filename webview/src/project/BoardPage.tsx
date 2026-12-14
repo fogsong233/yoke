@@ -369,7 +369,14 @@ export const BoardPage = memo(function BoardPage({
         aria-modal="true"
         aria-label={`${project.name} objectives`}
         tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (document.documentElement.dataset.theme === "bloom" && e.target instanceof Element) {
+            e.target
+              .closest(".bp-chip, .bp-area, .bp-modes button")
+              ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+          }
+        }}
       >
         <header className={`bp-head${showNotes ? " no-search" : ""}`}>
           <ProjectName name={project.name} onRename={onRename} />

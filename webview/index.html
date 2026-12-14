@@ -14,8 +14,13 @@
     <script>
       // Select the palette before the stylesheet paints, even while the app bundle loads.
       try {
-        const id = JSON.parse(localStorage.getItem("agent-team.appearance"))?.theme;
-        if (typeof id === "string") document.documentElement.dataset.theme = id;
+        const prefs = JSON.parse(localStorage.getItem("agent-team.appearance"));
+        const data = document.documentElement.dataset;
+        if (typeof prefs?.theme === "string") data.theme = prefs.theme;
+        if (data.theme === "bloom") {
+          data.tone = [0, 1, 2, 3].includes(prefs.tone) ? prefs.tone : 0;
+          data.night = prefs.night === true ? 1 : 0;
+        }
       } catch {}
     </script>
     <meta name="mobile-web-app-capable" content="yes" />
