@@ -144,7 +144,7 @@ export class Channel {
       this.outbox.delete(k);
     }
   }
-  private enqueue(data: object) {
+  private enqueue(data: object, rejectOnFailure = false) {
     const msg = JSON.stringify({ ...data, seq: this.sent + 1 });
     if (Buffer.byteLength(msg) > 96 * 1024 * 1024) throw Error("Device message exceeds 96 MiB");
     const seq = ++this.sent;
@@ -152,9 +152,9 @@ export class Channel {
     try {
       if (this.connected) this.socket?.send(msg);
     } catch {
-      this.discard(seq);
+      if (rejectOnFailure) this.discard(seq);
       this.disconnect();
-      throw new DeviceUnavailable(503);
+      if (rejectOnFailure) throw new DeviceUnavailable(503);
     }
   }
   private discard(seq: number) {
@@ -167,7 +167,7 @@ export class Channel {
   call<T>(method: string, payload: unknown, timeout?: number): Promise<T> {
     const id = randomUUID();
     return new Promise<T>((resolve, reject) => {
-      this.enqueue({ method, payload, id });
+      this.enqueue({ method, payload, id }, true);
       if (timeout === undefined) {
         this.waiting.set(id, { resolve: (v) => resolve(v as T), reject });
         return;

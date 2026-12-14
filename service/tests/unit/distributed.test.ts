@@ -305,6 +305,25 @@ it("does not replay a settings write rejected by a synchronous send error", asyn
   expect(calls).toContain("dirs");
 });
 
+it("replays a notification exactly once after a synchronous send error", async () => {
+  const { remote, node, up, wait, repo } = await rig();
+  const channel = remote.channel;
+  const original = node["channel"]["handle"];
+  const calls: string[] = [];
+  node["channel"]["handle"] = (method, payload) => {
+    calls.push(method);
+    return original(method, payload);
+  };
+  vi.spyOn(channel["socket"]!, "send").mockImplementationOnce(() => {
+    throw Error("closed during send");
+  });
+  channel.notify("destroy", { id: "removed" });
+  await up();
+  await wait(() => remote.connected);
+  await remote.request("dirs", { cwd: repo });
+  expect(calls.filter((m) => m === "destroy")).toHaveLength(1);
+});
+
 async function rig() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "remote-"));
   const repo = path.join(root, "repo"),
@@ -373,6 +392,27 @@ async function rig() {
     url,
   };
 }
+it("rejects reports queued offline before revocation and accepts fresh reports after regrant", async () => {
+  const { create, projects, host, down, up, wait, repo, server } = await rig();
+  const { tool, s } = await create();
+  await tool("start_session").handler({ title: "Worker", host_id: "r", cwd: repo, task: "child" });
+  await wait(() => host.lastSession !== s && !!host.lastSession?.sent.length);
+  const child = host.lastSession!;
+  const report = () => child.panelTools?.tools.find((t) => t.name === "report_progress");
+  const worker = [...server["workspaces"].values()].find((w) => w.projectLink?.role === "worker")!;
+  await down();
+  const old = report()!;
+  const rejected = expect(old.handler({ text: "revoked" })).rejects.toThrow(/Tool unavailable/);
+  projects.setReporting(worker.id, false);
+  projects.setReporting(worker.id, true);
+  await Promise.all([up(), rejected]);
+  await wait(() => !!report() && report() !== old);
+  await report()!.handler({ text: "new grant" });
+  await wait(() => s.sent.length > 0);
+  expect(s.sent).toHaveLength(1);
+  expect(s.sent[0]).toContain("new grant");
+});
+
 it("respects the reconnect start slot for queued, forwarded and fresh messages", async () => {
   const { create, base, down, up, wait, projects } = await rig();
   const first = await create(),

@@ -105,7 +105,7 @@ export class RemoteHost implements Host {
         if (method === "tool") {
           const tools = s.tools;
           const tool = tools?.tools.find((t) => t.name === name);
-          if (!tool) throw Error("Tool unavailable");
+          if (!tool || s.grantPending) throw Error("Tool unavailable");
           return withToolAccess(
             () => this.sessions.get(id) === s && s.tools === tools,
             () => tool.handler(z.object(tool.shape).parse(args)),
@@ -350,8 +350,20 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     Object.assign(this.state.config, { model, effort, fast });
     this.notify("model", model, effort, fast);
   }
+  grantPending = false;
   setPanelTools(tools: PanelToolset | null) {
+    const regrant =
+      tools?.workerReporting && (this.grantPending || this.tools?.workerReporting === false);
     this.tools = tools;
-    this.notify("tools", tools && serializeTools(tools));
+    this.grantPending = !!regrant;
+    const serialized = tools && serializeTools(tools);
+    if (!regrant) return this.notify("tools", serialized);
+    // Replayed calls from the old grant precede the device's acknowledgement.
+    void this.call<void>("tools", serialized).then(
+      () => {
+        if (this.tools === tools) this.grantPending = false;
+      },
+      () => {},
+    );
   }
 }
