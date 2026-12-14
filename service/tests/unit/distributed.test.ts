@@ -439,14 +439,18 @@ it("respects the reconnect start slot for queued, forwarded and fresh messages",
   await wait(() => s.sent.length === 2);
   expect(s.sent).toEqual(["step 1", "step 2"]);
 });
-it("drops buffered deltas after abort while keeping status and the next turn", async () => {
-  const { create, wait, down, up } = await rig();
-  const { w, s, id } = await create();
-  const replies = () => w.messages.filter((m) => m.kind === "agent");
+function idleOnAbort(s: NonNullable<FakeHost["lastSession"]>) {
   vi.spyOn(s, "abort").mockImplementation(() => {
     s.isRunning = false;
     s.emit("runState", "idle");
   });
+}
+
+it("drops buffered deltas after abort while keeping status and the next turn", async () => {
+  const { create, wait, down, up } = await rig();
+  const { w, s, id } = await create();
+  const replies = () => w.messages.filter((m) => m.kind === "agent");
+  idleOnAbort(s);
   await w.sendMessage("first");
   s.emit("event", { kind: "text_delta", content: "kept" });
   await wait(() => replies()[0]?.content === "kept");
@@ -490,6 +494,88 @@ function pendingWake(s: NonNullable<FakeHost["lastSession"]>) {
   });
   return pending;
 }
+
+it.each(["buffered", "queued"])("discards a %s wake on hard abort", async (mode) => {
+  const { create, down, up, wait } = await rig();
+  const { s, w, id } = await create();
+  const session = w.resolveAgent()!.session;
+  const pending = pendingWake(s);
+  idleOnAbort(s);
+  await w.sendMessage("first");
+  await down();
+  s.isRunning = false;
+  if (mode === "queued") {
+    s.emit("event", { kind: "result", content: "" });
+    pending.push("second");
+    s.emit("wakeDue");
+  }
+  pending.push("cancelled");
+  s.emit("wakeDue");
+  if (mode === "queued") {
+    await up();
+    await wait(() => s.sent.length === 2 && !!session.wakeDue);
+  }
+  w.abortAgent(id);
+  if (mode === "buffered") await up();
+  await wait(() => (!s.isRunning && !session.isRunning) || s.sent.includes("cancelled"));
+  expect(s.sent).not.toContain("cancelled");
+  expect(session.wakeDue).toBe(false);
+  expect(w.isIdle).toBe(true);
+});
+
+it("acknowledges a buffered steer after abort without reopening the reply", async () => {
+  const { create, down, up, wait } = await rig();
+  const { s, w, id } = await create();
+  Object.assign(s, { steer: () => Promise.resolve(true) });
+  idleOnAbort(s);
+  await w.sendMessage("first");
+  await w.sendMessage("steer");
+  const msg = w.messages.find((m) => m.content === "steer")!;
+  expect(msg.steering).toBe(true);
+  await down();
+  s.emit("steered", msg.id);
+  w.abortAgent(id);
+  await up();
+  await wait(() => !w.resolveAgent()!.session.isRunning);
+  expect(msg.status).toBe("done");
+  expect(msg.steering).toBeUndefined();
+  expect(w.messages.filter((m) => m.kind === "agent")).toHaveLength(1);
+  expect(w.isIdle).toBe(true);
+});
+
+it("closes the original task card when abort emits subagent_done", async () => {
+  const { create, wait } = await rig();
+  const { s, w, id } = await create();
+  const task = { taskId: "task", description: "job" };
+  vi.spyOn(s, "abort").mockImplementation(() => {
+    s.emit("event", {
+      kind: "subagent_done",
+      content: "",
+      subagent: { taskId: "unknown", status: "stopped" },
+    });
+    s.emit("event", {
+      kind: "subagent_done",
+      content: "",
+      toolUseId: "call",
+      subagent: { ...task, status: "stopped" },
+    });
+    s.isRunning = false;
+    s.emit("runState", "idle");
+  });
+  await w.sendMessage("first");
+  s.emit("event", {
+    kind: "subagent_start",
+    content: "job",
+    toolUseId: "call",
+    subagent: { ...task, status: "running" },
+  });
+  const card = () => w.messages.find((m) => m.kind === "agent")?.events?.[0].subagent;
+  await wait(() => card()?.status === "running");
+  w.abortAgent(id);
+  await wait(() => !w.resolveAgent()!.session.isRunning);
+  expect(card()?.status).toBe("stopped");
+  expect(w.isIdle).toBe(true);
+});
 
 it("delivers a task that ended mid-turn from the terminal snapshot without a wakeDue event", async () => {
   const { create, wait } = await rig();

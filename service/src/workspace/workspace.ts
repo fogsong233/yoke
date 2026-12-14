@@ -698,7 +698,7 @@ export class Workspace {
   }
 
   private createEventHandler(agentId: string): (event: StreamEvent) => void {
-    return (event: StreamEvent) => {
+    return (event: StreamEvent, aborted = false) => {
       const entry = this.agents.get(agentId);
       if (!entry) return;
 
@@ -715,6 +715,8 @@ export class Workspace {
           }
         }
       }
+
+      if (aborted) return;
 
       // Nothing in flight: a late tool result belongs to the call that
       // made it, and a banner (CLI notice, post-turn compaction, hook
@@ -942,7 +944,9 @@ export class Workspace {
     session.on("rateLimit", (info: { rateLimitType?: string; resetsAt?: number }) => {
       this.cb?.onRateLimit?.(this.id, agentId, info);
     });
-    session.on("steered", (inputId: string) => this.steered(agentId, inputId));
+    session.on("steered", (inputId: string, aborted?: boolean) =>
+      this.steered(agentId, inputId, aborted === true),
+    );
     session.on("uncertain", () => {
       for (const msg of this.messages)
         if (msg.steering && msg.queuedFor === agentId) {
@@ -1405,7 +1409,7 @@ export class Workspace {
 
   // The model read a steered message: what follows answers it, as a reply
   // of its own under it.
-  private steered(agentId: string, inputId: string): void {
+  private steered(agentId: string, inputId: string, aborted: boolean): void {
     const entry = this.agents.get(agentId);
     const msg = this.messages.find((m) => m.id === inputId);
     if (!entry || !msg) return;
@@ -1414,6 +1418,7 @@ export class Workspace {
     delete msg.queuedPrompt;
     msg.status = "done";
     this.finished(msg.id, "done", msg.content);
+    if (aborted) return;
     const current = entry.currentMsg;
     if (current && !current.content.trim() && !current.events?.length) {
       // Read with the prompt, before any output: the empty reply goes.

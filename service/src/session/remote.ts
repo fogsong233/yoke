@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import type { Host, HostSessionHandle } from "./host";
-import type { SessionConfig, SessionState } from "./claude";
+import type { SessionConfig, SessionState, StreamEvent } from "./claude";
 import type { PanelToolset } from "../project/tools";
 import { withToolAccess } from "../project/tool-access";
 import type { ProjectsConfig } from "../config/config";
@@ -120,10 +120,19 @@ export class RemoteHost implements Host {
             };
             s.update(status, turn);
           }
-          if (wake) s.due.push(wake);
-          if (events.includes(name) && !(name === "event" && s.wasAborted(turn)))
-            s.emit(name, ...args);
-          if (wake && name !== "wakeDue") s.emit("wakeDue");
+          const aborted = s.wasAborted(turn);
+          // Replayed acknowledgements can settle existing inputs and task cards only.
+          if (aborted) {
+            if (name === "wakeDue") return;
+            if (name === "event" || name === "steered") {
+              if (name === "steered" || (args[0] as StreamEvent)?.kind === "subagent_done")
+                s.emit(name, args[0], true);
+              return;
+            }
+          }
+          if (wake && !aborted) s.due.push(wake);
+          if (events.includes(name)) s.emit(name, ...args);
+          if (wake && !aborted && name !== "wakeDue") s.emit("wakeDue");
         }
       },
       (online, reset) => {
@@ -315,6 +324,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
   }
   abort(by?: "user" | "restart") {
     this.abortedTurn = this.turn;
+    this.due.length = 0;
     this.notify("abort", by);
   }
   interrupt() {
