@@ -128,21 +128,19 @@ void test("the default hosted panel refuses to acknowledge volatile board and no
   const blocked = /persistent project storage/;
   assert.throws(
     () =>
-      data
-        .board(id)
-        .write({
-          id: "test/cloud",
-          area: "test",
-          title: "Example",
-          goal: "Keep",
-          status: "active",
-          priority: "normal",
-          dependsOn: [],
-          tasks: [],
-          decisions: [],
-          sessions: [],
-          updatedAt: Date.now(),
-        }),
+      data.board(id).write({
+        id: "test/cloud",
+        area: "test",
+        title: "Example",
+        goal: "Keep",
+        status: "active",
+        priority: "normal",
+        dependsOn: [],
+        tasks: [],
+        decisions: [],
+        sessions: [],
+        updatedAt: Date.now(),
+      }),
     blocked,
   );
   assert.throws(() => data.issues(id).writeAll([]), blocked);
