@@ -166,12 +166,12 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
     const pending = restoring.current;
     return () => pending.clear();
   }, []);
-  const restoringImages = !!active && typeof indexedDB !== "undefined" && !loaded.has(active);
+  const restoringImages = !!active && "indexedDB" in window && !loaded.has(active);
   useLayoutEffect(() => {
     if (!active || !ids.has(active) || loaded.has(active) || restoring.current.has(active)) return;
     const quote = readQuote(active);
     if (quote && !records.current.has(active)) replace(active, { quote, images: [] });
-    if (typeof indexedDB === "undefined") return;
+    if (!("indexedDB" in window)) return;
     const token = Symbol();
     restoring.current.set(active, token);
     void loadImages(active)

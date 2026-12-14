@@ -177,6 +177,27 @@ function attachImage(name: string) {
   });
 }
 
+it("keeps text messaging available when the browser blocks IndexedDB access", async () => {
+  const original = Object.getOwnPropertyDescriptor(window, "indexedDB");
+  Object.defineProperty(window, "indexedDB", {
+    configurable: true,
+    get() {
+      throw new DOMException("Storage blocked", "SecurityError");
+    },
+  });
+  try {
+    const sock = boot([]);
+    await act(async () => {});
+    fireEvent.change(composer(), { target: { value: "hello" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await act(async () => {});
+    expect(sock.frames().find((f) => f.type === "send_message")?.content).toBe("hello");
+  } finally {
+    if (original) Object.defineProperty(window, "indexedDB", original);
+    else Reflect.deleteProperty(window, "indexedDB");
+  }
+});
+
 it("waits for stored images before sending and merges attachments added during restoration", async () => {
   const put = vi.fn();
   const read = {
