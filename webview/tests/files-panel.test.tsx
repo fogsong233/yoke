@@ -16,6 +16,10 @@ import type { Workspace } from "../src/state/useServer";
 describe("parseFileRef", () => {
   it("preserves a literal hash in a Windows inline filename", () => {
     expect(inlineFileRef("D:\\pics\\chart#dark.png")).toBe("D:/pics/chart#dark.png");
+    expect(inlineFileRef("D:/docs/guide.md#install")).toBe("D:/docs/guide.md");
+  });
+  it.each(["plots/chart#5.png", "/tmp/chart#5.png"])("keeps %s intact", (path) => {
+    expect(inlineFileRef(path)).toBe(path);
   });
   it("distinguishes numeric section anchors from line ranges", () => {
     expect(parseFileRef("docs/guide.md#2026-release")).toEqual({ path: "docs/guide.md" });
