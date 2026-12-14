@@ -1797,6 +1797,7 @@ function DefaultUI({
         )}
         <div
           className={`sidebar${sidebarOpen ? " sidebar-open" : ""}`}
+          inert={bloom && !sidebarOpen}
           style={{ width: sidebarWidth }}
         >
           <Sidebar

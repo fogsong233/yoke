@@ -2098,6 +2098,7 @@ describe("member conversations", () => {
         ],
         { agents, others: ["w2"] },
       );
+      expect(document.querySelector(".sidebar")?.hasAttribute("inert")).toBe(true);
       fireEvent.click(document.querySelector("#msg-s1 .btn-quote")!);
       fireEvent.change(composer(), { target: { value: "draft" } });
       choose("Bob");

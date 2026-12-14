@@ -68,7 +68,12 @@ export function useDrawerSwipe(
       const closing = drawer.classList.contains("sidebar-open");
       const returning = !closing && !!setSentOpen && !!root.querySelector(".sent-view");
       const control = e.target.closest(interactive);
-      if (control && !(returning && control.matches(".sent-card"))) return;
+      if (
+        control &&
+        !(returning && control.matches(".sent-card")) &&
+        !(closing && control.matches(".task-item"))
+      )
+        return;
       const zone = e.target.closest<HTMLElement>(
         closing ? ".sidebar" : returning ? ".sent-list" : ".messages",
       );

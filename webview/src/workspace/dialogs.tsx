@@ -78,6 +78,28 @@ export function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () 
   useEffect(() => {
     focus.current?.focus();
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        const sheet = focus.current;
+        if (!sheet?.matches(".bloom-sheet") || !sheet.contains(document.activeElement)) return;
+        const controls = Array.from(
+          sheet.querySelectorAll<HTMLElement>("a[href],button,input,select,textarea,[tabindex]"),
+        ).filter(
+          (el) =>
+            el.tabIndex >= 0 &&
+            !el.matches(":disabled,input[type=hidden]") &&
+            !el.closest("[hidden],[inert]"),
+        );
+        const first = controls[0] ?? sheet;
+        const last = controls.at(-1) ?? sheet;
+        if (
+          document.activeElement === (e.shiftKey ? first : last) ||
+          (e.shiftKey && document.activeElement === sheet)
+        ) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
+        return;
+      }
       if (e.key !== "Escape") return;
       e.preventDefault();
       onCloseRef.current();

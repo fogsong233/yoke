@@ -126,6 +126,13 @@ it("shares Bloom colors, mode and typography between settings, the quick sheet a
     expect(root.style.getPropertyValue("--reading-size")).toBe("17px");
     settings.unmount();
     render(<LookSheet close={close} />);
+    const done = screen.getByText("Done");
+    const first = screen.getByLabelText("Close Appearance");
+    done.focus();
+    expect(fireEvent.keyDown(done, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(first);
+    expect(fireEvent.keyDown(first, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(done);
     fireEvent.click(screen.getByLabelText("Reset color to theme default"));
     expect(JSON.parse(stored)).toEqual({ theme: "bloom", night: true, font: "system", size: 17 });
     stored = JSON.stringify({ ...getAppearance().prefs, tone: 2 });
@@ -199,7 +206,9 @@ function drawer(enabled = true) {
       <div ref={ref}>
         <aside className="sidebar">
           <div className="task-list">
-            <span className="task-item">Workspace</span>
+            <span className="task-item" role="button" tabIndex={0}>
+              Workspace
+            </span>
           </div>
         </aside>
         <div className="messages" ref={messages}>
@@ -238,6 +247,16 @@ function drawer(enabled = true) {
   }
   return { toggle, root, side, touch, find };
 }
+
+it("closes the drawer from a workspace row without selecting it", () => {
+  const { toggle, side, touch, find } = drawer();
+  side.classList.add("sidebar-open");
+  touch("start", 220, 40, 0, ".task-item");
+  touch("move", 65, 43, 200, ".task-item");
+  touch("end", 65, 43, 220, ".task-item");
+  expect(toggle).toHaveBeenCalledWith(false);
+  expect(fireEvent.click(find(".task-item"), { detail: 1 })).toBe(false);
+});
 
 it("follows a mid-paragraph swipe, prevents click-through and supports fast swipes and closing", () => {
   const { toggle, root, side, touch, find } = drawer();
