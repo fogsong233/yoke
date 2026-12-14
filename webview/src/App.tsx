@@ -182,6 +182,19 @@ function addressedTo(text: string) {
   return text.match(/(?:^|\s)@(\S+)/)?.[1] ?? null;
 }
 
+function resolveMention(agents: AgentInfo[], token: string) {
+  return agents.find((a) => a.name === token || a.id === token);
+}
+
+function mentionToken(agents: AgentInfo[], agent: AgentInfo) {
+  const { name, id } = agent;
+  return name &&
+    !/\s/.test(name) &&
+    !agents.some((a) => a.id !== id && (a.name === name || a.id === name))
+    ? name
+    : id;
+}
+
 function memberThread(ws: Workspace, member: AgentInfo) {
   return {
     ...ws,
@@ -190,7 +203,7 @@ function memberThread(ws: Workspace, member: AgentInfo) {
       if (m.kind === "agent") return m.agentId === member.id;
       if (m.kind !== "user" || m.from) return false;
       const to = addressedTo(m.content);
-      return to === member.name || to === member.id;
+      return to !== null && resolveMention(ws.agents, to)?.id === member.id;
     }),
   };
 }
@@ -890,6 +903,7 @@ function DefaultUI({
   // ends; a page in the background or out of focus reads nothing.
   const attended = usePageAttended();
   const hasActive = !!activeWs;
+  const fullConversation = hasActive && !memberId && !showingSent && !boardProjectId;
   const activeBusy = activeWs?.agents.some((a) => a.busy) ?? false;
   const needsMark = (activeWs?.unread ?? 0) > 0;
   // What was last marked: the session and whether it ran. Marked again when
@@ -897,8 +911,8 @@ function DefaultUI({
   // the reconnect), when a turn of it starts or ends, and on coming back.
   const marked = useRef("");
   useEffect(() => {
-    // The board covers the session.
-    if (!activeWsId || !hasActive || !attended || !connected || boardProjectId) {
+    // mark_seen acknowledges the entire workspace, including any hidden replies.
+    if (!activeWsId || !fullConversation || !attended || !connected) {
       marked.current = "";
       return;
     }
@@ -912,7 +926,7 @@ function DefaultUI({
       delete next[activeWsId];
       return next;
     });
-  }, [activeWsId, hasActive, needsMark, activeBusy, attended, connected, boardProjectId, markSeen]);
+  }, [activeWsId, fullConversation, needsMark, activeBusy, attended, connected, markSeen]);
 
   // A session another device showed is no longer "finished" here either.
   const seenTicks = useRef<Record<string, number>>({});
@@ -1204,13 +1218,13 @@ function DefaultUI({
   // while something streams (or just finished): a reply growing because the
   // reader opened a box must stay where they tapped.
   useLayoutEffect(() => {
+    if (showingSent) return;
     const msgs = thread?.messages ?? [];
     const prevCount = prevMsgCountRef.current;
     prevMsgCountRef.current = msgs.length;
     const streaming = msgs.some((m) => m.status === "streaming");
     const wasStreaming = wasStreamingRef.current;
     wasStreamingRef.current = streaming;
-    if (showingSent) return;
     if (prevCount === 0 && msgs.length > 0) {
       messagesEndRef.current?.scrollIntoView();
     } else if (msgs.length > prevCount) {
@@ -1274,7 +1288,7 @@ function DefaultUI({
   const targetAgent = useMemo(() => {
     if (!activeWs || activeWs.agents.length === 0) return null;
     if (mentionTarget) {
-      const hit = activeWs.agents.find((a) => a.name === mentionTarget || a.id === mentionTarget);
+      const hit = resolveMention(activeWs.agents, mentionTarget);
       if (hit) return hit;
     }
     return member ?? activeWs.agents.find((a) => a.isDefault) ?? activeWs.agents[0];
@@ -1443,13 +1457,14 @@ function DefaultUI({
   );
 
   const applyMention = useCallback(
-    (agentName: string) => {
+    (agent: AgentInfo) => {
       const el = textareaRef.current;
-      if (!el) return;
+      const ws = activeWsRef.current;
+      if (!el || !ws) return;
       const before = el.value.slice(0, el.selectionStart);
       const atIdx = before.lastIndexOf("@");
       if (atIdx !== -1) {
-        const prefix = before.slice(0, atIdx) + "@" + agentName;
+        const prefix = before.slice(0, atIdx) + "@" + mentionToken(ws.agents, agent);
         const tail = el.value.slice(el.selectionEnd);
         const space = tail.startsWith(" ") ? "" : " ";
         setDivText(prefix + space + tail);
@@ -1500,8 +1515,7 @@ function DefaultUI({
           setUploading(false);
         }
       }
-      const recipient =
-        member && !addressedTo(text) ? (/\s/.test(member.name) ? member.id : member.name) : null;
+      const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
       sent = await sendMessage(
         ws.id,
         recipient ? ("@" + recipient + " " + text).trim() : text,
@@ -1610,7 +1624,7 @@ function DefaultUI({
       }
       if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
-        applyMention(mentionAgents[mentionIdx].name);
+        if (mentionAgents[mentionIdx]) applyMention(mentionAgents[mentionIdx]);
         return;
       }
       if (e.key === "Escape") {
@@ -2068,7 +2082,7 @@ function DefaultUI({
                         className={`mention-item ${i === mentionIdx ? "active" : ""}`}
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          applyMention(a.name);
+                          applyMention(a);
                         }}
                       >
                         <AgentAvatar bloom={bloom} agent={a} size={20} workspace={activeWs} />
@@ -2339,16 +2353,16 @@ function DefaultUI({
             onFilterAgent={bloom ? selectMember : undefined}
             onMessageAgent={
               bloom
-                ? (name) => {
+                ? (agent) => {
                     const current = textareaRef.current?.value ?? "";
                     const prev = current.match(/^@(\S+)(?:\s|$)/);
                     const body =
-                      prev && activeWs.agents.some((a) => a.name === prev[1])
+                      prev && resolveMention(activeWs.agents, prev[1])
                         ? current.slice(prev[0].length)
                         : current;
                     setMentionQuery(null);
                     setCmdQuery(null);
-                    setDivText("@" + name + " " + body);
+                    setDivText("@" + mentionToken(activeWs.agents, agent) + " " + body);
                   }
                 : undefined
             }

@@ -2037,6 +2037,58 @@ describe("member conversations", () => {
       stop();
     }
   });
+  it.each(["Bob", "Bob Smith"])(
+    "addresses the selected %s unambiguously from each composer entry",
+    async (name) => {
+      const stop = bloomPhone();
+      try {
+        const sock = boot([mine(1, "@Bob first"), mine(2, "@b2 second")], {
+          agents: [bob, { ...bob, id: "b2", name }],
+        });
+        fireEvent.click(document.querySelector(".agents-chip")!);
+        fireEvent.click(document.querySelectorAll(".ap-tab")[2]);
+        fireEvent.click(document.querySelector(".agent-popover-scrim")!);
+        fireEvent.change(composer(), { target: { value: "go" } });
+        fireEvent.keyDown(composer(), { key: "Enter" });
+        await act(async () => {});
+        expect(sock.frames().find((f) => f.type === "send_message")?.content).toBe("@b2 go");
+        expect(scroller().querySelector("#msg-s1")).toBeNull();
+        expect(scroller().querySelector("#msg-s2")).toBeTruthy();
+        fireEvent.change(composer(), { target: { value: "@b2 again" } });
+        fireEvent.click(document.querySelector(".agents-chip")!);
+        fireEvent.click(document.querySelector(".ap-compose")!);
+        expect(composer().value).toBe("@b2 again");
+        fireEvent.change(composer(), { target: { value: "@B" } });
+        fireEvent.mouseDown(document.querySelectorAll(".mention-item")[1]);
+        expect(composer().value).toBe("@b2 ");
+      } finally {
+        stop();
+      }
+    },
+  );
+  it.each(["member", "sent"])("keeps replies unread while hidden by the %s view", (view) => {
+    const stop = bloomPhone();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const sock = boot([mine(1, "@Bob hi")], { agents });
+      if (view === "member") choose("Bob");
+      else fireEvent.click(document.querySelector(".sent-entry")!);
+      sock.sent = [];
+      sock.receive({ type: "new_message", workspaceId: "w1", message: settled(2) });
+      const marks = () => sock.frames().filter((f) => f.type === "mark_seen");
+      expect(marks()).toHaveLength(0);
+      if (view === "member") choose("All");
+      else {
+        fireEvent.click(document.querySelector(".sent-card")!);
+        act(() => {
+          vi.advanceTimersByTime(500);
+        });
+      }
+      expect(marks()).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
   it("adds one default recipient at send time, respects explicit mentions and falls back if the agent leaves", async () => {
     const stop = bloomPhone();
     try {

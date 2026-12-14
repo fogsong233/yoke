@@ -47,7 +47,7 @@ export function AgentPopover({
   align: "left" | "right";
   initialAgentId?: string | null;
   onFilterAgent?: (agentId: string | null) => void;
-  onMessageAgent?: (name: string) => void;
+  onMessageAgent?: (agent: AgentInfo) => void;
   onClose: () => void;
 }) {
   const [focusId, setFocusId] = useState<string | null>(initialAgentId);
@@ -268,7 +268,7 @@ export function AgentPopover({
                   type="button"
                   className="panel-btn ap-compose"
                   onClick={() => {
-                    onMessageAgent(shownAgents[0].name);
+                    onMessageAgent(shownAgents[0]);
                     onClose();
                   }}
                 >
