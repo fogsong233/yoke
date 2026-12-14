@@ -829,6 +829,12 @@
     .drawer-usage[open] .usage-plot[data-pair] {
       padding-block: 66px 0;
     }
+    .usage-plot[data-device] {
+      --step: 0px;
+    }
+    .drawer-usage[open] .usage-plot[data-device] {
+      padding-block: 8px 26px;
+    }
     .usage-stat {
       --start: 0px;
       --row: 6px;

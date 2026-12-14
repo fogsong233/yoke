@@ -10,12 +10,28 @@ type Outgoing = {
 
 const unconfirmed = "Delivery not confirmed. Check the conversation before retrying.";
 
-function matches(sent: Outgoing, message: Message) {
+function localCommand(content: string) {
+  const command = content.replace(/(?:^|\s)@\S+\s*/, " ").trim();
   return (
-    message.kind === "user" &&
-    !message.from &&
+    /^\/(?:usage|cost|context)$/.test(command) ||
+    /^\/(?:model|effort|fast|goal)(?: |$)/.test(command)
+  );
+}
+
+function matches(sent: Outgoing, message: Message) {
+  if (message.kind !== "user" || message.from || message.content !== sent.content) return false;
+  // Workspace echoes a locally handled command without the input metadata.
+  if (
+    sent.quote &&
+    !sent.images?.length &&
+    message.status === "done" &&
+    !message.forwardRef &&
+    !message.images?.length &&
+    localCommand(sent.content)
+  )
+    return true;
+  return (
     (message.status === "done" || message.status === "queued") &&
-    message.content === sent.content &&
     message.forwardRef?.messageId === sent.quote?.messageId &&
     (message.images?.length ?? 0) === (sent.images?.length ?? 0) &&
     !sent.images?.some(
@@ -33,6 +49,9 @@ export class Delivery {
   echo(id: string, message: Message) {
     const pending = this.pending.get(id);
     if (pending && matches(pending.sent, message)) pending.finish(true);
+  }
+  unscopedError() {
+    if (this.pending.size === 1) this.cancel(true);
   }
   cancel(silent = false) {
     if (!silent && this.pending.size) this.report(unconfirmed);

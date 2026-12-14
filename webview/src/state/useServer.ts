@@ -1016,7 +1016,7 @@ export function useServer() {
           break;
 
         case "error":
-          delivery.cancel(true);
+          delivery.unscopedError();
           console.error("[server]", msg.message);
           setLastError(String(msg.message));
           break;

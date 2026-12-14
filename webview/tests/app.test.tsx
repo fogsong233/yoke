@@ -2342,6 +2342,200 @@ describe("message delivery", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
+
+  it("keeps concurrent cloud sends pending on an unscoped error and confirms the other workspace", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const socket = boot([settled(1)], { others: ["w2"] });
+    fireEvent.click(document.querySelector(".btn-quote")!);
+    type("@Nobody rejected");
+    await send();
+    selectWorkspace("w2");
+    type("accepted");
+    await send();
+    expect(messages(socket).map((m) => m.workspaceId)).toEqual(["w1", "w2"]);
+    socket.receive({ type: "error", message: "Agent not found: Nobody" });
+    await act(async () => {});
+    expect(document.querySelector(".btn-primary-slot")?.getAttribute("aria-busy")).toBe("true");
+    socket.receive({
+      type: "new_message",
+      workspaceId: "w2",
+      message: {
+        kind: "user",
+        agentId: null,
+        id: "ok",
+        status: "done",
+        content: "accepted",
+        timestamp: 7000,
+      },
+    });
+    await act(async () => {});
+    expect(composer().value).toBe("");
+    selectWorkspace("w");
+    expect(document.querySelector(".btn-primary-slot")?.getAttribute("aria-busy")).toBe("true");
+    await act(() => vi.advanceTimersByTimeAsync(20001));
+    expect(document.querySelector(".btn-primary-slot")?.getAttribute("aria-busy")).toBe("false");
+    expect(composer().value).toBe("@Nobody rejected");
+    expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+  });
+  it.each([
+    "/model",
+    "@Alice /effort high",
+    "/goal show",
+    "/cost",
+    "/fast on",
+    "/context",
+    "/usage",
+  ])(
+    "confirms quoted local command %s when the server echoes just the original text",
+    async (content) => {
+      vi.stubEnv("MODE", "cloudflare");
+      const socket = boot([settled(1)]);
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type(content);
+      await send();
+      expect(messages(socket)[0]).toMatchObject({ content, quote: { messageId: "s1" } });
+      const echo = { kind: "user", agentId: null, status: "done", content, timestamp: 8000 };
+      socket.receive({
+        type: "new_message",
+        workspaceId: "w1",
+        message: {
+          ...echo,
+          id: "wrong",
+          forwardRef: { messageId: "other", fromAgent: "Alice", preview: "other" },
+        },
+      });
+      await act(async () => {});
+      expect(composer().value).toBe(content);
+      socket.receive({ type: "new_message", workspaceId: "w1", message: { ...echo, id: "local" } });
+      await act(async () => {});
+      expect(composer().value).toBe("");
+      expect(document.querySelector(".quote-bar")).toBeNull();
+    },
+  );
+  it.each(["/modeling", "/help", "/usage extra", "ordinary message"])(
+    "keeps a quoted forwarded cloud message %s without matching metadata",
+    async (content) => {
+      vi.stubEnv("MODE", "cloudflare");
+      const socket = boot([settled(1)]);
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type(content);
+      await send();
+      socket.receive({
+        type: "new_message",
+        workspaceId: "w1",
+        message: {
+          kind: "user",
+          agentId: null,
+          id: "wrong",
+          status: "done",
+          content,
+          timestamp: 8000,
+        },
+      });
+      await act(async () => {});
+      expect(composer().value).toBe(content);
+      expect(document.querySelector(".quote-bar")).toBeTruthy();
+    },
+  );
+  it.each(["one-dark", "bloom"])(
+    "shows active cloud device accounts and limits without machine metrics in %s",
+    (theme) => {
+      vi.stubEnv("MODE", "cloudflare");
+      vi.stubGlobal("matchMedia", (query: string) =>
+        Object.assign(new EventTarget(), { matches: query.includes("768px") }),
+      );
+      const stop = startAppearance();
+      try {
+        updateAppearance({ theme });
+        const socket = boot([]);
+        const other = {
+          id: "other",
+          type: "remote",
+          label: "Other",
+          connected: true,
+          accounts: ["Foreign"],
+        };
+        const host = {
+          id: "local",
+          type: "remote",
+          label: "Desktop",
+          connected: true,
+          accounts: ["QA", "Dev"],
+          defaultAccount: "Dev",
+        };
+        const quota = [
+          {
+            source: "codex",
+            label: "Codex",
+            fiveHour: { utilization: 0.37, resetsAt: 1800000000 },
+            sevenDay: { utilization: 0.52, resetsAt: 1800000000 },
+          },
+        ];
+        const sidebar = document.querySelector(".sidebar")!;
+        socket.receive({ type: "hosts_update", hosts: [other, { ...host, quota }] });
+        expect(sidebar.textContent).toContain("Codex 5h");
+        expect(sidebar.textContent).toContain("37%");
+        expect(sidebar.textContent).toContain("52%");
+        expect(sidebar.textContent).not.toMatch(/\b(CPU|Mem|Foreign)\b/);
+        if (theme === "bloom") fireEvent.click(sidebar.querySelector("summary")!);
+        const account = screen.getByLabelText<HTMLSelectElement>("Account");
+        expect(account.value).toBe("Dev");
+        fireEvent.change(account, { target: { value: "QA" } });
+        expect(socket.frames().at(-1)).toEqual({
+          type: "set_default_account",
+          account: "QA",
+          hostId: "local",
+        });
+        socket.receive({ type: "hosts_update", hosts: [other, { ...host, defaultAccount: "QA" }] });
+        expect(screen.getByLabelText<HTMLSelectElement>("Account").value).toBe("QA");
+        expect(sidebar.textContent).not.toContain("Codex 5h");
+        socket.receive({ type: "hosts_update", hosts: [{ ...host, accounts: [], quota }] });
+        expect(sidebar.textContent).toContain("37%");
+        expect(screen.queryByLabelText("Account")).toBeNull();
+        socket.receive({ type: "hosts_update", hosts: [other] });
+        expect(sidebar.textContent).not.toMatch(/37%|Foreign/);
+        expect(sidebar.querySelector(".drawer-usage,.system-status-panel")).toBeNull();
+      } finally {
+        act(() => updateAppearance({ theme: "one-dark" }));
+        stop();
+      }
+    },
+  );
+  it("keeps a cloud command attachment when a text-only echo does not confirm the image", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const socket = boot([settled(1)]);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:img");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(Response.json({ name: "pending.png", url: "uploaded" }))),
+    );
+    fireEvent.click(document.querySelector(".btn-quote")!);
+    attachImage("pending.png");
+    type("/model");
+    await send();
+    await act(() => vi.advanceTimersByTimeAsync(10000));
+    expect(messages(socket)[0]).toMatchObject({
+      content: "/model",
+      images: [{ name: "pending.png", url: "uploaded" }],
+    });
+    socket.receive({
+      type: "new_message",
+      workspaceId: "w1",
+      message: {
+        kind: "user",
+        id: "other",
+        agentId: null,
+        status: "done",
+        content: "/model",
+        timestamp: 3000,
+      },
+    });
+    await act(async () => {});
+    expect(composer().value).toBe("/model");
+    expect(screen.getByAltText("pending.png")).toBeTruthy();
+    expect(document.querySelector(".quote-bar")).toBeTruthy();
+  });
   it("limits cloud settings to Appearance until a device comes online", async () => {
     vi.stubEnv("MODE", "cloudflare");
     const fetch = vi.fn(() => Promise.resolve(Response.json({ version: "v", groups: [] })));

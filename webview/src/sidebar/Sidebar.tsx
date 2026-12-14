@@ -151,45 +151,59 @@ function LimitLabel({ limit }: { limit: Limit }) {
   );
 }
 
+type SidebarStatus = SystemStatus | Pick<SystemStatus, "quota">;
+
 function UsageSummary({
   status,
   memPct,
   peak,
 }: {
-  status: SystemStatus;
+  status: SystemStatus | null;
   memPct: number;
   peak?: Limit;
 }) {
-  const used = formatBytes(status.memUsed);
-  const total = formatBytes(status.memTotal);
+  const used = status ? formatBytes(status.memUsed) : "";
+  const total = status ? formatBytes(status.memTotal) : "";
   const shared = used.slice(-3) === total.slice(-3);
   return (
     <summary title="Usage and accounts">
-      <span className="usage-plot" data-pair={!peak || undefined}>
-        <span className="usage-stat">
-          <UsageRing value={status.cpuUsage} />
-          <span className="usage-label status-label">CPU</span>
-          <strong className="status-pct">{status.cpuUsage}%</strong>
+      {!status && !peak ? (
+        <span>Accounts</span>
+      ) : (
+        <span
+          className="usage-plot"
+          data-pair={!peak || undefined}
+          data-device={!status || undefined}
+        >
+          {status && (
+            <>
+              <span className="usage-stat">
+                <UsageRing value={status.cpuUsage} />
+                <span className="usage-label status-label">CPU</span>
+                <strong className="status-pct">{status.cpuUsage}%</strong>
+              </span>
+              <span className="usage-stat usage-mem">
+                <UsageRing value={memPct} />
+                <span className="usage-label status-label">Mem</span>
+                <span className="usage-memory" title={`${used} / ${total}`}>
+                  {shared ? used.slice(0, -3) : used} / {total}
+                </span>
+                <strong className="status-pct">{memPct}%</strong>
+              </span>
+            </>
+          )}
+          {peak && (
+            <span
+              className="usage-stat usage-peak"
+              title={`Highest ${peak.period} usage for ${peak.account}`}
+            >
+              <UsageRing value={Math.round(100 * peak.utilization)} />
+              <LimitLabel limit={peak} />
+              <strong className="status-pct">{Math.round(100 * peak.utilization)}%</strong>
+            </span>
+          )}
         </span>
-        <span className="usage-stat usage-mem">
-          <UsageRing value={memPct} />
-          <span className="usage-label status-label">Mem</span>
-          <span className="usage-memory" title={`${used} / ${total}`}>
-            {shared ? used.slice(0, -3) : used} / {total}
-          </span>
-          <strong className="status-pct">{memPct}%</strong>
-        </span>
-        {peak && (
-          <span
-            className="usage-stat usage-peak"
-            title={`Highest ${peak.period} usage for ${peak.account}`}
-          >
-            <UsageRing value={Math.round(100 * peak.utilization)} />
-            <LimitLabel limit={peak} />
-            <strong className="status-pct">{Math.round(100 * peak.utilization)}%</strong>
-          </span>
-        )}
-      </span>
+      )}
       <span className="usage-toggle">
         <BloomIcon name="expand_more" />
       </span>
@@ -249,21 +263,23 @@ function StatusBar({
 }
 
 export function SystemStatusPanel({
-  status,
+  status: reported,
   accounts,
   defaultAccount,
   onSetDefault,
   tools,
 }: {
   tools?: ReactNode;
-  status: SystemStatus;
+  status: SidebarStatus;
   accounts: string[];
   defaultAccount: string | null;
   onSetDefault: (account: string | null) => void;
 }) {
-  const memPct = status.memTotal > 0 ? Math.round((status.memUsed / status.memTotal) * 100) : 0;
+  const status = "cpuUsage" in reported ? reported : null;
+  const memPct =
+    status && status.memTotal > 0 ? Math.round((status.memUsed / status.memTotal) * 100) : 0;
 
-  const quota = status.quota ?? [];
+  const quota = reported.quota ?? [];
   const accountRow = accounts.length > 0 && (
     <div className="default-account-row">
       <span>Account</span>
@@ -307,12 +323,16 @@ export function SystemStatusPanel({
     <div className="system-status-panel">
       {accountRow}
       <div className="system-status-grid">
-        <StatusBar label="CPU" pct={status.cpuUsage} />
-        <StatusBar
-          label="Mem"
-          pct={memPct}
-          extra={`${formatBytes(status.memUsed)} / ${formatBytes(status.memTotal)}`}
-        />
+        {status && (
+          <>
+            <StatusBar label="CPU" pct={status.cpuUsage} />
+            <StatusBar
+              label="Mem"
+              pct={memPct}
+              extra={`${formatBytes(status.memUsed)} / ${formatBytes(status.memTotal)}`}
+            />
+          </>
+        )}
         {quota.flatMap((q) => {
           // One Claude login is "Opus"; several go by their account names.
           // Codex and agy's pools by theirs.
@@ -359,7 +379,7 @@ export interface SidebarProps {
   finishedStatus: Record<string, "done" | "failed">;
   searchQuery: string;
   searchHits: SearchHit[] | null;
-  systemStatus: SystemStatus | null;
+  systemStatus: SidebarStatus | null;
   accounts: string[];
   defaultAccount: string | null;
   now?: number;

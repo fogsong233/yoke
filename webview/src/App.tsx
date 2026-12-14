@@ -691,11 +691,14 @@ function DefaultUI({
   const agentHost = addAgentFor ? workspaces.find((w) => w.id === addAgentFor)?.hostId : undefined;
   const agentDevice = hosts.find((h) => h.id === agentHost);
   const deviceQuota = device?.quota;
+  const hasDeviceUsage =
+    server.managedCenter &&
+    !!(device?.accounts?.length || deviceQuota?.some((q) => q.fiveHour || q.sevenDay));
   const sidebarStatus = useMemo(() => {
-    if (!systemStatus) return systemStatus;
+    if (!systemStatus) return hasDeviceUsage ? { quota: deviceQuota ?? [] } : null;
     if (missingDevice) return { ...systemStatus, quota: [] };
     return deviceQuota ? { ...systemStatus, quota: deviceQuota } : systemStatus;
-  }, [systemStatus, missingDevice, deviceQuota]);
+  }, [systemStatus, missingDevice, deviceQuota, hasDeviceUsage]);
   const selectAccount = useCallback(
     (account: string | null) => {
       if (!missingDevice) setDefaultAccount(account, device?.id);
