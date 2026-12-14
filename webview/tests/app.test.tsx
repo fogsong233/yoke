@@ -223,12 +223,14 @@ it("waits for stored images before sending and merges attachments added during r
   try {
     await act(async () => {
       req.onsuccess();
+      await vi.advanceTimersByTimeAsync(0);
     });
     fireEvent.keyDown(composer(), { key: "Enter" });
     await act(async () => {});
     attachImage("new.png");
     await act(async () => {
       read.onsuccess();
+      await vi.advanceTimersByTimeAsync(0);
     });
     expect(sock.frames().some((f) => f.type === "send_message")).toBe(false);
     expect(composer().value).toBe("restored");
