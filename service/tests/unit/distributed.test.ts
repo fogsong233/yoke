@@ -1,0 +1,562 @@
+import { execFileSync } from "node:child_process";
+import { it, expect, vi, onTestFinished } from "vitest";
+import { randomBytes, createHash } from "node:crypto";
+import { once } from "node:events";
+import path from "node:path";
+import os from "node:os";
+import fs from "node:fs";
+import WebSocket, { WebSocketServer } from "ws";
+import { Channel } from "../../src/session/channel";
+import { randomUUID } from "node:crypto";
+import { Server } from "../../src/server/server";
+import { ExecutionNode } from "../../src/session/node";
+import { FakeHost } from "./fakes";
+import { parseConfig } from "../../src/config/config";
+import type { HostInfo } from "../../src/session/host";
+import type { WorkspaceInfo, Message } from "../../src/workspace/workspace";
+const key = () => randomBytes(32).toString("base64url");
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const auth = '[auth]\nusername="tester"\npassword="test"\nsession_secret="' + key() + '"\n';
+it("keeps local defaults and rejects ambiguous or insecure node identities", () => {
+  expect(parseConfig("")).toMatchObject({
+    serverEnabled: true,
+    node: { enabled: true },
+    hosts: { local: { type: "local" } },
+  });
+  expect(parseConfig("[server]\nenabled=false\n[node]\nenabled=false")).toMatchObject({
+    serverEnabled: false,
+    node: { enabled: false },
+    hosts: {},
+  });
+  expect(() =>
+    parseConfig(
+      '[server]\nenabled=false\n[node]\nid="a"\nurl="ws://lan/api/node"\ntoken="' + key() + '"',
+    ),
+  ).toThrow(/wss/);
+  const digest = hash(key());
+  expect(() =>
+    parseConfig(
+      auth + '[nodes.a]\ntoken_sha256="' + digest + '"\n[nodes.b]\ntoken_sha256="' + digest + '"',
+    ),
+  ).toThrow();
+});
+it("routes two outbound nodes, replays a broken stream and keeps the center usable offline", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "distributed-"));
+  const a = key(),
+    b = key();
+  const config = (token: string) =>
+    auth +
+    '[node]\nenabled=false\n[nodes.a]\ntoken_sha256="' +
+    hash(token) +
+    '"\n[nodes.b]\ntoken_sha256="' +
+    hash(b) +
+    '"';
+  const file = path.join(dir, "config.toml");
+  fs.writeFileSync(file, config(a));
+  const server = new Server(0, dir, dir);
+  const port = await server.listening;
+  const address = "127.0.0.1:" + port;
+  const url = "ws://" + address;
+  const http = "http://" + address;
+  const devices: ExecutionNode[] = [];
+  const start = (id: string, token: string) => {
+    const base = path.join(dir, id);
+    fs.mkdirSync(base);
+    fs.writeFileSync(
+      path.join(base, "config.toml"),
+      '[server]\nenabled=false\n[node]\nid="' +
+        id +
+        '"\nurl="' +
+        url +
+        '/api/node"\ntoken="' +
+        token +
+        '"\n[accounts.' +
+        id +
+        ']\noauth_token="secret-' +
+        id +
+        '"',
+    );
+    const host = new FakeHost();
+    const node = new ExecutionNode(base, host);
+    devices.push(node);
+    return { node, host };
+  };
+  let ui: WebSocket | undefined;
+  try {
+    const login = await fetch(http + "/login", {
+      method: "POST",
+      body: "username=tester&password=test",
+      redirect: "manual",
+    });
+    const Cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const invalid = new WebSocket(url + "/api/node", {
+      headers: { Cookie, "x-agent-node": "a", Authorization: "Bearer " + b },
+    });
+    invalid.on("error", () => {});
+    await expect(once(invalid, "open")).rejects.toThrow(/401/);
+    const frames: {
+      type: string;
+      workspaceId?: string;
+      agent?: { id: string };
+      hosts?: HostInfo[];
+      workspace?: WorkspaceInfo;
+      message?: Message;
+      content?: string;
+      messages?: Message[];
+    }[] = [];
+    const socket = (ui = new WebSocket(url, { headers: { Cookie } }));
+    socket.on("message", (raw) =>
+      frames.push(
+        JSON.parse(
+          (Array.isArray(raw)
+            ? Buffer.concat(raw)
+            : Buffer.isBuffer(raw)
+              ? raw
+              : Buffer.from(raw)
+          ).toString(),
+        ) as (typeof frames)[number],
+      ),
+    );
+    const send = (type: string, body: object) => socket.send(JSON.stringify({ type, ...body }));
+    const wait = (ok: () => boolean) =>
+      vi.waitFor(() => expect(ok(), ok.toString()).toBe(true), { interval: 25, timeout: 8000 });
+    await wait(() => frames.some((f) => f.type === "init"));
+    const left = start("a", a),
+      right = start("b", b);
+    const online = (id: string) =>
+      frames
+        .slice()
+        .reverse()
+        .find((f) => f.hosts)
+        ?.hosts?.find((h) => h.id === id)?.connected === true;
+    await wait(() => online("a") && online("b"));
+    send("create_project", { name: "P", hostId: "a", path: dir });
+    await wait(() => !!left.host.lastSession?.panelTools);
+    const lead = left.host.lastSession!;
+    expect(lead.getState().config.providerEnv).toBeUndefined();
+    expect(lead.panelTools).not.toHaveProperty("workerReporting");
+    const tool = (name: string) => lead.panelTools!.tools.find((t) => t.name === name)!;
+    await tool("project_notes").handler({ file: "plan.md", content: "shared" });
+    await tool("start_session").handler({ title: "child", host_id: "b", cwd: dir, task: "remote" });
+    await wait(() => !!right.host.lastSession?.sent.length);
+    const child = right.host.lastSession!;
+    expect(child.sent).toHaveLength(1);
+    expect(
+      await child
+        .panelTools!.tools.find((t) => t.name === "project_notes")!
+        .handler({ file: "plan.md" }),
+    ).toEqual("shared");
+    const worker = frames.find(
+      (f) => f.type === "workspace_created" && f.workspace?.hostId === "b",
+    )!.workspace!;
+    const workspaceId = worker.id;
+    const report = () => child.panelTools?.tools.find((t) => t.name === "report_progress");
+    const previous = report()!;
+    expect(child.panelTools?.workerReporting).toBe(true);
+    send("set_reporting", { workspaceId, reports: false });
+    await wait(() => !!child.panelTools && !report());
+    expect(child.panelTools?.workerReporting).toBe(false);
+    await expect(previous.handler({ text: "revoked" })).rejects.toThrow("Tool unavailable");
+    send("set_reporting", { workspaceId, reports: true });
+    await wait(() => !!report());
+    expect(child.panelTools?.workerReporting).toBe(true);
+    const headers = { Cookie, "x-agent-team": "settings" };
+    const upload = await fetch(http + "/upload", {
+      method: "POST",
+      headers: { Cookie, "x-filename": "receipt.png" },
+      body: "image bytes",
+    });
+    const image = (await upload.json()) as { url: string; name: string };
+    send("create_project", { name: "other", hostId: "b", path: dir });
+    await wait(() =>
+      frames.some(
+        (f) =>
+          f.type === "workspace_created" &&
+          f.workspace?.hostId === "b" &&
+          f.workspace.projectLink?.role === "lead",
+      ),
+    );
+    const other = frames.find(
+      (f) =>
+        f.type === "workspace_created" &&
+        f.workspace?.hostId === "b" &&
+        f.workspace.projectLink?.role === "lead",
+    )!.workspace!;
+    expect(other.projectLink!.projectId).not.toBe(worker.projectLink!.projectId);
+    send("send_message", { workspaceId: other.id, content: "look", images: [image] });
+    await wait(() => right.host.lastSession !== child && !!right.host.lastSession?.sent.length);
+    const dest = path.join(dir, "b", image.url);
+    expect(right.host.lastSession!.sent[0]).toContain(dest);
+    expect(fs.readFileSync(dest, "utf8")).toBe("image bytes");
+
+    const settings = await fetch(http + "/api/settings?host=b", { headers });
+    const data = await settings.text();
+    expect(data).toContain("oauth_token");
+    expect(data).not.toContain("secret-b");
+    expect(data).not.toContain('"auth"');
+    const api = http + "/api/file?ws=" + workspaceId + "&path=plan.txt";
+    fs.writeFileSync(path.join(dir, "plan.txt"), "on device");
+    expect(await (await fetch(api, { headers })).text()).toContain("on device");
+    expect(
+      (await fetch(http + "/api/file?ws=" + workspaceId + "&path=b/config.toml", { headers }))
+        .status,
+    ).toBe(404);
+    await expect(
+      right.node["channel"].call("tool", {
+        id: frames.find((f) => f.type === "agent_added" && f.workspaceId === workspaceId)!.agent!
+          .id,
+        name: "start_session",
+        args: {},
+      }),
+    ).rejects.toThrow("Tool unavailable");
+    await expect(tool("project_notes").handler({ file: "../config.md" })).rejects.toThrow();
+    right.node["delay"] = 2200;
+    right.node["channel"].disconnect();
+    await wait(() => !online("b"));
+    child.emit("event", { kind: "text_delta", content: "buffered" });
+    child.isRunning = false;
+    child.emit("event", { kind: "result", content: "" });
+    expect((await fetch(api, { headers })).status).toBe(503);
+    send("send_message", { workspaceId, content: "cancel this" });
+    const queued = () => frames.find((f) => f.message?.status === "queued")?.message;
+    await wait(() => !!queued());
+    send("cancel_queued", { workspaceId, messageId: queued()!.id });
+    send("send_message", { workspaceId, content: "next" });
+    await wait(() => online("b") && child.sent.length === 2);
+    expect(child.sent[1]).toBe("next");
+    expect(
+      frames.filter((f) => f.type === "message_done" && f.content === "buffered"),
+    ).toHaveLength(1);
+    fs.writeFileSync(file, config(key()));
+    await wait(() => !online("a"));
+    send("load_messages", { workspaceId });
+    await wait(() => frames.some((f) => f.messages?.some((m) => m.content === "buffered")));
+    for (const secret of [a, b, "secret-a", "secret-b", hash(a)])
+      expect(JSON.stringify(frames)).not.toContain(secret);
+  } finally {
+    ui?.terminate();
+    for (const n of devices) n.close();
+    server.close();
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 30000);
+
+it("deduplicates accepted commands and discards unresolved requests on a new peer epoch", async () => {
+  const listener = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  const calls: string[] = [];
+  const channel = new Channel(
+    (method) => {
+      calls.push(method);
+    },
+    () => {},
+  );
+  listener.on("connection", (s) => channel.attach(s));
+  await once(listener, "listening");
+  const port = (listener.address() as { port: number }).port;
+  const connect = async () => {
+    const socket = new WebSocket("ws://127.0.0.1:" + port);
+    await once(socket, "message");
+    socket.send(JSON.stringify({ epoch: randomUUID(), received: 0 }));
+    await vi.waitFor(() => expect(channel.connected).toBe(true));
+    return socket;
+  };
+  try {
+    const first = await connect();
+    const data = JSON.stringify({ seq: 1, method: "invoke", payload: {} });
+    first.send(data);
+    first.send(data);
+    await vi.waitFor(() => expect(calls).toEqual(["invoke"]));
+    const save = expect(channel.call("settings", { body: "secret" }, 15000)).rejects.toThrow(
+      /unknown/,
+    );
+    const pending = expect(channel.call("start", {})).rejects.toThrow("Verify");
+    first.terminate();
+    await save;
+    expect(channel["outbox"].get(1)).toBe(JSON.stringify({ seq: 1, payload: null }));
+    await vi.waitFor(() => expect(channel.connected).toBe(false));
+    const next = await connect();
+    await pending;
+    expect(calls).toEqual(["invoke"]);
+    next.terminate();
+  } finally {
+    channel.close();
+    listener.close();
+  }
+});
+
+async function rig() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "remote-"));
+  const repo = path.join(root, "repo"),
+    base = path.join(root, "device");
+  fs.mkdirSync(repo);
+  fs.mkdirSync(base);
+  const token = key();
+  fs.writeFileSync(
+    path.join(root, "config.toml"),
+    auth + '[node]\nenabled=false\n[nodes.r]\ntoken_sha256="' + hash(token) + '"',
+  );
+  const server = new Server(0, root, root);
+  const url = "127.0.0.1:" + (await server.listening);
+  fs.writeFileSync(
+    path.join(base, "config.toml"),
+    '[server]\nenabled=false\n[node]\nid="r"\ntoken="' +
+      token +
+      '"\nurl="ws://' +
+      url +
+      '/api/node"',
+  );
+  const host = new FakeHost();
+  const node = new ExecutionNode(base, host);
+  const remote = server["remote"]("r")!;
+  const nodes = [node];
+  onTestFinished(async () => {
+    await vi.waitFor(() => expect(remote.channel["waiting"].size).toBe(0), { interval: 10 });
+    for (const n of nodes) n.close();
+    server.close();
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const wait = (test: () => boolean) =>
+    vi.waitFor(() => expect(test(), test.toString()).toBe(true), { interval: 10 });
+  await wait(() => remote.connected);
+  const projects = server["projects"];
+  const create = async (dir = repo) => {
+    const prev = host.lastSession;
+    const project = projects.create("test", dir, undefined, "r");
+    const w = server["workspaces"].get(project.leadWorkspaceId!)!;
+    await wait(() => host.lastSession !== prev && !!host.lastSession?.panelTools);
+    const s = host.lastSession!;
+    const id = w.resolveAgent()!.info.id;
+    const tool = (name: string) => s.panelTools!.tools.find((t) => t.name === name)!;
+    return { w, id, s, tool, project };
+  };
+  const down = async () => {
+    node["delay"] = 300;
+    node["channel"].disconnect();
+    await wait(() => !remote.connected);
+  };
+  const up = () => wait(() => remote.connected);
+  return {
+    root,
+    repo,
+    base,
+    server,
+    projects,
+    create,
+    host,
+    node,
+    remote,
+    wait,
+    down,
+    up,
+    nodes,
+    url,
+  };
+}
+it("respects the reconnect start slot for queued, forwarded and fresh messages", async () => {
+  const { create, base, down, up, wait, projects } = await rig();
+  const first = await create(),
+    { w, id, s } = await create(base);
+  await down();
+  await first.w.sendMessage("first");
+  await w.sendMessage("step 1");
+  const source = w.messages.find((m) => m.content === "step 1")!;
+  await up();
+  await wait(() => first.s.sent.length === 1);
+  expect(projects["slots"].at(-1)! - Date.now()).toBeGreaterThan(10000);
+  await w.sendMessage("step 2");
+  await w.forwardMessage(source.id, id);
+  expect(w.messages.filter((m) => m.status === "queued")).toHaveLength(3);
+  expect(s.sent).toEqual([]);
+  w.cancelQueued(w.messages.find((m) => m.forwardRef)!.id);
+  w.dequeueNext(id);
+  expect(source.status).toBe("queued");
+  w.resumeAfter(id, 0);
+  await wait(() => s.sent.length === 1);
+  expect(s.sent).toEqual(["step 1"]);
+  s.isRunning = false;
+  s.emit("event", { kind: "result", content: "" });
+  await wait(() => s.sent.length === 2);
+  expect(s.sent).toEqual(["step 1", "step 2"]);
+});
+it("drains a pending delivery when an offline retry has no prompt", async () => {
+  const { create, down, up, wait } = await rig();
+  const { w, id, s } = await create();
+  await down();
+  w.pauseAgent(id, Date.now() - 1, true);
+  w.deliver("pending", { workspaceId: "other", role: "worker", name: "peer" }, "pending");
+  if (!w.retryLast(id)) w.dequeueNext(id);
+  await up();
+  await wait(() => s.sent.length === 1);
+  expect(s.sent).toEqual(["pending"]);
+});
+it("accepts the next turn while the device holds its previous send open", async () => {
+  const { create, wait } = await rig();
+  const { w, s } = await create();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const send = s.send.bind(s);
+  vi.spyOn(s, "send").mockImplementationOnce((prompt) => {
+    void send(prompt);
+    return held;
+  });
+  const first = w.sendMessage("held");
+  await wait(() => s.isRunning);
+  s.isRunning = false;
+  s.emit("runState", "waiting");
+  const info = () => w.getInfo().agents[0];
+  await wait(() => info().state === "waiting");
+  expect(info().busy).toBe(false);
+  await w.sendMessage("next");
+  release();
+  await first;
+  expect(s.sent).toEqual(["held", "next"]);
+  expect(info().busy).toBe(true);
+});
+it("rejects a worker if its project disappears while resolving the directory", async () => {
+  const { create, projects, remote, repo, server, host } = await rig();
+  const { tool, project, s } = await create();
+  let resume!: (value: { cwd: string }) => void;
+  const gate = new Promise<{ cwd: string }>((resolve) => {
+    resume = resolve;
+  });
+  const request = vi.spyOn(remote, "request").mockReturnValueOnce(gate);
+  const start = tool("start_session").handler({ title: "late", cwd: repo, task: "late worker" });
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith("resolve", expect.anything()));
+  projects.delete(project.id);
+  resume({ cwd: repo });
+  await expect(start).rejects.toThrow();
+  expect(server["workspaces"].size).toBe(0);
+  expect(host.lastSession).toBe(s);
+});
+it.each(["working", "waiting"])(
+  "resets %s and stale activity on device replacement",
+  async (state) => {
+    const { create, wait, node, nodes, base, remote, up } = await rig();
+    const { w, s } = await create();
+    s.isRunning = state === "working";
+    s.emit("runState", state);
+    s.emit("activity", "reading files");
+    const info = () => w.getInfo().agents[0];
+    await wait(() => info().activity === "reading files" && info().state === state);
+    node.close();
+    await wait(() => !remote.connected);
+    if (state === "working") await w.sendMessage("queued");
+    const next = new FakeHost();
+    nodes.push(new ExecutionNode(base, next));
+    await up();
+    expect(info()).toMatchObject({ activity: null, state: "idle", busy: false });
+    if (state === "working") await wait(() => next.lastSession?.sent[0] === "queued");
+    else expect(w.isQuiet).toBe(true);
+  },
+);
+it.each(["file", "dirs", "resolve", "git", "pr", "trees", "head", "since"])(
+  "cancels an in-flight %s request on disconnect",
+  async (method) => {
+    const { node, remote, wait } = await rig();
+    let received = false;
+    let release!: () => void;
+    const pending = new Promise<void>((r) => {
+      release = r;
+    });
+    const handle = node["channel"]["handle"];
+    node["channel"]["handle"] = (action, payload) => {
+      if (action !== method) return handle(action, payload);
+      received = true;
+      return pending;
+    };
+    const result = remote.request(method, {}).then(
+      () => "answered",
+      (e: unknown) => (e instanceof Error ? e.name : "invalid"),
+    );
+    await wait(() => received);
+    remote.channel.disconnect();
+    try {
+      expect(remote.channel["waiting"].size).toBe(0);
+      expect(await result).toBe("DeviceUnavailable");
+    } finally {
+      release();
+    }
+  },
+);
+it("round trips nested note names", async () => {
+  const { create } = await rig();
+  const { tool } = await create();
+  const notes = tool("project_notes");
+  await notes.handler({ file: "rules/cli.md", content: "shared" });
+  const file = await notes.handler({});
+  expect(file).toBe("rules/cli.md");
+  expect(await notes.handler({ file })).toBe("shared");
+});
+it("resolves remote repository suffixes, ambiguities and workspace notes before shared notes", async () => {
+  const { create, repo, url } = await rig();
+  const { tool, w, project } = await create();
+  for (const dir of ["src", "lib", "notes"]) fs.mkdirSync(path.join(repo, dir));
+  for (const file of ["src/panel.ts", "lib/a.ts", "src/a.ts", "notes/work.md"])
+    fs.writeFileSync(path.join(repo, file), "repository");
+  execFileSync("git", ["init", "-q", repo]);
+  const login = await fetch("http://" + url + "/login", {
+    method: "POST",
+    body: "username=tester&password=test",
+    redirect: "manual",
+  });
+  const read = async (p: string, ws = false) => {
+    const response = await fetch(
+      "http://" + url + "/api/file?" + (ws ? "ws=" + w.id : "project=" + project.id) + "&path=" + p,
+      { headers: { cookie: login.headers.get("set-cookie")!.split(";")[0] } },
+    );
+    return { status: response.status, data: await response.json() };
+  };
+  const notes = tool("project_notes");
+  await notes.handler({ file: "work.md", content: "shared" });
+  await notes.handler({ file: "other.md", content: "fallback" });
+  expect(await read("notes/work.md", true)).toMatchObject({ data: { content: "repository" } });
+  expect(await read("notes/work.md")).toMatchObject({ data: { content: "shared" } });
+  expect(await read("notes/other.md", true)).toMatchObject({ data: { content: "fallback" } });
+  expect(await read("panel.ts")).toMatchObject({ data: { ref: "src/panel.ts" } });
+  expect(await read("a.ts")).toMatchObject({
+    status: 404,
+    data: { candidates: ["lib/a.ts", "src/a.ts"] },
+  });
+  expect(await read("other.md")).toMatchObject({ data: { ref: "notes/other.md" } });
+  expect(await read("work.md")).toMatchObject({
+    status: 404,
+    data: { candidates: ["./notes/work.md", "notes/work.md"] },
+  });
+  expect(await read("./notes/work.md")).toMatchObject({
+    data: { content: "repository", ref: "./notes/work.md" },
+  });
+});
+
+it.each(["disconnect", "timeout"])(
+  "expires settings on %s without replaying a write or losing the next command",
+  async (reason) => {
+    const { remote, node, wait, up, repo } = await rig();
+    const channel = remote.channel;
+
+    const handle = node["channel"]["handle"];
+    const methods: string[] = [];
+    let release!: (data: unknown) => void;
+    const delayed = new Promise<unknown>((resolve) => {
+      release = resolve;
+    });
+    node["channel"]["handle"] = (method, payload) => {
+      methods.push(method);
+      return method === "settings" ? delayed : handle(method, payload);
+    };
+    const result =
+      reason === "disconnect"
+        ? remote.request("settings", { body: {} })
+        : channel.call("settings", { body: {} }, 100);
+    const rejected = expect(result).rejects.toThrow(/unknown/);
+    await wait(() => methods.includes("settings"));
+    if (reason === "disconnect") channel.disconnect();
+    await rejected;
+    release({ late: true });
+    await up();
+    expect(await remote.request("resolve", { cwd: repo })).toBeTruthy();
+    expect(methods.filter((m) => m === "settings")).toHaveLength(1);
+    expect(channel["waiting"].size).toBe(0);
+  },
+);

@@ -67,9 +67,9 @@ export interface Host {
   readonly type: "local" | "remote";
   readonly connected: boolean;
   getInfo(): HostInfo;
-  createSession(agentId: string, config: SessionConfig): HostSessionHandle;
+  createSession(agentId: string, config: SessionConfig, account?: string): HostSessionHandle;
   destroySession(agentId: string): void;
-  restoreSession(agentId: string, state: SessionState): HostSessionHandle;
+  restoreSession(agentId: string, state: SessionState, account?: string): HostSessionHandle;
 }
 
 export class LocalHost implements Host {

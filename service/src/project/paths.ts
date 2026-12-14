@@ -7,24 +7,26 @@ import * as path from "path";
 // project's notes (./notes/... is the repository's), other relative paths
 // in its repository, absolute ones as they are. Null when it lands outside
 // both, by .. or through a symlink: the board reads and opens nothing else.
-export function resolveProjectPath(input: string, root: string, notesDir: string): string | null {
+export function resolveProjectPath(input: string, root: string, notesDir?: string): string | null {
   const p = input.trim().replaceAll(path.sep, "/");
   if (p.length > MAX_PATH) return null;
-  const abs = /^notes(\/|$)/.test(p)
-    ? path.resolve(notesDir, p.slice("notes".length).replace(/^\/+/, "") || ".")
-    : p === "~" || p.startsWith("~/")
-      ? path.join(os.homedir(), p.slice(1))
-      : path.resolve(root, p);
-  const reals = [root, notesDir].map(realOr);
-  const base = [root, notesDir, ...reals].find((b) => within(b, abs));
+  const abs =
+    notesDir && /^notes(\/|$)/.test(p)
+      ? path.resolve(notesDir, p.slice("notes".length).replace(/^\/+/, "") || ".")
+      : p === "~" || p.startsWith("~/")
+        ? path.join(os.homedir(), p.slice(1))
+        : path.resolve(root, p);
+  const bases = notesDir ? [root, notesDir] : [root];
+  const reals = bases.map(realOr);
+  const base = [...bases, ...reals].find((b) => within(b, abs));
   const real = base && realNear(base, abs);
   return real && reals.some((b) => within(b, real)) ? abs : null;
 }
 
 // How the board writes a path inside the project, read back by
 // resolveProjectPath to the same file.
-export function boardRef(abs: string, root: string, notesDir: string): string {
-  for (const notes of [notesDir, realOr(notesDir)]) {
+export function boardRef(abs: string, root: string, notesDir?: string): string {
+  for (const notes of notesDir ? [notesDir, realOr(notesDir)] : []) {
     if (within(notes, abs))
       return path.join("notes", path.relative(notes, abs)).replaceAll(path.sep, "/");
   }
@@ -46,8 +48,8 @@ const MAX_PATH = 4096;
 // match is the file, several a choice.
 export async function findBySuffix(
   input: string,
-  root: string,
-  notesDir: string,
+  root: string | undefined,
+  notesDir: string | undefined,
   limit = 20,
 ): Promise<Array<{ ref: string; abs: string }>> {
   const t = input.trim().replaceAll(path.sep, "/");
@@ -68,10 +70,13 @@ export async function findBySuffix(
     }
   };
   const inRepo = (rel: string) => (/^(notes|~)(\/|$)/.test(rel) ? `./${rel}` : rel);
-  look(root, inRepo, await repoFiles(root));
-  if (found.size <= limit) look(notesDir, (rel) => `notes/${rel}`, listFiles(notesDir));
+  if (root) look(root, inRepo, await repoFiles(root));
+  if (notesDir && found.size <= limit) look(notesDir, (rel) => `notes/${rel}`, listFiles(notesDir));
   return [...found]
-    .filter(([ref, abs]) => fs.existsSync(abs) && resolveProjectPath(ref, root, notesDir) === abs)
+    .filter(
+      ([ref, abs]) =>
+        fs.existsSync(abs) && resolveProjectPath(ref, root ?? notesDir!, notesDir) === abs,
+    )
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([ref, abs]) => ({ ref, abs }));
 }

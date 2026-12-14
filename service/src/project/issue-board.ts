@@ -62,7 +62,7 @@ const OPEN: IssueState[] = ["open", "decision"];
 
 export class IssueBoard {
   constructor(
-    private store: IssueStore,
+    private store: Omit<IssueStore, "dir">,
     private objectives: () => Objective[],
   ) {}
 

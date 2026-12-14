@@ -236,11 +236,23 @@ function save(file: string, raw: string, body: unknown) {
   return response;
 }
 
+export type Scope = "center" | "device" | "all";
+export function scopedSettings(base: string, scope: Scope, body?: unknown) {
+  const file = path.join(base, "config.toml");
+  const raw = fs.readFileSync(file, "utf8");
+  const allowed = (section: string) =>
+    scope === "all" || ["workspace", "server", "auth"].includes(section) === (scope === "center");
+  if (body !== undefined && patchSchema.parse(body).changes.some((c) => !allowed(c.section)))
+    throw new SettingsError("Wrong configuration scope", 403);
+  const data = body === undefined ? snapshot(raw) : save(file, raw, body);
+  return { ...data, groups: data.groups.filter((g) => allowed(g.section)) };
+}
 export async function handleSettings(
   req: IncomingMessage,
   res: ServerResponse,
   base: string,
   auth: Auth,
+  route?: (body?: unknown) => Promise<unknown>,
 ) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Content-Type", "application/json");
@@ -252,9 +264,9 @@ export async function handleSettings(
       (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")
     )
       throw new SettingsError("Same-origin requests only.", 403);
-    const file = path.join(base, "config.toml");
+    const run = route ?? ((body?: unknown) => Promise.resolve(scopedSettings(base, "all", body)));
     if (req.method === "GET") {
-      res.end(JSON.stringify(snapshot(fs.readFileSync(file, "utf8"))));
+      res.end(JSON.stringify(await run()));
       return;
     }
     if (req.method !== "PATCH") throw new SettingsError("Method not allowed.", 405);
@@ -268,7 +280,7 @@ export async function handleSettings(
     }
     if (!auth.isAuthenticated(req)) throw new SettingsError("Sign in again.", 401);
     const body: unknown = JSON.parse(data);
-    res.end(JSON.stringify(save(file, fs.readFileSync(file, "utf8"), body)));
+    res.end(JSON.stringify(await run(body)));
   } catch (e) {
     res.statusCode =
       e instanceof SettingsError

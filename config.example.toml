@@ -4,6 +4,7 @@
 
 # Server settings
 [server]
+enabled = true
 # URL for remote image/file uploads (optional)
 # remote_uploads_url = "http://your-server/uploads"
 
@@ -26,7 +27,19 @@ max_age_days = 30
 # Sending a message to an archived workspace restores it. 0 disables.
 archive_after_days = 14
 
-# Hosts — currently only "local" type is supported
+# See docs/distributed-hosts.md for enrollment and TLS.
+[node]
+enabled = true
+# With server.enabled = false, supply these on the execution device:
+# id = "wsl"
+# url = "wss://panel.example.org/api/node"
+# token = "..."
+
+# On the center, one table per remote device (requires auth):
+# [nodes.wsl]
+# label = "Ubuntu WSL"
+# token_sha256 = "..."
+
 [hosts.local]
 label = "Local"
 type = "local"

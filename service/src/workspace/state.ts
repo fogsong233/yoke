@@ -114,7 +114,10 @@ export function saveIndex(baseDir: string, workspaceIds: string[]): void {
   writeJson(indexPath(baseDir), { workspaceIds });
 }
 
-export function loadAll(baseDir: string): WorkspaceState[] {
+export function loadAll(
+  baseDir: string,
+  local: (id: string) => boolean = () => true,
+): WorkspaceState[] {
   const index = readJson<StateIndex>(indexPath(baseDir));
   if (!index) return [];
 
@@ -123,10 +126,12 @@ export function loadAll(baseDir: string): WorkspaceState[] {
     const file = metaPath(baseDir, id);
     const ws = readJson<WorkspaceState>(file);
     if (!ws) continue;
-    ws.cwd = fromMsysPath(ws.cwd);
-    for (const agent of ws.agents ?? []) {
-      const config = agent.session?.config;
-      if (config?.cwd) config.cwd = fromMsysPath(config.cwd);
+    if (local(ws.hostId || "local")) {
+      ws.cwd = fromMsysPath(ws.cwd);
+      for (const agent of ws.agents ?? []) {
+        const config = agent.session?.config;
+        if (config?.cwd) config.cwd = fromMsysPath(config.cwd);
+      }
     }
     // Saved before history.db: loaded as it is, the first save would drop
     // the history.

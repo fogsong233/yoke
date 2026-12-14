@@ -36,6 +36,7 @@ export interface PanelToolset {
 }
 
 export interface StartSessionArgs {
+  hostId?: string;
   title: string;
   cwd: string;
   task: string;
@@ -76,18 +77,7 @@ export interface FinishPatch {
 
 // What the tools do, implemented by the ProjectManager. Errors are thrown
 // and reach the model as the tool's error result.
-// The calls with an effect elsewhere, which the client shows as lines of
-// their own in a reply (webview chat/events.ts, kept alike by a test):
-// summary pages keep their text and answer.
-export const PANEL_ACTIONS: ReadonlySet<string> = new Set([
-  "start_session",
-  "message_session",
-  "message_project",
-  "stop_session",
-  "archive_session",
-  "report_progress",
-  "finish_task",
-]);
+export { PANEL_ACTIONS } from "./panel-actions";
 
 export interface HistorySearch {
   query?: string;
@@ -111,7 +101,7 @@ export interface HistorySearch {
 
 export interface PanelApi {
   projectStatus(projectId: string): Promise<string>;
-  startSession(projectId: string, args: StartSessionArgs): string;
+  startSession(projectId: string, args: StartSessionArgs): string | Promise<string>;
   readSession(
     projectId: string,
     sessionId: string,
@@ -232,6 +222,12 @@ export function leadToolset(
         shape: {
           title: z.string(),
           cwd: z.string(),
+          host_id: z
+            .string()
+            .optional()
+            .describe(
+              "Device from project_status, defaults to this project. Give an absolute cwd on another device.",
+            ),
           task: z.string(),
           model: z
             .string()
@@ -257,6 +253,7 @@ export function leadToolset(
             api.startSession(id, {
               title: String(a.title),
               cwd: String(a.cwd),
+              ...(typeof a.host_id === "string" && { hostId: a.host_id }),
               task: String(a.task),
               ...(typeof a.model === "string" && { model: a.model }),
               ...(typeof a.effort === "string" && a.effort && { effort: a.effort }),

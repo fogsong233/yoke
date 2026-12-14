@@ -1,3 +1,6 @@
+import { DeviceUnavailable } from "../session/channel";
+import type { FileQuery } from "./device-file";
+import type { RemoteHost } from "../session/remote";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
@@ -61,6 +64,8 @@ export class HttpHandler {
     private openFile: (file: string, line: number | undefined) => Promise<void> = openInVSCode,
     // The notes of the project a workspace belongs to.
     private notesOf: (workspaceId: string) => string | undefined = () => undefined,
+    private device?: (id: string, project: boolean) => RemoteHost | undefined,
+    private settings?: (host: string | null, body?: unknown) => Promise<unknown>,
   ) {}
 
   handle(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -87,7 +92,13 @@ export class HttpHandler {
       }
 
       if (pathname === "/api/settings") {
-        void handleSettings(req, res, this.baseDir, this.auth);
+        void handleSettings(
+          req,
+          res,
+          this.baseDir,
+          this.auth,
+          this.settings ? (body) => this.settings!(url.searchParams.get("host"), body) : undefined,
+        );
         return;
       }
 
@@ -96,6 +107,57 @@ export class HttpHandler {
         return;
       }
 
+      if (
+        req.method === "GET" &&
+        ["/api/file", "/api/file/raw", "/api/diff", "/api/diff/file"].includes(pathname)
+      ) {
+        const project = url.searchParams.has("project") && !pathname.startsWith("/api/diff");
+        const id = url.searchParams.get(project ? "project" : "ws") ?? "";
+        const remote = this.device?.(id, project);
+        const input = url.searchParams.get("path") ?? "";
+        if (remote) {
+          const notes = project ? this.projectOf(id)?.notesDir : this.notesOf(id);
+          const cwd = project ? this.projectOf(id)?.root : this.cwdOf(id);
+          if (!cwd) return json(res, 404, { error: "Unknown workspace" });
+          void this.remoteFile(
+            remote,
+            {
+              cwd,
+              project,
+              op: pathname,
+              base: this.prBaseOf(id),
+              query: Object.fromEntries(url.searchParams),
+            },
+            notes,
+          )
+            .then((found) => {
+              if ("error" in found) return json(res, 404, found);
+              if ("note" in found)
+                return this.sendFile(
+                  found.note,
+                  pathname.endsWith("/raw"),
+                  res,
+                  undefined,
+                  found.ref,
+                );
+              const { body } = found;
+              res.setHeader("Cache-Control", "no-store");
+              if (!pathname.endsWith("/raw")) return json(res, 200, body);
+              const ext = path.win32.extname(input).toLowerCase();
+              res.setHeader("Content-Type", MIME[ext] ?? "application/octet-stream");
+              res.setHeader("Content-Security-Policy", "sandbox");
+              res.setHeader("X-Content-Type-Options", "nosniff");
+              res.end(Buffer.from(body.raw ?? "", "base64"));
+            })
+            .catch((e: unknown) => {
+              if (e instanceof DeviceUnavailable) return json(res, e.status, { error: e.message });
+              return json(res, remote.connected ? 404 : 503, {
+                error: remote.connected ? "File unavailable" : "Device offline",
+              });
+            });
+          return;
+        }
+      }
       if (req.method === "GET" && (pathname === "/api/file" || pathname === "/api/file/raw")) {
         this.handleFile(url, pathname === "/api/file/raw", res);
         return;
@@ -199,6 +261,39 @@ export class HttpHandler {
   // against the workspace directory.
   // With a project instead of a workspace, the path is one its board wrote,
   // and only its notes and repository are read.
+  private async remoteFile(remote: RemoteHost, request: FileQuery, notes?: string) {
+    const { project, op, query } = request;
+    const input = query.path ?? "";
+    const ref = input.trim().replaceAll("\\", "/");
+    const shared = notes && /^notes(\/|$)/.test(ref) && !op.startsWith("/api/diff");
+    const note = (dir: string) => {
+      const abs = resolveProjectPath(ref, dir, dir);
+      if (!abs) throw Error("Outside notes");
+      return { note: abs, ref };
+    };
+    if (project && shared) return note(notes);
+    type Result = { raw?: string; missing?: boolean; candidates?: string[] };
+    const body = await remote.request<Result>("file", request);
+    if (!body.missing) return { body };
+    if (shared && !project) return note(notes);
+    const local = project && notes ? await findBySuffix(input, undefined, notes) : [];
+    const candidates = [...(body.candidates ?? []), ...local.map((m) => m.ref)].sort((a, b) =>
+      a.localeCompare(b),
+    );
+    if (candidates.length === 1) {
+      if (local.length) return { note: local[0].abs, ref: local[0].ref };
+      const exact = await remote.request<Result>("file", {
+        ...request,
+        query: { ...query, path: candidates[0] },
+      });
+      if (!exact.missing) return { body: exact };
+    }
+    return {
+      error: "No such file or directory",
+      ...(candidates.length > 1 && { candidates: candidates.slice(0, 20) }),
+    };
+  }
+
   private handleFile(url: URL, raw: boolean, res: http.ServerResponse): void {
     const input = url.searchParams.get("path") ?? "";
     const project = url.searchParams.get("project");
@@ -326,6 +421,18 @@ export class HttpHandler {
   // Only an existing file: VS Code opens a folder as a new window, and a
   // missing file as an empty editor that saving would create.
   private async open(project: string, input: string, line: number | undefined) {
+    const remote = this.device?.(project, true);
+    if (remote) {
+      const paths = this.projectOf(project)!;
+      const found = await this.remoteFile(
+        remote,
+        { cwd: paths.root, project: true, op: "/api/open", query: { path: input }, line },
+        paths.notesDir,
+      );
+      if ("note" in found) return [400, { error: "Shared notes are on the center" }] as const;
+      if ("error" in found) return [404, found] as const;
+      return [200, found.body] as const;
+    }
     const found = await this.projectPath(project, input);
     if ("status" in found) return [found.status, { error: found.error }] as const;
     const stat = await fs.promises.stat(found.abs).catch(() => null);

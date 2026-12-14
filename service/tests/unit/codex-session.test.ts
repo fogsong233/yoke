@@ -1,5 +1,11 @@
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, promises as fs, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WebSocketServer } from "ws";
+import { ExecutionNode } from "../../src/session/node";
+import { RemoteHost } from "../../src/session/remote";
 import * as net from "node:net";
 import * as readline from "node:readline";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -207,6 +213,99 @@ async function rpc(path: string, method: string, params: unknown) {
 }
 
 describe("Codex worker reporting", () => {
+  it("restores remote reporting on the original read-only thread and revokes its old bridge", async () => {
+    report.mockClear();
+    const dir = mkdtempSync(join(tmpdir(), "codex-remote-"));
+    const remote = new RemoteHost("r", "remote", dir, () => {});
+    const listener = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    listener.on("connection", (socket) => remote.channel.attach(socket));
+    let node: ExecutionNode | undefined;
+    try {
+      await once(listener, "listening");
+      const port = (listener.address() as net.AddressInfo).port;
+      writeFileSync(
+        join(dir, "config.toml"),
+        `[server]\nenabled=false\n[node]\nid="r"\ntoken="${randomBytes(32).toString("base64url")}"\nurl="ws://127.0.0.1:${port}/api/node"`,
+      );
+      const connect = async () => {
+        node = new ExecutionNode(dir);
+        await vi.waitFor(() => expect(remote.connected).toBe(true));
+      };
+      await connect();
+      const session = remote.createSession("w", {
+        cwd: dir,
+        backend: "codex",
+        model: "gpt-6-astra",
+      });
+      const finish = async () => {
+        server.completeTurn();
+        await vi.waitFor(() => expect(session.isRunning).toBe(false));
+      };
+      session.setPanelTools(own);
+      await session.send("read only");
+      expect(JSON.stringify(server.sent("thread/start"))).not.toContain("report_progress");
+      await finish();
+      expect(session.sessionId).toBe("thr_1");
+
+      session.setPanelTools(reporting);
+      await session.send("report");
+      const call = (path: string, threadId = "thr_1") =>
+        rpc(path, "tools/call", {
+          name: "report_progress",
+          arguments: { text: "update" },
+          _meta: { threadId },
+        });
+      const first = bridge();
+      expect(JSON.stringify(server.sent("turn/start").at(-1))).toContain(first.name);
+      expect((await call(first.path, "child")).isError).toBe(true);
+      expect((await call(first.path)).isError).toBeFalsy();
+      expect(report).toHaveBeenCalledExactlyOnceWith("w", "update", false);
+      session.setPanelTools(own);
+      await remote.request("resolve", { cwd: dir });
+      expect((await call(first.path)).isError).toBe(true);
+      expect(report).toHaveBeenCalledTimes(1);
+      await finish();
+
+      const restart = async () => {
+        node!.close();
+        await vi.waitFor(() => expect(remote.connected).toBe(false));
+        await connect();
+      };
+      await restart();
+      await session.send("read only again");
+      expect(server.sent("thread/resume").at(-1)).not.toHaveProperty("config.mcp_servers");
+      expect(JSON.stringify(server.sent("turn/start").at(-1))).toContain("do not report");
+      await finish();
+
+      session.setPanelTools(workerToolset(api, "w", project, "notes", true));
+      await restart();
+      await session.send("isolated");
+      const restored = bridge();
+      expect(restored.path).not.toBe(first.path);
+      const tools = await rpc(restored.path, "tools/list", {});
+      expect(tools.tools?.map((t) => t.name).sort()).toEqual([
+        "current_task",
+        "finish_task",
+        "report_progress",
+      ]);
+      const write = await rpc(restored.path, "tools/call", {
+        name: "add_items",
+        arguments: { objective_id: "o", tasks: ["forbidden"] },
+        _meta: { threadId: "thr_1" },
+      });
+      expect(write.isError).toBe(true);
+      expect((await call(restored.path)).isError).toBeFalsy();
+      expect(report).toHaveBeenCalledTimes(2);
+      expect(server.sent("thread/start")).toHaveLength(1);
+      await finish();
+    } finally {
+      node?.close();
+      remote.channel.close();
+      listener.close();
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("keeps the current turn, then adds reporting on the original read-only thread", async () => {
     report.mockClear();
     const { session, events } = makeSession();

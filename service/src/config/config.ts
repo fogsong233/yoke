@@ -65,7 +65,16 @@ export interface BrowserConfig {
   idle_timeout?: string;
 }
 
+export interface NodeConfig {
+  enabled: boolean;
+  id: string;
+  url: string;
+  token: string;
+}
 export interface AppConfig {
+  serverEnabled: boolean;
+  node: NodeConfig;
+  nodes: Record<string, { label: string; tokenHash: string }>;
   server: ServerConfig;
   workspace: WorkspaceConfig;
   auth: AuthConfig | null;
@@ -214,7 +223,71 @@ export function parseConfig(raw: string): AppConfig {
     };
   }
 
-  return { server, workspace, auth, hosts, providers, accounts, cursor, projects, browser };
+  const flag = (v: unknown) => {
+    if (v !== undefined && typeof v !== "boolean") throw Error("Expected boolean enabled");
+    return v !== false;
+  };
+  const serverEnabled = flag(serverSection?.enabled);
+  const n = parsed.node as Record<string, unknown> | undefined;
+  const node = {
+    enabled: flag(n?.enabled),
+    id: typeof n?.id === "string" ? n.id : "local",
+    url: typeof n?.url === "string" ? n.url : "",
+    token: typeof n?.token === "string" ? n.token : "",
+  };
+  const validId = (id: string) =>
+    /^[a-zA-Z0-9_-]{1,64}$/.test(id) && !Object.hasOwn(Object.prototype, id);
+  if (!serverEnabled && node.enabled) {
+    if (!validId(node.id) || node.id === "local" || !/^[-_a-zA-Z0-9]{43,}$/.test(node.token))
+      throw Error("Invalid node id or token");
+    let url: URL;
+    try {
+      url = new URL(node.url);
+    } catch {
+      throw Error("Invalid node URL");
+    }
+    if (
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      !(
+        url.protocol === "wss:" ||
+        (url.protocol === "ws:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))
+      )
+    )
+      throw Error("Use wss for remote nodes");
+  }
+  if (!node.enabled) for (const id of Object.keys(hosts)) delete hosts[id];
+  const nodes: AppConfig["nodes"] = {};
+  for (const [id, c] of Object.entries(
+    (parsed.nodes ?? {}) as Record<string, Record<string, string>>,
+  )) {
+    if (
+      !auth ||
+      !validId(id) ||
+      id === "local" ||
+      hosts[id] ||
+      !/^[a-f0-9]{64}$/.test(c.token_sha256) ||
+      Object.values(nodes).some((n) => n.tokenHash === c.token_sha256)
+    )
+      throw Error("Each remote node needs panel login and a unique id and token_sha256");
+    nodes[id] = { label: c.label ?? id, tokenHash: c.token_sha256 };
+  }
+  return {
+    serverEnabled,
+    node,
+    nodes,
+    server,
+    workspace,
+    auth,
+    hosts,
+    providers,
+    accounts,
+    cursor,
+    projects,
+    browser,
+  };
 }
 
 // Which account a session should run on: an explicit per-agent account wins,

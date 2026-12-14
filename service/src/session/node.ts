@@ -1,0 +1,296 @@
+import fs from "node:fs";
+import path from "node:path";
+import { WebSocket } from "ws";
+import { z } from "zod";
+import { Channel } from "./channel";
+import { events, snapshot, type RemoteToolset } from "./remote";
+import { LocalHost, type Host, type HostSessionHandle } from "./host";
+import type { SessionState } from "./claude";
+import { loadConfig } from "../config/config";
+import { sessionEnvironment } from "./environment";
+import { loadSettings, saveSettings } from "../workspace/state";
+import { completeDirs, resolveWorkspacePath, fromMsysPath } from "../repo/dirs";
+import {
+  gitHead,
+  gitCommitsSince,
+  gitStatus,
+  gitWorktrees,
+  getPrInfo,
+  repositoryRoot,
+} from "../repo/git";
+import { BrowserController } from "../browser/setup";
+import { QuotaMonitor } from "../server/quota";
+import { scopedSettings } from "../server/settings";
+import { deviceFile } from "../server/device-file";
+
+type Entry = { s: HostSessionHandle; account?: string; turn?: number };
+export class ExecutionNode {
+  private config;
+  private channel: Channel;
+  private sessions = new Map<string, Entry>();
+  private browser: BrowserController;
+  private quota: QuotaMonitor;
+  private account: string | null;
+  private timer?: NodeJS.Timeout;
+  private refresh: NodeJS.Timeout;
+  private ws?: WebSocket;
+  private stopped = false;
+  private delay = 500;
+  constructor(
+    private base: string,
+    private host: Host = new LocalHost("local", "Local"),
+  ) {
+    this.config = loadConfig(base);
+    this.account = loadSettings(base).defaultAccount ?? null;
+    this.browser = new BrowserController(base, {
+      skipGlobalSideEffects: Boolean(process.env.VITEST),
+    });
+    void this.browser
+      .init(this.config.browser)
+      .catch(() => console.error("Node browser setup failed"));
+    this.quota = new QuotaMonitor(
+      () => this.config.accounts,
+      undefined,
+      () => [...this.sessions.values()].some((e) => e.s.getState().config.backend === "agy"),
+    );
+    this.channel = new Channel(
+      (method, data) => this.handle(method, data),
+      (online, reset) => {
+        if (reset) this.disposeSessions();
+        if (online) {
+          this.delay = 500;
+          this.publish();
+        }
+      },
+    );
+    fs.watchFile(path.join(base, "config.toml"), { interval: 2000 }, () => {
+      try {
+        const next = loadConfig(base);
+        if (
+          next.serverEnabled ||
+          !next.node.enabled ||
+          next.node.id !== this.config.node.id ||
+          next.node.url !== this.config.node.url
+        )
+          throw Error("Restart after changing identity");
+        const rotate = next.node.token !== this.config.node.token;
+        this.config = next;
+        if (rotate) this.ws?.terminate();
+        this.quota.invalidate();
+        void this.browser
+          .apply(this.config.browser)
+          .catch(() => console.error("Node browser setup failed"));
+        this.apply();
+      } catch {
+        console.error("Check node config.toml");
+      }
+    });
+    this.refresh = setInterval(() => this.publish(), 10000);
+    this.connect();
+  }
+  private connect() {
+    const n = this.config.node;
+    const ws = (this.ws = new WebSocket(n.url, {
+      headers: { "x-agent-node": n.id, Authorization: "Bearer " + n.token },
+      handshakeTimeout: 10000,
+    }));
+    ws.on("open", () => this.channel.attach(ws));
+    ws.on("error", () => ws.terminate());
+    ws.on("close", () => {
+      if (this.stopped) return;
+      this.timer = setTimeout(() => this.connect(), this.delay + Math.random() * 250);
+      this.delay = Math.min(this.delay * 2, 15000);
+    });
+  }
+  private publish() {
+    if (!this.channel.connected) return;
+    if (!process.env.VITEST) this.quota.refreshIfStale();
+    this.channel.notify("settings", {
+      accounts: Object.keys(this.config.accounts),
+      projects: this.config.projects,
+      defaultAccount: this.account,
+      quota: this.quota.entries,
+    });
+  }
+  private apply() {
+    if (this.account && !Object.hasOwn(this.config.accounts, this.account)) this.account = null;
+    for (const { s, account } of this.sessions.values())
+      s.setProviderEnv?.(
+        sessionEnvironment(this.config, this.account, s.getState().config.model ?? "", account),
+      );
+    this.publish();
+  }
+  private disposeSessions() {
+    for (const [id, { s }] of this.sessions) {
+      s.removeAllListeners();
+      this.host.destroySession(id);
+    }
+    this.sessions.clear();
+  }
+  close() {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    clearInterval(this.refresh);
+    fs.unwatchFile(path.join(this.base, "config.toml"));
+    this.channel.close();
+    this.ws?.terminate();
+    this.disposeSessions();
+    this.browser.close();
+  }
+  private handle(method: string, data: unknown): unknown {
+    const { id, state, account, action, args, cwd, root, branch, commit } = data as {
+      id: string;
+      state: SessionState;
+      account?: string;
+      action: string;
+      args: unknown[];
+      cwd: string;
+      root?: string;
+      branch: string | null;
+      commit: string;
+    };
+    switch (method) {
+      case "settings":
+        return scopedSettings(this.base, "device", (data as { body?: unknown }).body);
+      case "account": {
+        if (account && !Object.hasOwn(this.config.accounts, account))
+          throw Error("Unknown account");
+        this.account = account ?? null;
+        saveSettings(this.base, { ...loadSettings(this.base), defaultAccount: this.account });
+        this.apply();
+        return;
+      }
+      case "file":
+        return deviceFile(data as Parameters<typeof deviceFile>[0], this.base);
+      case "dirs":
+        return completeDirs(cwd);
+      case "resolve": {
+        const dir =
+          resolveWorkspacePath(cwd) ??
+          (root ? resolveWorkspacePath(path.resolve(root, fromMsysPath(cwd))) : null);
+        if (!dir) throw Error("Not a directory: " + cwd);
+        return { cwd: dir, root: repositoryRoot(dir) };
+      }
+      case "git":
+        return gitStatus(cwd);
+      case "pr":
+        return getPrInfo(cwd, branch);
+      case "trees":
+        return gitWorktrees(cwd);
+      case "head":
+        return gitHead(cwd);
+      case "since":
+        return gitCommitsSince(cwd, commit);
+      case "destroy":
+        this.sessions.delete(id);
+        this.host.destroySession(id);
+        return;
+      case "restore": {
+        if (this.sessions.has(id)) return;
+        state.config.providerEnv = sessionEnvironment(
+          this.config,
+          this.account,
+          state.config.model ?? "",
+          account,
+        );
+        const s = this.host.restoreSession(id, state);
+        const entry: Entry = { s, account };
+        this.sessions.set(id, entry);
+        for (const name of events)
+          s.on(name, (...args: unknown[]) => {
+            if (this.sessions.get(id)?.s !== s) return;
+            this.channel.notify("event", {
+              id,
+              name,
+              args,
+              turn: entry.turn,
+              status: snapshot(s),
+              wake: name === "wakeDue" ? s.takeWake?.() : undefined,
+            });
+          });
+        s.on("quota", (limits: Parameters<QuotaMonitor["noteCodex"]>[0]) => {
+          this.quota.noteCodex(limits);
+          this.publish();
+        });
+        return;
+      }
+      case "action": {
+        const entry = this.sessions.get(id);
+        if (!entry) throw Error("No such session");
+        return this.action(id, entry, action, args);
+      }
+      default:
+        throw Error("Unknown operation");
+    }
+  }
+  private prompt(text: string, files: Record<string, string>) {
+    for (const [source, data] of Object.entries(files)) {
+      const name = path.win32.basename(source);
+      if (!/^\d+-[a-z0-9]+\.[\w-]+$/.test(name)) throw Error("Invalid upload");
+      const dir = path.join(this.base, "uploads");
+      fs.mkdirSync(dir, { recursive: true });
+      const dest = path.join(dir, name);
+      fs.writeFileSync(dest, Buffer.from(data, "base64"), { mode: 0o600 });
+      text = text.replaceAll(source, () => dest);
+    }
+    return text;
+  }
+  private async action(id: string, entry: Entry, action: string, args: unknown[]) {
+    const { s, account } = entry;
+    const [v, b, c] = args;
+    try {
+      switch (action) {
+        case "send":
+          entry.turn = Number(c);
+          return await s.send(this.prompt(String(v), b as Record<string, string>));
+        case "steer":
+          return await s.steer?.(this.prompt(String(v), c as Record<string, string>), String(b));
+        case "abort":
+          return s.abort(v === "restart" ? "restart" : "user");
+        case "sessionId":
+          s.sessionId = v as string | null;
+          return;
+        case "usage":
+          s.usage = v as SessionState["usage"];
+          return;
+        case "model":
+          s.setModel?.(String(v), (b as string) || undefined, !!c);
+          s.setProviderEnv?.(sessionEnvironment(this.config, this.account, String(v), account));
+          return;
+        case "effort":
+          return s.setEffort?.(String(v));
+        case "fast":
+          return s.setFastMode?.(!!v);
+        case "goal":
+          return s.setGoal?.(v as string | null);
+        case "interrupt":
+          return await s.interrupt?.();
+        case "stopTask":
+          return await s.stopTask?.(String(v));
+        case "cancelWake":
+          return s.cancelWake?.();
+        case "context":
+          return await s.getContextUsage?.();
+        case "info":
+          return await s.getUsageInfo?.();
+        case "tools": {
+          const t = v as RemoteToolset | null;
+          s.setPanelTools?.(
+            t && {
+              ...t,
+              tools: t.tools.map(({ schema, ...tool }) => ({
+                ...tool,
+                shape: (z.fromJSONSchema(schema) as z.ZodObject).shape,
+                handler: (args) => this.channel.call<string>("tool", { id, name: tool.name, args }),
+              })),
+            },
+          );
+          return;
+        }
+      }
+    } finally {
+      if (this.sessions.get(id)?.s === s)
+        this.channel.notify("event", { id, turn: entry.turn, status: snapshot(s) });
+    }
+  }
+}

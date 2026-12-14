@@ -1,3 +1,7 @@
+import { sessionEnvironment } from "../session/environment";
+import { RemoteHost } from "../session/remote";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { scopedSettings } from "./settings";
 import * as http from "http";
 import type { AddressInfo } from "net";
 import * as os from "os";
@@ -82,7 +86,7 @@ export class Server {
   private quotaTimer: ReturnType<typeof setInterval> | null = null;
   private defaultAccount: string | null = null;
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private lastAccountSwitchAt = 0;
+  private lastAccountSwitchAt = new Map<string, number>();
   private archiveTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   // Clients that answered the last protocol-level ping. Mobile browsers drop
@@ -94,6 +98,7 @@ export class Server {
   private quota: QuotaMonitor;
   private system = new SystemMonitor();
   private git: GitScanner<Workspace>;
+  private scanners = new Map<string, GitScanner<Workspace>>();
   private projects: ProjectManager;
   private history: HistoryService;
   private browser: BrowserController;
@@ -121,7 +126,7 @@ export class Server {
       () => this.hasAgyAgents(),
     );
     this.git = new GitScanner(
-      () => [...this.workspaces.values()].filter((w) => !w.isArchived),
+      () => [...this.workspaces.values()].filter((w) => !w.isArchived && !this.remote(w.hostId)),
       (w) =>
         this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
     );
@@ -129,9 +134,10 @@ export class Server {
     this.browser = new BrowserController(baseDir, {
       skipGlobalSideEffects: Boolean(process.env.VITEST),
     });
-    void this.browser.init(this.config.browser).catch((e: unknown) => {
-      console.error("[browser] setup failed:", e instanceof Error ? e.message : String(e));
-    });
+    if (this.config.node.enabled)
+      void this.browser.init(this.config.browser).catch((e: unknown) => {
+        console.error("[browser] setup failed:", e instanceof Error ? e.message : String(e));
+      });
     this.watchConfig();
 
     this.http = new HttpHandler(
@@ -147,16 +153,59 @@ export class Server {
         const project = this.workspaces.get(id)?.projectLink?.projectId;
         return project && this.projects.paths(project)?.notesDir;
       },
+      (id, project) =>
+        this.remote(
+          (project ? this.projects.get(id)?.hostId : this.workspaces.get(id)?.hostId) ?? "local",
+        ),
+      async (id, body) => {
+        if (id === null)
+          return scopedSettings(
+            baseDir,
+            this.hostRegistry.getAll().some((h) => h.type === "remote") || !this.config.node.enabled
+              ? "center"
+              : "all",
+            body,
+          );
+        const h = this.target(id);
+        const remote = this.remote(h.id);
+        return remote
+          ? remote.request("settings", { body })
+          : scopedSettings(baseDir, "device", body);
+      },
     );
     this.httpServer = http.createServer((req, res) => this.http.handle(req, res));
     this.wss = new WebSocketServer({
-      server: this.httpServer,
-      verifyClient: (info: { req: http.IncomingMessage }) => this.auth.isAuthenticated(info.req),
+      noServer: true,
       // History pages and stream events are highly repetitive JSON; deflate
       // cuts them several-fold, which matters most on mobile links.
       perMessageDeflate: { threshold: 1024 },
     });
-    this.wss.on("connection", (ws) => this.onConnect(ws));
+    this.httpServer.on("upgrade", (req, socket, head) => {
+      const node = req.url === "/api/node";
+      const id = String(req.headers["x-agent-node"] ?? "");
+      const remote = node ? this.remote(id) : undefined;
+      const hash = Object.hasOwn(this.config.nodes, id) && this.config.nodes[id].tokenHash;
+      const token = /^Bearer ([-_a-zA-Z0-9]{43,})$/.exec(req.headers.authorization ?? "")?.[1];
+      const allowed = node
+        ? remote &&
+          hash &&
+          token &&
+          !req.headers.origin &&
+          timingSafeEqual(Buffer.from(hash, "hex"), createHash("sha256").update(token).digest())
+        : !req.headers["x-agent-node"] &&
+          !req.headers.authorization &&
+          this.auth.isAuthenticated(req) &&
+          (!req.headers.origin ||
+            ["https://", "http://"].some((s) => req.headers.origin === s + req.headers.host));
+      if (!allowed) {
+        socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        if (remote) remote.channel.attach(ws);
+        else this.onConnect(ws);
+      });
+    });
     this.heartbeatTimer = setInterval(() => this.sweepDeadClients(), HEARTBEAT_INTERVAL_MS);
 
     this.restoreState();
@@ -165,6 +214,30 @@ export class Server {
     this.statusTimer = setInterval(() => this.broadcastSystemStatus(), 3000);
     this.branchTimer = setInterval(() => {
       void this.git.scan();
+      for (const h of this.hostRegistry.getAll())
+        if (h instanceof RemoteHost && h.connected) {
+          if (!this.scanners.has(h.id))
+            this.scanners.set(
+              h.id,
+              new GitScanner(
+                () =>
+                  [...this.workspaces.values()].filter((w) => !w.isArchived && w.hostId === h.id),
+                (w) =>
+                  this.broadcastUI({
+                    type: "workspace_git_update",
+                    workspaceId: w.id,
+                    git: w.git,
+                    pr: w.pr,
+                  }),
+                (cwd) => h.request("git", { cwd }),
+                (cwd, branch) => h.request("pr", { cwd, branch }),
+              ),
+            );
+          void this.scanners
+            .get(h.id)!
+            .scan()
+            .catch(() => {});
+        }
     }, 3000);
     void this.git.scan();
     this.quotaTimer = setInterval(() => this.refreshQuotaIfStale(), 60_000);
@@ -186,6 +259,8 @@ export class Server {
     for (const [id, cfg] of Object.entries(this.config.hosts)) {
       registry.register(new LocalHost(id, cfg.label));
     }
+    for (const [id, c] of Object.entries(this.config.nodes))
+      registry.register(this.newRemote(id, c.label));
     console.log(
       `Hosts: ${registry
         .getAll()
@@ -195,16 +270,54 @@ export class Server {
     return registry;
   }
 
+  private remote(id: string) {
+    const h = this.hostRegistry.get(id);
+    return h instanceof RemoteHost ? h : undefined;
+  }
+  private newRemote(id: string, label: string) {
+    let online = false;
+    const h = new RemoteHost(id, label, this.uploadsDir, () => {
+      this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
+      const resume = !online && h.connected;
+      online = h.connected;
+      if (resume)
+        for (const w of this.workspaces.values())
+          if (w.hostId === id && !w.isArchived)
+            for (const [agentId, a] of w.agents) {
+              if (
+                !a.retryPending &&
+                !a.session.wakeDue &&
+                !w.messages.some((m) => m.status === "queued" && m.queuedFor === agentId)
+              )
+                continue;
+              w.resumeAfter(agentId, h.hasStarted(agentId) ? 0 : this.projects.takeStartSlot(250));
+            }
+    });
+    return h;
+  }
+  private target(id?: string) {
+    const h = id ? this.hostRegistry.get(id) : this.hostRegistry.getDefault();
+    if (!h?.connected) throw Error("Device unavailable: " + (id ?? "default"));
+    return h;
+  }
+  private route(ws: WebSocket, job: () => Promise<unknown>) {
+    void job().catch((e: unknown) =>
+      this.sendJson(ws, {
+        type: "error",
+        message: e instanceof Error ? e.message : "Device unavailable",
+      }),
+    );
+  }
   private hasAgyAgents(): boolean {
     for (const ws of this.workspaces.values()) {
-      if (ws.isArchived) continue;
+      if (ws.isArchived || this.remote(ws.hostId)) continue;
       for (const a of ws.agents.values()) if (backendForModel(a.info.model) === "agy") return true;
     }
     return false;
   }
 
   private refreshQuotaIfStale(): void {
-    if (this.uiClients.size > 0) this.quota.refreshIfStale();
+    if (this.config.node.enabled && this.uiClients.size > 0) this.quota.refreshIfStale();
   }
 
   private getSystemStatus(): Record<string, unknown> {
@@ -354,21 +467,26 @@ export class Server {
       }
 
       case "create_workspace":
-        this.createWorkspace(
-          ws,
-          msg.name as string,
-          msg.path as string,
-          msg.hostId as string | undefined,
-          msg.projectName as string | undefined,
+        this.route(ws, () =>
+          this.createWorkspace(
+            ws,
+            msg.name as string,
+            msg.path as string,
+            msg.hostId as string | undefined,
+            msg.projectName as string | undefined,
+          ),
         );
         return;
 
       case "create_project":
-        this.createProject(
-          ws,
-          msg.name as string,
-          msg.path as string,
-          msg.model as string | undefined,
+        this.route(ws, () =>
+          this.createProject(
+            ws,
+            msg.name as string,
+            msg.path as string,
+            msg.model as string | undefined,
+            msg.hostId as string | undefined,
+          ),
         );
         return;
 
@@ -383,10 +501,16 @@ export class Server {
         return;
 
       case "list_dirs":
-        this.sendJson(ws, {
-          type: "dirs",
-          prefix: msg.prefix,
-          dirs: completeDirs((msg.prefix as string) ?? ""),
+        this.route(ws, async () => {
+          const h = this.target(msg.hostId as string | undefined);
+          const remote = this.remote(h.id);
+          const prefix = typeof msg.prefix === "string" ? msg.prefix : "";
+          this.sendJson(ws, {
+            type: "dirs",
+            hostId: h.id,
+            prefix,
+            dirs: remote ? await remote.request("dirs", { cwd: prefix }) : completeDirs(prefix),
+          });
         });
         return;
 
@@ -504,7 +628,15 @@ export class Server {
       }
 
       case "set_default_account":
-        this.setDefaultAccount(ws, (msg.account as string | null) ?? null);
+        {
+          const h = this.target(msg.hostId as string | undefined);
+          const remote = this.remote(h.id);
+          if (remote) {
+            this.route(ws, () => remote.request("account", { account: msg.account }));
+            return;
+          }
+          this.setDefaultAccount(ws, (msg.account as string | null) ?? null);
+        }
         return;
 
       case "archive_workspace":
@@ -549,7 +681,7 @@ export class Server {
         const workspace = this.workspaces.get(msg.workspaceId as string);
         if (!workspace || !this.ensureLoaded(workspace)) return;
         if (workspace.cancelQueued(msg.messageId as string)) {
-          this.persistWorkspace(workspace.id);
+          this.persistWorkspaceNow(workspace.id);
           this.broadcastUI({
             type: "message_removed",
             workspaceId: workspace.id,
@@ -619,14 +751,19 @@ export class Server {
     }
   }
 
-  private createWorkspace(
+  private async createWorkspace(
     ws: WebSocket,
     name: string,
     pathInput: string,
     hostId?: string,
     projectName?: string,
-  ): void {
-    const cwd = resolveWorkspacePath(pathInput ?? "");
+  ): Promise<void> {
+    hostId = this.target(hostId).id;
+    const remote = this.remote(hostId);
+    const resolved = remote
+      ? await remote.request<{ cwd: string; root: string }>("resolve", { cwd: pathInput })
+      : undefined;
+    const cwd = resolved ? resolved.cwd : resolveWorkspacePath(pathInput ?? "");
     if (!cwd) {
       this.sendJson(ws, { type: "error", message: `Not a directory: ${pathInput}` });
       return;
@@ -634,7 +771,7 @@ export class Server {
     // A workspace is a session of its folder's project (made, with its lead,
     // if the folder has none yet).
     this.projectAction(ws, () => {
-      const project = this.projects.ensureFor(cwd, projectName);
+      const project = this.projects.ensureFor(cwd, projectName, hostId, resolved?.root);
       this.makeWorkspace(name, cwd, hostId, {
         projectId: project.id,
         role: "worker",
@@ -649,12 +786,12 @@ export class Server {
     hostId?: string,
     projectLink?: ProjectLink,
   ): Workspace {
-    const resolvedHostId = hostId || this.hostRegistry.getDefault()?.id || "local";
+    const resolvedHostId = this.target(hostId).id;
     const id = genId("ws");
     const workspace = new Workspace(
       id,
       name,
-      path.basename(cwd),
+      path.win32.basename(cwd),
       resolvedHostId,
       cwd,
       this.hostRegistry,
@@ -663,7 +800,7 @@ export class Server {
 
     // Same-folder workspaces share the scanner's cache; seed from it so the
     // header has branch/PR info from the first frame.
-    const cached = this.git.cached(cwd);
+    const cached = this.remote(resolvedHostId) ? undefined : this.git.cached(cwd);
     if (cached) {
       workspace.git = cached.git;
       workspace.pr = cached.pr;
@@ -728,7 +865,12 @@ export class Server {
     }
 
     try {
-      if (account && !this.config.accounts[account]) {
+      if (
+        account &&
+        !(
+          this.remote(workspace.hostId)?.settings.accounts ?? Object.keys(this.config.accounts)
+        ).includes(account)
+      ) {
         this.sendJson(ws, { type: "error", message: `Unknown account: ${account}` });
         return;
       }
@@ -766,7 +908,7 @@ export class Server {
         backend,
         effort: effort ?? preset?.effort,
         permissionMode: backend === "claude" ? (permissionMode ?? "bypassPermissions") : undefined,
-        providerEnv: this.sessionEnv(model, account),
+        providerEnv: this.remote(workspace.hostId) ? undefined : this.sessionEnv(model, account),
       },
       account,
     );
@@ -785,25 +927,9 @@ export class Server {
   // Long-lived OAuth token (from `claude setup-token`) for a named account;
   // the env var takes precedence over the locally logged-in credentials in
   // the spawned session, which is exactly the multi-account switch we want.
-  private resolveAccountEnv(account?: string): Record<string, string> | undefined {
-    const token = account ? this.config.accounts[account]?.oauth_token : undefined;
-    return token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : undefined;
+  private sessionEnv(model: string, account?: string) {
+    return sessionEnvironment(this.config, this.defaultAccount, model, account);
   }
-
-  private sessionEnv(model: string, account?: string): Record<string, string> | undefined {
-    // agy runs on its own Google login.
-    if (backendForModel(model) === "agy") return undefined;
-    if (backendForModel(model) === "cursor") {
-      const key = this.config.cursor?.api_key;
-      return key ? { CURSOR_API_KEY: key } : undefined;
-    }
-    const resolved = effectiveAccount(account, this.defaultAccount, this.config.accounts);
-    const provider = this.resolveProviderEnv(model);
-    const acct = this.resolveAccountEnv(resolved);
-    if (!provider && !acct) return undefined;
-    return { ...provider, ...acct };
-  }
-
   // Re-resolve credentials for every live session (after a config reload or a
   // default-account switch). Idle Claude sessions restart their query on the
   // next message, resuming the same session id under the new account.
@@ -833,11 +959,27 @@ export class Server {
     const configPath = path.join(this.baseDir, "config.toml");
     fs.watchFile(configPath, { interval: 2000 }, () => {
       try {
-        this.config = loadConfig(this.baseDir);
+        const next = loadConfig(this.baseDir);
+        if (next.node.enabled !== this.config.node.enabled || !next.serverEnabled)
+          throw Error("Role change requires restart");
+        for (const h of this.hostRegistry.getAll())
+          if (
+            h instanceof RemoteHost &&
+            this.config.nodes[h.id]?.tokenHash !== next.nodes[h.id]?.tokenHash
+          )
+            h.channel.disconnect();
+        for (const [id, c] of Object.entries(next.nodes)) {
+          const remote = this.remote(id);
+          if (remote) remote.label = c.label;
+          else if (!this.hostRegistry.get(id))
+            this.hostRegistry.register(this.newRemote(id, c.label));
+        }
+        this.config = next;
+        this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
       } catch (e) {
         this.broadcastUI({
           type: "error",
-          message: `config.toml reload failed: ${e instanceof Error ? e.message : String(e)}`,
+          message: "config.toml reload failed. Check the configuration on the center.",
         });
         return;
       }
@@ -847,9 +989,10 @@ export class Server {
         this.broadcastUI({ type: "default_account", account: null });
       }
       this.reapplyAccountEnv();
-      void this.browser.apply(this.config.browser).catch((e: unknown) => {
-        console.error("[browser] reload failed:", e instanceof Error ? e.message : String(e));
-      });
+      if (this.config.node.enabled)
+        void this.browser.apply(this.config.browser).catch((e: unknown) => {
+          console.error("[browser] reload failed:", e instanceof Error ? e.message : String(e));
+        });
       this.quota.invalidate();
       this.refreshQuotaIfStale();
       this.broadcastUI({
@@ -859,22 +1002,6 @@ export class Server {
       });
       console.log("[config] reloaded config.toml");
     });
-  }
-
-  private resolveProviderEnv(model: string): Record<string, string> | undefined {
-    for (const [name, cfg] of Object.entries(this.config.providers)) {
-      if (model.startsWith(name)) {
-        return {
-          ANTHROPIC_BASE_URL: cfg.base_url,
-          ANTHROPIC_AUTH_TOKEN: cfg.api_key,
-          ANTHROPIC_MODEL: model,
-          ANTHROPIC_DEFAULT_OPUS_MODEL: model,
-          ANTHROPIC_DEFAULT_SONNET_MODEL: model,
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
-        };
-      }
-    }
-    return undefined;
   }
 
   private removeAgent(workspaceId: string, agentId: string): void {
@@ -1064,13 +1191,16 @@ systemctl --user restart agent-team-server
   }
 
   private restoreState(): void {
-    const states = loadAll(this.baseDir);
+    const states = loadAll(this.baseDir, (id) => this.hostRegistry.get(id)?.type === "local");
     if (states.length === 0) return;
 
     for (const wsState of states) {
-      for (const agent of wsState.agents) {
-        agent.session.config.providerEnv = this.sessionEnv(agent.model, agent.account);
-      }
+      const id = wsState.hostId || "local";
+      if (!this.hostRegistry.get(id)) this.hostRegistry.register(this.newRemote(id, id));
+      if (!this.remote(id))
+        for (const agent of wsState.agents) {
+          agent.session.config.providerEnv = this.sessionEnv(agent.model, agent.account);
+        }
       const workspace = Workspace.fromState(wsState, this.hostRegistry, this.makeCallbacks());
       if (workspace.isArchived) workspace.unloadMessages();
       this.workspaces.set(workspace.id, workspace);
@@ -1088,6 +1218,7 @@ systemctl --user restart agent-team-server
         if (entry.retryPending) {
           this.scheduleRetry(workspace.id, agentId, (entry.pausedUntil ?? 0) - Date.now());
         } else if (
+          !this.remote(workspace.hostId) &&
           workspace.messages.some((m) => m.status === "queued" && m.queuedFor === agentId)
         ) {
           setTimeout(() => workspace.dequeueNext(agentId), this.projects.takeStartSlot(1000));
@@ -1108,14 +1239,29 @@ systemctl --user restart agent-team-server
 
   // ---- Projects ---------------------------------------------------------
 
-  private createProject(ws: WebSocket, name: string, pathInput: string, model?: string): void {
-    const root = resolveWorkspacePath(pathInput ?? "");
+  private async createProject(
+    ws: WebSocket,
+    name: string,
+    pathInput: string,
+    model?: string,
+    hostId?: string,
+  ): Promise<void> {
+    hostId = this.target(hostId).id;
+    const remote = this.remote(hostId);
+    const root = remote
+      ? (await remote.request<{ cwd: string }>("resolve", { cwd: pathInput })).cwd
+      : resolveWorkspacePath(pathInput ?? "");
     if (!root) {
       this.sendJson(ws, { type: "error", message: `Not a directory: ${pathInput}` });
       return;
     }
     this.projectAction(ws, () =>
-      this.projects.create(name?.trim() || path.basename(root), root, model || undefined),
+      this.projects.create(
+        name?.trim() || path.win32.basename(root),
+        root,
+        model || undefined,
+        hostId,
+      ),
     );
   }
 
@@ -1143,10 +1289,13 @@ systemctl --user restart agent-team-server
     return {
       workspaces: () => this.workspaces.values(),
       workspace: (id) => this.workspaces.get(id),
-      createWorkspace: (name, cwd, link) => this.makeWorkspace(name, cwd, undefined, link),
+      createWorkspace: (name, cwd, link, id) => this.makeWorkspace(name, cwd, id, link),
+      remote: (id) => this.remote(id ?? "local"),
+      devices: () => this.hostRegistry.getAllInfo(),
       addAgent: (w, name, model, avatar, color, effort) =>
         this.addAgentTo(w, name, model, avatar, color, undefined, undefined, effort),
-      projectDefaults: () => this.config.projects,
+      projectDefaults: (id) =>
+        this.remote(id ?? "local")?.settings.projects ?? this.config.projects,
       removeWorkspace: (id) => this.removeWorkspace(id),
       archiveWorkspace: (w) => {
         if (!w.isIdle) return false;
@@ -1329,17 +1478,28 @@ systemctl --user restart agent-team-server
     }
     // Debounce: if both credentials are exhausted the rotations would
     // ping-pong; allow one auto-switch per 5 minutes.
-    if (Date.now() - this.lastAccountSwitchAt < 5 * 60_000) return;
+    if (Date.now() - (this.lastAccountSwitchAt.get(ws.hostId) ?? 0) < 5 * 60_000) return;
 
-    const current = effectiveAccount(undefined, this.defaultAccount, this.config.accounts);
-    const next = pickFailoverAccount(current, this.config.accounts);
+    const device = this.remote(ws.hostId);
+    const accounts = device
+      ? Object.fromEntries(device.settings.accounts.map((n) => [n, { oauth_token: "" }]))
+      : this.config.accounts;
+    const current = effectiveAccount(
+      undefined,
+      device ? device.settings.defaultAccount : this.defaultAccount,
+      accounts,
+    );
+    const next = pickFailoverAccount(current, accounts);
     if (next === undefined) return; // nowhere to go — the error message stands
 
-    this.lastAccountSwitchAt = Date.now();
-    this.defaultAccount = next;
-    this.updateSettings({ defaultAccount: next });
-    this.reapplyAccountEnv();
-    this.broadcastUI({ type: "default_account", account: next });
+    this.lastAccountSwitchAt.set(ws.hostId, Date.now());
+    if (device) device.channel.notify("account", { account: next });
+    else {
+      this.defaultAccount = next;
+      this.updateSettings({ defaultAccount: next });
+      this.reapplyAccountEnv();
+      this.broadcastUI({ type: "default_account", account: next });
+    }
     ws.postSystemMessage(
       `🔁 ${info.rateLimitType.replace(/_/g, "-")} limit on \`${current ?? "local"}\` — switched the default account to \`${next ?? "local"}\` and retrying.`,
     );
@@ -1361,6 +1521,9 @@ systemctl --user restart agent-team-server
   private makeCallbacks(): WorkspaceCallbacks {
     return {
       onNewMessage: (wsId, msg) => {
+        const w = this.workspaces.get(wsId);
+        if (w && this.remote(w.hostId) && (msg.status === "queued" || msg.status === "streaming"))
+          this.persistWorkspaceNow(wsId);
         this.broadcastUI({ type: "new_message", workspaceId: wsId, message: msg });
       },
       onStreamEvent: (wsId, agentMsg, event) => {
@@ -1397,7 +1560,10 @@ systemctl --user restart agent-team-server
         // A finished turn is the moment a PR is likely to have appeared or
         // moved; refresh it on the next scan instead of waiting a minute.
         const ws = this.workspaces.get(wsId);
-        if (ws) this.git.requestPrRefresh(ws.cwd);
+        if (ws)
+          (this.remote(ws.hostId) ? this.scanners.get(ws.hostId) : this.git)?.requestPrRefresh(
+            ws.cwd,
+          );
         if (ws) this.projects.workerIdle(ws);
       },
       onAgentState: (wsId, agentId, state) => {
@@ -1405,7 +1571,13 @@ systemctl --user restart agent-team-server
         const ws = this.workspaces.get(wsId);
         if (ws && state === "idle") this.projects.workerIdle(ws);
       },
-      onCommandsChanged: (_wsId, commands) => {
+      onCommandsChanged: (wsId, commands) => {
+        const remote = this.remote(this.workspaces.get(wsId)?.hostId ?? "local");
+        if (remote) {
+          remote.commands = mergeLocalCommands(commands);
+          this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
+          return;
+        }
         this.commands = mergeLocalCommands(commands);
         this.updateSettings({ commands });
         this.broadcastUI({ type: "commands_update", commands: this.commands });
@@ -1439,6 +1611,7 @@ systemctl --user restart agent-team-server
 
   close(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    for (const h of this.hostRegistry.getAll()) if (h instanceof RemoteHost) h.channel.close();
     this.browser.close();
     this.projects.close();
     fs.unwatchFile(path.join(this.baseDir, "config.toml"));

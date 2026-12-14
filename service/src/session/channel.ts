@@ -1,0 +1,208 @@
+import { randomUUID } from "node:crypto";
+import type { RawData } from "ws";
+import { z } from "zod";
+
+const hello = z.object({
+  epoch: z.uuid(),
+  peer: z.uuid().optional(),
+  received: z.int().nonnegative(),
+});
+const packet = z.union([
+  z.object({ ack: z.int().nonnegative() }),
+  z.object({
+    seq: z.int().positive(),
+    id: z.uuid().optional(),
+    method: z.string().optional(),
+    payload: z.unknown().optional(),
+    error: z.string().optional(),
+  }),
+]);
+type Handler = (method: string, payload: unknown) => unknown;
+
+export class DeviceUnavailable extends Error {
+  constructor(readonly status: 503 | 504) {
+    super(
+      status === 503
+        ? "Device offline or disconnected. Result unknown. Reload before retrying."
+        : "Device timed out. Result unknown. Reload before retrying.",
+    );
+    this.name = "DeviceUnavailable";
+  }
+}
+
+export interface ChannelSocket {
+  send(data: string): void;
+  terminate(): void;
+  ping?(): void;
+  on(event: "close" | "error" | "pong", callback: () => void): void;
+  on(event: "message", callback: (data: RawData) => void): void;
+}
+
+// Both directions have independent sequence numbers. Only replay frames when
+// the receiver still holds the corresponding high-water mark.
+export class Channel {
+  private epoch = randomUUID();
+  private peer?: string;
+  private received = 0;
+  private sent = 0;
+  private outbox = new Map<number, string>();
+  private waiting = new Map<
+    string,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; cancel?: () => void }
+  >();
+  private socket?: ChannelSocket;
+  connected = false;
+  constructor(
+    private handle: Handler,
+    private change: (online: boolean, reset: boolean) => void,
+  ) {}
+  attach(ws: ChannelSocket) {
+    this.disconnect();
+    this.socket = ws;
+    let alive = true;
+    const beat = ws.ping
+      ? setInterval(() => {
+          if (!alive || !this.connected) return ws.terminate();
+          alive = false;
+          ws.ping?.();
+        }, 15000)
+      : undefined;
+    beat?.unref();
+    ws.on("pong", () => {
+      alive = true;
+    });
+    ws.on("error", () => ws.terminate());
+    ws.on("close", () => {
+      clearInterval(beat);
+      if (this.socket === ws) this.disconnect();
+    });
+    ws.send(JSON.stringify({ epoch: this.epoch, peer: this.peer, received: this.received }));
+    ws.on("message", (raw) => {
+      if (ws !== this.socket) return;
+      try {
+        const data: unknown = JSON.parse(
+          (Array.isArray(raw)
+            ? Buffer.concat(raw)
+            : Buffer.isBuffer(raw)
+              ? raw
+              : Buffer.from(raw)
+          ).toString(),
+        );
+        if (!this.connected) {
+          const h = hello.parse(data);
+          const reset = this.peer !== h.epoch || h.peer !== this.epoch;
+          if (reset) {
+            this.clear();
+            this.peer = h.epoch;
+          } else {
+            this.ack(h.received);
+            for (const msg of this.outbox.values()) ws.send(msg);
+          }
+          this.connected = true;
+          this.change(true, reset);
+          return;
+        }
+        const p = packet.parse(data);
+        if ("ack" in p) return this.ack(p.ack);
+        if (p.seq > this.received + 1) throw Error("Sequence gap");
+        if (p.seq > this.received) {
+          this.received = p.seq;
+          if (p.method) {
+            const peer = this.peer;
+            const reply = (payload: unknown, error?: string) => {
+              if (p.id && this.peer === peer) {
+                try {
+                  this.enqueue({ id: p.id, payload, error });
+                } catch {
+                  this.enqueue({ id: p.id, error: "Device response too large" });
+                }
+              }
+            };
+            void Promise.resolve()
+              .then(() => this.handle(p.method!, p.payload))
+              .then(
+                (v) => reply(v),
+                (e: unknown) => reply(null, e instanceof Error ? e.message : "Operation failed"),
+              );
+          } else if (p.id) {
+            const pending = this.waiting.get(p.id);
+            this.waiting.delete(p.id);
+            if (p.error) pending?.reject(new Error(p.error));
+            else pending?.resolve(p.payload);
+          }
+        }
+        ws.send(JSON.stringify({ ack: this.received }));
+      } catch {
+        ws.terminate();
+      }
+    });
+  }
+  private ack(n: number) {
+    if (n > this.sent) throw Error("Invalid acknowledgement");
+    for (const k of this.outbox.keys()) {
+      if (k > n) break;
+      this.outbox.delete(k);
+    }
+  }
+  private enqueue(data: object) {
+    const msg = JSON.stringify({ ...data, seq: this.sent + 1 });
+    if (Buffer.byteLength(msg) > 96 * 1024 * 1024) throw Error("Device message exceeds 96 MiB");
+    this.outbox.set(++this.sent, msg);
+    if (this.connected) this.socket?.send(msg);
+  }
+  notify(method: string, payload: unknown) {
+    this.enqueue({ method, payload });
+  }
+  call<T>(method: string, payload: unknown, timeout?: number): Promise<T> {
+    const id = randomUUID();
+    return new Promise<T>((resolve, reject) => {
+      this.enqueue({ method, payload, id });
+      if (timeout === undefined) {
+        this.waiting.set(id, { resolve: (v) => resolve(v as T), reject });
+        return;
+      }
+      const seq = this.sent;
+      const cancel = (status: 503 | 504 = 503) => {
+        if (!this.waiting.delete(id)) return;
+        // Keep the sequence contiguous without replaying a timed-out write.
+        if (this.outbox.has(seq)) this.outbox.set(seq, JSON.stringify({ seq, payload: null }));
+        clearTimeout(timer);
+        reject(new DeviceUnavailable(status));
+      };
+      const timer = setTimeout(() => cancel(504), timeout);
+      this.waiting.set(id, {
+        cancel,
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v as T);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+    });
+  }
+  disconnect() {
+    const ws = this.socket;
+    this.socket = undefined;
+    for (const pending of this.waiting.values()) pending.cancel?.();
+    ws?.terminate();
+    if (this.connected) {
+      this.connected = false;
+      this.change(false, false);
+    }
+  }
+  private clear() {
+    for (const p of this.waiting.values())
+      p.reject(Error("Peer restarted. Verify the previous result before retrying."));
+    this.waiting.clear();
+    this.outbox.clear();
+    this.sent = this.received = 0;
+  }
+  close() {
+    this.disconnect();
+    this.peer = undefined;
+    this.clear();
+  }
+}

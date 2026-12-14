@@ -1,7 +1,10 @@
+import type { RemoteHost } from "../session/remote";
+import type { HostInfo } from "../session/host";
+import { notesTool } from "./notes";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { within } from "./paths";
+
 import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "../config/presets";
 import { fromMsysPath, resolveWorkspacePath } from "../repo/dirs";
 import { gitCommitsSince, gitHead, gitStatus, gitWorktrees, repositoryRoot } from "../repo/git";
@@ -77,11 +80,22 @@ export const SETTLE_MS = 15_000;
 const PEER_LIMIT = 6;
 const PEER_WINDOW_MS = 10 * 60_000;
 
+function devicePath(root: string) {
+  return root.startsWith("/") ? path.posix : path.win32;
+}
+function insideFolder(root: string, cwd: string) {
+  const p = devicePath(root),
+    r = p.relative(root, cwd);
+  return r !== ".." && !r.startsWith(".." + p.sep) && !p.isAbsolute(r);
+}
+
 // What the manager needs from the server that owns the workspaces.
 export interface ProjectHost {
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
-  createWorkspace(name: string, cwd: string, link: ProjectLink): Workspace;
+  createWorkspace(name: string, cwd: string, link: ProjectLink, hostId?: string): Workspace;
+  remote?(id?: string): RemoteHost | undefined;
+  devices?(): HostInfo[];
   addAgent(
     workspace: Workspace,
     name: string,
@@ -91,7 +105,7 @@ export interface ProjectHost {
     effort?: string,
   ): void;
   // config.toml's [projects]: the model and effort leads default to.
-  projectDefaults?(): { model?: string; effort?: string };
+  projectDefaults?(id?: string): { model?: string; effort?: string };
   // Deletes a workspace without the project bookkeeping of a user delete.
   removeWorkspace(id: string): void;
   // False when the workspace is still busy.
@@ -99,7 +113,9 @@ export interface ProjectHost {
   // Unarchives and loads the history; false when it cannot be read.
   restoreWorkspace(workspace: Workspace): boolean;
   loadWorkspace(workspace: Workspace): boolean;
-  history: HistoryService;
+  history: Pick<HistoryService, "search" | "read" | "entries" | "sql">;
+  resumeInterrupted?: boolean;
+  messages?(workspace: Workspace): Iterable<Message>;
   persistWorkspace(workspace: Workspace): void;
   // Right away: a shutdown drops pending debounced saves of unloaded
   // (archived) workspaces.
@@ -111,28 +127,43 @@ export interface ProjectHost {
 
 export type ProjectInfo = Project & { objectives: Array<Objective | BrokenObjective> };
 
+type Board = Pick<
+  ObjectiveStore,
+  "list" | "get" | "write" | "remove" | "sizes" | "watch" | "close"
+>;
+type Issues = Omit<IssueStore, "dir">;
+export interface ProjectStorage extends Pick<
+  ProjectStore,
+  "get" | "list" | "create" | "save" | "remove" | "notesDir"
+> {
+  board(id: string): Board;
+  issues(id: string): Issues;
+  notes(id: string, canWrite: boolean): ReturnType<typeof notesTool>;
+  notesSize(id: string): { files: number; bytes: number };
+}
+
 // Projects: a lead workspace per repository that starts worker sessions
 // through the panel tools, keeps the objectives, and talks to other
 // projects' leads. Every message between sessions goes through the normal
 // send path, shown with its sender (Message.from).
 export class ProjectManager {
-  private store: ProjectStore;
+  private store: ProjectStore | ProjectStorage;
   // Times handed out by takeStartSlot that are not long past.
   private slots: number[] = [];
   private peerLog = new Map<string, number[]>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
-  private boards = new Map<string, ObjectiveStore>();
-  private issueStores = new Map<string, IssueStore>();
+  private boards = new Map<string, Board>();
+  private issueStores = new Map<string, Issues>();
   private settling = new Map<string, ReturnType<typeof setTimeout>>();
   private carrying = new Set<string>();
   private awaiting = new Set<string>();
   private closed = false;
 
   constructor(
-    baseDir: string,
+    baseDir: string | ProjectStorage,
     private host: ProjectHost,
   ) {
-    this.store = new ProjectStore(baseDir);
+    this.store = typeof baseDir === "string" ? new ProjectStore(baseDir) : baseDir;
   }
 
   get(id: string): Project | undefined {
@@ -178,27 +209,35 @@ export class ProjectManager {
 
   // The model leads, and workers started without one, run on: the
   // configured one where a lead may run on it, its effort where it has it.
-  private defaultModel(): { model: string; effort?: string } {
-    const { model, effort } = this.host.projectDefaults?.() ?? {};
+  private defaultModel(hostId?: string): { model: string; effort?: string } {
+    const { model, effort } = this.host.projectDefaults?.(hostId) ?? {};
     if (!model || !panelModels().includes(model)) return { model: LEAD_MODEL };
     return { model, ...(effort && effortLevelsForModel(model).includes(effort) && { effort }) };
   }
 
-  create(name: string, root: string, model?: string): Project {
-    const defaults = this.defaultModel();
+  create(name: string, root: string, model?: string, hostId = "local"): Project {
+    const defaults = this.defaultModel(hostId);
     model ??= defaults.model;
     if (!panelModels().includes(model)) {
       throw new Error(`Unknown model for a lead: ${model}`);
     }
-    const taken = this.store.list().find((p) => p.root === root);
+    const taken = this.store
+      .list()
+      .find((p) => p.root === root && (p.hostId ?? "local") === hostId);
     if (taken) throw new Error(`${root} is already the project "${taken.name}"`);
     const project = this.store.create(name, root);
+    project.hostId = hostId;
     let lead: Workspace | undefined;
     try {
-      lead = this.host.createWorkspace(`${name} · lead`, root, {
-        projectId: project.id,
-        role: "lead",
-      });
+      lead = this.host.createWorkspace(
+        `${name} · lead`,
+        root,
+        {
+          projectId: project.id,
+          role: "lead",
+        },
+        hostId,
+      );
       project.leadWorkspaceId = lead.id;
       this.store.save(project);
       this.issues(project.id);
@@ -218,11 +257,11 @@ export class ProjectManager {
   // worktree's is the checkout it was added to); the first workspace there
   // brings the project and its lead into being, named `name` or after the
   // folder. The lead runs nothing until it is written to.
-  ensureFor(cwd: string, name?: string): Project {
-    const root = repositoryRoot(cwd);
+  ensureFor(cwd: string, name?: string, hostId = "local", resolved?: string): Project {
+    const root = resolved ?? repositoryRoot(cwd);
     const project =
-      this.store.list().find((p) => p.root === root) ??
-      this.create(name?.trim() || path.basename(root) || root, root);
+      this.store.list().find((p) => p.root === root && (p.hostId ?? "local") === hostId) ??
+      this.create(name?.trim() || path.win32.basename(root) || root, root, undefined, hostId);
     // Work there again brings an archived project back.
     if (project.archivedAt) this.setArchived(project.id, false);
     return project;
@@ -236,15 +275,20 @@ export class ProjectManager {
     const byRoot = new Map<string, Workspace[]>();
     const roots = new Map<string, string>();
     for (const w of this.host.workspaces()) {
-      if (w.projectLink) continue;
+      if (w.projectLink || this.host.remote?.(w.hostId)) continue;
       let root = roots.get(w.cwd);
       if (root === undefined) roots.set(w.cwd, (root = repositoryRoot(w.cwd)));
-      byRoot.set(root, [...(byRoot.get(root) ?? []), w]);
+      const key = JSON.stringify([w.hostId, root]);
+      byRoot.set(key, [...(byRoot.get(key) ?? []), w]);
     }
-    for (const [root, list] of byRoot) {
-      let project = this.store.list().find((p) => p.root === root);
+    for (const [, list] of byRoot) {
+      const hostId = list[0].hostId;
+      const root = roots.get(list[0].cwd)!;
+      let project = this.store
+        .list()
+        .find((p) => p.root === root && (p.hostId ?? "local") === hostId);
       if (!project) {
-        project = this.create(path.basename(root) || root, root);
+        project = this.create(path.basename(root) || root, root, undefined, hostId);
         if (list.every((w) => w.isArchived)) this.setArchived(project.id, true);
       }
       for (const w of list) {
@@ -293,7 +337,8 @@ export class ProjectManager {
       if (this.store.get(id)?.archivedAt) this.setArchived(id, false);
       return;
     }
-    const project = this.ensureFor(w.cwd);
+    if (this.host.remote?.(w.hostId)) return;
+    const project = this.ensureFor(w.cwd, undefined, w.hostId);
     w.projectLink = { projectId: project.id, role: "worker", unreported: true };
     const tools = this.toolsFor(w);
     for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
@@ -390,14 +435,17 @@ export class ProjectManager {
   }
 
   // The project's objectives, watched so hand edits reach the board too.
-  private board(id: string): ObjectiveStore {
+  private board(id: string): Board {
     let board = this.boards.get(id);
     if (!board) {
       if (this.closed) throw new Error("The server is shutting down");
       // A tool that awaited while its project was deleted must not bring
       // the project's folder back.
       this.require(id);
-      board = new ObjectiveStore(this.store.objectivesDir(id));
+      board =
+        "board" in this.store
+          ? this.store.board(id)
+          : new ObjectiveStore(this.store.objectivesDir(id));
       board.watch(() => this.changed(id));
       this.boards.set(id, board);
     }
@@ -406,12 +454,13 @@ export class ProjectManager {
 
   // The project's issues, watched like its objectives; they go to the
   // clients in messages of their own.
-  private issues(id: string): IssueStore {
+  private issues(id: string): Issues {
     let issues = this.issueStores.get(id);
     if (!issues) {
       if (this.closed) throw new Error("The server is shutting down");
       this.require(id);
-      issues = new IssueStore(this.store.issuesDir(id));
+      issues =
+        "issues" in this.store ? this.store.issues(id) : new IssueStore(this.store.issuesDir(id));
       issues.watch(() => this.issuesChanged(id));
       this.issueStores.set(id, issues);
     }
@@ -427,7 +476,12 @@ export class ProjectManager {
   // worker's, or the repository for the lead.
   private async stamp(projectId: string, sessionId?: string): Promise<Stamp> {
     const root = this.require(projectId).root;
-    const commit = await gitHead((sessionId && this.host.workspace(sessionId)?.cwd) || root);
+    const w = sessionId ? this.host.workspace(sessionId) : undefined;
+    const cwd = w?.cwd ?? root;
+    const remote = this.host.remote?.(w?.hostId ?? this.require(projectId).hostId);
+    const commit = remote
+      ? await remote.request<string>("head", { cwd }).catch(() => undefined)
+      : await gitHead(cwd);
     return { at: Date.now(), ...(commit && { commit }) };
   }
 
@@ -439,9 +493,19 @@ export class ProjectManager {
     commits: Array<string | undefined>,
   ): Promise<(at?: number, commit?: string) => string> {
     const root = this.require(projectId).root;
+    const remote = this.host.remote?.(this.require(projectId).hostId);
     const since = new Map<string, number | undefined>();
     const wanted = [...new Set(commits.filter((c): c is string => !!c))].slice(0, AGES_COUNTED);
-    await Promise.all(wanted.map(async (c) => since.set(c, await gitCommitsSince(root, c))));
+    await Promise.all(
+      wanted.map(async (c) =>
+        since.set(
+          c,
+          remote
+            ? await remote.request<number>("since", { cwd: root, commit: c }).catch(() => undefined)
+            : await gitCommitsSince(root, c),
+        ),
+      ),
+    );
     const day = (t: number) => Math.floor(t / 86_400_000);
     const today = day(Date.now());
     return (at, commit) => {
@@ -492,8 +556,8 @@ export class ProjectManager {
   }
 
   // What a lead may start workers on, its default first.
-  private workerModels(): string[] {
-    const first = this.defaultModel().model;
+  private workerModels(id?: string): string[] {
+    const first = this.defaultModel(id).model;
     return [first, ...panelModels().filter((m) => m !== first)];
   }
 
@@ -502,16 +566,44 @@ export class ProjectManager {
     const link = workspace.projectLink;
     const project = link && this.store.get(link.projectId);
     if (!link || !project) return null;
-    return link.role === "lead"
-      ? leadToolset(this.api, project, this.store.notesDir(project.id), this.workerModels())
-      : workerToolset(
-          this.api,
-          workspace.id,
-          project,
-          this.store.notesDir(project.id),
-          link.isolated === true,
-          link.unreported === true,
+    const tools =
+      link.role === "lead"
+        ? leadToolset(
+            this.api,
+            project,
+            this.store.notesDir(project.id),
+            this.workerModels(workspace.hostId),
+          )
+        : workerToolset(
+            this.api,
+            workspace.id,
+            project,
+            this.store.notesDir(project.id),
+            link.isolated === true,
+            link.unreported === true,
+          );
+    if (this.host.remote?.(workspace.hostId)) {
+      if (!link.isolated || link.unreported) {
+        tools.tools.push(
+          "notes" in this.store
+            ? this.store.notes(project.id, !link.unreported)
+            : notesTool(this.store.notesDir(project.id), !link.unreported),
         );
+        tools.instructions =
+          tools.instructions.replaceAll(
+            this.store.notesDir(project.id),
+            "the center (use project_notes for all note access)",
+          ) + "\nUse project_notes instead of local file tools for shared notes.";
+      }
+      if (workspace.hostId !== (project.hostId ?? "local"))
+        tools.instructions +=
+          "\nYour own checkout is " +
+          workspace.cwd +
+          " on " +
+          workspace.hostId +
+          ". The project's root is on a different device.";
+    }
+    return tools;
   }
 
   // The user switches whether a worker session reports to the lead. One
@@ -651,7 +743,11 @@ export class ProjectManager {
         continue;
       }
       // Carried on once already: someone has to look at what keeps cutting it.
-      if (stopped === "restart" && got.from?.role !== "panel") {
+      if (
+        stopped === "restart" &&
+        got.from?.role !== "panel" &&
+        this.host.resumeInterrupted !== false
+      ) {
         this.carryOn(w, got);
         continue;
       }
@@ -667,7 +763,9 @@ export class ProjectManager {
         .pop();
       const how =
         stopped === "restart"
-          ? "a server restart cut it off again after it carried on"
+          ? this.host.resumeInterrupted === false
+            ? "the center restarted; check the result before retrying"
+            : "a server restart cut it off again after it carried on"
           : failed
             ? `its turn failed: ${oneLine(error?.content ?? "", 500)}`
             : "its turn ended";
@@ -789,6 +887,18 @@ export class ProjectManager {
     return w;
   }
 
+  private writer(projectId: string, sessionId?: string) {
+    if (!sessionId) return;
+    const w = this.session(projectId, sessionId);
+    this.checkReporting(w);
+    const link = w.projectLink;
+    return () => {
+      this.checkReporting(w);
+      if (this.host.workspace(w.id) !== w || w.projectLink !== link)
+        throw Error("Project permissions changed during the request");
+    };
+  }
+
   private checkReporting(w: Workspace | undefined): void {
     if (w?.projectLink?.unreported) {
       throw new Error(
@@ -842,10 +952,29 @@ export class ProjectManager {
       "## Worktrees",
     ];
     const sessions = this.workers(projectId);
-    for (const wt of await gitWorktrees(project.root)) {
-      const git = await gitStatus(wt);
+    const remote = this.host.remote?.(project.hostId);
+    for (const h of this.host.devices?.() ?? [])
+      out.push(
+        "Device " +
+          h.id +
+          " (" +
+          h.label +
+          ") " +
+          (h.connected ? "online" : "offline") +
+          (h.id === (project.hostId ?? "local") ? " [project]" : ""),
+      );
+    for (const wt of remote
+      ? await remote.request<string[]>("trees", { cwd: project.root }).catch(() => [])
+      : await gitWorktrees(project.root)) {
+      const git = remote
+        ? await remote
+            .request<Awaited<ReturnType<typeof gitStatus>>>("git", { cwd: wt })
+            .catch(() => null)
+        : await gitStatus(wt);
       // Which live sessions work there: a worktree no one uses can be reused.
-      const users = this.members(projectId).filter((w) => !w.isArchived && w.cwd === wt);
+      const users = this.members(projectId).filter(
+        (w) => !w.isArchived && w.cwd === wt && w.hostId === (project.hostId ?? "local"),
+      );
       const use = users.length
         ? `in use by ${users
             .map(
@@ -870,7 +999,7 @@ export class ProjectManager {
       const state = `${sessionState(w)}${cut ? ", its last turn did not finish" : ""}`;
       const excerpt = last ? ` — last reply: ${oneLine(last.content, 160)}` : "";
       const own = w.projectLink?.unreported ? " (the user's own: does not report to you)" : "";
-      out.push(`- ${w.id} "${w.name}"${own} in ${w.cwd} — ${state}${excerpt}`);
+      out.push(`- ${w.id} "${w.name}"${own} on ${w.hostId} in ${w.cwd} — ${state}${excerpt}`);
     }
     out.push("", "## Active objectives", this.listObjectives(projectId, { status: "active" }));
     out.push("", "## Issues", this.issueBoard(projectId).summary());
@@ -883,7 +1012,10 @@ export class ProjectManager {
   private async size(projectId: string): Promise<string> {
     const { board, archive } = this.board(projectId).sizes();
     const issues = this.issues(projectId).size();
-    const notes = await folderSize(this.store.notesDir(projectId));
+    const notes =
+      "notesSize" in this.store
+        ? this.store.notesSize(projectId)
+        : await folderSize(this.store.notesDir(projectId));
     const kb = (n: number) => `${Math.ceil(n / 1024)} KB`;
     const files = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
     return [
@@ -894,21 +1026,47 @@ export class ProjectManager {
     ].join("\n");
   }
 
-  private startSession(projectId: string, a: StartSessionArgs): string {
+  private async startSession(projectId: string, a: StartSessionArgs): Promise<string> {
     const project = this.require(projectId);
+    const hostId = a.hostId ?? project.hostId ?? "local";
+    const same = hostId === (project.hostId ?? "local");
+    if (this.host.devices && !this.host.devices().some((h) => h.id === hostId && h.connected))
+      throw Error("Device unavailable: " + hostId);
+    const remote = this.host.remote?.(hostId);
+    const lead = this.leadOf(projectId);
     const input =
       a.cwd === "~" || a.cwd.startsWith("~/") ? path.join(os.homedir(), a.cwd.slice(1)) : a.cwd;
-    const cwd = resolveWorkspacePath(path.resolve(project.root, fromMsysPath(input)));
+    const cwd = remote
+      ? (
+          await remote.request<{ cwd: string }>("resolve", {
+            cwd: a.cwd,
+            root: same ? project.root : undefined,
+          })
+        ).cwd
+      : resolveWorkspacePath(same ? path.resolve(project.root, fromMsysPath(input)) : input);
+    if (remote) {
+      const current = this.require(projectId);
+      if (
+        current !== project ||
+        current.archivedAt ||
+        !lead ||
+        lead.isArchived ||
+        this.leadOf(projectId) !== lead
+      )
+        throw Error("Project or lead no longer available");
+      if (this.host.remote?.(hostId) !== remote || !remote.connected)
+        throw Error("Device unavailable: " + hostId);
+    }
     if (!cwd) {
       throw new Error(
         `Not a directory: ${a.cwd}. Create it first (a worktree: git -C ${project.root} worktree add <path> -b <branch>).`,
       );
     }
-    const models = this.workerModels();
+    const models = this.workerModels(hostId);
     if (a.model && !models.includes(a.model)) {
       throw new Error(`Unknown model ${a.model}; one of: ${models.join(", ")}`);
     }
-    const defaults = this.defaultModel();
+    const defaults = this.defaultModel(hostId);
     const model = a.model ?? defaults.model;
     const levels = effortLevelsForModel(model);
     if (a.effort && !levels.includes(a.effort)) {
@@ -930,11 +1088,16 @@ export class ProjectManager {
 
     const effort = a.effort ?? (model === defaults.model ? defaults.effort : undefined);
     const preset = AGENT_PRESETS[this.workers(projectId).length % AGENT_PRESETS.length];
-    const w = this.host.createWorkspace(a.title, cwd, {
-      projectId,
-      role: "worker",
-      ...(a.isolated && { isolated: true }),
-    });
+    const w = this.host.createWorkspace(
+      a.title,
+      cwd,
+      {
+        projectId,
+        role: "worker",
+        ...(a.isolated && { isolated: true }),
+      },
+      hostId,
+    );
     try {
       this.host.addAgent(w, preset.name, model, preset.avatar, preset.color, effort);
     } catch (e) {
@@ -995,10 +1158,15 @@ export class ProjectManager {
   // Archived sessions that belong to no project, in the project's folders
   // (the repository, folders in it, its worktrees).
   private async history(projectId: string): Promise<Workspace[]> {
-    const roots = await gitWorktrees(this.require(projectId).root);
-    const inside = (cwd: string) => roots.some((r) => within(r, cwd));
+    const project = this.require(projectId);
+    const remote = this.host.remote?.(project.hostId);
+    const roots = remote
+      ? await remote.request<string[]>("trees", { cwd: project.root }).catch(() => [project.root])
+      : await gitWorktrees(project.root);
+    const inside = (cwd: string) => roots.some((r) => insideFolder(r, cwd));
     return [...this.host.workspaces()].filter(
-      (w) => w.isArchived && !w.projectLink && inside(w.cwd),
+      (w) =>
+        w.isArchived && !w.projectLink && w.hostId === (project.hostId ?? "local") && inside(w.cwd),
     );
   }
 
@@ -1033,9 +1201,9 @@ export class ProjectManager {
 
   private async searchHistory(projectId: string, a: HistorySearch): Promise<string> {
     const base = this.target(projectId, a.project) ?? this.require(projectId);
-    const folder = a.folder && path.resolve(base.root, a.folder);
+    const folder = a.folder && devicePath(base.root).resolve(base.root, a.folder);
     const sessions = (await this.scope(projectId, a.project, a.session)).filter(
-      (w) => !folder || within(folder, w.cwd),
+      (w) => !folder || (w.hostId === (base.hostId ?? "local") && insideFolder(folder, w.cwd)),
     );
     const names = new Map(sessions.map((w) => [w.id, w.name]));
     const kinds: EntryKind[] =
@@ -1136,17 +1304,24 @@ export class ProjectManager {
     const w = this.readable(sessionId);
     if (!this.host.loadWorkspace(w)) throw new Error(`"${w.name}" cannot be loaded`);
     const agents = new Map([...w.agents.values()].map((a) => [a.info.id, a.info.name]));
-    const messages = w.getMessages().filter((x) => x.kind !== "system");
-    const at = around ? messages.findIndex((m) => m.id === around) : -1;
-    if (around && at < 0) throw new Error(`No message ${around} in "${w.name}"`);
-    const shown =
-      at >= 0
-        ? messages.slice(Math.max(0, at - 5), at + 6)
-        : start
-          ? messages.slice(0, count)
-          : messages.slice(-count);
+    const shown: Message[] = [];
+    let total = 0,
+      at = 0;
+    for (const msg of this.host.messages?.(w) ?? w.getMessages()) {
+      if (msg.kind === "system") continue;
+      total++;
+      if (around) {
+        if (!at && msg.id === around) at = total;
+        if (!at && shown.length === 5) shown.shift();
+        if (!at || total <= at + 5) shown.push(msg);
+      } else if (!start || total <= count) {
+        shown.push(msg);
+        if (shown.length > count) shown.shift();
+      }
+    }
+    if (around && !at) throw new Error(`No message ${around} in "${w.name}"`);
     const out = [
-      `Session ${w.id} "${w.name}" in ${w.cwd} — ${w.isArchived ? "archived" : sessionState(w)} · ${messages.length} messages`,
+      `Session ${w.id} "${w.name}" in ${w.cwd} — ${w.isArchived ? "archived" : sessionState(w)} · ${total} messages`,
     ];
     const entries = new Map<string, Array<EntryInfo & { head: string }>>();
     for (const e of await this.host.history.entries(
@@ -1417,10 +1592,12 @@ export class ProjectManager {
     if (patch.notes !== before?.notes) {
       checkLength("notes", patch.notes, LIMITS.notes, "links to design docs, not their content");
     }
+    const check = this.writer(projectId, sessionId);
     const stamp =
       patch.context && patch.context !== before?.context
         ? await this.stamp(projectId, sessionId)
         : undefined;
+    check?.();
     const board = this.board(projectId);
     const current = board.get(patch.id);
     if (current?.archived) {
@@ -1656,7 +1833,7 @@ export class ProjectManager {
     const projectId = w?.projectLink?.role === "worker" ? w.projectLink.projectId : undefined;
     const lead = projectId ? this.leadOf(projectId) : undefined;
     if (!w || !projectId || !lead) throw new Error("This session has no project lead");
-    this.checkReporting(w);
+    const check = this.writer(projectId, workspaceId);
     // A context too long is refused before anything is sent, to be written
     // shorter; one with nowhere to go does not hold the report back.
     let unwritten = "";
@@ -1682,7 +1859,7 @@ export class ProjectManager {
       }
     }
     // The user may switch it off while the context is written.
-    this.checkReporting(w);
+    check?.();
     if (final) this.markAnswered(w);
     const body = `${final ? "Finished" : "Progress"}:\n\n${text}`;
     this.deliver(
@@ -1848,7 +2025,9 @@ export class ProjectManager {
     },
     writeIssues: async (pid, patches, sid) => {
       this.require(pid);
+      const check = this.writer(pid, sid);
       const stamp = await this.stamp(pid, sid);
+      check?.();
       return this.changingIssues(pid, (b) => b.write(patches, stamp));
     },
     writeIssueGroup: (pid, patch) => this.changingIssues(pid, (b) => b.writeGroup(patch)),

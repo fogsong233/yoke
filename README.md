@@ -178,6 +178,8 @@ changes shape, re-record rather than guess.
 
 ## Configuration
 
+[分布式执行与设备注册](docs/distributed-hosts.md) 包括纯中心、纯执行设备和本机两种角色同时启用的配置。
+
 Everything lives in `config.toml` (gitignored — `config.example.toml` is the
 template). Accounts, providers and presets reload live on change; the port and
 the auth cookie secret need a restart.

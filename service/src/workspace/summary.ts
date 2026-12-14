@@ -1,6 +1,6 @@
 import type { Message } from "./workspace";
 import type { StreamEvent } from "../session/claude";
-import { PANEL_ACTIONS } from "../project/tools";
+import { PANEL_ACTIONS } from "../project/panel-actions";
 
 // History pages carry only what the collapsed view needs: kinds, chips,
 // counts, banners. Bodies (thinking text, tool output, subagent transcripts)

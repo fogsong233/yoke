@@ -13,6 +13,7 @@ import { fromMsysPath } from "../repo/dirs";
 //   .agent-team/projects/<id>/notes/*.md
 
 export interface Project {
+  hostId?: string;
   id: string;
   name: string;
   root: string;
@@ -35,7 +36,7 @@ export class ProjectStore {
       if (!fs.existsSync(file)) continue;
       try {
         const p = JSON.parse(fs.readFileSync(file, "utf-8")) as Project;
-        p.root = fromMsysPath(p.root);
+        if (!p.hostId || p.hostId === "local") p.root = fromMsysPath(p.root);
         this.projects.set(p.id, p);
       } catch (e) {
         console.error(`[projects] ${file} unreadable; the project is skipped`, e);

@@ -197,6 +197,7 @@ export interface AgentEntry {
   // The pause ends in a retry of lastPrompt (a rate limit), not just in the
   // queue moving on (spaced starts); with no lastPrompt, in a carry-on.
   retryPending?: boolean;
+  resumeTimer?: ReturnType<typeof setTimeout>;
   // Transient "doing X right now" label from the session (see setActivity).
   activity?: string | null;
   runState?: RunState;
@@ -222,7 +223,15 @@ export interface TurnInput {
   waiting?: boolean;
 }
 
+function markUncertain(msg: Message) {
+  delete msg.steering;
+  delete msg.queuedFor;
+  delete msg.queuedPrompt;
+  msg.status = "error";
+  msg.content += "\n\n*[Device connection reset. Verify delivery before retrying.]*";
+}
 export interface WorkspaceCallbacks {
+  lookupMessage?: (workspaceId: string, messageId: string) => Message | undefined;
   onNewMessage: (wsId: string, msg: Message) => void;
   onStreamEvent: (wsId: string, msg: Message, event: StreamEvent) => void;
   onMessageDone: (
@@ -356,7 +365,7 @@ export class Workspace {
   pr: PrInfo | null = null;
 
   private cb?: WorkspaceCallbacks;
-  private hostRegistry: HostRegistry;
+  private hostRegistry: Pick<HostRegistry, "get">;
   private disposed = false;
   // Messages changed since the history was last saved; new and dropped
   // ones are found without it (HistoryDb.save).
@@ -368,7 +377,7 @@ export class Workspace {
     project: string,
     hostId: string,
     cwd: string,
-    hostRegistry: HostRegistry,
+    hostRegistry: Pick<HostRegistry, "get">,
     cb?: WorkspaceCallbacks,
   ) {
     this.id = id;
@@ -916,7 +925,7 @@ export class Workspace {
     const isDefault = this.agents.size === 0;
 
     const info: AgentInfo = { id, name, model, avatar, color, isDefault, account };
-    const session = host.createSession(id, { cwd: this.cwd, model, ...config });
+    const session = host.createSession(id, { cwd: this.cwd, model, ...config }, account);
     const handler = this.attachSession(id, session);
 
     this.agents.set(id, { info, session, handler, currentMsg: null });
@@ -934,6 +943,13 @@ export class Workspace {
       this.cb?.onRateLimit?.(this.id, agentId, info);
     });
     session.on("steered", (inputId: string) => this.steered(agentId, inputId));
+    session.on("uncertain", () => {
+      for (const msg of this.messages)
+        if (msg.steering && msg.queuedFor === agentId) {
+          markUncertain(msg);
+          this.finished(msg.id, "error", msg.content);
+        }
+    });
     session.on("unread", (ids: string[]) => this.unread(ids));
     session.on("quota", (limits: RateLimitSnapshot) => this.cb?.onCodexQuota?.(limits));
     session.on("backgroundTasks", () => {
@@ -1032,6 +1048,7 @@ export class Workspace {
     const host = this.hostRegistry.get(this.hostId);
     if (host) host.destroySession(agentId);
     else entry.session.abort();
+    clearTimeout(entry.resumeTimer);
     entry.session.removeAllListeners();
   }
 
@@ -1298,7 +1315,8 @@ export class Workspace {
     let forwardRef: ForwardRef | undefined;
     if (quote) {
       const author = this.authorOf(
-        this.messages.find((m) => m.id === quote.messageId) ?? { agentId: quote.agentId },
+        this.messages.find((m) => m.id === quote.messageId) ??
+          this.cb?.lookupMessage?.(this.id, quote.messageId) ?? { agentId: quote.agentId },
       );
       const preview = quote.content.slice(0, 120) + (quote.content.length > 120 ? "..." : "");
       forwardRef = {
@@ -1325,8 +1343,13 @@ export class Workspace {
     // would only hold their message up: it goes in its place.
     if (!agent.lastPrompt) this.dropRetry(agent);
     const retried = agent.retryPending && !agent.session.isRunning && this.retryLast(agent.info.id);
-    const busy = retried || agent.session.isRunning;
-    const steering = busy && !retried && this.steerable(agent);
+    const busy =
+      retried ||
+      agent.session.isRunning ||
+      !this.online ||
+      this.held(agent) ||
+      this.hasQueued(agent);
+    const steering = busy && !retried && this.online && this.steerable(agent);
     const userMsg: Message = {
       id: genId("msg"),
       kind: "user",
@@ -1350,15 +1373,19 @@ export class Workspace {
   // backend takes one mid-turn (Codex), and neither messages waiting ahead
   // nor a rate limit hold the queue. Decided before the message is shown,
   // so clients know it from the start (no cancelling it).
+  private hasQueued(agent: AgentEntry): boolean {
+    return this.messages.some(
+      (m) => m.status === "queued" && m.queuedFor === agent.info.id && !m.steering,
+    );
+  }
+
   private steerable(agent: AgentEntry): boolean {
     return (
       !!agent.session.steer &&
       agent.session.isRunning &&
       agent.session.canSteer !== false &&
       !this.held(agent) &&
-      !this.messages.some(
-        (m) => m.status === "queued" && m.queuedFor === agent.info.id && !m.steering,
-      )
+      !this.hasQueued(agent)
     );
   }
 
@@ -1434,11 +1461,9 @@ export class Workspace {
     const agent = this.resolveAgent();
     if (!agent) throw new Error(`"${this.name}" has no agent to take the message`);
     const paused = this.held(agent);
-    const waiting = this.messages.some(
-      (m) => m.status === "queued" && m.queuedFor === agent.info.id && !m.steering,
-    );
-    const queued = agent.session.isRunning || paused || waiting;
-    const steering = queued && this.steerable(agent);
+    const waiting = this.hasQueued(agent);
+    const queued = !this.online || agent.session.isRunning || paused || waiting;
+    const steering = queued && this.online && this.steerable(agent);
     const msg: Message = {
       id: genId("msg"),
       kind: "user",
@@ -1491,6 +1516,17 @@ export class Workspace {
     }
   }
 
+  resumeAfter(agentId: string, delay: number): void {
+    const entry = this.agents.get(agentId);
+    if (!entry) return;
+    clearTimeout(entry.resumeTimer);
+    entry.resumeTimer = setTimeout(() => {
+      delete entry.resumeTimer;
+      if (!this.disposed && !this.isArchived && this.agents.get(agentId) === entry)
+        this.afterTurn(agentId);
+    }, delay);
+  }
+
   // A turn ended. A retry that fell due while it ran goes now, through the
   // process already up: the start slots space new ones (the server's timer).
   private afterTurn(agentId: string): void {
@@ -1503,7 +1539,11 @@ export class Workspace {
 
   // Runs whenever an agent becomes idle: promote the oldest queued message
   // for that agent and dispatch its stored prompt.
+  private get online() {
+    return this.hostRegistry.get(this.hostId)?.connected === true;
+  }
   dequeueNext(agentId: string): void {
+    if (!this.online) return;
     const entry = this.agents.get(agentId);
     if (this.disposed || !entry || entry.session.isRunning) return;
     if (this.held(entry)) return;
@@ -1551,7 +1591,11 @@ export class Workspace {
   }
 
   private held(entry: AgentEntry): boolean {
-    return !!entry.retryPending || (!!entry.pausedUntil && Date.now() < entry.pausedUntil);
+    return (
+      !!entry.resumeTimer ||
+      !!entry.retryPending ||
+      (!!entry.pausedUntil && Date.now() < entry.pausedUntil)
+    );
   }
 
   private dropRetry(entry: AgentEntry): void {
@@ -1565,8 +1609,9 @@ export class Workspace {
   // when the turn cut was one the CLI started. A turn running now keeps it
   // pending; it goes when that turn ends.
   retryLast(agentId: string): boolean {
+    if (!this.online) return false;
     const entry = this.agents.get(agentId);
-    if (!entry?.retryPending || entry.session.isRunning) return false;
+    if (!entry?.retryPending || entry.resumeTimer || entry.session.isRunning) return false;
     entry.pausedUntil = undefined;
     entry.retryPending = false;
     if (entry.lastPrompt) {
@@ -1605,7 +1650,8 @@ export class Workspace {
   }
 
   async forwardMessage(messageId: string, targetAgentId: string): Promise<void> {
-    const original = this.messages.find((m) => m.id === messageId);
+    const original =
+      this.messages.find((m) => m.id === messageId) ?? this.cb?.lookupMessage?.(this.id, messageId);
     if (!original || !original.content) throw new Error("Message not found");
 
     const author = this.authorOf(original);
@@ -1624,7 +1670,12 @@ export class Workspace {
     const prompt = `[Forwarded message from ${author.name}]:\n\n${original.content}`;
     if (!agent.lastPrompt) this.dropRetry(agent);
     const retried = agent.retryPending && !agent.session.isRunning && this.retryLast(agent.info.id);
-    const busy = retried || agent.session.isRunning;
+    const busy =
+      retried ||
+      agent.session.isRunning ||
+      !this.online ||
+      this.held(agent) ||
+      this.hasQueued(agent);
     const userMsg: Message = {
       id: genId("msg"),
       kind: "user",
@@ -1662,6 +1713,8 @@ export class Workspace {
     // A restart is shutting this instance down: nothing queued may start after.
     if (by === "restart") this.disposed = true;
     for (const entry of this.agents.values()) {
+      clearTimeout(entry.resumeTimer);
+      delete entry.resumeTimer;
       const busy = this.hasWork(entry);
       entry.session.abort(by);
       this.finalizeAbort(entry, busy, by);
@@ -1839,10 +1892,12 @@ export class Workspace {
 
   static fromState(
     state: WorkspaceState,
-    hostRegistry: HostRegistry,
+    hostRegistry: Pick<HostRegistry, "get">,
     cb?: WorkspaceCallbacks,
   ): Workspace {
     const hostId = state.hostId || "local";
+    const host = hostRegistry.get(hostId);
+    if (!host) throw Error("Missing device: " + hostId);
     const ws = new Workspace(
       state.id,
       state.name,
@@ -1866,6 +1921,10 @@ export class Workspace {
         kind: m.kind ?? (m.agentId === null ? "user" : "agent"),
         status: m.status === "streaming" ? ("done" as MessageStatus) : m.status,
       };
+      if (m.steering && host.type === "remote") {
+        markUncertain(msg);
+        ws.changed.add(msg.id);
+      }
       // The turn it was steered into went with the process.
       delete msg.steering;
       // Cut off by a server restart or crash mid-turn.
@@ -1889,9 +1948,8 @@ export class Workspace {
       state.createdAt,
     );
 
-    const host = hostRegistry.get(hostId) ?? hostRegistry.getDefault()!;
     for (const agentState of state.agents) {
-      const session = host.restoreSession(agentState.id, agentState.session);
+      const session = host.restoreSession(agentState.id, agentState.session, agentState.account);
       const handler = ws.attachSession(agentState.id, session);
       ws.agents.set(agentState.id, {
         info: {
