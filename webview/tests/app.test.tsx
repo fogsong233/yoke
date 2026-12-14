@@ -177,6 +177,21 @@ function attachImage(name: string) {
   });
 }
 
+it("discards frames from an earlier Replay when the demo is restarted", async () => {
+  boot([settled(1)]);
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByTitle(/^Replay rendering demo/));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+  }
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(scroller().querySelectorAll(".system-message")).toHaveLength(1);
+});
+
 it("selects Replay when its workspace exists and keeps the original draft", async () => {
   boot([settled(1)]);
   fireEvent.change(composer(), { target: { value: "my draft" } });

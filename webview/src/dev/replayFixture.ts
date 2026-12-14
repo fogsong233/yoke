@@ -628,8 +628,10 @@ function frameDelay(frame: Frame): number {
 export async function startDemoReplay(
   dispatch: (msg: Record<string, unknown>) => void,
   onOpen: (id: string) => void,
+  signal: AbortSignal,
 ): Promise<void> {
   for (const frame of buildFrames()) {
+    if (signal.aborted) return;
     dispatch(frame);
     // Replace a previous run before the workspace selector can fall back to another session.
     if (frame.type === "workspace_deleted") continue;

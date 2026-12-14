@@ -445,6 +445,8 @@ export function useServer() {
     dirs: [],
   });
   const wsRef = useRef<WebSocket | null>(null);
+  const demo = useRef<AbortController | null>(null);
+  useEffect(() => () => demo.current?.abort(), []);
   const buildIdRef = useRef<string | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   // Pending liveness probe; cleared by any frame from the server.
@@ -1180,8 +1182,11 @@ export function useServer() {
     ),
     startReplayDemo: useCallback(
       (onOpen: (id: string) => void) => {
+        demo.current?.abort();
+        const run = new AbortController();
+        demo.current = run;
         void import("../dev/replayFixture")
-          .then(({ startDemoReplay }) => startDemoReplay(handleServerMessage, onOpen))
+          .then(({ startDemoReplay }) => startDemoReplay(handleServerMessage, onOpen, run.signal))
           .catch((e) => console.error("[replay-demo]", e));
       },
       [handleServerMessage],
