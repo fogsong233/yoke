@@ -13,7 +13,7 @@ import type {
 } from "@cloudflare/workers-types";
 import { z } from "zod";
 import { RemoteHost } from "../service/src/session/remote";
-import { resources } from "./http";
+import { binary, resources } from "./http";
 import { Panel } from "./panel";
 import { Store } from "./store";
 import { Uploads } from "./uploads";
@@ -229,6 +229,18 @@ export class Center {
   async fetch(request: WorkerRequest): Promise<WorkerResponse> {
     const url = new URL(request.url);
     if (url.pathname === SESSION_PATH) return this.auth.handle(request);
+    if (
+      url.pathname.startsWith("/api/library/") &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      try {
+        const item = await this.panel.libraries.picture(url.pathname);
+        if (item) return binary(Buffer.from(item.base64, "base64"), url.pathname);
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+      return new Response(null, { status: 404 });
+    }
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       if (url.pathname === "/upload" || url.pathname.startsWith("/uploads/")) {
         const response = await this.uploads.handle(request);

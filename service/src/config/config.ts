@@ -67,6 +67,7 @@ export interface BrowserConfig {
 
 export interface NodeConfig {
   enabled: boolean;
+  portable?: boolean;
   id: string;
   url: string;
   token: string;
@@ -231,6 +232,7 @@ export function parseConfig(raw: string): AppConfig {
   const n = parsed.node as Record<string, unknown> | undefined;
   const node = {
     enabled: flag(n?.enabled),
+    portable: n?.portable !== undefined && flag(n.portable),
     id: typeof n?.id === "string" ? n.id : "local",
     url: typeof n?.url === "string" ? n.url : "",
     token: typeof n?.token === "string" ? n.token : "",

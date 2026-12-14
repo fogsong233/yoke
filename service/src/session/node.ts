@@ -22,9 +22,12 @@ import { BrowserController } from "../browser/setup";
 import { QuotaMonitor } from "../server/quota";
 import { scopedSettings } from "../server/settings";
 import { deviceFile } from "../server/device-file";
+import { Source } from "../portable/source";
 
 type Entry = { s: HostSessionHandle; account?: string; turn?: number };
 export class ExecutionNode {
+  private source?: Source;
+  private subscribed = false;
   private config;
   private channel: Channel;
   private sessions = new Map<string, Entry>();
@@ -53,9 +56,23 @@ export class ExecutionNode {
       undefined,
       () => [...this.sessions.values()].some((e) => e.s.getState().config.backend === "agy"),
     );
-    this.channel = new Channel(
+    this.channel = this.newChannel();
+    if (this.config.node.portable) {
+      this.source = new Source(
+        base,
+        (frame) => this.publishFrame(frame),
+        host instanceof LocalHost ? new LocalHost("local", "Local") : host,
+      );
+    }
+    this.watch(base);
+    this.refresh = setInterval(() => this.publish(), 10000);
+    this.connect();
+  }
+  private newChannel() {
+    return new Channel(
       (method, data) => this.handle(method, data),
       (online, reset) => {
+        this.subscribed = false;
         if (reset) this.disposeSessions();
         if (online) {
           this.delay = 500;
@@ -63,19 +80,31 @@ export class ExecutionNode {
         }
       },
     );
+  }
+  private watch(base: string) {
     fs.watchFile(path.join(base, "config.toml"), { interval: 2000 }, () => {
       try {
         const next = loadConfig(base);
         if (
           next.serverEnabled ||
           !next.node.enabled ||
-          next.node.id !== this.config.node.id ||
-          next.node.url !== this.config.node.url
+          next.node.portable !== this.config.node.portable
         )
           throw Error("Restart after changing identity");
+        const move = next.node.url !== this.config.node.url || next.node.id !== this.config.node.id;
         const rotate = next.node.token !== this.config.node.token;
+        if (move && !rotate) throw Error("Use separate credentials for each center");
         this.config = next;
-        if (rotate) this.ws?.terminate();
+        if (move) {
+          clearTimeout(this.timer);
+          const ws = this.ws;
+          this.ws = undefined;
+          this.channel.close(true);
+          if (ws?.readyState === WebSocket.CONNECTING) ws.terminate();
+          this.disposeSessions();
+          this.channel = this.newChannel();
+          this.connect();
+        } else if (rotate) this.ws?.terminate();
         this.quota.invalidate();
         void this.browser
           .apply(this.config.browser)
@@ -85,8 +114,6 @@ export class ExecutionNode {
         console.error("Check node config.toml");
       }
     });
-    this.refresh = setInterval(() => this.publish(), 10000);
-    this.connect();
   }
   private connect() {
     const n = this.config.node;
@@ -94,10 +121,13 @@ export class ExecutionNode {
       headers: { "x-agent-node": n.id, Authorization: "Bearer " + n.token },
       handshakeTimeout: 10000,
     }));
-    ws.on("open", () => this.channel.attach(ws));
+    ws.on("open", () => {
+      if (ws === this.ws && !this.stopped) this.channel.attach(ws);
+      else ws.terminate();
+    });
     ws.on("error", () => ws.terminate());
     ws.on("close", () => {
-      if (this.stopped) return;
+      if (this.stopped || ws !== this.ws) return;
       this.timer = setTimeout(() => this.connect(), this.delay + Math.random() * 250);
       this.delay = Math.min(this.delay * 2, 15000);
     });
@@ -106,6 +136,7 @@ export class ExecutionNode {
     if (!this.channel.connected) return;
     if (!process.env.VITEST) this.quota.refreshIfStale();
     this.channel.notify("settings", {
+      library: this.source?.id,
       accounts: Object.keys(this.config.accounts),
       projects: this.config.projects,
       defaultAccount: this.account,
@@ -113,6 +144,7 @@ export class ExecutionNode {
     });
   }
   private apply() {
+    this.source?.apply();
     if (this.account && !Object.hasOwn(this.config.accounts, this.account)) this.account = null;
     for (const { s, account } of this.sessions.values())
       s.setProviderEnv?.(
@@ -135,7 +167,29 @@ export class ExecutionNode {
     this.channel.close();
     this.ws?.terminate();
     this.disposeSessions();
+    this.source?.close();
     this.browser.close();
+  }
+  private publishFrame(frame: Record<string, unknown>) {
+    if (!this.subscribed || !this.channel.connected || !this.source) return;
+    if (
+      typeof frame.type === "string" &&
+      /^(workspace_(created|updated|deleted|archived|unarchived)|project_(updated|issues|deleted)|agent_(added|removed|idle|busy|updated)|message_done|workspace_seen)$/.test(
+        frame.type,
+      )
+    ) {
+      this.channel.notify("library_event", {
+        id: this.source.id,
+        frame: { type: "library_snapshot", ...this.source.snapshot() },
+      });
+      if (
+        /^(workspace_(created|updated|deleted)|project_|agent_(added|removed|updated))/.test(
+          frame.type,
+        )
+      )
+        return;
+    }
+    this.channel.notify("library_event", { id: this.source.id, frame });
   }
   private handle(method: string, data: unknown): unknown {
     const { id, state, account, action, args, cwd, root, branch, commit } = data as {
@@ -150,6 +204,15 @@ export class ExecutionNode {
       commit: string;
     };
     switch (method) {
+      case "subscribe_library":
+        if (!this.source || this.source.id !== id) throw Error("Unknown library");
+        this.subscribed = true;
+        this.publishFrame({ type: "library_snapshot", ...this.source.snapshot() });
+        return;
+      case "library":
+        if (!this.subscribed || !this.source || this.source.id !== id)
+          throw Error("Library unavailable");
+        return this.source.request(data);
       case "settings":
         return scopedSettings(this.base, "device", (data as { body?: unknown }).body);
       case "account": {

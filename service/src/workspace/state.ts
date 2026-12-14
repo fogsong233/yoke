@@ -114,18 +114,32 @@ export function saveIndex(baseDir: string, workspaceIds: string[]): void {
   writeJson(indexPath(baseDir), { workspaceIds });
 }
 
+export function localLead(baseDir: string, id: string, projectId: string) {
+  if (!/^[\w-]+$/.test(id)) return false;
+  const w = readJson<WorkspaceState>(metaPath(baseDir, id));
+  return (
+    w?.id === id &&
+    (w.hostId || "local") === "local" &&
+    w.projectLink?.role === "lead" &&
+    w.projectLink.projectId === projectId
+  );
+}
+
 export function loadAll(
   baseDir: string,
   local: (id: string) => boolean = () => true,
+  include?: (id: string, state: WorkspaceState | null) => boolean,
 ): WorkspaceState[] {
   const index = readJson<StateIndex>(indexPath(baseDir));
+  if (!index && include && fs.existsSync(indexPath(baseDir)))
+    throw Error("Unreadable workspace index");
   if (!index) return [];
 
   const results: WorkspaceState[] = [];
   for (const id of index.workspaceIds) {
     const file = metaPath(baseDir, id);
     const ws = readJson<WorkspaceState>(file);
-    if (!ws) continue;
+    if ((include && !include(id, ws)) || !ws) continue;
     if (local(ws.hostId || "local")) {
       ws.cwd = fromMsysPath(ws.cwd);
       for (const agent of ws.agents ?? []) {

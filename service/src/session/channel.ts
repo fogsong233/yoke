@@ -33,6 +33,7 @@ export class DeviceUnavailable extends Error {
 export interface ChannelSocket {
   send(data: string): void;
   terminate(): void;
+  close?(code: number): void;
   ping?(): void;
   on(event: "close" | "error" | "pong", callback: () => void): void;
   on(event: "message", callback: (data: RawData) => void): void;
@@ -193,15 +194,16 @@ export class Channel {
       });
     });
   }
-  disconnect() {
+  disconnect(graceful = false) {
     const ws = this.socket;
     this.socket = undefined;
     for (const pending of this.waiting.values()) pending.cancel?.();
-    ws?.terminate();
     if (this.connected) {
       this.connected = false;
       this.change(false, false);
     }
+    if (graceful && ws?.close) ws.close(1000);
+    else ws?.terminate();
   }
   private clear() {
     for (const p of this.waiting.values())
@@ -210,8 +212,8 @@ export class Channel {
     this.outbox.clear();
     this.sent = this.received = 0;
   }
-  close() {
-    this.disconnect();
+  close(graceful = false) {
+    this.disconnect(graceful);
     this.peer = undefined;
     this.clear();
   }

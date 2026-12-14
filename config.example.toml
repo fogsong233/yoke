@@ -31,6 +31,8 @@ archive_after_days = 14
 [node]
 enabled = true
 # With server.enabled = false, supply these on the execution device:
+# Set portable = true to serve this device's local workspaces to a trusted center.
+# portable = true
 # id = "wsl"
 # url = "wss://panel.example.org/api/node"
 # token = "..."

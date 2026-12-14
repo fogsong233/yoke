@@ -28,7 +28,7 @@ export class ProjectStore {
   private dir: string;
   private projects = new Map<string, Project>();
 
-  constructor(baseDir: string) {
+  constructor(baseDir: string, include?: (project: Project) => boolean) {
     this.dir = path.join(baseDir, ".agent-team", "projects");
     if (!fs.existsSync(this.dir)) return;
     for (const id of fs.readdirSync(this.dir)) {
@@ -37,6 +37,7 @@ export class ProjectStore {
       try {
         const p = JSON.parse(fs.readFileSync(file, "utf-8")) as Project;
         if (!p.hostId || p.hostId === "local") p.root = fromMsysPath(p.root);
+        if (include && !include(p)) continue;
         this.projects.set(p.id, p);
       } catch (e) {
         console.error(`[projects] ${file} unreadable; the project is skipped`, e);

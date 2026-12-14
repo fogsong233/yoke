@@ -164,8 +164,9 @@ export class ProjectManager {
   constructor(
     baseDir: string | ProjectStorage,
     private host: ProjectHost,
+    include?: (project: Project) => boolean,
   ) {
-    this.store = typeof baseDir === "string" ? new ProjectStore(baseDir) : baseDir;
+    this.store = typeof baseDir === "string" ? new ProjectStore(baseDir, include) : baseDir;
   }
 
   get(id: string): Project | undefined {

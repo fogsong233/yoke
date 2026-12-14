@@ -1,6 +1,6 @@
 import { sessionEnvironment } from "../session/environment";
 import { RemoteHost } from "../session/remote";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import { scopedSettings } from "./settings";
 import * as http from "http";
 import type { AddressInfo } from "net";
@@ -21,7 +21,9 @@ import {
   deleteWorkspaceState,
   saveIndex,
   loadAll,
+  localLead,
   loadWorkspaceMessages,
+  historyOf,
   historyFile,
   historyIndexFile,
   closeHistory,
@@ -39,7 +41,7 @@ import {
   effortLevelsForModel,
 } from "../config/presets";
 import { CommandInfo, StreamEvent } from "../session/claude";
-import { HostRegistry, LocalHost } from "../session/host";
+import { type Host, HostRegistry, LocalHost } from "../session/host";
 import { completeDirs, resolveWorkspacePath } from "../repo/dirs";
 import { GitScanner } from "../repo/scanner";
 import { HistoryService, sidebarHits, type SearchHit } from "../workspace/history-service";
@@ -51,6 +53,8 @@ import { mergeLocalCommands } from "./commands";
 import { HttpHandler } from "./http";
 import { QuotaMonitor } from "./quota";
 import { SystemMonitor } from "./system";
+import { Libraries } from "../portable/hub";
+import { diskCache } from "../portable/disk";
 
 function stripEventsInnerEvents(events: StreamEvent[]): StreamEvent[] {
   return events.map((e) => {
@@ -67,11 +71,16 @@ const execFileAsync = promisify(execFile);
 // Protocol-level ping cadence; a client that misses one round is dropped.
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
+type Peer = WebSocket | ((reply: unknown) => void);
+type LibraryMode = { host: Host; publish: (body: Record<string, unknown>) => void };
+
 export class Server {
-  private httpServer: http.Server;
+  private libraries?: Libraries;
+  private readonly excludedIds: string[] = [];
+  private httpServer!: http.Server;
   // The port it listens on, once it does: the one the system chose for 0.
   readonly listening: Promise<number>;
-  private wss: WebSocketServer;
+  private wss!: WebSocketServer;
   private workspaces = new Map<string, Workspace>();
   private uiClients = new Set<WebSocket>();
   private config: AppConfig;
@@ -93,17 +102,22 @@ export class Server {
   // sockets without a close frame (screen off, network switch); without this
   // the server keeps writing into a dead socket forever.
   private alive = new WeakSet<WebSocket>();
-  private auth: Auth;
-  private http: HttpHandler;
+  private auth!: Auth;
+  private http!: HttpHandler;
   private quota: QuotaMonitor;
   private system = new SystemMonitor();
   private git: GitScanner<Workspace>;
   private scanners = new Map<string, GitScanner<Workspace>>();
   private projects: ProjectManager;
   private history: HistoryService;
-  private browser: BrowserController;
+  private browser!: BrowserController;
 
-  constructor(port: number, baseDir: string, webDir: string) {
+  constructor(
+    port: number,
+    baseDir: string,
+    webDir: string,
+    private readonly library?: LibraryMode,
+  ) {
     this.baseDir = baseDir;
     this.history = new HistoryService(historyIndexFile(baseDir), historyFile(baseDir));
     this.uploadsDir = path.join(baseDir, "uploads");
@@ -119,7 +133,6 @@ export class Server {
     // empty, so start from the last one seen.
     this.commands = mergeLocalCommands(settings.commands ?? []);
     this.hostRegistry = this.initHosts();
-    this.auth = new Auth(() => this.config.auth);
     this.quota = new QuotaMonitor(
       () => this.config.accounts,
       undefined,
@@ -130,7 +143,25 @@ export class Server {
       (w) =>
         this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
     );
-    this.projects = new ProjectManager(baseDir, this.projectHost());
+    this.projects = new ProjectManager(
+      baseDir,
+      this.projectHost(),
+      library
+        ? (p) =>
+            (p.hostId || "local") === "local" &&
+            !!p.leadWorkspaceId &&
+            localLead(baseDir, p.leadWorkspaceId, p.id)
+        : undefined,
+    );
+    if (library) {
+      this.listening = Promise.resolve(0);
+      this.restoreState();
+      this.history.changed();
+      this.sweepArchives();
+      this.archiveTimer = setInterval(() => this.sweepArchives(), 3600_000);
+      return;
+    }
+    this.auth = new Auth(() => this.config.auth);
     this.browser = new BrowserController(baseDir, {
       skipGlobalSideEffects: Boolean(process.env.VITEST),
     });
@@ -145,8 +176,8 @@ export class Server {
       webDir,
       this.uploadsDir,
       baseDir,
-      (id) => this.workspaces.get(id)?.cwd,
-      (id) => this.workspaces.get(id)?.pr?.base,
+      (id) => this.workspaces.get(id)?.cwd ?? this.libraries?.resource(id, false)?.cwd,
+      (id) => this.workspaces.get(id)?.pr?.base ?? this.libraries?.resource(id, false)?.base,
       (id) => this.projects.paths(id),
       undefined,
       (id) => {
@@ -155,7 +186,9 @@ export class Server {
       },
       (id, project) =>
         this.remote(
-          (project ? this.projects.get(id)?.hostId : this.workspaces.get(id)?.hostId) ?? "local",
+          (project ? this.projects.get(id)?.hostId : this.workspaces.get(id)?.hostId) ??
+            this.libraries?.resource(id, project)?.hostId ??
+            "local",
         ),
       async (id, body) => {
         if (id === null)
@@ -172,6 +205,7 @@ export class Server {
           ? remote.request("settings", { body })
           : scopedSettings(baseDir, "device", body);
       },
+      () => this.libraries,
     );
     this.httpServer = http.createServer((req, res) => this.http.handle(req, res));
     this.wss = new WebSocketServer({
@@ -209,6 +243,7 @@ export class Server {
     this.heartbeatTimer = setInterval(() => this.sweepDeadClients(), HEARTBEAT_INTERVAL_MS);
 
     this.restoreState();
+    for (const id of Object.keys(this.config.nodes)) this.attachLibrary(this.remote(id)!);
     // The search index catches up with the history in the background.
     this.history.changed();
     this.statusTimer = setInterval(() => this.broadcastSystemStatus(), 3000);
@@ -254,8 +289,102 @@ export class Server {
     );
   }
 
+  librarySnapshot() {
+    if (!this.library) throw Error("No local library");
+    return {
+      workspaces: [...this.workspaces.values()].map((w) => this.listInfo(w)),
+      projects: this.projects.list(),
+      issues: this.projects.issueSets(),
+    };
+  }
+
+  applyLibrarySettings() {
+    if (!this.library) throw Error("No local library");
+    this.config = loadConfig(this.baseDir);
+    this.defaultAccount = loadSettings(this.baseDir).defaultAccount ?? null;
+    if (this.defaultAccount && !Object.hasOwn(this.config.accounts, this.defaultAccount))
+      this.defaultAccount = null;
+    this.reapplyAccountEnv();
+  }
+
+  async libraryRequest(msg: Record<string, unknown>) {
+    if (!this.library) throw Error("No local library");
+    if (
+      msg.workspaceId !== undefined &&
+      (typeof msg.workspaceId !== "string" || !this.workspaces.has(msg.workspaceId))
+    )
+      throw Error("Unknown workspace");
+    if (
+      msg.projectId != null &&
+      (typeof msg.projectId !== "string" || !this.projects.get(msg.projectId))
+    )
+      throw Error("Unknown project");
+    if (msg.type === "search") {
+      const query = typeof msg.query === "string" ? msg.query : "";
+      return { type: "search_results", query, hits: await this.search(query) };
+    }
+    if (msg.type === "send_message") {
+      await this.submitLibraryMessage(msg);
+      return null;
+    }
+    let response: Record<string, unknown> | null = null;
+    const reply = (v: unknown) => {
+      const body = v as Record<string, unknown>;
+      if (body.type === "error") throw Error(String(body.message));
+      response = body;
+    };
+    await this.handleMessage(reply, msg);
+    return response;
+  }
+
+  private async submitLibraryMessage(msg: Record<string, unknown>) {
+    const w = this.workspaces.get(msg.workspaceId as string);
+    if (!w) throw Error("Unknown workspace");
+    const content = msg.content;
+    const target = msg.target as string | undefined;
+    const quote = msg.quote as Parameters<Workspace["sendMessage"]>[3];
+    const images = (msg.images as { name: string; url: string }[] | undefined)?.map(
+      ({ name, url }) => {
+        const file = path.join(this.uploadsDir, path.basename(url));
+        const sha256 = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+        return { name, url, path: file, sha256 };
+      },
+    );
+    if (typeof content !== "string" || (!content.trim() && !images?.length))
+      throw Error("Empty message");
+    const db = historyOf(this.baseDir);
+    const receipts = db.sendReceipts();
+    await receipts.submit(
+      w.id,
+      typeof msg.clientId === "string" ? msg.clientId : randomUUID(),
+      {
+        content,
+        target,
+        quote,
+        images: images?.length ? images.map(({ name, sha256 }) => ({ name, sha256 })) : undefined,
+      },
+      async (publishing) => {
+        if (!this.unarchiveWorkspace(w)) throw Error("Could not load workspace");
+        await w.sendMessage(content, target, images, quote, (m) => {
+          if (this.workspaces.get(w.id) !== w || !w.messagesLoaded)
+            throw Error("Workspace no longer available");
+          publishing(m);
+          // Commit before pushMessage makes this visible or starts the CLI.
+          db.save(w.id, [...w.messages, m], new Set(), m);
+          receipts.confirm(m);
+          this.history.changed();
+          this.persistWorkspace(w.id);
+        });
+      },
+    );
+  }
+
   private initHosts(): HostRegistry {
     const registry = new HostRegistry();
+    if (this.library) {
+      registry.register(this.library.host);
+      return registry;
+    }
     for (const [id, cfg] of Object.entries(this.config.hosts)) {
       registry.register(new LocalHost(id, cfg.label));
     }
@@ -277,6 +406,7 @@ export class Server {
   private newRemote(id: string, label: string) {
     let online = false;
     const h = new RemoteHost(id, label, this.uploadsDir, () => {
+      this.libraries?.changed(h);
       this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
       const resume = !online && h.connected;
       online = h.connected;
@@ -295,18 +425,48 @@ export class Server {
     });
     return h;
   }
+  private attachLibrary(h: RemoteHost) {
+    this.libraries ??= new Libraries(
+      diskCache(this.baseDir),
+      (msg) => this.broadcastUI(msg),
+      (key) => this.workspaces.has(key) || !!this.projects.get(key),
+      (images) => {
+        if (images.length > 8) throw Error("Too many attachments");
+        const out: Record<string, string> = {};
+        let total = 0;
+        for (const item of images) {
+          const url = (item as { url?: unknown })?.url;
+          if (
+            typeof url !== "string" ||
+            !/^uploads\/\d+-[a-z0-9]+\.(?:jpe?g|png|gif|webp)$/i.test(url)
+          )
+            throw Error("Invalid attachment");
+          const file = path.join(this.uploadsDir, path.basename(url));
+          const stat = fs.lstatSync(file);
+          total += stat.size;
+          if (!stat.isFile() || stat.size > 5 * 1024 * 1024 || total > 8 * 1024 * 1024)
+            throw Error("Invalid attachment");
+          out[url] = fs.readFileSync(file).toString("base64");
+        }
+        return out;
+      },
+    );
+    this.libraries.attach(h);
+  }
   private target(id?: string) {
     const h = id ? this.hostRegistry.get(id) : this.hostRegistry.getDefault();
     if (!h?.connected) throw Error("Device unavailable: " + (id ?? "default"));
     return h;
   }
-  private route(ws: WebSocket, job: () => Promise<unknown>) {
-    void job().catch((e: unknown) =>
+  private async route(ws: Peer, job: () => Promise<unknown>) {
+    try {
+      await job();
+    } catch (e) {
       this.sendJson(ws, {
         type: "error",
         message: e instanceof Error ? e.message : "Device unavailable",
-      }),
-    );
+      });
+    }
   }
   private hasAgyAgents(): boolean {
     for (const ws of this.workspaces.values()) {
@@ -335,11 +495,13 @@ export class Server {
     saveSettings(this.baseDir, { ...loadSettings(this.baseDir), ...patch });
   }
 
-  private sendJson(ws: WebSocket, msg: unknown): void {
+  private sendJson(ws: Peer, msg: unknown): void {
+    if (typeof ws === "function") return ws(msg);
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }
 
   private broadcastUI(msg: unknown): void {
+    if (this.library) return this.library.publish(msg as Record<string, unknown>);
     const data = JSON.stringify(msg);
     for (const ws of this.uiClients) {
       if (ws.readyState === WebSocket.OPEN) ws.send(data);
@@ -373,7 +535,9 @@ export class Server {
             ? Buffer.concat(raw)
             : Buffer.from(raw);
         const msg = JSON.parse(buf.toString()) as Record<string, unknown>;
-        this.handleMessage(ws, msg);
+        const routed = this.libraries?.route(msg, (body) => this.sendJson(ws, body));
+        if (routed) void this.route(ws, () => routed);
+        else void this.handleMessage(ws, msg);
       } catch (e) {
         this.sendJson(ws, { type: "error", message: `Invalid message: ${String(e)}` });
       }
@@ -384,12 +548,16 @@ export class Server {
     });
 
     this.projects.showAllAwaiting();
+    const devices = this.libraries?.view();
     this.sendJson(ws, {
       type: "init",
       // Identifies the served bundle; a client that reconnects and sees a
       // different id reloads itself (home-screen apps never reload on their own).
       buildId: this.http.buildId(),
-      workspaces: [...this.workspaces.values()].map((w) => this.listInfo(w)),
+      workspaces: [
+        ...[...this.workspaces.values()].map((w) => this.listInfo(w)),
+        ...(devices?.workspaces ?? []),
+      ],
       config: {
         accounts: Object.keys(this.config.accounts),
         defaultAccount: this.defaultAccount,
@@ -401,14 +569,14 @@ export class Server {
         archiveAfterDays: this.config.workspace.archive_after_days,
       },
       hosts: this.hostRegistry.getAllInfo(),
-      projects: this.projects.list(),
-      issues: this.projects.issueSets(),
+      projects: [...this.projects.list(), ...(devices?.projects ?? [])],
+      issues: { ...this.projects.issueSets(), ...devices?.issues },
     });
     this.sendJson(ws, this.getSystemStatus());
     this.refreshQuotaIfStale();
   }
 
-  private handleMessage(ws: WebSocket, msg: Record<string, unknown>): void {
+  private handleMessage(ws: Peer, msg: Record<string, unknown>): void | Promise<void> {
     switch (msg.type) {
       case "load_messages": {
         const workspace = this.workspaces.get(msg.workspaceId as string);
@@ -467,7 +635,7 @@ export class Server {
       }
 
       case "create_workspace":
-        this.route(ws, () =>
+        return this.route(ws, () =>
           this.createWorkspace(
             ws,
             msg.name as string,
@@ -476,10 +644,9 @@ export class Server {
             msg.projectName as string | undefined,
           ),
         );
-        return;
 
       case "create_project":
-        this.route(ws, () =>
+        return this.route(ws, () =>
           this.createProject(
             ws,
             msg.name as string,
@@ -488,7 +655,6 @@ export class Server {
             msg.hostId as string | undefined,
           ),
         );
-        return;
 
       case "rename_project":
         this.projectAction(ws, () =>
@@ -501,7 +667,7 @@ export class Server {
         return;
 
       case "list_dirs":
-        this.route(ws, async () => {
+        void this.route(ws, async () => {
           const h = this.target(msg.hostId as string | undefined);
           const remote = this.remote(h.id);
           const prefix = typeof msg.prefix === "string" ? msg.prefix : "";
@@ -596,14 +762,14 @@ export class Server {
         const workspace = this.workspaces.get(msg.workspaceId as string);
         const agentId = msg.agentId as string | undefined;
         if (!workspace) return;
-        void (agentId ? workspace.interruptAgent(agentId) : workspace.interruptAll()).catch(
-          (e: unknown) =>
+        return (agentId ? workspace.interruptAgent(agentId) : workspace.interruptAll())
+          .then(() => undefined)
+          .catch((e: unknown) =>
             this.sendJson(ws, {
               type: "error",
               message: `Stop failed: ${e instanceof Error ? e.message : String(e)}`,
             }),
-        );
-        return;
+          );
       }
 
       case "cancel_wakeup": {
@@ -632,7 +798,7 @@ export class Server {
           const h = this.target(msg.hostId as string | undefined);
           const remote = this.remote(h.id);
           if (remote) {
-            this.route(ws, () => remote.request("account", { account: msg.account }));
+            void this.route(ws, () => remote.request("account", { account: msg.account }));
             return;
           }
           this.setDefaultAccount(ws, (msg.account as string | null) ?? null);
@@ -752,7 +918,7 @@ export class Server {
   }
 
   private async createWorkspace(
-    ws: WebSocket,
+    ws: Peer,
     name: string,
     pathInput: string,
     hostId?: string,
@@ -848,7 +1014,7 @@ export class Server {
   }
 
   private addAgent(
-    ws: WebSocket,
+    ws: Peer,
     workspaceId: string,
     name: string,
     model: string,
@@ -940,7 +1106,7 @@ export class Server {
     }
   }
 
-  private setDefaultAccount(ws: WebSocket, account: string | null): void {
+  private setDefaultAccount(ws: Peer, account: string | null): void {
     if (account && !this.config.accounts[account]) {
       this.sendJson(ws, { type: "error", message: `Unknown account: ${account}` });
       return;
@@ -965,13 +1131,16 @@ export class Server {
           if (
             h instanceof RemoteHost &&
             this.config.nodes[h.id]?.tokenHash !== next.nodes[h.id]?.tokenHash
-          )
-            h.channel.disconnect();
+          ) {
+            h.channel.close();
+            if (!next.nodes[h.id]) this.libraries?.detach(h);
+          }
         for (const [id, c] of Object.entries(next.nodes)) {
           const remote = this.remote(id);
           if (remote) remote.label = c.label;
           else if (!this.hostRegistry.get(id))
             this.hostRegistry.register(this.newRemote(id, c.label));
+          if (!this.config.nodes[id]) this.attachLibrary(this.remote(id)!);
         }
         this.config = next;
         this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
@@ -1170,7 +1339,7 @@ systemctl --user restart agent-team-server
   }
 
   private persistIndex(): void {
-    saveIndex(this.baseDir, [...this.workspaces.keys()]);
+    saveIndex(this.baseDir, [...this.workspaces.keys(), ...this.excludedIds]);
   }
 
   private persistAll(): void {
@@ -1190,7 +1359,22 @@ systemctl --user restart agent-team-server
   }
 
   private restoreState(): void {
-    const states = loadAll(this.baseDir, (id) => this.hostRegistry.get(id)?.type === "local");
+    const states = loadAll(
+      this.baseDir,
+      (id) => this.hostRegistry.get(id)?.type === "local",
+      this.library
+        ? (id, state) => {
+            if (
+              state?.id === id &&
+              (state.hostId || "local") === "local" &&
+              (!state.projectLink || this.projects.get(state.projectLink.projectId))
+            )
+              return true;
+            this.excludedIds.push(id);
+            return false;
+          }
+        : undefined,
+    );
     if (states.length === 0) return;
 
     for (const wsState of states) {
@@ -1238,7 +1422,7 @@ systemctl --user restart agent-team-server
   // ---- Projects ---------------------------------------------------------
 
   private async createProject(
-    ws: WebSocket,
+    ws: Peer,
     name: string,
     pathInput: string,
     model?: string,
@@ -1263,7 +1447,7 @@ systemctl --user restart agent-team-server
     );
   }
 
-  private projectAction(ws: WebSocket, action: () => unknown): void {
+  private projectAction(ws: Peer, action: () => unknown): void {
     try {
       action();
     } catch (e) {
@@ -1272,9 +1456,13 @@ systemctl --user restart agent-team-server
   }
 
   // What was said, in every history.
-  private search(query: string): Promise<SearchHit[]> {
+  private async search(query: string): Promise<SearchHit[]> {
     const sessions = [...this.workspaces.values()].map((w) => ({ id: w.id, name: w.name }));
-    return sidebarHits(this.history, query, sessions, 50);
+    const [local, devices] = await Promise.all([
+      sidebarHits(this.history, query, sessions, 50),
+      this.libraries?.search(query) ?? [],
+    ]);
+    return [...local, ...devices].sort((a, b) => b.timestamp - a.timestamp).slice(0, 50);
   }
 
   // A workspace as the list shows it: no history.
@@ -1610,9 +1798,9 @@ systemctl --user restart agent-team-server
   close(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     for (const h of this.hostRegistry.getAll()) if (h instanceof RemoteHost) h.channel.close();
-    this.browser.close();
+    this.browser?.close();
     this.projects.close();
-    fs.unwatchFile(path.join(this.baseDir, "config.toml"));
+    if (!this.library) fs.unwatchFile(path.join(this.baseDir, "config.toml"));
     for (const t of this.retryTimers.values()) clearTimeout(t);
     if (this.statusTimer) clearInterval(this.statusTimer);
     if (this.branchTimer) clearInterval(this.branchTimer);
@@ -1629,8 +1817,9 @@ systemctl --user restart agent-team-server
     this.persistAll();
     void this.history.close();
     closeHistory(this.baseDir);
-    this.wss.close();
-    this.httpServer.close();
+    this.libraries?.close();
+    this.wss?.close();
+    this.httpServer?.close();
   }
 }
 

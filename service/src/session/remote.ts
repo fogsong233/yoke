@@ -64,6 +64,8 @@ export type DeviceSettings = {
   quota: QuotaEntry[];
 };
 export class RemoteHost implements Host {
+  libraryId?: string;
+  onLibrary?: (payload: unknown) => boolean;
   private ready = false;
   readUploads?: (paths: string[]) => Record<string, string>;
   commands = mergeLocalCommands([]);
@@ -79,8 +81,23 @@ export class RemoteHost implements Host {
   ) {
     this.channel = new Channel(
       (method, payload) => {
+        if (method === "library_event") {
+          if (
+            this.channel.connected &&
+            this.libraryId &&
+            this.onLibrary?.(payload) &&
+            !this.ready
+          ) {
+            this.ready = true;
+            changed();
+          }
+          return;
+        }
         if (method === "settings") {
-          const data = payload as DeviceSettings;
+          const data = payload as DeviceSettings & { library?: unknown };
+          const libraryId = z.uuid().optional().parse(data.library);
+          const subscribe =
+            libraryId && this.onLibrary && (!this.ready || libraryId !== this.libraryId);
           this.settings = {
             accounts: z.array(z.string()).parse(data.accounts),
             defaultAccount: z.string().nullable().parse(data.defaultAccount),
@@ -89,7 +106,9 @@ export class RemoteHost implements Host {
               .parse(data.projects),
             quota: z.array(z.unknown()).parse(data.quota) as QuotaEntry[],
           };
-          this.ready = true;
+          this.libraryId = libraryId;
+          this.ready = !subscribe;
+          if (subscribe) this.channel.notify("subscribe_library", { id: libraryId });
           changed();
           return;
         }

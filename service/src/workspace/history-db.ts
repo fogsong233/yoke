@@ -1,6 +1,7 @@
 import { prepareDatabase, makePrivate } from "../private-files";
 import { createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
+import { SendReceipts } from "./receipts";
 import type { Message } from "./workspace";
 
 // Every workspace's messages, one row each, the Message as JSON. A save
@@ -38,6 +39,16 @@ export class HistoryDb {
     `);
   }
 
+  private receipts?: SendReceipts;
+  sendReceipts(): SendReceipts {
+    return (this.receipts ??= new SendReceipts({
+      exec: (query, ...args) => {
+        const rows = this.db.prepare(query).all(...args);
+        return { toArray: () => rows };
+      },
+    }));
+  }
+
   // Throws when a row cannot be parsed: an empty list would be saved over it.
   load(session: string): Message[] {
     const rows = this.db
@@ -52,7 +63,12 @@ export class HistoryDb {
   // Writes the messages in `changed` (every one, compared by content, for
   // "all"), the new ones, and drops the ones no longer listed. True when
   // anything was written.
-  save(session: string, messages: Message[], changed: ReadonlySet<string> | "all"): boolean {
+  save(
+    session: string,
+    messages: Message[],
+    changed: ReadonlySet<string> | "all",
+    accept?: Message,
+  ): boolean {
     const written = this.writtenOf(session);
     let seq = this.nextSeq.get(session) ?? 0;
     const insert = this.db.prepare(
@@ -88,6 +104,7 @@ export class HistoryDb {
           wrote = true;
         }
       }
+      if (accept) this.sendReceipts().record(accept);
       this.db.exec("commit");
     } catch (e) {
       // What is cached may no longer match the file; SQLite may have rolled
@@ -103,6 +120,7 @@ export class HistoryDb {
 
   delete(session: string): void {
     this.db.prepare("delete from messages where session = ?").run(session);
+    this.receipts?.delete(session);
     this.written.delete(session);
     this.nextSeq.delete(session);
   }

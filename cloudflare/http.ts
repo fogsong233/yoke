@@ -17,7 +17,7 @@ interface Resources {
     id: string,
     project: boolean,
   ): { cwd: string; hostId: string; projectId?: string; base?: string | null } | undefined;
-  note(id: string, path: string): object | null;
+  note(id: string, path: string): object | null | Promise<object | null>;
 }
 
 const noCache = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
@@ -160,7 +160,7 @@ export async function resources(request: WorkerRequest, panel: Resources): Promi
     const shared = location.projectId && /^notes(\/|$)/.test(ref) && op === "/api/file";
     const note = () => location.projectId && panel.note(location.projectId, ref);
     if (project && shared) {
-      const data = note();
+      const data = await note();
       return data ? json({ ...data, ref }) : json({ error: "Note not found" }, 404);
     }
     const host = device(panel, location.hostId);
@@ -168,7 +168,7 @@ export async function resources(request: WorkerRequest, panel: Resources): Promi
     type Result = { missing?: boolean; candidates?: string[]; raw?: string };
     let result = await host.request<Result>("file", payload);
     if (result.missing && shared && !project) {
-      const data = note();
+      const data = await note();
       if (data) return json({ ...data, ref });
     }
     if (result.missing && project && result.candidates?.length === 1) {

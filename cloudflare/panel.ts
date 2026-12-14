@@ -1,4 +1,6 @@
 import { History } from "./history";
+import { Libraries } from "../service/src/portable/hub";
+import { hostedCache } from "./cache";
 import { FolderScanner } from "../service/src/repo/folder-scanner";
 import { Projects } from "./projects";
 import { Receipts } from "./receipts";
@@ -53,6 +55,7 @@ export class Panel {
   private history: History;
   private receipts: Receipts;
   readonly projects: Projects;
+  readonly libraries: Libraries;
   constructor(
     readonly hosts: Map<string, RemoteHost>,
     private store: Store,
@@ -85,6 +88,16 @@ export class Panel {
       this.history,
     );
     this.projects.initialize();
+    this.libraries = new Libraries(
+      hostedCache(store.state),
+      (body) => this.broadcast(body),
+      (key) => this.workspaces.has(key) || !!this.projects.get(key),
+      (images) => {
+        if (!this.uploads) throw Error("Uploads unavailable");
+        return this.uploads.forDevice(images);
+      },
+    );
+    for (const host of this.hosts.values()) this.libraries.attach(host);
   }
 
   private send(socket: WorkerSocket, body: object | string) {
@@ -153,6 +166,7 @@ export class Panel {
     return [...this.hosts.values()].map((h) => h.getInfo());
   }
   changed(host: RemoteHost) {
+    this.libraries.changed(host);
     if (!host.connected) this.online.delete(host.id);
     else if (!this.online.has(host.id)) {
       this.online.add(host.id);
@@ -190,12 +204,16 @@ export class Panel {
     this.clients.add(socket);
     if (resumed) return;
     for (const host of this.hosts.values()) this.scan(host);
+    const devices = this.libraries.view();
     this.send(socket, {
       type: "init",
-      workspaces: [...this.workspaces.values()].map((w) => ({
-        ...w.getInfo(false),
-        awaitsUser: this.projects.manager.awaitsUser(w),
-      })),
+      workspaces: [
+        ...[...this.workspaces.values()].map((w) => ({
+          ...w.getInfo(false),
+          awaitsUser: this.projects.manager.awaitsUser(w),
+        })),
+        ...devices.workspaces,
+      ],
       config: {
         capabilities: { sendAck: true },
         presets: AGENT_PRESETS,
@@ -204,11 +222,13 @@ export class Panel {
         hosts: {},
       },
       hosts: this.info(),
-      projects: this.projects.manager.list(),
-      issues: this.projects.manager.issueSets(),
+      projects: [...this.projects.manager.list(), ...devices.projects],
+      issues: { ...this.projects.manager.issueSets(), ...devices.issues },
     });
   }
   resource(id: string, project: boolean) {
+    const source = this.libraries.resource(id, project);
+    if (source) return source;
     if (project) {
       const p = this.projects.get(id);
       if (p) return { cwd: p.root, hostId: p.hostId, projectId: id };
@@ -224,6 +244,7 @@ export class Panel {
       };
   }
   note(id: string, ref: string) {
+    if (this.libraries.resource(id, true)) return this.libraries.note(id, ref);
     return this.projects.note(id, ref);
   }
   private target(id?: string) {
@@ -237,6 +258,8 @@ export class Panel {
   }
   private async handle(socket: WorkerSocket, data: string) {
     const raw: unknown = JSON.parse(data);
+    const routed = this.libraries.route(raw, (body) => this.send(socket, body));
+    if (routed) return routed;
     if (raw && typeof raw === "object" && "type" in raw && raw.type === "send_message") {
       const envelope = z.object({ workspaceId: string.min(1), clientId: z.uuid() }).safeParse(raw);
       if (!envelope.success) return this.submit(message.parse(raw));
@@ -272,10 +295,17 @@ export class Panel {
     }
     if (m.type === "search") {
       const query = m.query ?? "";
+      const results = await Promise.all([
+        this.history.sidebar(query),
+        this.libraries.search(query),
+      ]);
       return this.send(socket, {
         type: "search_results",
         query,
-        hits: await this.history.sidebar(query),
+        hits: results
+          .flat()
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, 50),
       });
     }
     const w = this.workspaces.get(m.workspaceId ?? "");

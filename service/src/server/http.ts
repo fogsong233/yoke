@@ -1,4 +1,5 @@
 import { DeviceUnavailable } from "../session/channel";
+import type { Libraries } from "../portable/hub";
 import type { FileQuery } from "./device-file";
 import type { RemoteHost } from "../session/remote";
 import * as crypto from "crypto";
@@ -66,6 +67,7 @@ export class HttpHandler {
     private notesOf: (workspaceId: string) => string | undefined = () => undefined,
     private device?: (id: string, project: boolean) => RemoteHost | undefined,
     private settings?: (host: string | null, body?: unknown) => Promise<unknown>,
+    private libraries?: () => Libraries | undefined,
   ) {}
 
   handle(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -91,6 +93,24 @@ export class HttpHandler {
         }
       }
 
+      if (pathname.startsWith("/api/library/") && (req.method === "GET" || req.method === "HEAD")) {
+        const library = this.libraries?.();
+        if (!library) return json(res, 404, { error: "Unknown device" });
+        void library
+          .picture(pathname)
+          .then((item) => {
+            if (!item) return json(res, 404, { error: "Unknown attachment" });
+            res.writeHead(200, {
+              "Content-Type": item.mime,
+              "Cache-Control": "private, no-store",
+              "X-Content-Type-Options": "nosniff",
+              "Content-Security-Policy": "default-src 'none'; sandbox",
+            });
+            res.end(Buffer.from(item.base64, "base64"));
+          })
+          .catch(() => json(res, 503, { error: "Attachment unavailable" }));
+        return;
+      }
       if (pathname === "/api/settings") {
         void handleSettings(
           req,
@@ -116,8 +136,25 @@ export class HttpHandler {
         const remote = this.device?.(id, project);
         const input = url.searchParams.get("path") ?? "";
         if (remote) {
+          const library = this.libraries?.();
+          const source = library?.resource(id, project);
+          const ref = input.trim().replaceAll("\\", "/");
+          if (
+            library &&
+            source?.projectId &&
+            /^notes(\/|$)/.test(ref) &&
+            pathname === "/api/file"
+          ) {
+            void library
+              .note(source.projectId, ref)
+              .then((data) =>
+                data ? json(res, 200, { ...data, ref }) : json(res, 404, { error: "Unknown note" }),
+              )
+              .catch(() => json(res, 503, { error: "Note unavailable" }));
+            return;
+          }
           const notes = project ? this.projectOf(id)?.notesDir : this.notesOf(id);
-          const cwd = project ? this.projectOf(id)?.root : this.cwdOf(id);
+          const cwd = (project ? this.projectOf(id)?.root : this.cwdOf(id)) ?? source?.cwd;
           if (!cwd) return json(res, 404, { error: "Unknown workspace" });
           void this.remoteFile(
             remote,
@@ -423,11 +460,13 @@ export class HttpHandler {
   private async open(project: string, input: string, line: number | undefined) {
     const remote = this.device?.(project, true);
     if (remote) {
-      const paths = this.projectOf(project)!;
+      const paths = this.projectOf(project);
+      const cwd = paths?.root ?? this.libraries?.()?.resource(project, true)?.cwd;
+      if (!cwd) return [404, { error: "Unknown project" }] as const;
       const found = await this.remoteFile(
         remote,
-        { cwd: paths.root, project: true, op: "/api/open", query: { path: input }, line },
-        paths.notesDir,
+        { cwd, project: true, op: "/api/open", query: { path: input }, line },
+        paths?.notesDir,
       );
       if ("note" in found) return [400, { error: "Shared notes are on the center" }] as const;
       if ("error" in found) return [404, found] as const;
