@@ -138,35 +138,35 @@ export class HttpHandler {
         if (remote) {
           const library = this.libraries?.();
           const source = library?.resource(id, project);
+          const cwd = (project ? this.projectOf(id)?.root : this.cwdOf(id)) ?? source?.cwd;
+          if (!cwd) return json(res, 404, { error: "Unknown workspace" });
+          const request: FileQuery = {
+            cwd,
+            project,
+            op: pathname,
+            base: this.prBaseOf(id),
+            query: Object.fromEntries(url.searchParams),
+          };
           const ref = input.trim().replaceAll("\\", "/");
-          if (
-            library &&
-            source?.projectId &&
-            /^notes(\/|$)/.test(ref) &&
-            pathname === "/api/file"
-          ) {
-            void library
-              .note(source.projectId, ref)
+          const projectId = source?.projectId;
+          if (library && projectId && /^notes(\/|$)/.test(ref) && pathname === "/api/file") {
+            const read = async () => {
+              if (!project && remote.connected) {
+                const file = await remote.request<{ missing?: boolean }>("file", request);
+                if (!file.missing) return file;
+              }
+              const data = await library.note(projectId, ref);
+              return data && { ...data, ref };
+            };
+            void read()
               .then((data) =>
-                data ? json(res, 200, { ...data, ref }) : json(res, 404, { error: "Unknown note" }),
+                data ? json(res, 200, data) : json(res, 404, { error: "Unknown note" }),
               )
               .catch(() => json(res, 503, { error: "Note unavailable" }));
             return;
           }
           const notes = project ? this.projectOf(id)?.notesDir : this.notesOf(id);
-          const cwd = (project ? this.projectOf(id)?.root : this.cwdOf(id)) ?? source?.cwd;
-          if (!cwd) return json(res, 404, { error: "Unknown workspace" });
-          void this.remoteFile(
-            remote,
-            {
-              cwd,
-              project,
-              op: pathname,
-              base: this.prBaseOf(id),
-              query: Object.fromEntries(url.searchParams),
-            },
-            notes,
-          )
+          void this.remoteFile(remote, request, notes)
             .then((found) => {
               if ("error" in found) return json(res, 404, found);
               if ("note" in found)

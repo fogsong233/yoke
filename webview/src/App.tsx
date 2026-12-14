@@ -700,6 +700,7 @@ function DefaultUI({
   const memberId = member?.id;
   useEdgeStretch(appRef, bloom ? (activeWs?.id ?? "empty") : undefined);
   const device = activeWs ? hosts.find((h) => h.id === activeWs.hostId) : hosts[0];
+  const portableOffline = activeWs?.portable && !device?.connected;
   const missingDevice = !!activeWs && !device && (activeWs.hostId !== "local" || hosts.length > 0);
   const agentHost = addAgentFor ? workspaces.find((w) => w.id === addAgentFor)?.hostId : undefined;
   const agentDevice = hosts.find((h) => h.id === agentHost);
@@ -986,7 +987,7 @@ function DefaultUI({
   const marked = useRef("");
   useEffect(() => {
     // mark_seen acknowledges the entire workspace, including any hidden replies.
-    if (!activeWsId || !fullConversation || !attended || !connected) {
+    if (!activeWsId || !fullConversation || !attended || !connected || portableOffline) {
       marked.current = "";
       return;
     }
@@ -1000,7 +1001,16 @@ function DefaultUI({
       delete next[activeWsId];
       return next;
     });
-  }, [activeWsId, fullConversation, needsMark, activeBusy, attended, connected, markSeen]);
+  }, [
+    activeWsId,
+    fullConversation,
+    needsMark,
+    activeBusy,
+    attended,
+    connected,
+    portableOffline,
+    markSeen,
+  ]);
 
   // A session another device showed is no longer "finished" here either.
   const seenTicks = useRef<Record<string, number>>({});
@@ -1177,23 +1187,21 @@ function DefaultUI({
     };
   }, [activeWsId, hasActive, inputMapRef, setHasInput, textareaRef]);
 
-  // Also on every reconnect: the newest page resyncs in place, without
-  // touching the draft or the reader's scroll position.
-  useEffect(() => {
-    if (activeWsId && connected) loadMessages(activeWsId);
-  }, [activeWsId, connected, loadMessages]);
-
-  // The open workspace dropped its history (archived while in view, e.g. by
-  // a project's lead): fetch it again rather than spin until a switch.
+  // A device can reconnect while the browser stays connected to its center.
+  const pageId = connected && hasActive ? activeWsId : null;
   const activeLoaded = activeWs?.messagesLoaded ?? true;
-  const loadedRef = useRef({ id: activeWsId, loaded: activeLoaded });
+  const reconnects = activeWs?.portable ? (device?.reconnects ?? 0) : 0;
+  const loadedRef = useRef({ id: null as string | null, loaded: false, reconnects: 0 });
   useEffect(() => {
     const prev = loadedRef.current;
-    loadedRef.current = { id: activeWsId, loaded: activeLoaded };
-    if (connected && activeWsId && prev.id === activeWsId && prev.loaded && !activeLoaded) {
-      loadMessages(activeWsId);
+    loadedRef.current = { id: pageId, loaded: activeLoaded, reconnects };
+    if (
+      pageId &&
+      (pageId !== prev.id || (prev.loaded && !activeLoaded) || reconnects > prev.reconnects)
+    ) {
+      loadMessages(pageId);
     }
-  }, [activeWsId, activeLoaded, connected, loadMessages]);
+  }, [pageId, activeLoaded, reconnects, loadMessages]);
 
   // Prepending a page changes scrollHeight; Safari has no overflow-anchor,
   // so remember where we were and restore it once the page is in the DOM.
@@ -1602,7 +1610,7 @@ function DefaultUI({
       return;
     const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
     const content = recipient ? ("@" + recipient + " " + text).trim() : text;
-    if (recipient && server.managedCenter && textareaRef.current) {
+    if (recipient && (server.managedCenter || ws.portable) && textareaRef.current) {
       inputMapRef.current.set(ws.id, content, raw);
       raw = content;
       textareaRef.current.value = content;

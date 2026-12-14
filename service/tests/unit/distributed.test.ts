@@ -324,7 +324,7 @@ it("replays a notification exactly once after a synchronous send error", async (
   expect(calls.filter((m) => m === "destroy")).toHaveLength(1);
 });
 
-async function rig() {
+async function rig(portable = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "remote-"));
   const repo = path.join(root, "repo"),
     base = path.join(root, "device");
@@ -339,11 +339,16 @@ async function rig() {
   const url = "127.0.0.1:" + (await server.listening);
   fs.writeFileSync(
     path.join(base, "config.toml"),
-    '[server]\nenabled=false\n[node]\nid="r"\ntoken="' +
+    "[server]\nenabled=false\n[node]\nportable=" +
+      portable +
+      '\nid="r"\ntoken="' +
       token +
       '"\nurl="ws://' +
       url +
-      '/api/node"',
+      '/api/node"' +
+      (portable
+        ? '\n[accounts.first]\noauth_token="first-secret"\n[accounts.second]\noauth_token="second-secret"\n'
+        : ""),
   );
   const host = new FakeHost();
   const node = new ExecutionNode(base, host);
@@ -392,6 +397,28 @@ async function rig() {
     url,
   };
 }
+it("keeps the device account in sync when a portable agent rotates logins", async () => {
+  const { base, node, remote, host, wait, create } = await rig(true);
+  const source = node["source"]!;
+  await remote.request("account", { account: "first" });
+  await wait(() => remote.settings.defaultAccount === "first");
+  await source.request({ body: { type: "create_workspace", name: "Worker", path: base } });
+  const w = source.snapshot().workspaces.find((w) => w.projectLink?.role === "worker")!;
+  await source.request({
+    body: {
+      type: "add_agent",
+      name: "Bot",
+      avatar: "x",
+      color: "red",
+      model: "claude-opus-5-5",
+      workspaceId: w.id,
+    },
+  });
+  host.lastSession!.emit("rateLimit", { rateLimitType: "seven_day" });
+  await wait(() => remote.settings.defaultAccount === "second");
+  const { s } = await create();
+  expect(s.getState().config.providerEnv?.CLAUDE_CODE_OAUTH_TOKEN).toBe("second-secret");
+});
 it("rejects reports queued offline before revocation and accepts fresh reports after regrant", async () => {
   const { create, projects, host, down, up, wait, repo, server } = await rig();
   const { tool, s } = await create();

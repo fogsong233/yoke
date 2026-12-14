@@ -106,12 +106,17 @@ export function sqlCache(storage: Storage, limit = maxTotal): PageCache {
         let used = Number(one("SELECT used FROM portable_budget WHERE id=1")?.used) + cost;
         if (used > limit) {
           let through = 0;
-          for (const row of exec("SELECT id,cost FROM portable_pages ORDER BY id")) {
+          const protectedScope = JSON.stringify("directory");
+          for (const row of exec(
+            "SELECT id,cost FROM portable_pages WHERE scope<>? ORDER BY id",
+            protectedScope,
+          )) {
             through = Number(row.id);
             used -= Number(row.cost);
             if (used <= limit) break;
           }
-          exec("DELETE FROM portable_pages WHERE id<=?", through);
+          if (used > limit) return;
+          exec("DELETE FROM portable_pages WHERE id<=? AND scope<>?", through, protectedScope);
         }
         const buffer = Buffer.from(data);
         const page = one(

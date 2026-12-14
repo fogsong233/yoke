@@ -33,6 +33,21 @@ function fixture(t: TestContext) {
   return { db, exec, transaction, state };
 }
 
+void test("page eviction keeps the directory needed to route offline reads", (t) => {
+  const adapter = fixture(t);
+  const cache = sqlCache(adapter, 1300);
+  cache.put("directory", "desktop", "one", "d".repeat(200));
+  cache.put("desktop/book", "a", "one", "a".repeat(400));
+  cache.put("desktop/book", "b", "two", "b".repeat(400));
+  assert.ok(cache.get("directory", "desktop"));
+  assert.equal(cache.get("desktop/book", "a"), undefined);
+  assert.ok(cache.get("desktop/book", "b"));
+  cache.put("desktop/book", "c", "three", "c".repeat(750));
+  assert.ok(cache.get("directory", "desktop"));
+  assert.ok(cache.get("desktop/book", "b"));
+  assert.equal(cache.get("desktop/book", "c"), undefined);
+});
+
 void test("a re-created Durable Object can read cached chunks and refill a checksum miss", (t) => {
   const { db, state } = fixture(t);
   const cache = hostedCache(state);

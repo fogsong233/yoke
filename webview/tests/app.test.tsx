@@ -107,6 +107,40 @@ function openSocket(
   });
 }
 
+const portableWorkspace = {
+  id: "w1",
+  name: "w",
+  project: "p",
+  hostId: "desktop",
+  portable: true,
+  cwd: "/repo",
+  agents: [AGENT],
+  messages: [],
+  createdAt: 1,
+};
+
+const desktop = (connected: boolean) => ({
+  id: "desktop",
+  label: "Desktop",
+  type: "remote",
+  connected,
+});
+
+function openPortable(online: boolean) {
+  const sock = FakeSocket.instances.at(-1)!;
+  act(() => sock.open());
+  sock.receive({
+    type: "init",
+    workspaces: [
+      portableWorkspace,
+      { ...portableWorkspace, id: "w2", name: "w2", portable: false },
+    ],
+    config: { presets: [], models: [], commands: [], hosts: {} },
+    hosts: [desktop(online)],
+  });
+  return sock;
+}
+
 // App connected to workspace w1 with `messages` as its newest page.
 function boot(
   messages: Message[],
@@ -759,6 +793,76 @@ describe("scrolling", () => {
     expect(next.frames()).toContainEqual(
       expect.objectContaining({ type: "load_messages", workspaceId: "w1" }),
     );
+  });
+});
+
+describe("portable history", () => {
+  const loads = (sock: FakeSocket) =>
+    sock
+      .frames()
+      .filter((f) => f.type === "load_messages")
+      .map((f) => [f.workspaceId, f.before]);
+
+  it("resyncs just the open portable conversation when the device comes back", () => {
+    render(<App />);
+    const sock = openPortable(true);
+    const update = (online: boolean) =>
+      sock.receive({ type: "hosts_update", hosts: [desktop(online)] });
+    sock.receive({ type: "workspace_messages", workspaceId: "w1", messages: [live] });
+    fireEvent.change(composer(), { target: { value: "my draft" } });
+    update(false);
+    sock.receive({
+      type: "workspace_updated",
+      workspace: { ...portableWorkspace, lastMessageAt: 8000 },
+    });
+    expect(loads(sock)).toEqual([["w1", undefined]]);
+    update(true);
+    update(true);
+    expect(loads(sock)).toEqual([
+      ["w1", undefined],
+      ["w1", undefined],
+    ]);
+    sock.receive({
+      type: "workspace_messages",
+      workspaceId: "w1",
+      messages: [{ ...live, content: "Finished elsewhere", status: "done" }],
+    });
+    expect(scroller().textContent).toContain("Finished elsewhere");
+    expect(composer().value).toBe("my draft");
+    selectWorkspace("w2");
+    update(false);
+    update(true);
+    selectWorkspace("w");
+    update(true);
+    expect(loads(sock).slice(2)).toEqual([
+      ["w2", undefined],
+      ["w1", undefined],
+    ]);
+    act(() => {
+      update(false);
+      update(true);
+    });
+    expect(loads(sock).slice(4)).toEqual([["w1", undefined]]);
+  });
+
+  it("retries the uncached page after a delayed device connection, once per reconnect", () => {
+    localStorage.setItem("activeWsId", "w1");
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    render(<App />);
+    const sock = openPortable(false);
+    expect(loads(sock)).toEqual([["w1", undefined]]);
+    const marks = () => sock.frames().filter((f) => f.type === "mark_seen");
+    expect(marks()).toHaveLength(0);
+    sock.receive({ type: "hosts_update", hosts: [desktop(true)] });
+    expect(loads(sock)).toHaveLength(2);
+    expect(marks()).toHaveLength(1);
+    sock.receive({ type: "hosts_update", hosts: [desktop(false)] });
+    sock.drop();
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    const fresh = openPortable(true);
+    expect(loads(fresh)).toEqual([["w1", undefined]]);
   });
 });
 
@@ -2906,6 +3010,44 @@ describe("message delivery", () => {
       act(async () => {
         await vi.waitFor(() => expect(messages(socket)).toHaveLength(count), { interval: 10 });
       });
+    it("protects portable drafts and retries on a Node center without changing other sends", async () => {
+      const db = mockOutbox();
+      try {
+        render(<App />);
+        const socket = openPortable(false);
+        await act(async () => {});
+        type("portable draft");
+        await send();
+        await waitForWrite(socket);
+        const first = messages(socket)[0];
+        expect(first.clientId).toBeTruthy();
+        expect(db.sends.size).toBe(1);
+        expect(composer().value).toBe("portable draft");
+        socket.receive({ ...ack(first.clientId, false), error: "Device offline" });
+        await act(async () => {});
+        expect(composer().value).toBe("portable draft");
+        socket.receive({ type: "hosts_update", hosts: [desktop(true)] });
+        await send();
+        await waitForWrite(socket, 2);
+        expect(messages(socket)[1]).toEqual(first);
+        socket.receive(ack(first.clientId));
+        await act(async () => {});
+        expect(composer().value).toBe("");
+        expect(db.sends.size).toBe(0);
+        selectWorkspace("w2");
+        await act(async () => {});
+        type("center draft");
+        await send();
+        expect(messages(socket)[2]).toEqual({
+          type: "send_message",
+          workspaceId: "w2",
+          content: "center draft",
+        });
+        expect(composer().value).toBe("");
+      } finally {
+        db.close();
+      }
+    });
     it("reuses an uncertain send across a reload and another tab, each awaiting its own receipt", async () => {
       const db = mockOutbox();
       try {

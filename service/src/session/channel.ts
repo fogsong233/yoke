@@ -202,8 +202,12 @@ export class Channel {
       this.connected = false;
       this.change(false, false);
     }
-    if (graceful && ws?.close) ws.close(1000);
-    else ws?.terminate();
+    try {
+      if (graceful && ws?.close) ws.close(1000);
+      else ws?.terminate();
+    } catch {
+      // The transport may already have closed before its close event is delivered.
+    }
   }
   private clear() {
     for (const p of this.waiting.values())

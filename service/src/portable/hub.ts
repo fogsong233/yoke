@@ -132,7 +132,11 @@ export class Libraries {
     }
   }
   private update(host: RemoteHost, library: string, list: Listing, live: boolean) {
-    const previous = this.owners.get(host.id);
+    let previous = this.owners.get(host.id);
+    if (previous && previous.library !== library) {
+      this.remove(previous);
+      previous = undefined;
+    }
     const keys = new Set<string>();
     for (const x of [...list.workspaces, ...list.projects]) {
       if (
@@ -151,6 +155,7 @@ export class Libraries {
     }
     const projects = new Set(list.projects.map((p) => p.id));
     for (const w of list.workspaces) {
+      w.portable = true;
       w.messages = [];
       if (w.projectLink && !projects.has(w.projectLink.projectId))
         throw Error("Unknown library project");
@@ -173,7 +178,7 @@ export class Libraries {
       if (JSON.stringify(p) !== JSON.stringify(old))
         this.emit({ type: "project_updated", project: p });
       const modules = list.issues[p.id] ?? [];
-      if (JSON.stringify(modules) !== JSON.stringify(prior?.issues[p.id]))
+      if (JSON.stringify(modules) !== JSON.stringify(prior?.issues[p.id] ?? []))
         this.emit({ type: "project_issues", projectId: p.id, modules });
     }
     for (const w of list.workspaces) {
@@ -207,8 +212,9 @@ export class Libraries {
   private rewrite(o: Owner, frame: Frame) {
     const adjust = (m: unknown) => {
       const item = m as { images?: { url: string }[] };
-      for (const a of item.images ?? []) {
-        if (!photo.test(a.url)) throw Error("Invalid attachment");
+      if (!item.images) return;
+      item.images = item.images.filter((a) => photo.test(a.url));
+      for (const a of item.images) {
         a.url = "api/library/" + o.scope + "/" + a.url;
       }
     };

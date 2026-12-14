@@ -178,6 +178,14 @@ it("reads old uploads and safely reuses identical images on retries with the ori
   expect(core.call).toHaveBeenCalledTimes(2);
 });
 
+it("serves historical compressed pictures using the actual media type", async () => {
+  const { source, base } = temporary();
+  const jpeg = Buffer.from("ffd8ffe000000000ffda0000ffd9", "hex");
+  fs.mkdirSync(path.join(base, "uploads"), { recursive: true });
+  fs.writeFileSync(path.join(base, oldURL), jpeg);
+  const answer = await source.request({ body: { type: "library_image", url: oldURL } });
+  expect(JSON.parse(answer.data!)).toMatchObject({ mime: "image/jpeg" });
+});
 it("blocks path traversal, invalid images, hard links and oversized files without touching the library", async () => {
   const { source, base } = temporary();
   for (const bad of [

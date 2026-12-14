@@ -322,6 +322,7 @@ export interface HostInfo {
   label: string;
   type: "local" | "remote";
   connected: boolean;
+  reconnects?: number;
 }
 
 export interface HostConfig {
@@ -338,6 +339,7 @@ export interface Workspace {
   name: string;
   project: string;
   hostId: string;
+  portable?: boolean;
   cwd: string;
   git?: GitInfo | null;
   pr?: PrInfo | null;
@@ -431,6 +433,8 @@ export function useServer() {
   const managedCenter = import.meta.env.MODE === "cloudflare";
   const signingOut = useRef(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const workspacesRef = useRef(workspaces);
+  workspacesRef.current = workspaces;
   const [projects, setProjects] = useState<Project[]>([]);
   // By project; a project with no issues has no entry.
   const [issues, setIssues] = useState<Record<string, IssueModules>>({});
@@ -632,7 +636,13 @@ export function useServer() {
         }
 
         case "hosts_update":
-          setHosts(msg.hosts as HostInfo[]);
+          setHosts((prev) =>
+            (msg.hosts as HostInfo[]).map((host) => {
+              const old = prev.find((h) => h.id === host.id);
+              const reconnects = (old?.reconnects ?? 0) + Number(host.connected && !old?.connected);
+              return reconnects ? { ...host, reconnects } : host;
+            }),
+          );
           break;
 
         case "commands_update":
@@ -1325,13 +1335,15 @@ export function useServer() {
           images: Array.isArray(images) ? images : undefined,
         };
         const upload = images && !Array.isArray(images) ? images : undefined;
-        const ticket = connection.sendAck
+        const sendAck =
+          connection.sendAck || workspacesRef.current.find((w) => w.id === wsId)?.portable;
+        const ticket = sendAck
           ? await outbox.reserve(outgoing, upload?.files ?? []).catch(() => {
               setLastError("Could not prepare this message. Check the files and try again.");
               return null;
             })
           : null;
-        if (connection.sendAck && !ticket) return false;
+        if (sendAck && !ticket) return false;
         if (!available()) return offline();
         const uploaded = upload ? await upload.upload() : outgoing.images;
         if (uploaded === null) return false;

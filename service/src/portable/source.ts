@@ -106,10 +106,9 @@ function read(file: string, max: number) {
   }
 }
 
-function mediaType(url: string, data: Buffer) {
+function mediaType(data: Buffer) {
   const type = format(data);
-  const ext = path.extname(url).slice(1).toLowerCase();
-  if (!type || type.ext !== (ext === "jpeg" ? "jpg" : ext)) throw Error("Invalid image");
+  if (!type) throw Error("Invalid image");
   return type.mime;
 }
 
@@ -126,7 +125,7 @@ function acceptUploads(base: string, { body, uploads }: Request) {
     bytes += data.length;
     if (data.length > 5 * mib || bytes > 8 * mib || data.toString("base64") !== encoded)
       throw Error("Invalid image data");
-    mediaType(url, data);
+    mediaType(data);
     const file = path.join(dir, path.basename(url));
     if (fs.lstatSync(file, { throwIfNoEntry: false })) {
       if (!read(file, 5 * mib).equals(data)) throw Error("Image name collision");
@@ -273,7 +272,7 @@ export class Source {
           5 * mib,
         );
         data = JSON.stringify({
-          mime: mediaType(body.url, bytes),
+          mime: mediaType(bytes),
           base64: bytes.toString("base64"),
         });
       } else if (body.type === "library_note") {

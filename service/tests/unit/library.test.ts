@@ -6,6 +6,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Library } from "../../src/server/library";
+import { GitScanner } from "../../src/repo/scanner";
 import { historyFile, saveIndex, saveWorkspace, closeHistory } from "../../src/workspace/state";
 import type { Message } from "../../src/workspace/workspace";
 import { ProjectStore } from "../../src/project/store";
@@ -57,11 +58,14 @@ async function create(base: string, l: Library) {
 }
 it("uses local metadata and shared boards without listening, and denies server control", async () => {
   const listen = vi.spyOn(http.Server.prototype, "listen");
+  const scan = vi.spyOn(GitScanner.prototype, "scan");
+  onTestFinished(() => scan.mockRestore());
   onTestFinished(() => listen.mockRestore());
   const { base, start, frames } = setup(),
     l = start();
   const workspaceId = await create(base, l);
   expect(listen).not.toHaveBeenCalled();
+  expect(scan).toHaveBeenCalled();
   const p = l.snapshot().projects[0];
   await l.request({ type: "rename_project", projectId: p.id, name: "New name" });
   expect(l.snapshot().projects[0].name).toBe("New name");
@@ -184,9 +188,13 @@ it("matches retries by ordered attachment bytes and name rather than the upload 
   expect(host.lastSession!.sent).toHaveLength(1);
   expect(host.lastSession!.sent[0]).toContain(path.join(base, "uploads", "1-x.jpg"));
 });
-it.each(["outside", undefined])(
-  "hides remote records in a mixed store with project host %s without dropping original records",
-  async (projectHost) => {
+it.each([
+  ["outside", "outside", "local"],
+  [undefined, "outside", "local"],
+  ["local", "local", "outside"],
+])(
+  "preserves a mixed project with project host %s, lead on %s and worker on %s",
+  async (projectHost, leadHost, workerHost) => {
     const { base, start } = setup();
     const projectStore = new ProjectStore(base);
     const remote = projectStore.create("External", base);
@@ -197,7 +205,7 @@ it.each(["outside", undefined])(
       id: "foreign",
       name: "Foreign",
       project: "Private",
-      hostId: "outside",
+      hostId: leadHost,
       cwd: base,
       createdAt: 1,
       agents: [],
@@ -215,8 +223,8 @@ it.each(["outside", undefined])(
     });
     saveWorkspace(base, {
       id: "related",
-      name: "Local teammate",
-      hostId: "local",
+      name: "Teammate",
+      hostId: workerHost,
       project: "Private",
       projectLink: { projectId: remote.id, role: "worker" },
       agents: [],
@@ -238,13 +246,19 @@ it.each(["outside", undefined])(
     await expect(
       l.request({ type: "rename_project", projectId: remote.id, name: "changed" }),
     ).rejects.toThrow(/Unknown/);
+    await expect(l.request({ type: "delete_project", projectId: remote.id })).rejects.toThrow(
+      /Unknown/,
+    );
     await create(base, l);
     expect((await l.request({ type: "search", query: "private-keyword" }))?.hits).toEqual([]);
-    l.close();
+    const libraryProjects = l.snapshot().projects.map((p) => p.id);
+    const reopened = start();
+    expect(reopened.snapshot().projects.map((p) => p.id)).toEqual(libraryProjects);
+    reopened.close();
     expect(headers.map((f) => fs.readFileSync(f))).toEqual(before);
     expect(new ProjectStore(base).get(remote.id)?.name).toBe("External");
-    expect(fs.readFileSync(path.join(base, ".agent-team/cache/index.json"), "utf8")).toContain(
-      '"foreign"',
-    );
+    const index = fs.readFileSync(path.join(base, ".agent-team/cache/index.json"), "utf8");
+    expect(index).toContain('"foreign"');
+    expect(index).toContain('"related"');
   },
 );

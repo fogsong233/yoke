@@ -235,7 +235,11 @@ export class Center {
     ) {
       try {
         const item = await this.panel.libraries.picture(url.pathname);
-        if (item) return binary(Buffer.from(item.base64, "base64"), url.pathname);
+        if (item) {
+          const response = binary(Buffer.from(item.base64, "base64"), url.pathname);
+          response.headers.set("Content-Type", item.mime);
+          return response;
+        }
       } catch {
         return new Response(null, { status: 503 });
       }

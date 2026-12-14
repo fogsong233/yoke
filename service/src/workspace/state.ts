@@ -114,32 +114,42 @@ export function saveIndex(baseDir: string, workspaceIds: string[]): void {
   writeJson(indexPath(baseDir), { workspaceIds });
 }
 
-export function localLead(baseDir: string, id: string, projectId: string) {
-  if (!/^[\w-]+$/.test(id)) return false;
-  const w = readJson<WorkspaceState>(metaPath(baseDir, id));
-  return (
-    w?.id === id &&
-    (w.hostId || "local") === "local" &&
-    w.projectLink?.role === "lead" &&
-    w.projectLink.projectId === projectId
-  );
+function workspaceHeaders(baseDir: string, strict: boolean) {
+  const index = readJson<StateIndex>(indexPath(baseDir));
+  if (!index && strict && fs.existsSync(indexPath(baseDir)))
+    throw Error("Unreadable workspace index");
+  if (!index) return [];
+  return index.workspaceIds.map((id) => ({
+    id,
+    state: readJson<WorkspaceState>(metaPath(baseDir, id)),
+  }));
+}
+
+export function libraryIndex(baseDir: string) {
+  const headers = workspaceHeaders(baseDir, true);
+  const leads = new Map<string, string>();
+  const mixed = new Set<string>();
+  for (const { id, state } of headers) {
+    if (!state?.projectLink) continue;
+    const { projectId, role } = state.projectLink;
+    if (state.id !== id || (state.hostId || "local") !== "local") mixed.add(projectId);
+    else if (role === "lead" && /^[\w-]+$/.test(id)) leads.set(projectId, id);
+  }
+  // Deleting a project must also unlink its workers, including archived ones.
+  for (const projectId of mixed) leads.delete(projectId);
+  return { headers, leads };
 }
 
 export function loadAll(
   baseDir: string,
   local: (id: string) => boolean = () => true,
   include?: (id: string, state: WorkspaceState | null) => boolean,
+  headers = workspaceHeaders(baseDir, !!include),
 ): WorkspaceState[] {
-  const index = readJson<StateIndex>(indexPath(baseDir));
-  if (!index && include && fs.existsSync(indexPath(baseDir)))
-    throw Error("Unreadable workspace index");
-  if (!index) return [];
-
   const results: WorkspaceState[] = [];
-  for (const id of index.workspaceIds) {
-    const file = metaPath(baseDir, id);
-    const ws = readJson<WorkspaceState>(file);
+  for (const { id, state: ws } of headers) {
     if ((include && !include(id, ws)) || !ws) continue;
+    const file = metaPath(baseDir, id);
     if (local(ws.hostId || "local")) {
       ws.cwd = fromMsysPath(ws.cwd);
       for (const agent of ws.agents ?? []) {

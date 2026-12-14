@@ -145,6 +145,9 @@ export class ExecutionNode {
   }
   private apply() {
     this.source?.apply();
+    this.applySessions();
+  }
+  private applySessions() {
     if (this.account && !Object.hasOwn(this.config.accounts, this.account)) this.account = null;
     for (const { s, account } of this.sessions.values())
       s.setProviderEnv?.(
@@ -171,10 +174,15 @@ export class ExecutionNode {
     this.browser.close();
   }
   private publishFrame(frame: Record<string, unknown>) {
+    if (frame.type === "default_account") {
+      this.account = loadSettings(this.base).defaultAccount ?? null;
+      this.applySessions();
+      return;
+    }
     if (!this.subscribed || !this.channel.connected || !this.source) return;
     if (
       typeof frame.type === "string" &&
-      /^(workspace_(created|updated|deleted|archived|unarchived)|project_(updated|issues|deleted)|agent_(added|removed|idle|busy|updated)|message_done|workspace_seen)$/.test(
+      /^(workspace_(created|updated|deleted|archived|unarchived|git_update)|project_(updated|issues|deleted)|agent_(added|removed|idle|busy|updated)|message_done|workspace_seen)$/.test(
         frame.type,
       )
     ) {

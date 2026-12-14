@@ -159,7 +159,7 @@ export async function resources(request: WorkerRequest, panel: Resources): Promi
     const ref = (query.path ?? ".").trim().replaceAll("\\", "/");
     const shared = location.projectId && /^notes(\/|$)/.test(ref) && op === "/api/file";
     const note = () => location.projectId && panel.note(location.projectId, ref);
-    if (project && shared) {
+    if (shared && (project || !panel.hosts.get(location.hostId)?.connected)) {
       const data = await note();
       return data ? json({ ...data, ref }) : json({ error: "Note not found" }, 404);
     }

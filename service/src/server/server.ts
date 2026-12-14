@@ -21,7 +21,7 @@ import {
   deleteWorkspaceState,
   saveIndex,
   loadAll,
-  localLead,
+  libraryIndex,
   loadWorkspaceMessages,
   historyOf,
   historyFile,
@@ -143,20 +143,23 @@ export class Server {
       (w) =>
         this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
     );
+    const index = library ? libraryIndex(baseDir) : undefined;
     this.projects = new ProjectManager(
       baseDir,
       this.projectHost(),
-      library
+      index
         ? (p) =>
             (p.hostId || "local") === "local" &&
             !!p.leadWorkspaceId &&
-            localLead(baseDir, p.leadWorkspaceId, p.id)
+            index.leads.get(p.id) === p.leadWorkspaceId
         : undefined,
     );
     if (library) {
       this.listening = Promise.resolve(0);
-      this.restoreState();
+      this.restoreState(index);
       this.history.changed();
+      void this.git.scan();
+      this.branchTimer = setInterval(() => void this.git.scan(), 3000);
       this.sweepArchives();
       this.archiveTimer = setInterval(() => this.sweepArchives(), 3600_000);
       return;
@@ -1358,11 +1361,11 @@ systemctl --user restart agent-team-server
     this.persistIndex();
   }
 
-  private restoreState(): void {
+  private restoreState(index?: ReturnType<typeof libraryIndex>): void {
     const states = loadAll(
       this.baseDir,
       (id) => this.hostRegistry.get(id)?.type === "local",
-      this.library
+      index
         ? (id, state) => {
             if (
               state?.id === id &&
@@ -1374,6 +1377,7 @@ systemctl --user restart agent-team-server
             return false;
           }
         : undefined,
+      index?.headers,
     );
     if (states.length === 0) return;
 

@@ -157,6 +157,8 @@ export class RemoteHost implements Host {
       },
       (online, reset) => {
         this.ready = false;
+        // A replayed snapshot can precede this connection's settings and subscription.
+        this.libraryId = undefined;
         if (online && reset) for (const s of this.sessions.values()) s.restore();
         changed();
       },
