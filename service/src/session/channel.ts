@@ -147,8 +147,19 @@ export class Channel {
   private enqueue(data: object) {
     const msg = JSON.stringify({ ...data, seq: this.sent + 1 });
     if (Buffer.byteLength(msg) > 96 * 1024 * 1024) throw Error("Device message exceeds 96 MiB");
-    this.outbox.set(++this.sent, msg);
-    if (this.connected) this.socket?.send(msg);
+    const seq = ++this.sent;
+    this.outbox.set(seq, msg);
+    try {
+      if (this.connected) this.socket?.send(msg);
+    } catch {
+      this.discard(seq);
+      this.disconnect();
+      throw new DeviceUnavailable(503);
+    }
+  }
+  private discard(seq: number) {
+    // A rejected write must not replay, but the next frame must stay contiguous.
+    if (this.outbox.has(seq)) this.outbox.set(seq, JSON.stringify({ seq, payload: null }));
   }
   notify(method: string, payload: unknown) {
     this.enqueue({ method, payload });
@@ -164,8 +175,7 @@ export class Channel {
       const seq = this.sent;
       const cancel = (status: 503 | 504 = 503) => {
         if (!this.waiting.delete(id)) return;
-        // Keep the sequence contiguous without replaying a timed-out write.
-        if (this.outbox.has(seq)) this.outbox.set(seq, JSON.stringify({ seq, payload: null }));
+        this.discard(seq);
         clearTimeout(timer);
         reject(new DeviceUnavailable(status));
       };

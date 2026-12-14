@@ -284,6 +284,27 @@ it("deduplicates accepted commands and discards unresolved requests on a new pee
   }
 });
 
+it("does not replay a settings write rejected by a synchronous send error", async () => {
+  const { remote, node, up, wait, repo } = await rig();
+  const channel = remote.channel;
+  const original = node["channel"]["handle"];
+  const calls: string[] = [];
+  node["channel"]["handle"] = (method, payload) => {
+    calls.push(method);
+    return original(method, payload);
+  };
+  vi.spyOn(channel["socket"]!, "send").mockImplementationOnce(() => {
+    throw Error("closed during send");
+  });
+  await expect(remote.request("settings", { body: {} })).rejects.toThrow();
+  channel.disconnect();
+  await up();
+  await wait(() => remote.connected);
+  await remote.request("dirs", { cwd: repo });
+  expect(calls).not.toContain("settings");
+  expect(calls).toContain("dirs");
+});
+
 async function rig() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "remote-"));
   const repo = path.join(root, "repo"),
