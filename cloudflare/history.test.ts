@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import type { DurableObjectState, WebSocket } from "@cloudflare/workers-types";
 import { RemoteHost } from "../service/src/session/remote";
 import { Workspace, type Message } from "../service/src/workspace/workspace";
+import { History } from "./history";
 import { Panel } from "./panel";
 import { Store } from "./store";
 
@@ -82,6 +83,43 @@ function connect(panel: Panel) {
     return frame;
   };
 }
+
+void test("search advances past a thousand results without repeating a page", async (t) => {
+  const { state, w } = fixture(t);
+  const store = new Store(state);
+  for (let i = 0; i < 1003; i++) w.messages.push(msg(i));
+  store.save(w);
+  const history = new History(store, new Map([[w.id, w]]));
+  for (const offset of [1000, 1001, 1002]) {
+    const { hits, more } = await history.search({ terms: ["msg"], limit: 1, offset });
+    assert.deepEqual(
+      hits.map((h) => h.message),
+      ["q" + (1002 - offset)],
+    );
+    assert.equal(more, offset < 1002);
+  }
+});
+
+void test("a streaming entry handle cannot change from the output to its tool call", async (t) => {
+  const { state, w } = fixture(t);
+  const store = new Store(state);
+  const m = msg(1, {
+    kind: "agent",
+    status: "streaming",
+    content: "",
+    events: [{ kind: "tool_use", toolName: "Read", content: "file", toolResult: "contents" }],
+  });
+  w.messages.push(m);
+  store.save(w);
+  const history = new History(store, new Map([[w.id, w]]));
+  const { hits } = await history.search({ terms: ["contents"], limit: 1 });
+  assert.equal(hits[0].kind, "tool_output");
+  m.content = "reply";
+  store.save(w);
+  const result = await history.read(hits[0].entry, 1, 1);
+  assert.deepEqual(result?.lines, ["contents"]);
+  assert.equal(result?.kind, "tool_output");
+});
 
 void test("cold start skips completed bodies and SQLite pages include all boundary ties", (t) => {
   const { state, hosts, w, reads } = fixture(t);
