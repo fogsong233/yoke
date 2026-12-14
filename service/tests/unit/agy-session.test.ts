@@ -1172,16 +1172,27 @@ describe("the panel's tasks", () => {
     s.abort();
   });
 
+  function heldCommand() {
+    const gate = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-"));
+    const command = `while test -d ${path.basename(gate)}; do sleep 0.1; done; echo sub`;
+    return { command, release: () => fs.rmdirSync(gate) };
+  }
+
   it("waits for the end of a subagent's command, listed meanwhile, as agy's stream shows no call to card", async () => {
     const { s, events } = session();
     void s.send("go");
     await flush();
-    const answer = tool(s, "run").handler({ command: "sleep 3.5; echo sub", wait_seconds: 1 });
-    await until(() => s.backgroundTaskList.length === 1, 4_000);
-    expect(s.backgroundTaskList[0]).toMatchObject({
-      type: "local_bash",
-      description: "sleep 3.5; echo sub",
-    });
+    const { command, release } = heldCommand();
+    const answer = tool(s, "run").handler({ command, wait_seconds: 1 });
+    try {
+      await until(() => s.backgroundTaskList.length === 1, 4_000);
+      expect(s.backgroundTaskList[0]).toMatchObject({
+        type: "local_bash",
+        description: command,
+      });
+    } finally {
+      release();
+    }
     expect(await answer).toMatch(/^The command exited with code 0[\s\S]*\nsub$/);
     expect(s.backgroundTaskList).toEqual([]);
     expect(events.some((e) => e.kind === "subagent_start" || e.kind === "subagent_done")).toBe(
@@ -1195,13 +1206,18 @@ describe("the panel's tasks", () => {
     void s.send("go");
     await flush();
     let answered = false;
+    const { command, release } = heldCommand();
     const answer = tool(s, "run")
-      .handler({ command: "sleep 3.5; echo sub", wait_seconds: 1 })
+      .handler({ command, wait_seconds: 1 })
       .finally(() => (answered = true));
-    await until(() => s.backgroundTaskList.length === 1, 4_000);
-    await s.interrupt();
-    await sleep(100);
-    expect(answered).toBe(false);
+    try {
+      await until(() => s.backgroundTaskList.length === 1, 4_000);
+      await s.interrupt();
+      await sleep(100);
+      expect(answered).toBe(false);
+    } finally {
+      release();
+    }
     expect(await answer).toMatch(/^The command exited with code 0[\s\S]*\nsub$/);
     s.abort();
   }, 10_000);
