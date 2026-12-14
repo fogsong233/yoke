@@ -1,7 +1,7 @@
 import type { RemoteHost } from "../session/remote";
 import type { HostInfo } from "../session/host";
 import { notesTool } from "./notes";
-import { checkToolAccess } from "./tool-access";
+import { checkToolAccess, withToolAccess } from "./tool-access";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -361,8 +361,7 @@ export class ProjectManager {
     }
     // The tools' instructions carry the name.
     for (const w of this.members(id)) {
-      const tools = this.toolsFor(w);
-      for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+      this.installTools(w);
     }
     this.changed(id);
   }
@@ -560,6 +559,28 @@ export class ProjectManager {
   private workerModels(id?: string): string[] {
     const first = this.defaultModel(id).model;
     return [first, ...panelModels().filter((m) => m !== first)];
+  }
+
+  installTools(w: Workspace, agentId?: string) {
+    const tools = this.toolsFor(w);
+    if (!tools) return;
+    const localLead = w.projectLink?.role === "lead" && !this.host.remote?.(w.hostId);
+    for (const [id, entry] of w.agents) {
+      if (agentId !== undefined && agentId !== id) continue;
+      let assigned = tools;
+      if (localLead) {
+        // A local lead can wait on a remote directory lookup without passing through RemoteHost.
+        const allowed = () => w.agents.get(id) === entry;
+        const bound = tools.tools.map((tool) => {
+          if (tool.name !== "start_session") return tool;
+          const handler: typeof tool.handler = (args) =>
+            withToolAccess(allowed, () => tool.handler(args));
+          return { ...tool, handler };
+        });
+        assigned = { ...tools, tools: bound };
+      }
+      entry.session.setPanelTools?.(assigned);
+    }
   }
 
   // The tools a project workspace's agents get: the lead's or a worker's.

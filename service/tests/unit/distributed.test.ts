@@ -615,6 +615,42 @@ it.each(["waiting", "sleeping"] as const)(
   },
 );
 
+it.each(["caller", "renamed caller", "other"] as const)(
+  "checks the local lead caller while resolving a remote worker after removing %s",
+  async (removed) => {
+    const { server, host, repo, projects, remote, wait } = await rig();
+    const local = new FakeHost();
+    server["hostRegistry"].register(local);
+    const project = projects.create("mixed", repo, undefined, "local");
+    const lead = server["workspaces"].get(project.leadWorkspaceId!)!;
+    const caller = local.lastSession!;
+    const id = lead.resolveAgent()!.info.id;
+    server["addAgentTo"](lead, "Other", "claude-opus-5-5", "", "");
+    const other = [...lead.agents.keys()].find((k) => k !== id)!;
+    if (removed === "renamed caller") projects.rename(project.id, "renamed");
+    const start = caller.panelTools!.tools.find((t) => t.name === "start_session")!;
+    let release!: (value: { cwd: string }) => void;
+    const gate = new Promise<{ cwd: string }>((resolve) => {
+      release = resolve;
+    });
+    const request = vi.spyOn(remote, "request").mockReturnValueOnce(gate);
+    const pending = start.handler({ title: "late", cwd: repo, host_id: "r", task: "late worker" });
+    await wait(() => request.mock.calls.length === 1);
+    expect(request).toHaveBeenCalledWith("resolve", expect.anything());
+    lead.removeAgent(removed === "other" ? other : id);
+    expect(lead.agents.size).toBe(1);
+    release({ cwd: repo });
+    if (removed === "other") {
+      await expect(pending).resolves.toContain("Started session");
+      await wait(() => !!host.lastSession?.sent.length);
+      expect(host.lastSession!.sent).toEqual(["[From the project lead]\n\nlate worker"]);
+    } else {
+      await expect(pending).rejects.toThrow(/permission|unavailable/i);
+      expect(server["workspaces"].size).toBe(1);
+      expect(host.lastSession).toBeNull();
+    }
+  },
+);
 it("rejects a worker if its project disappears while resolving the directory", async () => {
   const { create, projects, remote, repo, server, host } = await rig();
   const { tool, project, s } = await create();

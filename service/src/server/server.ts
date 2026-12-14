@@ -912,8 +912,7 @@ export class Server {
       },
       account,
     );
-    const tools = this.projects.toolsFor(workspace);
-    if (tools) workspace.agents.get(agent.id)?.session.setPanelTools?.(tools);
+    this.projects.installTools(workspace, agent.id);
     this.persistWorkspaceNow(workspace.id);
     // With its runtime state (effort, the levels it takes), as agent_updated sends it.
     const entry = workspace.agents.get(agent.id);
@@ -1206,8 +1205,7 @@ systemctl --user restart agent-team-server
       this.workspaces.set(workspace.id, workspace);
       // Turns the stop cut short are written (and searchable) right away.
       if (workspace.hasChanges()) this.persistWorkspaceNow(workspace.id);
-      const tools = this.projects.toolsFor(workspace);
-      if (tools) for (const a of workspace.agents.values()) a.session.setPanelTools?.(tools);
+      this.projects.installTools(workspace);
     }
     // Messages still queued when the server went down, and retries of turns
     // a rate limit paused; spaced out so a restart does not start many CLI
