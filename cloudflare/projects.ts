@@ -1,0 +1,284 @@
+import { randomUUID } from "node:crypto";
+import type { Store } from "./store";
+import { z } from "zod";
+import { MODEL_OPTIONS, backendForModel } from "../service/src/config/presets";
+import { ProjectManager, type ProjectHost } from "../service/src/project/manager";
+import { RemoteHost } from "../service/src/session/remote";
+import {
+  Workspace,
+  type WorkspaceCallbacks,
+  type ProjectLink,
+  type Message,
+} from "../service/src/workspace/workspace";
+import { ProjectData } from "./project-store";
+
+const unavailable = (): never => {
+  throw Error("History tools are unavailable on this center");
+};
+type Emit = (body: { type: string; workspaceId?: string; [key: string]: unknown }) => void;
+const id = z.string().min(1).max(4096);
+const action = z.object({
+  type: z.enum([
+    "create_workspace",
+    "create_project",
+    "delete_project",
+    "rename_project",
+    "archive_project",
+    "archive_workspace",
+    "unarchive_workspace",
+    "delete_workspace",
+    "purge_archived",
+    "set_reporting",
+    "add_agent",
+  ]),
+  hostId: id.optional(),
+  projectId: id.nullish(),
+  workspaceId: id.optional(),
+  path: z.string().max(4096).optional(),
+  projectName: z.string().max(4096).optional(),
+  name: z.string().max(4096).optional(),
+  model: z.string().optional(),
+  avatar: z.string().optional(),
+  color: z.string().optional(),
+  account: z.string().optional(),
+  effort: z.string().optional(),
+  archived: z.boolean().optional(),
+  reports: z.boolean().optional(),
+});
+
+export class Projects {
+  readonly manager: ProjectManager;
+  private data: ProjectData;
+  constructor(
+    store: Store,
+    private hosts: Map<string, RemoteHost>,
+    private workspaces: Map<string, Workspace>,
+    private callbacks: WorkspaceCallbacks,
+    private save: (w: Workspace) => void,
+    private remove: (id: string) => void,
+    private emit: Emit,
+    history?: ProjectHost["history"],
+  ) {
+    this.data = new ProjectData(store["state"]);
+    const source: Store & {
+      messages?(id: string): Iterable<Message>;
+    } = store;
+    // A retired device is offline. Undefined would select the manager's local Git and filesystem paths.
+    const missing = new RemoteHost("offline", "Offline", "", () => {});
+    this.manager = new ProjectManager(this.data, {
+      workspace: (id) => workspaces.get(id),
+      workspaces: () => workspaces.values(),
+      createWorkspace: (name, cwd, link, device) => this.create(name, cwd, link, id.parse(device)),
+      remote: (device) => hosts.get(device ?? "") ?? missing,
+      devices: () => Array.from(hosts.values(), (h) => h.getInfo()),
+      projectDefaults: (device) => hosts.get(device ?? "")?.settings.projects ?? {},
+      addAgent: (...args) => this.add(...args),
+      removeWorkspace: remove,
+      archiveWorkspace: (w) => this.archive(w),
+      restoreWorkspace: (w) => this.restore(w),
+      loadWorkspace: (w) => w.messagesLoaded,
+      resumeInterrupted: false,
+      messages: (w) => source.messages?.(w.id) ?? w.getMessages(),
+      history: history ?? {
+        search: unavailable,
+        entries: () => Promise.resolve([]),
+        read: unavailable,
+        sql: unavailable,
+      },
+      persistWorkspace: save,
+      saveWorkspaceNow: save,
+      workspaceChanged: (w) => {
+        save(w);
+        emit({
+          type: "workspace_updated",
+          workspace: { ...w.getInfo(false), awaitsUser: this.manager.awaitsUser(w) },
+        });
+      },
+      broadcast: (msg) => emit(msg as Parameters<Emit>[0]),
+    });
+  }
+  initialize() {
+    for (const w of this.workspaces.values()) {
+      const link = w.projectLink;
+      if (link?.role !== "lead" || this.data.get(link.projectId)) continue;
+      this.data.save({
+        id: link.projectId,
+        name: w.name.replace(/ · lead$/, ""),
+        root: w.cwd,
+        hostId: w.hostId,
+        leadWorkspaceId: w.id,
+        createdAt: w.createdAt,
+        archivedAt: w.archivedAt,
+      });
+    }
+    for (const w of this.workspaces.values()) {
+      const tools = this.manager.toolsFor(w);
+      for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+    }
+    this.manager.archiveShelved();
+    this.manager.recheckWorkers();
+  }
+  get(projectId: string) {
+    const p = this.manager.get(projectId);
+    return p?.hostId ? { root: p.root, hostId: p.hostId } : undefined;
+  }
+  note(projectId: string, path: string) {
+    return this.data.note(projectId, path);
+  }
+  member(w: Workspace, agentId: string) {
+    if (this.workspaces.get(w.id) !== w || !w.agents.has(agentId))
+      throw Error("Agent is not a member of this workspace");
+    return w.agents.get(agentId)!;
+  }
+  private target(device?: string) {
+    const h = device
+      ? this.hosts.get(device)
+      : this.hosts.size === 1
+        ? [...this.hosts.values()][0]
+        : undefined;
+    if (!h?.connected) throw Error("Select an online device");
+    return h;
+  }
+  private create(name: string, cwd: string, link: ProjectLink, device: string) {
+    this.target(device);
+    const w = new Workspace(
+      randomUUID(),
+      name,
+      cwd.split(/[\\/]/).at(-1) || name,
+      device,
+      cwd,
+      this.hosts,
+      this.callbacks,
+    );
+    w.projectLink = link;
+    this.workspaces.set(w.id, w);
+    this.save(w);
+    this.emit({ type: "workspace_created", workspace: w.getInfo() });
+    return w;
+  }
+  private add(
+    w: Workspace,
+    name: string,
+    model: string,
+    avatar: string,
+    color: string,
+    effort?: string,
+    account?: string,
+  ) {
+    const host = this.target(w.hostId);
+    const preset = MODEL_OPTIONS.find((m) => m.id === model);
+    if (!preset) throw Error("Unknown model");
+    if (account && !host.settings.accounts.includes(account)) throw Error("Unknown account");
+    const backend = backendForModel(model);
+    const info = w.addAgent(
+      name,
+      model,
+      avatar,
+      color,
+      {
+        backend,
+        effort: effort || preset.effort,
+        permissionMode: backend === "claude" ? "bypassPermissions" : undefined,
+      },
+      account,
+    );
+    const entry = this.member(w, info.id);
+    entry.session.setPanelTools?.(this.manager.toolsFor(w));
+    this.emit({ type: "agent_added", workspaceId: w.id, agent: w.agentInfo(entry) });
+  }
+  private archive(w: Workspace) {
+    if (w.isArchived) return true;
+    if (!w.isIdle) return false;
+    w.abortAll();
+    w.settleForArchive();
+    w.archivedAt = Date.now();
+    this.emit({ type: "workspace_archived", workspaceId: w.id, archivedAt: w.archivedAt });
+    return true;
+  }
+  restore(w: Workspace) {
+    if (!w.isArchived) return true;
+    w.archivedAt = null;
+    this.emit({ type: "workspace_unarchived", workspaceId: w.id });
+    this.manager.restored(w);
+    this.manager.showAwaiting(w);
+    return true;
+  }
+  private delete(w: Workspace) {
+    const link = w.projectLink;
+    if (link?.role === "lead" && this.manager.get(link.projectId))
+      return this.manager.delete(link.projectId);
+    this.manager.forget(w);
+    this.remove(w.id);
+  }
+  handle(raw: unknown, live: () => boolean) {
+    if (!action.shape.type.safeParse((raw as { type: string }).type).success) return false;
+    const m = action.parse(raw);
+    switch (m.type) {
+      case "create_workspace":
+      case "create_project":
+        return this.resolve(m, live);
+      case "delete_project":
+        this.manager.delete(id.parse(m.projectId));
+        break;
+      case "rename_project":
+        this.manager.rename(id.parse(m.projectId), id.parse(m.name));
+        break;
+      case "archive_project":
+        this.manager.setArchived(id.parse(m.projectId), m.archived !== false);
+        break;
+      case "purge_archived":
+        for (const w of [...this.workspaces.values()]) {
+          if (!w.isArchived || w.projectLink?.role === "lead") continue;
+          if (m.projectId !== undefined && (w.projectLink?.projectId ?? null) !== m.projectId)
+            continue;
+          this.delete(w);
+        }
+        break;
+      default: {
+        const w = this.workspaces.get(id.parse(m.workspaceId));
+        if (!w) throw Error("Unknown workspace");
+        switch (m.type) {
+          case "add_agent":
+            this.add(
+              w,
+              id.parse(m.name),
+              id.parse(m.model),
+              m.avatar ?? "",
+              m.color ?? "",
+              m.effort,
+              m.account,
+            );
+            break;
+          case "set_reporting":
+            this.manager.setReporting(w.id, z.boolean().parse(m.reports));
+            break;
+          case "archive_workspace":
+            if (w.projectLink?.role === "lead") throw Error("Archive the project with its lead");
+            if (!this.archive(w)) throw Error("Workspace is still busy");
+            break;
+          case "unarchive_workspace":
+            this.restore(w);
+            break;
+          case "delete_workspace":
+            this.delete(w);
+            break;
+        }
+      }
+    }
+    return true;
+  }
+  private async resolve(m: z.infer<typeof action>, live: () => boolean) {
+    const host = this.target(m.hostId);
+    const { cwd, root } = await host.request<{ cwd: string; root: string }>("resolve", {
+      cwd: m.path ?? "",
+    });
+    if (!cwd || !host.connected || !live()) throw Error("Device or browser disconnected");
+    const name = m.name?.trim() || cwd.split(/[\\/]/).at(-1) || cwd;
+    if (m.type === "create_project") this.manager.create(name, cwd, m.model || undefined, host.id);
+    else {
+      const project = this.manager.ensureFor(cwd, m.projectName, host.id, root || cwd);
+      this.create(name, cwd, { projectId: project.id, role: "worker", unreported: true }, host.id);
+    }
+    return true;
+  }
+}

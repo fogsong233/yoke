@@ -10,6 +10,8 @@
   ],
   "scripts": {
     "build": "npm run build -w webview && npm run build -w service",
+    "cf:build": "tsc -p cloudflare && npm run build -w webview -- --mode cloudflare --outDir ../.agent-team/cloudflare/webview",
+    "cf:verify": "npm run cf:build && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 cloudflare/*.test.ts && npm exec --yes --package=wrangler@4.173.1 -- wrangler deploy --dry-run --config cloudflare/wrangler.jsonc",
     "test": "npm run test -w service && npm run test -w webview",
     "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces",
     "lint": "eslint .",
@@ -28,6 +30,7 @@
     "smoke:agy": "tsx scripts/smoke-agy.ts"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261208.1",
     "eslint": "^10.10.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "prettier": "^3.3.0",

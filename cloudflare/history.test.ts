@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { backup, DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { test, type TestContext } from "node:test";
+import type { DurableObjectState, WebSocket } from "@cloudflare/workers-types";
+import { RemoteHost } from "../service/src/session/remote";
+import { Workspace, type Message } from "../service/src/workspace/workspace";
+import { Panel } from "./panel";
+import { Store } from "./store";
+
+const cb = { onNewMessage() {}, onMessageDone() {}, onStreamEvent() {} };
+function fixture(t: TestContext, path = ":memory:") {
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  const reads = { parts: 0, bytes: 0 };
+  const state = {
+    storage: {
+      sql: {
+        exec(sql: string, ...args: SQLInputValue[]) {
+          const stmt = db.prepare(sql);
+          if (!stmt.columns().length) return stmt.run(...args);
+          return {
+            toArray() {
+              return Array.from(this);
+            },
+            *[Symbol.iterator]() {
+              for (const row of stmt.iterate(...args)) {
+                if (row.data instanceof Uint8Array) {
+                  reads.parts++;
+                  reads.bytes += row.data.byteLength;
+                }
+                yield row;
+              }
+            },
+          };
+        },
+      },
+      transactionSync(fn: () => void) {
+        db.exec("BEGIN");
+        try {
+          fn();
+          db.exec("COMMIT");
+        } catch (e) {
+          db.exec("ROLLBACK");
+          throw e;
+        }
+      },
+    },
+    abort(reason: string) {
+      throw Error(reason);
+    },
+  } as unknown as DurableObjectState;
+  const host = new RemoteHost("a", "A", "", () => {});
+  const hosts = new Map([["a", host]]);
+  const w = new Workspace("w", "Demo", "Demo", "a", "/tmp", hosts, cb);
+  return { db, state, hosts, w, reads };
+}
+function msg(i: number, extra: Partial<Message> = {}): Message {
+  return {
+    id: "q" + i,
+    timestamp: i,
+    kind: "user",
+    agentId: null,
+    status: "done",
+    content: "msg " + i,
+    ...extra,
+  };
+}
+function connect(panel: Panel) {
+  let frame: Record<string, unknown> = {};
+  const socket = {
+    readyState: 1,
+    send(s: string) {
+      frame = JSON.parse(s) as Record<string, unknown>;
+    },
+  } as unknown as WebSocket;
+  panel.connect(socket);
+  return (type: string, args: object = {}) => {
+    void panel.receive(socket, JSON.stringify({ type, workspaceId: "w", ...args }));
+    return frame;
+  };
+}
+
+void test("cold start skips completed bodies and SQLite pages include all boundary ties", (t) => {
+  const { state, hosts, w, reads } = fixture(t);
+  const original = new Store(state);
+  for (let i = 0; i < 10000; i++)
+    w.messages.push(msg(i, { timestamp: Math.floor(i / 3), content: String(i).padEnd(4096, "a") }));
+  original.save(w);
+  const store = new Store(state);
+  const ask = connect(new Panel(hosts, store));
+  assert.equal(reads.parts, 1);
+  const first = ask("load_messages", { limit: 2 });
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(
+    (first.messages as Message[]).map((m) => m.id),
+    ["q9998", "q9999"],
+  );
+  assert.equal(reads.parts, 3);
+  const second = ask("load_messages", { before: 3332, limit: 2 });
+  assert.deepEqual(
+    (second.messages as Message[]).map((m) => m.id),
+    ["q9994", "q9995", "q9996", "q9997", "q9998"],
+  );
+  assert.equal(second.before, 3332);
+  assert.equal(reads.parts, 8);
+  assert.deepEqual(
+    store.page("w", 0, 1).messages.map((m) => m.id),
+    ["q0", "q1", "q2"],
+  );
+  assert.equal(store.page("w", 0, 1).hasMore, false);
+  const stats = store.capacity();
+  assert.equal(stats.messages, 10000);
+  assert.equal(stats.parts, 10000);
+  assert.ok(stats.bytes > 40960000);
+});
+
+void test("interrupted streams, uncertain steers and queued cancellations leave cold neighbours intact", async (t) => {
+  const { state, hosts, w } = fixture(t);
+  const host = hosts.get("a")!;
+  Object.defineProperty(host, "connected", { value: true, configurable: true });
+  const agent = w.addAgent("A", "gpt-6-astra", "", "", { backend: "codex" });
+  Reflect.deleteProperty(host, "connected");
+  w.messages = [];
+  const queue = { queuedFor: agent.id, queuedPrompt: "original", status: "queued" as const };
+  w.messages.push(
+    msg(0, { ...queue, steering: true }),
+    msg(1, queue),
+    msg(2, { status: "streaming", kind: "agent", agentId: agent.id }),
+    msg(3, queue),
+    msg(4, { ...queue, queuedFor: "deleted" }),
+  );
+  for (let i = 5; i < 200; i++) w.messages.push(msg(i));
+  new Store(state).save(w);
+  const store = new Store(state);
+  const loaded = store.restore(hosts, cb).get("w")!;
+  assert.equal(loaded.messages.filter((m) => m.status === "queued").length, 2);
+  assert.ok(loaded.messages.length < 10);
+  assert.equal(store.message("w", "q0")!.status, "error");
+  assert.match(store.message("w", "q2")!.content, /Verify the result/);
+  assert.equal(store.message("w", "q4"), undefined);
+  assert.ok(loaded.cancelQueued("q1"));
+  await loaded.sendMessage("offline");
+  store.save(loaded);
+  const restored = new Store(state);
+  const again = restored.restore(hosts, cb).get("w")!;
+  assert.deepEqual(
+    again.messages.filter((m) => m.status === "queued").map((m) => m.queuedPrompt),
+    ["original", "offline"],
+  );
+  assert.equal(restored.message("w", "q1"), undefined);
+  assert.equal(restored.message("w", "q5")!.content, "msg 5");
+  assert.equal(restored.message("w", "q2")!.content.match(/Verify the result/g)?.length, 1);
+  assert.deepEqual(
+    [...restored.messages("w", { newestFirst: true, offset: 1, limit: 2 })].map((m) => m.id),
+    ["q199", "q198"],
+  );
+  assert.equal([...restored.messages("w")].length, 199);
+  restored.delete("w");
+  assert.equal(restored.capacity().messages, 0);
+  assert.equal(restored.message("w", "q5"), undefined);
+});
+
+void test("multipart completed history loads summaries, nested details and individual messages on demand", (t) => {
+  const { state, hosts, w } = fixture(t);
+  const body = "中".repeat(430000);
+  const tool = {
+    kind: "tool_use" as const,
+    content: "**test**",
+    toolName: "test",
+    toolResult: body,
+  };
+  const nested = {
+    kind: "subagent_start" as const,
+    content: "",
+    subagent: { taskId: "task", description: "test", events: [tool] },
+  };
+  w.messages.push(msg(1, { kind: "agent", events: [tool, nested] }), msg(2));
+  new Store(state).save(w);
+  const store = new Store(state);
+  const ask = connect(new Panel(hosts, store));
+  const page = ask("load_messages");
+  assert.equal((page.messages as Message[])[0].detail, "summary");
+  assert.ok(JSON.stringify(page).length < 2000);
+  const details = ask("load_message_details", { messageId: "q1" });
+  assert.equal(details.type, "message_details");
+  assert.equal((details.events as (typeof tool)[])[0].toolResult, body);
+  assert.equal((details.events as (typeof nested)[])[1].subagent.events, undefined);
+  const sub = ask("load_subagent_events", { messageId: "q1", taskId: "task" });
+  assert.equal((sub.events as (typeof tool)[])[0].toolResult, body);
+  assert.ok(store.capacity().parts > 4);
+  assert.equal(store.message("w", "q1")!.events![0].toolResult, body);
+});
+
+void test("a legacy SQLite backup restores multipart messages and independent workspaces without rewriting cold rows", async (t) => {
+  const { state, hosts, w, db } = fixture(t);
+  db.exec(
+    "CREATE TABLE history(workspace TEXT NOT NULL,position INTEGER NOT NULL,part INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(workspace,position,part))",
+  );
+  const insert = db.prepare("INSERT INTO history VALUES(?,?,?,?)");
+  const meta = w.getState();
+  delete meta.messages;
+  const chunk = 512 * 1024;
+  const long = "验".repeat(400000);
+  for (const id of ["alpha", "beta"]) {
+    const rows = [{ ...meta, id }, msg(0, { content: id + long }), msg(1, { content: id })];
+    for (const [index, row] of rows.entries()) {
+      const data = Buffer.from(JSON.stringify(row));
+      for (let offset = 0; offset < data.length; offset += chunk)
+        insert.run(id, index - 1, offset / chunk, data.subarray(offset, offset + chunk));
+    }
+  }
+  const dir = await mkdtemp(join(tmpdir(), "history-snapshot-"));
+  const path = join(dir, "snapshot.sqlite");
+  await backup(db, path);
+  const original = new Store(state);
+  original.restore(hosts, cb);
+  original.delete("beta");
+  assert.equal(original.message("beta", "q0"), undefined);
+  const saved = fixture(t, path);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const restored = new Store(saved.state);
+  const readAll = () =>
+    saved.db.prepare("SELECT * FROM history ORDER BY workspace,position,part").all();
+  const before = readAll();
+  const all = restored.restore(saved.hosts, cb);
+  assert.deepEqual(readAll(), before);
+  assert.equal(all.size, 2);
+  assert.equal(restored.message("beta", "q0")!.content, "beta" + long);
+  assert.equal(restored.message("alpha", "q0")!.content, "alpha" + long);
+  const a = all.get("alpha")!;
+  a.messages.push(msg(2));
+  restored.save(a);
+  assert.deepEqual(
+    [...restored.messages("alpha")].map((m) => m.id),
+    ["q0", "q1", "q2"],
+  );
+  assert.deepEqual(
+    [...restored.messages("beta")].map((m) => m.id),
+    ["q0", "q1"],
+  );
+  assert.equal(restored.capacity().messages, 5);
+  assert.equal(restored.capacity().parts, 9);
+  assert.equal(
+    restored.capacity().bytes,
+    readAll().reduce(
+      (n, row) => n + (Number(row.position) < 0 ? 0 : (row.data as Uint8Array).byteLength),
+      0,
+    ),
+  );
+});
+
+void test("a busy workspace resolves cold quotes, forwards and current tool output without full reload", async (t) => {
+  const { hosts, w, state } = fixture(t);
+  const host = hosts.get("a")!;
+  Object.defineProperty(host, "connected", { value: true, configurable: true });
+  const agent = w.addAgent("A", "gpt-6-astra", "", "", { backend: "codex" });
+  Reflect.deleteProperty(host, "connected");
+  const from = { role: "lead" as const, name: "lead", workspaceId: "l" };
+  w.messages = [
+    msg(0, { from }),
+    msg(1, { kind: "agent", agentId: agent.id, context: { tokens: 15, window: 90 } }),
+  ];
+  for (let i = 2; i < 100; i++) w.messages.push(msg(i));
+  new Store(state).save(w);
+  const store = new Store(state);
+  const loaded = store
+    .restore(hosts, { ...cb, lookupMessage: (id, key) => store.message(id, key) })
+    .get("w")!;
+  assert.equal(loaded.messages.length, 0);
+  assert.deepEqual(loaded.getInfo(false).agents[0].context, { tokens: 15, window: 90 });
+  await loaded.sendMessage("question", agent.id, undefined, {
+    messageId: "q0",
+    agentId: null,
+    content: "quoted",
+  });
+  await loaded.forwardMessage("q1", agent.id);
+  assert.equal(loaded.messages[0].forwardRef?.fromAgent, "Lead");
+  assert.equal(loaded.messages[1].forwardRef?.fromAgent, "A");
+  const current = msg(100, {
+    kind: "agent",
+    status: "streaming",
+    agentId: agent.id,
+    content: "a".repeat(600000),
+  });
+  loaded.messages.push(current);
+  store.save(loaded);
+  current.content = "since checkpoint";
+  assert.equal(store.page("w", null, 1).messages[0].content, current.content);
+  assert.equal(store.message("w", "q100")!.content, current.content);
+  assert.equal(store.capacity().parts, 104);
+  current.status = "done";
+  loaded.touch([current.id]);
+  store.save(loaded);
+  assert.equal(store.capacity().parts, 103);
+  const restored = new Store(state);
+  restored.restore(hosts, cb);
+  assert.equal(restored.message("w", "q100")!.content, current.content);
+  assert.equal(restored.message("w", "q0")!.content, "msg 0");
+});
+
+void test("a project worker restores its original task, recent lead messages and delivered replies", (t) => {
+  const { hosts, w, state } = fixture(t);
+  const host = hosts.get("a")!;
+  Object.defineProperty(host, "connected", { value: true, configurable: true });
+  const agent = w.addAgent("A", "gpt-6-astra", "", "", { backend: "codex" });
+  Reflect.deleteProperty(host, "connected");
+  w.projectLink = { role: "worker", projectId: "p" };
+  const from = { role: "lead" as const, name: "lead", workspaceId: "l" };
+  for (let i = 0; i < 100; i++)
+    w.messages.push(msg(i, i % 10 === 0 ? { from } : { kind: "agent", agentId: agent.id }));
+  const entry = w.agents.get(agent.id)!;
+  entry.input = entry.delivered = { id: "q90", replies: ["q91"] };
+  new Store(state).save(w);
+  const store = new Store(state);
+  const restored = store.restore(hosts, cb).get("w")!;
+  assert.deepEqual(
+    restored.messages.filter((m) => m.from).map((m) => m.id),
+    ["q0", "q50", "q60", "q70", "q80", "q90"],
+  );
+  assert.equal(restored.lastDelivered()[0].replies[0].id, "q91");
+  assert.equal(store.message("w", "q44")!.content, "msg 44");
+});

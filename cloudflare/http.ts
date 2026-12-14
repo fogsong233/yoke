@@ -1,0 +1,146 @@
+import path from "node:path";
+import type {
+  Request as WorkerRequest,
+  Response as WorkerResponse,
+  Response as ResponseClass,
+} from "@cloudflare/workers-types";
+import { DeviceUnavailable } from "../service/src/session/channel";
+import type { RemoteHost } from "../service/src/session/remote";
+import type { FileQuery } from "../service/src/server/device-file";
+
+declare const Response: typeof ResponseClass;
+
+interface Resources {
+  hosts: Map<string, RemoteHost>;
+  resource(
+    id: string,
+    project: boolean,
+  ): { cwd: string; hostId: string; projectId?: string; base?: string | null } | undefined;
+  note(id: string, path: string): object | null;
+}
+
+const noCache = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+const contentTypes: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".svg": "image/svg+xml",
+};
+
+export function binary(bytes: Uint8Array, name: string) {
+  return new Response(bytes, {
+    headers: {
+      ...noCache,
+      "Content-Type":
+        contentTypes[path.win32.extname(name).toLowerCase()] ?? "application/octet-stream",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+    },
+  });
+}
+export function json(body: unknown, status = 200) {
+  return Response.json(body, { status, headers: noCache });
+}
+
+export async function limitedBody(req: WorkerRequest, limit: number) {
+  if (!req.body || Number(req.headers.get("content-length") ?? 0) > limit) return;
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    const chunk: unknown = part.value;
+    if (!(chunk instanceof Uint8Array)) return;
+    length += chunk.byteLength;
+    if (length > limit) {
+      await reader.cancel();
+      return;
+    }
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts);
+}
+function device(panel: Resources, id: string) {
+  const host = panel.hosts.get(id);
+  if (!host?.connected) throw new DeviceUnavailable(503);
+  return host;
+}
+
+async function settings(req: WorkerRequest, url: URL, panel: Resources) {
+  if (req.headers.get("x-agent-team") !== "settings")
+    return json({ error: "Same-origin requests only." }, 403);
+  const id = url.searchParams.get("host");
+  if (!id)
+    return req.method === "GET"
+      ? json({ version: "managed", groups: [] })
+      : json({ error: "Manage center credentials through Cloudflare." }, 403);
+  const host = device(panel, id);
+  let body: unknown;
+  if (req.method === "PATCH") {
+    if (req.headers.get("content-type") !== "application/json")
+      return json({ error: "Expected JSON." }, 415);
+    const raw = await limitedBody(req, 65536);
+    if (!raw) return json({ error: "Settings update too large." }, 413);
+    try {
+      body = JSON.parse(raw.toString()) as unknown;
+    } catch {
+      return json({ error: "Invalid settings." }, 400);
+    }
+  }
+  try {
+    return json(await host.request("settings", { body }));
+  } catch (e) {
+    if (e instanceof DeviceUnavailable) throw e;
+    return json({ error: "Could not update device settings. Reload to check for changes." }, 400);
+  }
+}
+
+export async function resources(request: WorkerRequest, panel: Resources): Promise<WorkerResponse> {
+  const url = new URL(request.url),
+    op = url.pathname;
+  try {
+    if (op === "/api/settings") return await settings(request, url, panel);
+    if (!["/api/file", "/api/file/raw", "/api/diff", "/api/diff/file"].includes(op))
+      return json({ error: "Unknown endpoint" }, 404);
+    const query = Object.fromEntries(url.searchParams),
+      project = !op.startsWith("/api/diff") && url.searchParams.has("project");
+    const id = project ? query.project : query.ws;
+    const location = id && panel.resource(id, project);
+    if (!location) return json({ error: "Unknown workspace or project" }, 404);
+    const ref = (query.path ?? ".").trim().replaceAll("\\", "/");
+    const shared = location.projectId && /^notes(\/|$)/.test(ref) && op === "/api/file";
+    const note = () => location.projectId && panel.note(location.projectId, ref);
+    if (project && shared) {
+      const data = note();
+      return data ? json({ ...data, ref }) : json({ error: "Note not found" }, 404);
+    }
+    const host = device(panel, location.hostId);
+    const payload: FileQuery = { op, project, cwd: location.cwd, base: location.base, query };
+    type Result = { missing?: boolean; candidates?: string[]; raw?: string };
+    let result = await host.request<Result>("file", payload);
+    if (result.missing && shared && !project) {
+      const data = note();
+      if (data) return json({ ...data, ref });
+    }
+    if (result.missing && project && result.candidates?.length === 1) {
+      result = await host.request<Result>("file", {
+        ...payload,
+        query: { ...query, path: result.candidates[0] },
+      });
+    }
+    if (result.missing)
+      return json({ error: "File not found", candidates: result.candidates }, 404);
+    if (op.endsWith("/raw")) {
+      if (typeof result.raw !== "string") return json({ error: "Download unavailable" }, 502);
+      return binary(Buffer.from(result.raw, "base64"), ref);
+    }
+    return json(result);
+  } catch (e) {
+    if (e instanceof DeviceUnavailable) return json({ error: e.message }, e.status);
+    return json({ error: "Device request failed" }, 502);
+  }
+}
