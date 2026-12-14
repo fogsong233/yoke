@@ -35,9 +35,8 @@ function parseCallMeta(params: Record<string, unknown>): McpCallMeta {
   };
 }
 
-// The panel's tools as an MCP server on a Unix socket, for a backend that
-// takes MCP servers only as commands it spawns (agy's ACP session/new:
-// stdio servers alone). The command is this node piping its stdio to the
+// The panel's tools over a Unix socket or Windows named pipe, for agy's
+// ACP session and resumed Codex workers. The command pipes its stdio to the
 // socket, so the protocol is served here, in-process, like every other
 // backend's panel tools. Newline-delimited JSON-RPC, the subset agy uses:
 // server/discover, initialize, tools/list, tools/call, ping.
@@ -74,12 +73,20 @@ export function forGemini(v: unknown): unknown {
 
 export class PanelMcpSocket {
   readonly path = path.join(
-    os.tmpdir(),
-    `agent-team-mcp-${process.pid}-${randomBytes(6).toString("hex")}.sock`,
+    process.platform === "win32" ? "\\\\.\\pipe" : os.tmpdir(),
+    `agent-team-mcp-${process.pid}-${randomBytes(process.platform === "win32" ? 16 : 6).toString("hex")}.sock`,
   );
   private server = net.createServer((socket) => this.serve(socket));
   private sockets = new Set<net.Socket>();
   private closed = false;
+  private codexThreadId?: string;
+
+  static forCodex(threadId: string, tools: () => PanelToolset | null) {
+    const socket = new PanelMcpSocket(tools);
+    socket.codexThreadId = threadId;
+    socket.alwaysLoad = false;
+    return socket;
+  }
 
   constructor(
     private tools: () => PanelToolset | null,
@@ -112,16 +119,12 @@ export class PanelMcpSocket {
         this.server.off("error", onError);
         this.server.off("close", onClose);
         if (this.closed) {
-          try {
-            fs.rmSync(this.path, { force: true });
-          } catch {
-            // already removed
-          }
+          this.unlink();
           reject(new Error("MCP socket closed while starting"));
           return;
         }
         try {
-          fs.chmodSync(this.path, 0o600);
+          if (process.platform !== "win32") fs.chmodSync(this.path, 0o600);
         } catch (e) {
           reject(e instanceof Error ? e : new Error(String(e)));
           return;
@@ -139,6 +142,11 @@ export class PanelMcpSocket {
     this.closed = true;
     for (const s of this.sockets) s.destroy();
     this.server.close();
+    this.unlink();
+  }
+
+  private unlink(): void {
+    if (process.platform === "win32") return;
     try {
       fs.rmSync(this.path, { force: true });
     } catch {
@@ -192,7 +200,7 @@ export class PanelMcpSocket {
             return {
               name: t.name,
               description: t.description,
-              inputSchema: forGemini(schema),
+              inputSchema: this.codexThreadId ? schema : forGemini(schema),
               ...(this.alwaysLoad && { _meta: { "antigravity/alwaysLoad": true } }),
             };
           }),
@@ -210,6 +218,12 @@ export class PanelMcpSocket {
       this.onAnswer?.(String(params.name), params.arguments, t, isError);
       return { content: [{ type: "text", text: t }], ...(isError && { isError: true }) };
     };
+    if (
+      this.codexThreadId !== undefined &&
+      (params._meta as { threadId?: unknown } | undefined)?.threadId !== this.codexThreadId
+    ) {
+      return text("Unavailable outside the main thread.", true);
+    }
     const tool = this.tools()?.tools.find((t) => t.name === params.name);
     if (!tool) return text(`${String(params.name)} is not available to this session.`, true);
     if (tool.subagentRefusal && this.isSubagent?.(meta)) {
@@ -217,10 +231,8 @@ export class PanelMcpSocket {
     }
     // Kept whole, a property the schema lacks too: the session matches
     // the call to agy's by its arguments.
-    const args = z
-      .object(tool.shape)
-      .loose()
-      .safeParse(params.arguments ?? {});
+    const schema = z.object(tool.shape);
+    const args = (this.codexThreadId ? schema : schema.loose()).safeParse(params.arguments ?? {});
     if (!args.success) return text(z.prettifyError(args.error), true);
     try {
       return text(await callMetaStore.run(meta, () => tool.handler(args.data)));

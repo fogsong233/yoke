@@ -1,11 +1,33 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import * as net from "node:net";
+import * as readline from "node:readline";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { z } from "zod";
 import { CodexSession } from "../../src/session/codex";
-import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
+import { codexBinary, type RpcMessage, type Transport } from "../../src/session/codex-rpc";
 import type { StreamEvent } from "../../src/session/claude";
 import { HostRegistry, LocalHost } from "../../src/session/host";
 import { Workspace } from "../../src/workspace/workspace";
-import type { PanelToolset } from "../../src/project/tools";
+import {
+  workerToolset,
+  leadToolset,
+  type PanelApi,
+  type PanelToolset,
+} from "../../src/project/tools";
+
+it("accepts only an explicit absolute file for the Codex binary override", () => {
+  try {
+    vi.stubEnv("AGENT_TEAM_CODEX_BIN", process.execPath);
+    expect(codexBinary()).toBe(process.execPath);
+    for (const invalid of ["codex", process.cwd(), process.execPath + ".missing"]) {
+      vi.stubEnv("AGENT_TEAM_CODEX_BIN", invalid);
+      expect(() => codexBinary()).toThrow("AGENT_TEAM_CODEX_BIN");
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 // An in-memory `codex app-server`: answers the session's requests from
 // per-method handlers (a throw is a JSON-RPC error), and lets the test send
@@ -146,6 +168,239 @@ function makeSession(config: Partial<ConstructorParameters<typeof CodexSession>[
   session.on("runState", (s: string) => states.push(s));
   return { session, events, states };
 }
+
+const project = { id: "p", name: "test", root: "/repo", leadWorkspaceId: "lead", createdAt: 1 };
+const report = vi.fn(() => Promise.resolve("sent"));
+const addItems = vi.fn(() => "added");
+const api = { workerReport: report, checkReporting: vi.fn(), addItems } as unknown as PanelApi;
+const own = workerToolset(api, "w", project, "notes", false, true);
+const reporting = workerToolset(api, "w", project, "notes");
+
+function bridge() {
+  const resume = server.sent("thread/resume").at(-1);
+  expect(resume).toMatchObject({
+    threadId: "thr_1",
+    config: { mcp_servers: expect.any(Object) as unknown },
+  });
+  const config = resume!.config as {
+    mcp_servers: Record<string, { args: string[]; required: boolean }>;
+  };
+  const [name, command] = Object.entries(config.mcp_servers)[0];
+  expect(command.required).toBe(true);
+  return { name, path: command.args.at(-1)! };
+}
+
+async function rpc(path: string, method: string, params: unknown) {
+  const s = net.connect(path);
+  try {
+    await once(s, "connect");
+    const line = once(readline.createInterface({ input: s }), "line");
+    s.write(JSON.stringify({ id: 1, method, params }) + "\n");
+    return (
+      JSON.parse(String((await line)[0])) as {
+        result: { isError?: boolean; tools?: { name: string }[] };
+      }
+    ).result;
+  } finally {
+    s.destroy();
+  }
+}
+
+describe("Codex worker reporting", () => {
+  it("keeps the current turn, then adds reporting on the original read-only thread", async () => {
+    report.mockClear();
+    const { session, events } = makeSession();
+    session.setPanelTools(own);
+    try {
+      await session.send("one");
+      expect(JSON.stringify(server.sent("thread/start"))).not.toContain("report_progress");
+      server.startTurn();
+      session.setPanelTools(reporting);
+      expect(await session.steer("more", "m")).toBe(true);
+      expect(server.connections).toBe(1);
+      server.completeTurn();
+      await session.send("/compact");
+      expect(server.connections).toBe(1);
+      server.completeTurn();
+      await session.send("two");
+      server.startTurn();
+      const { path, name } = bridge();
+      expect(server.sent("turn/start").at(-1)).toMatchObject({
+        additionalContext: {
+          panel: {
+            kind: "application",
+            value: expect.stringContaining(reporting.instructions) as unknown,
+          },
+        },
+      });
+      const call = (threadId?: string, tool = "report_progress") =>
+        rpc(path, "tools/call", { name: tool, arguments: { text: "update" }, _meta: { threadId } });
+      expect((await call()).isError).toBe(true);
+      expect((await call("child")).isError).toBe(true);
+      expect((await call("thr_1")).isError).toBeFalsy();
+      expect(report).toHaveBeenCalledExactlyOnceWith("w", "update", false);
+      const write = {
+        name: "add_items",
+        arguments: { objective_id: "o", tasks: ["test"] },
+        _meta: { threadId: "thr_1" },
+      };
+      expect((await rpc(path, "tools/call", write)).isError).toBeFalsy();
+      for (const line of readFileSync(__dirname + "/codex-reporting.jsonl", "utf8")
+        .trim()
+        .split("\n")) {
+        const { method, params } = JSON.parse(line) as {
+          method: string;
+          params: { item: Record<string, unknown> };
+        };
+        server.notify(method, { threadId: "thr_1", item: { ...params.item, server: name } });
+      }
+      expect(events.filter((e) => e.kind === "tool_use").map((e) => e.toolName)).toEqual([
+        "mcp__panel__report_progress",
+        "mcp__panel__report_progress",
+      ]);
+      expect(events.filter((e) => e.kind === "tool_result").map((e) => !!e.isError)).toEqual([
+        false,
+        true,
+      ]);
+      server.item("started", {
+        type: "mcpToolCall",
+        id: "other",
+        server: "user",
+        tool: "finish_task",
+      });
+      expect(events.at(-1)?.toolName).toBe("MCP");
+      session.setPanelTools(own);
+      expect((await call("thr_1")).isError).toBe(true);
+      expect((await rpc(path, "tools/call", write)).isError).toBe(true);
+      expect(addItems).toHaveBeenCalledTimes(1);
+      expect(
+        await server.request("item/tool/call", {
+          threadId: "thr_1",
+          namespace: "panel",
+          tool: "report_progress",
+          arguments: { text: "old" },
+        }),
+      ).toMatchObject({ success: false });
+      expect(report).toHaveBeenCalledTimes(1);
+      server.completeTurn();
+      await session.send("three");
+      expect(JSON.stringify(server.sent("turn/start").at(-1))).toContain("do not report");
+      await expect(rpc(path, "tools/list", {})).rejects.toThrow();
+      server.completeTurn();
+      session.setPanelTools(reporting);
+      await session.send("four");
+      expect(bridge().name).toBe(name);
+      expect(bridge().path).not.toBe(path);
+      expect(server.sent("thread/start")).toHaveLength(1);
+      expect(server.turns()).toBe(4);
+    } finally {
+      session.abort();
+    }
+  });
+
+  it("restores a read-only thread with the same reporting instructions, never bridging a lead", async () => {
+    const { session } = makeSession();
+    session.setPanelTools(own);
+    await session.send("new");
+    const state = session.getState();
+    session.abort();
+    const restored = CodexSession.fromState(state);
+    try {
+      restored.setPanelTools(reporting);
+      await restored.send("one");
+      const { name, path } = bridge();
+      expect((await rpc(path, "tools/list", {})).tools?.map((t) => t.name)).toContain(
+        "finish_task",
+      );
+      server.completeTurn();
+      await restored.send("two");
+      const turns = server.sent("turn/start");
+      expect(turns[1].additionalContext).toEqual(turns[2].additionalContext);
+      expect(JSON.stringify(turns[1].additionalContext)).toContain(name);
+      expect(server.sent("thread/resume")).toHaveLength(1);
+      restored.setPanelTools(own);
+      restored.setPanelTools(reporting);
+      expect(
+        (
+          await rpc(path, "tools/call", {
+            name: "report_progress",
+            arguments: { text: "stale" },
+            _meta: { threadId: "thr_1" },
+          })
+        ).isError,
+      ).toBe(true);
+      server.completeTurn();
+      await restored.send("three");
+      expect(bridge().path).not.toBe(path);
+    } finally {
+      restored.abort();
+    }
+    const lead = CodexSession.fromState(state);
+    try {
+      lead.setPanelTools(leadToolset(api, project, "notes", []));
+      await lead.send("lead");
+      expect(server.sent("thread/resume").at(-1)).not.toHaveProperty("config.mcp_servers");
+      expect(server.sent("turn/start").at(-1)).not.toHaveProperty("additionalContext");
+    } finally {
+      lead.abort();
+    }
+  });
+
+  it.each([false, true])(
+    "warns and replaces a confirmed missing worker thread (Report %s)",
+    async (on) => {
+      const { session, events } = makeSession();
+      session.sessionId = "thr_1";
+      session.setPanelTools(on ? reporting : own);
+      server.handlers["thread/resume"] = () => {
+        throw new Error("no rollout found for thread id thr_1");
+      };
+      server.handlers["thread/start"] = () => ({ thread: { id: "thr_new" } });
+      try {
+        await session.send("hello");
+        expect(events[0]).toMatchObject({ kind: "notice", level: "warning" });
+        expect(events[0].content).toContain("fresh thread");
+        expect(session.sessionId).toBe("thr_new");
+        expect(server.turns()).toBe(1);
+        expect(server.sent("thread/start")[0]).not.toHaveProperty("config.mcp_servers");
+        expect(JSON.stringify(server.sent("thread/start")[0]).includes("report_progress")).toBe(on);
+        expect(server.sent("turn/start")[0]).not.toHaveProperty("additionalContext");
+        if (on) await expect(rpc(bridge().path, "tools/list", {})).rejects.toThrow();
+      } finally {
+        session.abort();
+      }
+    },
+  );
+
+  it("restores with current isolated tools, failing closed if registration fails", async () => {
+    const { session } = makeSession();
+    session.setPanelTools(own);
+    session.setPanelTools(reporting);
+    await session.send("new");
+    expect(JSON.stringify(server.sent("thread/start"))).toContain("finish_task");
+    const restored = CodexSession.fromState(session.getState());
+    session.abort();
+    restored.setPanelTools(workerToolset(api, "w", project, "notes", true));
+    try {
+      server.handlers["thread/resume"] = () => {
+        throw Error("MCP: thread not found");
+      };
+      await restored.send("fail");
+      expect(server.turns()).toBe(1);
+      expect(restored.sessionId).toBe("thr_1");
+      server.handlers["thread/resume"] = () => ({ thread: { id: "thr_1" } });
+      await restored.send("retry");
+      expect((await rpc(bridge().path, "tools/list", {})).tools?.map((t) => t.name)).toEqual([
+        "report_progress",
+        "finish_task",
+        "current_task",
+      ]);
+      expect(server.sent("thread/start")).toHaveLength(1);
+    } finally {
+      restored.abort();
+    }
+  });
+});
 
 const echoTools = (handler: (args: Record<string, unknown>) => Promise<string>): PanelToolset => ({
   instructions: "You are a session of the project.",
@@ -540,6 +795,24 @@ describe("codex app-server session", () => {
     server.completeTurn("failed", overloaded, "turn_goal");
     expect(events.at(-1)?.kind).toBe("retry");
     session.abort();
+  });
+
+  it("applies reporting changes before a capacity retry without repeating the prompt", async () => {
+    CodexSession.hooks = { ...CodexSession.hooks, capacityRetryDelaysMs: [0] };
+    const { session } = makeSession();
+    try {
+      session.setPanelTools(own);
+      await session.send("original prompt");
+      server.startTurn();
+      server.completeTurn("failed", overloaded);
+      session.setPanelTools(reporting);
+      await vi.waitFor(() => expect(server.turns()).toBe(2));
+      const retry = server.sent("turn/start")[1];
+      expect(JSON.stringify(retry.input)).not.toContain("original prompt");
+      expect(JSON.stringify(retry.additionalContext)).toContain(bridge().name);
+    } finally {
+      session.abort();
+    }
   });
 
   it("restarts the process before a capacity retry when its env changed during the wait", async () => {

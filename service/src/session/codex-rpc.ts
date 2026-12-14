@@ -5,7 +5,7 @@ import * as readline from "readline";
 
 // `codex app-server`: JSON-RPC 2.0 without the "jsonrpc" field, one message
 // per line over stdio. The protocol is experimental and moves with the
-// binary, so the binary is the pinned @openai/codex package's own, never
+// binary, so the default is the pinned @openai/codex package's own, never
 // a codex on PATH. Types below are the fields the session reads, checked
 // against `codex app-server generate-ts --experimental` and the recordings
 // in tests/snap/codex.
@@ -58,6 +58,13 @@ const PLATFORM_PACKAGES: Record<string, [string, string]> = {
 // The native binary the @openai/codex package ships for this platform, run
 // directly: its bin/codex.js only re-spawns it, at 50 MB of node a process.
 export function codexBinary(): string {
+  const override = process.env.AGENT_TEAM_CODEX_BIN;
+  if (override) {
+    if (!path.isAbsolute(override) || !fs.statSync(override, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error("AGENT_TEAM_CODEX_BIN must be an absolute path to the Codex executable");
+    }
+    return override;
+  }
   const target = PLATFORM_PACKAGES[`${process.platform}-${process.arch}`];
   if (!target) throw new Error(`Codex has no binary for ${process.platform}-${process.arch}`);
   const [pkg, triple] = target;
@@ -293,6 +300,7 @@ export type ThreadItem =
     }
   | {
       type: "mcpToolCall";
+      status: "inProgress" | "completed" | "failed";
       id: string;
       server: string;
       tool: string;

@@ -1,6 +1,8 @@
+import { createHash } from "crypto";
 import { EventEmitter } from "events";
 import * as os from "os";
 import { z } from "zod";
+import { PanelMcpSocket } from "./panel-mcp";
 import {
   ContextUsage,
   RunState,
@@ -34,15 +36,9 @@ import {
   defaultEffortForModel,
 } from "../config/presets";
 
-// The panel's tools reach Codex as client-defined tools of this namespace,
-// declared when the thread starts (the thread keeps them across resumes;
-// snap fixture codex/resume) and answered here. A subagent's thread does not
-// get them (codex/tools), so nothing needs refusing to subagents.
+// Codex keeps these dynamic tools across resumes (codex/resume), but does
+// not give them to subagents (codex/tools). MCP calls need a thread check.
 const PANEL_NAMESPACE = "panel";
-
-// "no rollout found for thread id …" (codex 0.153): the thread is gone from
-// ~/.codex/sessions.
-const THREAD_GONE = /no rollout found|thread not found/i;
 
 // "Selected model is at capacity" fails the turn at once, often after work
 // was done, and passes in minutes. The prompt is in the thread by then (its
@@ -87,6 +83,9 @@ export class CodexSession extends EventEmitter {
   // restarting it (the thread resumes) before the next turn.
   private launched: string | null = null;
   private panelTools: PanelToolset | null = null;
+  private initialInstructions?: string;
+  private dynamicReporting = false;
+  private bridge: { name: string; socket: PanelMcpSocket; revoked: boolean } | null = null;
 
   private busy = false;
   // Every turn and every abort: what an older one's requests answer later
@@ -176,11 +175,10 @@ export class CodexSession extends EventEmitter {
     this.config.providerEnv = env;
   }
 
-  // Runtime only: the server sets them again on restore. A thread's tools
-  // and instructions are fixed when it starts: codex keeps both in the
-  // thread (its rollout) and resumes with them.
+  // Revocation applies even to calls from a turn already in progress.
   setPanelTools(tools: PanelToolset | null): void {
     this.panelTools = tools;
+    if (this.bridge && !tools?.workerReporting) this.bridge.revoked = true;
   }
 
   // What of the provider env is codex's: the server's carries other
@@ -243,11 +241,12 @@ export class CodexSession extends EventEmitter {
     this.client = client;
     try {
       await client.initialize();
+      if (client !== this.client) throw new Error("The app-server was replaced while starting.");
       const threadId = await this.openThread(client);
       if (client !== this.client) throw new Error("The app-server was replaced while starting.");
       this.sessionId = threadId;
     } catch (e) {
-      if (this.client === client) this.client = null;
+      if (this.client === client) this.detach();
       client.close();
       throw e;
     }
@@ -255,7 +254,7 @@ export class CodexSession extends EventEmitter {
     return client;
   }
 
-  private threadParams(): Record<string, unknown> {
+  private threadParams(extra: Record<string, unknown> = {}): Record<string, unknown> {
     const model = this.config.model;
     const window = model ? codexContextWindow(model) : null;
     return {
@@ -264,21 +263,38 @@ export class CodexSession extends EventEmitter {
       sandbox: "danger-full-access",
       approvalPolicy: "never",
       serviceTier: this.serviceTier(),
-      ...(window && { config: { model_context_window: window } }),
+      ...((window || Object.keys(extra).length) && {
+        config: { ...(window && { model_context_window: window }), ...extra },
+      }),
     };
   }
 
   private async openThread(client: AppServerClient): Promise<string> {
+    this.initialInstructions = undefined;
+    this.dynamicReporting = false;
     if (this.sessionId) {
+      const extra = this.panelTools?.workerReporting
+        ? await this.workerBridge(client, this.sessionId)
+        : {};
       try {
-        await client.request("thread/resume", {
+        const res = await client.request<{ thread: CodexThread }>("thread/resume", {
           threadId: this.sessionId,
-          ...this.threadParams(),
+          ...this.threadParams(extra),
           excludeTurns: true,
         });
+        if (res.thread.id !== this.sessionId) throw new Error("Codex resumed a different thread.");
         return this.sessionId;
       } catch (e) {
-        if (!(e instanceof RpcRequestError) || !THREAD_GONE.test(e.message)) throw e;
+        // MCP startup errors can also contain "thread not found". Only
+        // Codex's own missing rollout response warrants a new thread.
+        if (
+          client !== this.client ||
+          !(e instanceof RpcRequestError) ||
+          e.error.code !== -32600 ||
+          e.message !== `no rollout found for thread id ${this.sessionId}`
+        )
+          throw e;
+        this.closeBridge();
         this.emit("event", {
           kind: "notice",
           level: "warning",
@@ -287,6 +303,8 @@ export class CodexSession extends EventEmitter {
       }
     }
     this.context = undefined;
+    this.initialInstructions = this.panelTools?.instructions;
+    this.dynamicReporting = !!this.panelTools?.workerReporting;
     const res = await client.request<{ thread: CodexThread }>("thread/start", {
       ...this.threadParams(),
       ...(this.panelTools && {
@@ -295,6 +313,30 @@ export class CodexSession extends EventEmitter {
       }),
     });
     return res.thread.id;
+  }
+
+  // 0.177.3 restores the original dynamic tools and cannot replace them.
+  // A resumed worker may have started read-only. The MCP namespace is
+  // stable across resumes so the application context stays unchanged.
+  private async workerBridge(client: AppServerClient, threadId: string) {
+    const name = "agent_team_" + createHash("sha256").update(threadId).digest("hex").slice(0, 16);
+    const socket = PanelMcpSocket.forCodex(threadId, () =>
+      client === this.client &&
+      threadId === this.sessionId &&
+      this.bridge &&
+      !this.bridge.revoked &&
+      this.panelTools?.workerReporting
+        ? this.panelTools
+        : null,
+    );
+    this.bridge = { name, socket, revoked: false };
+    await socket.listen();
+    const { command, args } = socket.command(name);
+    return {
+      mcp_servers: {
+        [name]: { command, args, required: true, default_tools_approval_mode: "approve" },
+      },
+    };
   }
 
   private panelNamespace(tools: PanelToolset): Record<string, unknown> {
@@ -331,18 +373,29 @@ export class CodexSession extends EventEmitter {
     const compact = message.trim() === "/compact";
     this.beginTurn(!compact);
     this.compacting = compact;
+    return this.runTurn(message, this.generation);
+  }
+
+  private async runTurn(message: string, generation: number) {
     // A turn stopped and replaced meanwhile: what this one's requests do
     // later is not the new turn's.
-    const generation = this.generation;
     try {
       if (this.client && this.launched !== this.launchKey()) this.closeProcess();
-      const client = await this.connect();
-      if (generation !== this.generation) return;
-      const threadId = this.sessionId;
-      if (compact) {
-        await client.request("thread/compact/start", { threadId });
-      } else {
-        await this.startTurn(client, message, generation);
+      let client = await this.connect();
+      // Recheck after connecting: Report can change during startup. A goal
+      // may also have carried on by itself during a capacity retry.
+      while (generation === this.generation && this.busy && !this.turnId) {
+        if (this.compacting) {
+          await client.request("thread/compact/start", { threadId: this.sessionId });
+          return;
+        }
+        const needBridge = !!this.panelTools?.workerReporting && !this.dynamicReporting;
+        if (!this.bridge?.revoked && needBridge === !!this.bridge) {
+          await this.startTurn(client, message, generation);
+          return;
+        }
+        this.closeProcess();
+        client = await this.connect();
       }
     } catch (e) {
       if (generation === this.generation && this.busy) {
@@ -352,9 +405,23 @@ export class CodexSession extends EventEmitter {
   }
 
   private async startTurn(client: AppServerClient, text: string, generation: number) {
+    const tools = this.panelTools;
+    const worker = tools?.workerReporting;
+    if (tools?.instructions !== this.initialInstructions) this.initialInstructions = undefined;
+    const context =
+      !this.initialInstructions && worker !== undefined && tools
+        ? [
+            "These current panel instructions supersede any earlier project role and tool permissions.",
+            tools.instructions,
+            worker && this.bridge
+              ? `For panel tools missing from panel use mcp__${this.bridge.name}. Never repeat a report through both namespaces.`
+              : "",
+          ].join("\n\n")
+        : undefined;
     const res = await client.request<{ turn: CodexTurn }>("turn/start", {
       threadId: this.sessionId,
       input: [{ type: "text", text, text_elements: [] }],
+      ...(context && { additionalContext: { panel: { kind: "application", value: context } } }),
       ...this.turnParams(),
     });
     if (generation === this.generation && !this.turnId && res.turn.status === "inProgress") {
@@ -385,21 +452,10 @@ export class CodexSession extends EventEmitter {
     return true;
   }
 
-  private async carryOn(generation: number): Promise<void> {
+  private carryOn(generation: number): Promise<void> {
     this.capacityRetry = null;
     this.awaitingPrompt = true;
-    try {
-      if (this.client && this.launched !== this.launchKey()) this.closeProcess();
-      const client = await this.connect();
-      // Not when codex carried on by itself meanwhile.
-      if (generation === this.generation && !this.turnId) {
-        await this.startTurn(client, CAPACITY_CONTINUE, generation);
-      }
-    } catch (e) {
-      if (generation === this.generation && this.busy) {
-        this.failTurn(`[Codex error] ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
+    return this.runTurn(CAPACITY_CONTINUE, generation);
   }
 
   // A message for the running turn: false when there is none to take it
@@ -478,15 +534,25 @@ export class CodexSession extends EventEmitter {
 
   private closeProcess(): void {
     const client = this.client;
-    this.client = null;
+    this.detach();
     this.connecting = null;
     this.stopSubagents();
     client?.close();
   }
 
+  private detach(): void {
+    this.client = null;
+    this.closeBridge();
+  }
+
+  private closeBridge(): void {
+    this.bridge?.socket.close();
+    this.bridge = null;
+  }
+
   private onClose(client: AppServerClient, reason: string): void {
     if (client !== this.client) return;
-    this.client = null;
+    this.detach();
     this.stopSubagents();
     if (this.busy) this.failTurn(`[Codex error] ${reason}`);
   }
@@ -621,7 +687,7 @@ export class CodexSession extends EventEmitter {
       success,
     });
     const tool =
-      call.namespace === PANEL_NAMESPACE && call.threadId === this.sessionId
+      call.namespace === PANEL_NAMESPACE && this.sessionId && call.threadId === this.sessionId
         ? this.panelTools?.tools.find((t) => t.name === call.tool)
         : undefined;
     if (!tool) return reply(`${call.tool} is not available to this session.`, false);
@@ -768,10 +834,15 @@ export class CodexSession extends EventEmitter {
         this.toolUse(item, "Edit", `**Edit**\n${fenced(changeList(item.changes))}`);
         break;
       case "mcpToolCall":
-        this.toolUse(item, "MCP", `**MCP** \`${item.server}.${item.tool}\``);
-        break;
       case "dynamicToolCall": {
-        const name = item.namespace === PANEL_NAMESPACE ? `mcp__panel__${item.tool}` : item.tool;
+        if (item.type === "mcpToolCall" && item.server !== this.bridge?.name) {
+          this.toolUse(item, "MCP", `**MCP** \`${item.server}.${item.tool}\``);
+          break;
+        }
+        const name =
+          item.type === "mcpToolCall" || item.namespace === PANEL_NAMESPACE
+            ? `mcp__panel__${item.tool}`
+            : item.tool;
         const input = (item.arguments ?? {}) as Record<string, unknown>;
         this.toolUse(item, name, formatToolUse({ name, input }));
         break;
@@ -835,6 +906,16 @@ export class CodexSession extends EventEmitter {
         );
         break;
       case "mcpToolCall":
+        if (item.server === this.bridge?.name) {
+          const content = item.result?.content as { text?: string }[] | undefined;
+          this.toolResult(
+            item,
+            item.error?.message ?? content?.map((c) => c.text).join("\n") ?? "",
+            !!item.error || item.status === "failed",
+            item.durationMs,
+          );
+          break;
+        }
         this.toolResult(
           item,
           item.error

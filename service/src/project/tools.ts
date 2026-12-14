@@ -14,8 +14,8 @@ import { EVIDENCE, ISSUE_STATES, ISSUE_TEXT_LIMIT, type Evidence, type IssueStat
 import type { GroupPatch, IssueFilter, IssuePatch } from "./issue-board";
 
 // Tools the panel gives its agents, served in-process by each backend's
-// session (setPanelTools: an MCP server for Claude, dynamic tools for Codex,
-// custom tools for Cursor). A project's lead
+// session (setPanelTools: MCP for Claude and agy, dynamic tools and MCP
+// for Codex, custom tools for Cursor). A project's lead
 // runs sessions, keeps the objectives and talks to other projects' leads; a
 // worker session it started reports back to it.
 
@@ -30,6 +30,7 @@ export interface PanelTool {
 }
 
 export interface PanelToolset {
+  workerReporting?: boolean;
   instructions: string;
   tools: PanelTool[];
 }
@@ -726,6 +727,7 @@ export function workerToolset(
 ): PanelToolset {
   if (unreported) return ownSessionToolset(api, project, notesDir);
   return {
+    workerReporting: true,
     instructions: [
       `You are a session of the project "${project.name}" (repository ${project.root}). Its lead agent coordinates the work there and may have started you with a task; the user may also talk to you directly.`,
       LANGUAGE,
@@ -769,6 +771,7 @@ function whileReporting(api: PanelApi, workspaceId: string, t: PanelTool): Panel
 // the project.
 function ownSessionToolset(api: PanelApi, project: Project, notesDir: string): PanelToolset {
   return {
+    workerReporting: false,
     instructions: [
       `You are a session of the project "${project.name}" (repository ${project.root}). The user works with you here directly: you do not report to the project's lead and take no work from it.`,
       LANGUAGE,

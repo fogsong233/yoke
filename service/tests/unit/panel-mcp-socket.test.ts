@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as readline from "node:readline";
 import { z } from "zod";
 import { PanelMcpSocket, currentMcpCallMeta, forGemini } from "../../src/session/panel-mcp";
@@ -180,17 +181,28 @@ describe("the panel's MCP server", () => {
   });
 
   it("removes its socket synchronously on close and guards close during listen", async () => {
+    const exists = async (file: string) => {
+      if (process.platform !== "win32") return fs.existsSync(file);
+      return new Promise<boolean>((resolve) => {
+        const socket = net.connect(file);
+        socket.once("error", () => resolve(false));
+        socket.once("connect", () => {
+          socket.destroy();
+          resolve(true);
+        });
+      });
+    };
     const s1 = new PanelMcpSocket(() => toolset);
     await s1.listen();
-    expect(fs.existsSync(s1.path)).toBe(true);
+    expect(await exists(s1.path)).toBe(true);
     s1.close();
-    expect(fs.existsSync(s1.path)).toBe(false);
+    expect(await exists(s1.path)).toBe(false);
 
     const s2 = new PanelMcpSocket(() => toolset);
     const listening = s2.listen();
     s2.close();
     await expect(listening).rejects.toThrow(/closed/i);
-    expect(fs.existsSync(s2.path)).toBe(false);
+    expect(await exists(s2.path)).toBe(false);
   });
 });
 
