@@ -153,6 +153,31 @@ describe("the transcript", () => {
     expect(thought.container.querySelector(".event-time")).toBeNull();
   });
 
+  it("spins the running subagent arrow around its center without rotating the badge", () => {
+    withSheet(() => {
+      const card = (status: "running" | "completed") => (
+        <SubAgentItem
+          ev={{
+            kind: "subagent_start",
+            content: "",
+            subagent: { taskId: "a1", agentType: "Explore", description: "look", status },
+          }}
+        />
+      );
+      const { container, getByRole, rerender } = render(card("running"));
+      const arrow = getByRole("img", { name: "Running" });
+      const badge = container.querySelector(".subagent-icon-running")!;
+      expect(arrow.parentElement).toBe(badge);
+      expect(arrow.getAttribute("width")).toBe("1em");
+      expect(arrow.getAttribute("height")).toBe("1em");
+      expect(getComputedStyle(arrow).transformOrigin).toBe("50% 50%");
+      expect(getComputedStyle(arrow).animation).toContain("spin");
+      expect(getComputedStyle(badge).animation).not.toContain("spin");
+      rerender(card("completed"));
+      expect(container.querySelector(".subagent-status-icon svg")).toBeNull();
+    });
+  });
+
   it("gives a card one time: this run's, or a finished agent's from the CLI on old records", () => {
     const agentCard = (sa: Partial<SubAgentInfo>) =>
       render(

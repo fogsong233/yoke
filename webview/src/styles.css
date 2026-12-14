@@ -2040,6 +2040,11 @@ button.action-target:hover {
 }
 .subagent-icon-running {
   color: var(--purple);
+  display: grid;
+  place-items: center;
+}
+.subagent-icon-running > svg {
+  transform-origin: 50% 50%;
   animation: spin 1.2s linear infinite;
 }
 .subagent-icon-completed {
