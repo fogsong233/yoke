@@ -399,6 +399,35 @@ it("respects the reconnect start slot for queued, forwarded and fresh messages",
   await wait(() => s.sent.length === 2);
   expect(s.sent).toEqual(["step 1", "step 2"]);
 });
+it("drops buffered deltas after abort while keeping status and the next turn", async () => {
+  const { create, wait, down, up } = await rig();
+  const { w, s, id } = await create();
+  const replies = () => w.messages.filter((m) => m.kind === "agent");
+  vi.spyOn(s, "abort").mockImplementation(() => {
+    s.isRunning = false;
+    s.emit("runState", "idle");
+  });
+  await w.sendMessage("first");
+  s.emit("event", { kind: "text_delta", content: "kept" });
+  await wait(() => replies()[0]?.content === "kept");
+  await down();
+  s.emit("event", { kind: "text_delta", content: "stale" });
+  w.abortAgent(id);
+  await up();
+  await wait(() => !w.resolveAgent()!.session.isRunning);
+  expect(replies()).toHaveLength(1);
+  expect(replies()[0].status).toBe("done");
+  expect(replies()[0].content).toMatch(/^kept.*interrupted/s);
+  expect(w.isIdle).toBe(true);
+  await w.sendMessage("next");
+  s.emit("event", { kind: "text_delta", content: "new" });
+  s.isRunning = false;
+  s.emit("event", { kind: "result", content: "" });
+  await wait(() => w.isIdle);
+  expect(replies()).toHaveLength(2);
+  expect(replies()[1]).toMatchObject({ status: "done", content: "new" });
+});
+
 it("drains a pending delivery when an offline retry has no prompt", async () => {
   const { create, down, up, wait } = await rig();
   const { w, id, s } = await create();
@@ -410,6 +439,55 @@ it("drains a pending delivery when an offline retry has no prompt", async () => 
   await wait(() => s.sent.length === 1);
   expect(s.sent).toEqual(["pending"]);
 });
+function pendingWake(s: NonNullable<FakeHost["lastSession"]>) {
+  const pending: string[] = [];
+  Object.defineProperty(s, "wakeDue", { get: () => !s.isRunning && pending.length > 0 });
+  Object.assign(s, {
+    takeWake: () => {
+      const prompt = pending.shift();
+      return prompt ? { prompt, reason: prompt, banner: "finished " + prompt } : null;
+    },
+  });
+  return pending;
+}
+
+it("delivers a task that ended mid-turn from the terminal snapshot without a wakeDue event", async () => {
+  const { create, wait } = await rig();
+  const { s, w } = await create();
+  const pending = pendingWake(s);
+  await w.sendMessage("foreground");
+  pending.push("finished task");
+  s.isRunning = false;
+  s.emit("event", { kind: "result", content: "" });
+  s.emit("runState", "idle");
+  await wait(() => s.sent.length === 2);
+  expect(s.sent).toEqual(["foreground", "finished task"]);
+  expect(w.messages.at(-1)?.events?.[0]).toMatchObject({
+    kind: "notice",
+    level: "wakeup",
+    content: "finished finished task",
+  });
+  expect(pending).toEqual([]);
+});
+
+it("retains both offline wake-ups and sends them in order after reconnect", async () => {
+  const { create, wait, down, up } = await rig();
+  const { s } = await create();
+  const pending = pendingWake(s);
+  await down();
+  for (const result of ["first", "second"]) {
+    pending.push(result);
+    s.emit("wakeDue");
+  }
+  await up();
+  await wait(() => s.sent.length > 0);
+  expect(s.sent).toEqual(["first"]);
+  s.isRunning = false;
+  s.emit("event", { kind: "result", content: "" });
+  await wait(() => s.sent.length === 2);
+  expect(s.sent).toEqual(["first", "second"]);
+});
+
 it("accepts the next turn while the device holds its previous send open", async () => {
   const { create, wait } = await rig();
   const { w, s } = await create();
@@ -469,6 +547,34 @@ it.each(["start_session", "write_issues", "write_objective"] as const)(
     expect(projects.list()[0].objectives).toEqual([]);
   },
 );
+it.each(["waiting", "sleeping"] as const)(
+  "keeps the device %s state when the previous send resolves",
+  async (state) => {
+    const { create, wait } = await rig();
+    const { s, w } = await create();
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const send = s.send.bind(s);
+    vi.spyOn(s, "send").mockImplementationOnce((prompt) => {
+      void send(prompt);
+      return held;
+    });
+    const first = w.sendMessage("held");
+    await wait(() => s.isRunning);
+    Object.assign(s, { isRunning: false, runState: state });
+    s.emit("event", { kind: "result", content: "" });
+    s.emit("runState", state);
+    await wait(() => w.getInfo().agents[0].state === state);
+    release();
+    await first;
+    expect(w.getInfo().agents[0].state).toBe(state);
+    expect(w.isIdle).toBe(state === "sleeping");
+    expect(w.isQuiet).toBe(false);
+  },
+);
+
 it("rejects a worker if its project disappears while resolving the directory", async () => {
   const { create, projects, remote, repo, server, host } = await rig();
   const { tool, project, s } = await create();

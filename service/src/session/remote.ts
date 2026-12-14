@@ -56,6 +56,7 @@ export function snapshot(s: HostSessionHandle) {
     interruptPending: s.interruptPending,
   };
 }
+type Wake = ReturnType<NonNullable<HostSessionHandle["takeWake"]>>;
 export type DeviceSettings = {
   accounts: string[];
   defaultAccount: string | null;
@@ -97,7 +98,7 @@ export class RemoteHost implements Host {
           name: (typeof events)[number];
           args: unknown[];
           status: ReturnType<typeof snapshot>;
-          wake?: ReturnType<NonNullable<HostSessionHandle["takeWake"]>>;
+          wake?: Wake;
         };
         const s = this.sessions.get(id);
         if (!s) throw Error("No such session");
@@ -119,8 +120,10 @@ export class RemoteHost implements Host {
             };
             s.update(status, turn);
           }
-          if (wake) s.due = wake;
-          if (events.includes(name)) s.emit(name, ...args);
+          if (wake) s.due.push(wake);
+          if (events.includes(name) && !(name === "event" && s.wasAborted(turn)))
+            s.emit(name, ...args);
+          if (wake && name !== "wakeDue") s.emit("wakeDue");
         }
       },
       (online, reset) => {
@@ -183,10 +186,14 @@ export class RemoteHost implements Host {
 class RemoteSession extends EventEmitter implements HostSessionHandle {
   tools: PanelToolset | null = null;
   current?: ReturnType<typeof snapshot>;
-  due?: ReturnType<NonNullable<HostSessionHandle["takeWake"]>>;
+  readonly due: NonNullable<Wake>[] = [];
   started = false;
   private sending = false;
   private turn = 0;
+  private abortedTurn?: number;
+  wasAborted(turn?: number) {
+    return turn !== undefined && turn === this.abortedTurn;
+  }
   update(status: ReturnType<typeof snapshot>, turn?: number) {
     this.current = status;
     this.state = status.state;
@@ -206,7 +213,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     const uncertain = this.isRunning;
     this.started = false;
     this.current = undefined;
-    this.due = undefined;
+    this.due.length = 0;
     this.turn++;
     this.sending = false;
     this.emit("activity", null);
@@ -252,7 +259,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     return this.current?.wake;
   }
   get wakeDue() {
-    return !!this.due;
+    return this.due.length > 0;
   }
   get effectiveEffort() {
     return this.current?.effort;
@@ -267,9 +274,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     return this.current?.interruptPending;
   }
   takeWake() {
-    const v = this.due;
-    this.due = null;
-    return v ?? null;
+    return this.due.shift() ?? null;
   }
   private notify(action: string, ...args: unknown[]) {
     this.host.channel.notify("action", { id: this.id, action, args });
@@ -301,7 +306,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     } finally {
       if (turn === this.turn) {
         this.sending = false;
-        if (!this.isRunning) this.emit("runState", "idle");
+        if (!this.isRunning) this.emit("runState", this.runState ?? "idle");
       }
     }
   }
@@ -309,6 +314,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     return this.call<boolean>("steer", prompt, id, this.attachments(prompt));
   }
   abort(by?: "user" | "restart") {
+    this.abortedTurn = this.turn;
     this.notify("abort", by);
   }
   interrupt() {

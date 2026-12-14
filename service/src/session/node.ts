@@ -197,17 +197,7 @@ export class ExecutionNode {
         const entry: Entry = { s, account };
         this.sessions.set(id, entry);
         for (const name of events)
-          s.on(name, (...args: unknown[]) => {
-            if (this.sessions.get(id)?.s !== s) return;
-            this.channel.notify("event", {
-              id,
-              name,
-              args,
-              turn: entry.turn,
-              status: snapshot(s),
-              wake: name === "wakeDue" ? s.takeWake?.() : undefined,
-            });
-          });
+          s.on(name, (...args: unknown[]) => this.publishEvent(id, entry, name, args));
         s.on("quota", (limits: Parameters<QuotaMonitor["noteCodex"]>[0]) => {
           this.quota.noteCodex(limits);
           this.publish();
@@ -222,6 +212,14 @@ export class ExecutionNode {
       default:
         throw Error("Unknown operation");
     }
+  }
+  private publishEvent(id: string, entry: Entry, name?: (typeof events)[number], args?: unknown[]) {
+    if (this.sessions.get(id) !== entry) return;
+    const { s, turn } = entry;
+    // A task that ends during an agy turn becomes due on its terminal
+    // snapshot, without a separate wakeDue event.
+    const wake = name === "wakeDue" || s.wakeDue ? s.takeWake?.() : undefined;
+    this.channel.notify("event", { id, name, args, turn, status: snapshot(s), wake });
   }
   private prompt(text: string, files: Record<string, string>) {
     for (const [source, data] of Object.entries(files)) {
@@ -289,8 +287,7 @@ export class ExecutionNode {
         }
       }
     } finally {
-      if (this.sessions.get(id)?.s === s)
-        this.channel.notify("event", { id, turn: entry.turn, status: snapshot(s) });
+      this.publishEvent(id, entry);
     }
   }
 }
