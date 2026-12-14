@@ -1,6 +1,7 @@
 import type { RemoteHost } from "../session/remote";
 import type { HostInfo } from "../session/host";
 import { notesTool } from "./notes";
+import { checkToolAccess } from "./tool-access";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -888,12 +889,13 @@ export class ProjectManager {
   }
 
   private writer(projectId: string, sessionId?: string) {
-    if (!sessionId) return;
+    if (!sessionId) return checkToolAccess;
     const w = this.session(projectId, sessionId);
     this.checkReporting(w);
     const link = w.projectLink;
     return () => {
       this.checkReporting(w);
+      checkToolAccess();
       if (this.host.workspace(w.id) !== w || w.projectLink !== link)
         throw Error("Project permissions changed during the request");
     };
@@ -1045,6 +1047,7 @@ export class ProjectManager {
         ).cwd
       : resolveWorkspacePath(same ? path.resolve(project.root, fromMsysPath(input)) : input);
     if (remote) {
+      checkToolAccess();
       const current = this.require(projectId);
       if (
         current !== project ||
@@ -1597,7 +1600,7 @@ export class ProjectManager {
       patch.context && patch.context !== before?.context
         ? await this.stamp(projectId, sessionId)
         : undefined;
-    check?.();
+    check();
     const board = this.board(projectId);
     const current = board.get(patch.id);
     if (current?.archived) {
@@ -1859,7 +1862,7 @@ export class ProjectManager {
       }
     }
     // The user may switch it off while the context is written.
-    check?.();
+    check();
     if (final) this.markAnswered(w);
     const body = `${final ? "Finished" : "Progress"}:\n\n${text}`;
     this.deliver(
@@ -2027,7 +2030,7 @@ export class ProjectManager {
       this.require(pid);
       const check = this.writer(pid, sid);
       const stamp = await this.stamp(pid, sid);
-      check?.();
+      check();
       return this.changingIssues(pid, (b) => b.write(patches, stamp));
     },
     writeIssueGroup: (pid, patch) => this.changingIssues(pid, (b) => b.writeGroup(patch)),

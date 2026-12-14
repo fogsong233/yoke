@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Host, HostSessionHandle } from "./host";
 import type { SessionConfig, SessionState } from "./claude";
 import type { PanelToolset } from "../project/tools";
+import { withToolAccess } from "../project/tool-access";
 import type { ProjectsConfig } from "../config/config";
 import type { QuotaEntry } from "../server/quota";
 import { mergeLocalCommands } from "../server/commands";
@@ -101,9 +102,13 @@ export class RemoteHost implements Host {
         const s = this.sessions.get(id);
         if (!s) throw Error("No such session");
         if (method === "tool") {
-          const tool = s.tools?.tools.find((t) => t.name === name);
+          const tools = s.tools;
+          const tool = tools?.tools.find((t) => t.name === name);
           if (!tool) throw Error("Tool unavailable");
-          return tool.handler(z.object(tool.shape).parse(args));
+          return withToolAccess(
+            () => this.sessions.get(id) === s && s.tools === tools,
+            () => tool.handler(z.object(tool.shape).parse(args)),
+          );
         }
         if (method === "event") {
           if (status) {

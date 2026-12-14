@@ -435,6 +435,40 @@ it("accepts the next turn while the device holds its previous send open", async 
   expect(s.sent).toEqual(["held", "next"]);
   expect(info().busy).toBe(true);
 });
+it.each(["start_session", "write_issues", "write_objective"] as const)(
+  "rejects a removed lead agent's pending %s even with another member",
+  async (name) => {
+    const { create, remote, repo, server, host, wait, projects } = await rig();
+    const { tool, w, id, s } = await create();
+    await tool("write_issue_group").handler({ module: "core", title: "Core" });
+    const other = w.addAgent("Other", "claude-opus-5-5", "", "", { backend: "claude" });
+    await wait(() => host.lastSession !== s);
+    const survivor = host.lastSession;
+    let release!: (value: unknown) => void;
+    const gate = new Promise<unknown>((resolve) => {
+      release = resolve;
+    });
+    const request = vi.spyOn(remote, "request").mockReturnValueOnce(gate);
+    const start = name === "start_session";
+    const pending = tool(name).handler(
+      start
+        ? { title: "late", cwd: repo, task: "late worker" }
+        : name === "write_issues"
+          ? { issues: [{ module: "core", text: "late issue" }] }
+          : { id: "test/late", title: "Late", goal: "late", context: "late context" },
+    );
+    await wait(() => request.mock.calls.length === 1);
+    expect(request).toHaveBeenCalledWith(start ? "resolve" : "head", expect.anything());
+    w.removeAgent(id);
+    expect(w.agents.has(other.id)).toBe(true);
+    release(start ? { cwd: repo } : "commit");
+    await expect(pending).rejects.toThrow(/permission|unavailable/i);
+    expect(server["workspaces"].size).toBe(1);
+    expect(host.lastSession).toBe(survivor);
+    expect(JSON.stringify(projects.issueSets())).not.toContain("late issue");
+    expect(projects.list()[0].objectives).toEqual([]);
+  },
+);
 it("rejects a worker if its project disappears while resolving the directory", async () => {
   const { create, projects, remote, repo, server, host } = await rig();
   const { tool, project, s } = await create();
