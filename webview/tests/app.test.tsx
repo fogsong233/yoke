@@ -1744,18 +1744,21 @@ it("returns from Bloom sent search to the selected message with the same editor 
   const stop = startAppearance();
   try {
     updateAppearance({ theme: "bloom" });
-    const socket = boot([
-      {
-        id: "mine",
-        kind: "user",
-        agentId: null,
-        content: "First question",
-        timestamp: 1,
-        status: "done",
-      },
-      settled(2),
-      live,
-    ]);
+    const socket = boot(
+      [
+        {
+          id: "mine",
+          kind: "user",
+          agentId: null,
+          content: "First question",
+          timestamp: 1,
+          status: "done",
+        },
+        settled(2),
+        live,
+      ],
+      { hasMore: true },
+    );
     const editor = composer();
     fireEvent.click(document.querySelector(".bloom-write")!);
     fireEvent.change(editor, { target: { value: "still composing" } });
@@ -1780,10 +1783,13 @@ it("returns from Bloom sent search to the selected message with the same editor 
     fakeGeometry(chat, geo);
     fireEvent.scroll(chat);
     vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 80, 360, 600));
+    let earlierHeight = 0;
     vi.spyOn(body, "getBoundingClientRect").mockImplementation(
-      () => new DOMRect(62, 890 - geo.top, 276, 86),
+      () => new DOMRect(62, 890 + earlierHeight - geo.top, 276, 86),
     );
     vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 274, 328, 92));
+    fireEvent.wheel(document.querySelector(".sent-list")!, { deltaY: -150 });
+    expect(socket.frames().some((f) => f.type === "load_messages" && f.before === 1)).toBe(true);
     scrollIntoView.mockClear();
     fireEvent.click(card);
     act(() => {
@@ -1793,6 +1799,16 @@ it("returns from Bloom sent search to the selected message with the same editor 
     expect(scroller().hasAttribute("inert")).toBe(false);
     expect(body.getBoundingClientRect().top).toBe(274);
     expect(geo.top).toBe(616);
+    earlierHeight = 420;
+    geo.height += earlierHeight;
+    socket.receive({
+      type: "workspace_messages",
+      workspaceId: "w1",
+      before: 1,
+      hasMore: false,
+      messages: [{ ...settled(0), timestamp: 0 }],
+    });
+    expect(body.getBoundingClientRect().top).toBe(274);
     geo.height += 120;
     socket.receive(delta("continued"));
     frame();

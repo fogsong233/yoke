@@ -997,6 +997,11 @@ function DefaultUI({
         view,
         () => {
           if (target) {
+            const anchor = anchorRef.current;
+            if (anchor && chat && anchor.wsId === activeWsId) {
+              anchor.top = chat.scrollTop;
+              anchor.height = chat.scrollHeight;
+            }
             stuckToBottomRef.current = false;
             userScrolledUpRef.current = true;
             setPendingJump(null);
@@ -1225,7 +1230,7 @@ function DefaultUI({
     const streaming = msgs.some((m) => m.status === "streaming");
     const wasStreaming = wasStreamingRef.current;
     wasStreamingRef.current = streaming;
-    if (prevCount === 0 && msgs.length > 0) {
+    if (prevCount === 0 && msgs.length > 0 && !userScrolledUpRef.current) {
       messagesEndRef.current?.scrollIntoView();
     } else if (msgs.length > prevCount) {
       if (!userScrolledUpRef.current) {
