@@ -860,6 +860,43 @@ describe("ProjectManager", () => {
     expect(() => manager.setReporting(lead.id, false)).toThrow();
   });
 
+  it.each(["off", "reopened", "unread", "delivered", "unchanged"] as const)(
+    "settles a gated lead steer against its original reporting permission (%s)",
+    async (mode) => {
+      const { create, call, workers, session, manager, endTurn } = setup();
+      const { lead } = create("clice");
+      await call(lead, "start_session", { title: "w", cwd: "wt", task: "first" });
+      const [worker] = workers();
+      const s = session(worker);
+      let release!: (taken: boolean) => void;
+      const gate = new Promise<boolean>((resolve) => {
+        release = resolve;
+      });
+      const steer = vi.fn(() => gate);
+      Object.assign(s, { steer });
+      await call(lead, "message_session", { session_id: worker.id, message: "pending" });
+      expect(steer).toHaveBeenCalledOnce();
+      const msg = worker.messages.find((m) => m.content === "pending")!;
+      expect(msg).toMatchObject({ status: "queued", steering: true });
+      if (mode !== "unchanged") manager.setReporting(worker.id, false);
+      if (mode !== "off" && mode !== "unchanged") manager.setReporting(worker.id, true);
+      if (mode === "delivered") s.emit("steered", msg.id);
+      if (mode === "unread") s.emit("unread", [msg.id]);
+      endTurn(worker);
+      release(mode === "unread" || mode === "delivered");
+      await tick();
+      expect(s.sent).toEqual(
+        mode === "unchanged"
+          ? ["[From the project lead]\n\nfirst", "[From the project lead]\n\npending"]
+          : ["[From the project lead]\n\nfirst"],
+      );
+      if (mode === "delivered" || mode === "unchanged") {
+        expect(worker.messages).toContain(msg);
+        expect(msg.status).toBe("done");
+      } else expect(worker.messages).not.toContain(msg);
+    },
+  );
+
   it("lets a switch off outlast what the worker's running turn holds: its writes and its report are refused, its steered message stays", async () => {
     const { create, call, session, workers, manager, objectives, endTurn } = setup();
     const { lead } = create("clice");

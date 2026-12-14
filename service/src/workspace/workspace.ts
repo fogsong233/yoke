@@ -1392,12 +1392,14 @@ export class Workspace {
   // A message handed to the running turn stays queued until the model reads
   // it (steered); not taken, it waits like any other.
   private async steer(agent: AgentEntry, msg: Message): Promise<void> {
+    if (this.projectLink && (msg.from?.role === "lead" || msg.from?.role === "panel"))
+      this.steerLinks.set(msg, this.projectLink);
     const taken = await agent.session.steer!(msg.queuedPrompt ?? msg.content, msg.id).catch(
       () => false,
     );
     // Given back meanwhile (unread) when the turn ended under the request.
     if (taken || !msg.steering) return;
-    delete msg.steering;
+    this.unread([msg.id]);
     this.dequeueNext(agent.info.id);
   }
 
@@ -1431,6 +1433,9 @@ export class Workspace {
     this.pushMessage(entry.currentMsg);
   }
 
+  // Switching Report off and back on replaces the link. Only the original grant may requeue a steer.
+  private steerLinks = new WeakMap<Message, ProjectLink>();
+
   // Steered messages a turn ended without reading: the queue's again, and
   // it runs them next; the lead's, once the session no longer reports to
   // it, are dropped.
@@ -1438,7 +1443,8 @@ export class Workspace {
     const back = this.messages.filter((m) => m.steering && ids.includes(m.id));
     for (const m of back) {
       delete m.steering;
-      if (this.projectLink?.unreported && (m.from?.role === "lead" || m.from?.role === "panel")) {
+      const link = this.steerLinks.get(m);
+      if (link && (link !== this.projectLink || link.unreported)) {
         this.messages.splice(this.messages.indexOf(m), 1);
         this.cb?.onMessageRemoved?.(this.id, m.id);
       }
