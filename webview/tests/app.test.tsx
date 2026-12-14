@@ -2922,6 +2922,7 @@ describe("message delivery", () => {
       type("review");
       await send();
       await send();
+      await waitForWrite(socket);
       expect(messages(socket)).toHaveLength(1);
       const id = messages(socket)[0].clientId;
       expect(id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
@@ -2939,6 +2940,7 @@ describe("message delivery", () => {
       expect(document.querySelector(".error-toast")?.textContent).toContain("Agent not found");
       expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
       await send();
+      await waitForWrite(socket, 2);
       expect(messages(socket)[1]).toEqual(messages(socket)[0]);
       type("next");
       socket.receive(ack(id));
@@ -2952,6 +2954,7 @@ describe("message delivery", () => {
       fireEvent.click(document.querySelector(".btn-quote")!);
       type("hold");
       await send();
+      await waitForWrite(socket);
       const sent = messages(socket)[0];
       expect(sent.clientId).toBeTruthy();
       expect(document.querySelector(".error-toast")?.textContent).toMatch(
@@ -2961,6 +2964,7 @@ describe("message delivery", () => {
       expect(composer().value).toBe("hold");
       expect(messages(socket)).toHaveLength(1);
       await send();
+      await waitForWrite(socket, 2);
       expect(messages(socket)[1]).toEqual(sent);
       socket.drop();
       socket.receive(ack(sent.clientId));
@@ -2974,6 +2978,7 @@ describe("message delivery", () => {
       expect(messages(fresh)).toEqual([]);
       expect(composer().value).toBe("hold");
       await send();
+      await waitForWrite(fresh);
       expect(messages(fresh)).toEqual([sent]);
       socket.receive(ack(sent.clientId));
       await act(async () => {});
@@ -2985,17 +2990,27 @@ describe("message delivery", () => {
       fireEvent.click(document.querySelector(".btn-quote")!);
       type("hold");
       await send();
+      await waitForWrite(fresh, 2);
       expect(messages(fresh)[1].clientId).not.toBe(sent.clientId);
     });
     it("correlates identical text per workspace and does not clear an edited quote", async () => {
+      const { webcrypto } = await import("node:crypto");
+      vi.stubGlobal("crypto", webcrypto);
       const socket = start([settled(1), settled(2)], ["w2"]);
       fireEvent.click(document.querySelector(".btn-quote")!);
       type("same");
       await send();
+      await waitForWrite(socket);
       fireEvent.click(document.querySelectorAll(".btn-quote")[1]);
       selectWorkspace("w2");
       type("same");
+      const digest = webcrypto.subtle.digest.bind(webcrypto.subtle);
+      vi.spyOn(webcrypto.subtle, "digest").mockImplementationOnce(async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return digest(...args);
+      });
       await send();
+      await waitForWrite(socket, 2);
       const [first, second] = messages(socket);
       expect(first.clientId).not.toBe(second.clientId);
       socket.receive(ack(first.clientId));
