@@ -1027,7 +1027,7 @@ export class Workspace {
     const heir = this.resolveAgent();
     const queued = this.messages.filter((m) => m.status === "queued" && m.queuedFor === agentId);
     for (const m of queued) {
-      if (!heir || !m.from) continue;
+      if (!heir || !m.from || this.revokedSteer(m)) continue;
       m.queuedFor = heir.info.id;
       delete m.steering;
       this.changed.add(m.id);
@@ -1436,6 +1436,11 @@ export class Workspace {
   // Switching Report off and back on replaces the link. Only the original grant may requeue a steer.
   private steerLinks = new WeakMap<Message, ProjectLink>();
 
+  private revokedSteer(msg: Message) {
+    const link = this.steerLinks.get(msg);
+    return link && (link !== this.projectLink || link.unreported);
+  }
+
   // Steered messages a turn ended without reading: the queue's again, and
   // it runs them next; the lead's, once the session no longer reports to
   // it, are dropped.
@@ -1443,8 +1448,7 @@ export class Workspace {
     const back = this.messages.filter((m) => m.steering && ids.includes(m.id));
     for (const m of back) {
       delete m.steering;
-      const link = this.steerLinks.get(m);
-      if (link && (link !== this.projectLink || link.unreported)) {
+      if (this.revokedSteer(m)) {
         this.messages.splice(this.messages.indexOf(m), 1);
         this.cb?.onMessageRemoved?.(this.id, m.id);
       }

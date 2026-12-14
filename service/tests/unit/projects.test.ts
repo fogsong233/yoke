@@ -860,7 +860,7 @@ describe("ProjectManager", () => {
     expect(() => manager.setReporting(lead.id, false)).toThrow();
   });
 
-  it.each(["off", "reopened", "unread", "delivered", "unchanged"] as const)(
+  it.each(["off", "reopened", "unread", "delivered", "unchanged", "handoff"] as const)(
     "settles a gated lead steer against its original reporting permission (%s)",
     async (mode) => {
       const { create, call, workers, session, manager, endTurn } = setup();
@@ -882,9 +882,14 @@ describe("ProjectManager", () => {
       if (mode !== "off" && mode !== "unchanged") manager.setReporting(worker.id, true);
       if (mode === "delivered") s.emit("steered", msg.id);
       if (mode === "unread") s.emit("unread", [msg.id]);
-      endTurn(worker);
+      if (mode === "handoff") {
+        const previous = worker.resolveAgent()!.info.id;
+        worker.addAgent("Other", "claude-opus-5-5", "", "", { backend: "claude" });
+        worker.removeAgent(previous);
+      } else endTurn(worker);
       release(mode === "unread" || mode === "delivered");
       await tick();
+      if (mode === "handoff") expect(session(worker).sent).toEqual([]);
       expect(s.sent).toEqual(
         mode === "unchanged"
           ? ["[From the project lead]\n\nfirst", "[From the project lead]\n\npending"]
