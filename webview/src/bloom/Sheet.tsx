@@ -34,12 +34,10 @@ export function useSheetDismiss(
       ],
       timing,
     );
-    const scrim =
-      sheet.parentElement!.querySelector(".agent-popover-scrim") ?? sheet.parentElement!;
-    scrim.animate(
-      { backgroundColor: "transparent", backdropFilter: "blur(0px) saturate(100%)" },
-      timing,
-    );
+    const overlay = sheet.parentElement!;
+    const scrim = overlay.querySelector(".agent-popover-scrim");
+    if (scrim) scrim.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+    else overlay.dataset.sheetClosing = "";
     const finish = () => {
       if (ref.current === sheet) close();
     };

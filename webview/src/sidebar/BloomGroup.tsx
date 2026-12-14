@@ -147,6 +147,7 @@ export function WorkspaceRow({
   title,
   className,
   onSelect,
+  report,
   onArchive,
   onRestore,
   busy,
@@ -158,6 +159,7 @@ export function WorkspaceRow({
   title?: string;
   className: string;
   onSelect: () => void;
+  report?: ReactNode;
   onArchive?: () => void;
   onRestore?: () => void;
   busy?: boolean;
@@ -167,7 +169,7 @@ export function WorkspaceRow({
   const trigger = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<"actions" | "confirm" | null>(null);
   const menu = mode === "actions";
-  const managed = !!(onDelete || onArchive || onRestore);
+  const managed = !!(report || onDelete || onArchive || onRestore);
   const hold = useLongPress(() => setMode("actions"), bloom && managed && !mode);
   const close = () => {
     setMode(null);
@@ -210,6 +212,7 @@ export function WorkspaceRow({
         <ActionSheet
           name={name}
           scope="Workspace"
+          report={report}
           archive={onArchive}
           restore={onRestore}
           busy={busy}
@@ -237,6 +240,7 @@ export function WorkspaceRow({
 function ActionSheet({
   name,
   scope,
+  report,
   archive,
   restore,
   busy,
@@ -246,6 +250,7 @@ function ActionSheet({
 }: {
   name: string;
   scope: "Project" | "Workspace";
+  report?: ReactNode;
   archive?: () => void;
   restore?: () => void;
   busy?: boolean;
@@ -269,16 +274,7 @@ function ActionSheet({
         className={label === "Delete" ? "project-danger" : undefined}
         disabled={label === "Archive" && busy}
         title={label === "Archive" && busy ? "Workspace is still busy" : undefined}
-        onPointerDown={(e) => {
-          pressed.current = e.currentTarget;
-        }}
-        onPointerCancel={() => {
-          pressed.current = null;
-        }}
-        onClick={(e) => {
-          // A touch that opened the sheet can end above a newly mounted action.
-          if (e.detail && pressed.current !== e.currentTarget) return;
-          if (sheet.current?.inert) return;
+        onClick={() => {
           next.current = run;
           dismiss();
         }}
@@ -314,7 +310,25 @@ function ActionSheet({
         tabIndex={-1}
       >
         <SheetHandle title={name} close={dismiss} />
-        <div className="bloom-scroll">
+        <div
+          className="bloom-scroll"
+          onPointerDownCapture={(e) => {
+            pressed.current = (e.target as Element).closest("button");
+          }}
+          onPointerCancelCapture={() => {
+            pressed.current = null;
+          }}
+          onClickCapture={(e) => {
+            // A touch that opened the sheet can end above a newly mounted action.
+            const button = (e.target as Element).closest("button");
+            if (sheet.current?.inert || (e.detail && button !== pressed.current)) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+            pressed.current = null;
+          }}
+        >
+          {report}
           {action("Rename", rename)}
           {action("Archive", archive)}
           {action("Restore", restore)}

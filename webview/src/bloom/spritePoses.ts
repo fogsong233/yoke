@@ -1,7 +1,14 @@
 import type { activity } from "./Activity";
 
 type Phase = ReturnType<typeof activity> | "Idle";
-type Profile = [radius: number, neck: number, crown: number, corner: number, shoulder: number];
+type Profile = [
+  radius: number,
+  neck: number,
+  crown: number,
+  corner: number,
+  shoulder: number,
+  crownHeight?: number,
+];
 type Form = {
   name: string;
   pace: number;
@@ -10,7 +17,7 @@ type Form = {
   profile: Profile;
   slope: number;
   columns: number[];
-  shape: "clover" | "triangle" | "star";
+  shape: "clover" | "flower" | "star";
 };
 const cloverGap = 0.4;
 const pi = Math.PI,
@@ -30,11 +37,11 @@ export const forms: Form[] = [
     name: "Isla",
     pace: 1.09,
     lobes: 3,
-    angle: -pi / 12,
-    profile: [23.5, 13.25, 6.3, 6.4, 13.25],
+    angle: -pi / 6,
+    profile: [13.25, 13.25, 5.5, 5.5, 23.95, 23.95],
     slope: 0.34,
     columns: [1, 2, 0],
-    shape: "triangle",
+    shape: "flower",
   },
   {
     name: "Alice",
@@ -56,6 +63,7 @@ export type Frame = {
   split: number;
   turn: number;
   satellites?: boolean;
+  flow?: "row" | "orbit";
 };
 function frame(
   base: number[],
@@ -66,6 +74,9 @@ function frame(
 ): Frame {
   return { base, balls, split, turn, trail };
 }
+function orbitFrame(base: number[], balls: Ball[]): Frame {
+  return { ...frame(base, balls, 1), flow: "orbit" };
+}
 const clamp = (q: number) => Math.min(1, Math.max(0, q));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const blend = (a: number[], b: number[], t: number) => a.map((v, i) => lerp(v, b[i], t));
@@ -73,7 +84,11 @@ const ease = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 const pulse = (t: number) => Math.sin(pi * t) ** 2;
 
 // One move followed by cubic control points and endpoints, clockwise in screen coordinates.
-function outline(n: number, angle: number, [r, neck, crown, corner, shoulder]: Profile) {
+function outline(
+  n: number,
+  angle: number,
+  [r, neck, crown, corner, shoulder, crownHeight = r]: Profile,
+) {
   const point = (a: number, d: number, offset = 0) => [
     d * Math.sin(a) + offset * Math.cos(a),
     offset * Math.sin(a) - d * Math.cos(a),
@@ -84,11 +99,11 @@ function outline(n: number, angle: number, [r, neck, crown, corner, shoulder]: P
       b = a + pi / n,
       c = i === n - 1 ? angle : a + tau / n;
     path.push(
-      ...point(a, r, crown),
+      ...point(a, crownHeight, crown),
       ...point(b, shoulder, -corner),
       ...point(b, neck),
       ...point(b, shoulder, corner),
-      ...point(c, r, -crown),
+      ...point(c, crownHeight, -crown),
       ...point(c, r),
     );
   }
@@ -119,82 +134,107 @@ function twinStars(f: Form, t: number) {
   return { ...frame(shape(1)), trail: shape(-1) };
 }
 
+// Estimate a shared edge gap from the mean chord, then convert each pair's
+// chord to an angle. Spread the closure error over the full turn.
+function ring(start: number, dots: { reach: number; r: number }[], anchorFirst = false) {
+  const n = dots.length;
+  const halfChord = Math.sin(pi / n);
+  const gap = (2 * dots.reduce((sum, p) => sum + halfChord * p.reach - p.r, 0)) / n;
+  const arcs = dots.map(({ reach, r }, i) => {
+    const next = dots[(i + 1) % n];
+    const chord = r + next.r + gap;
+    const cosine = (reach ** 2 + next.reach ** 2 - chord ** 2) / (2 * reach * next.reach);
+    return Math.acos(Math.max(-1, Math.min(1, cosine)));
+  });
+  const scale = tau / arcs.reduce((s, a) => s + a);
+  const angles = [0];
+  for (let i = 1; i < n; i++) angles.push(angles[i - 1] + arcs[i - 1] * scale);
+
+  // Preserve the group's mean heading unless the waiting star fixes the first slot.
+  const shift = anchorFirst ? 0 : angles.reduce((s, a, i) => s + (tau * i) / n - a, 0) / n;
+  return dots.map(({ reach, r }, i) => {
+    const a = start + shift + angles[i];
+    return { x: reach * Math.sin(a), y: -reach * Math.cos(a), r };
+  });
+}
+
 function orbit(f: Form, t: number) {
-  const triangle = f.shape === "triangle";
-  const spin = tau * t * (triangle ? -1 : 1);
-  const pitch = (triangle ? 0.69 : 0.76) + 0.09 * Math.sin(spin);
-  const bank = f.slope + 0.21 * Math.sin(spin * 2);
-  return Array.from({ length: f.lobes }, (_, i) => {
-    const offset = f.angle + (tau * i) / f.lobes;
-    const a = offset + spin + 0.12 * Math.sin(spin + offset);
+  const flower = f.shape === "flower";
+  const spin = tau * t * (flower ? -1 : 1);
+  const pitch = (flower ? 0.69 : 0.76) + 0.09 * Math.sin(spin);
+  const bank = f.slope + 0.115 * Math.sin(spin * 2);
+  const dots = Array.from({ length: f.lobes }, (_, i) => {
+    const a = f.angle + spin + (tau * i) / f.lobes;
     const z = -Math.cos(a) * Math.sin(pitch);
-    const scale = 1 / (1 - 0.31 * z);
-    const distance = (triangle ? 13.75 : 14.65) * scale;
-    const x = distance * Math.sin(a),
-      y = -distance * Math.cos(a) * Math.cos(pitch);
     return {
-      x: x * Math.cos(bank) - y * Math.sin(bank),
-      y: y * Math.cos(bank) + x * Math.sin(bank),
-      r: (triangle ? 7.05 : 5.95) * scale * (1 + 0.29 * z),
+      reach: (flower ? 12.7 : 13.35) - 2.65 * z * z - 0.72 * z,
+      r: ((flower ? 7.45 : 6.35) * (1 + 0.29 * z)) / (1 - 0.31 * z),
     };
   });
+  return ring(f.angle + spin + bank, dots);
 }
 
 function reading(f: Form, t: number) {
+  const flower = f.shape === "flower";
   const scan = tau * t;
   const pitch = 0.79 * Math.sin(scan);
-  const width = Math.cos(pitch);
-  return Array.from({ length: f.lobes }, (_, i) => {
+  const dots = Array.from({ length: f.lobes }, (_, i) => {
     const a = f.angle + (tau * i) / f.lobes;
     const z = Math.sin(a) * Math.sin(pitch) - 0.34 * Math.cos(a) * Math.cos(scan);
-    const size = 1 / (1 - 0.28 * z);
-    const x = Math.sin(a) * width;
     return {
-      x: x * 14.6 * size,
-      y: -Math.cos(a) * 15.3 * (1 + 0.18 * z) + 2.5 * x * Math.cos(scan),
-      r: (f.shape === "triangle" ? 6.75 : 6.2) * size * (1 + 0.23 * z),
+      reach: (flower ? 12.35 : 13.55) - 1.05 * z * z - 0.9 * z,
+      r: ((flower ? 7.75 : 6.65) * (1 + 0.23 * z)) / (1 - 0.28 * z),
     };
   });
+  return ring(f.angle + 0.18 * Math.cos(scan), dots);
 }
 
 function writing(f: Form, t: number) {
-  const step = f.shape === "triangle" ? 15.8 : 11.65;
-  return f.columns.map((index) => {
-    const phase = tau * t - pi * 0.36 * index;
-    return {
-      x: (index - (f.lobes - 1) / 2) * step,
-      y: -7.55 * Math.sin(phase),
-      r: (f.shape === "triangle" ? 5.9 : 4.7) * (1 + 0.25 * Math.cos(phase)),
-    };
+  const flower = f.shape === "flower";
+  const width = flower ? 42 : 43;
+  const row = Array.from({ length: f.lobes }, (_, i) => {
+    const phase = tau * t - pi * 0.36 * i;
+    return { x: 0, y: -7.1 * Math.sin(phase), r: 1 + 0.25 * Math.cos(phase) };
   });
+  const total = row.reduce((s, b) => s + b.r, 0);
+  for (const b of row) b.r *= (flower ? 18.1 : 18.9) / total;
+  const span = width - row[0].r - row.at(-1)!.r;
+  const step = span / (row.length - 1);
+  const gaps = row.slice(1).map((p, i) => Math.hypot(step, p.y - row[i].y) - p.r - row[i].r);
+  const mean = gaps.reduce((s, g) => s + g) / gaps.length;
+  row[0].x = row[0].r - width / 2;
+  gaps.forEach((gap, i) => {
+    row[i + 1].x = row[i].x + step + mean - gap;
+  });
+  return f.columns.map((i) => row[i]);
 }
 
 function running(f: Form, t: number) {
+  const flower = f.shape === "flower";
   const roll = tau * t;
-  return Array.from({ length: f.lobes }, (_, i) => {
-    const origin = f.angle + (tau * i) / f.lobes;
-    const weight = (1 + Math.cos(roll - origin)) / 2;
-    const a = origin + roll + 0.24 * Math.sin(roll - origin);
-    const reach = 14.45 + 1.85 * Math.sin(roll - origin);
+  const dots = Array.from({ length: f.lobes }, (_, i) => {
+    const phase = roll - f.angle - (tau * i) / f.lobes;
+    const weight = (1 + Math.cos(phase)) / 2;
     return {
-      x: reach * Math.sin(a),
-      y: reach * Math.cos(a) * -0.9,
-      r: (f.shape === "triangle" ? 4.6 : 3.6) + 4.95 * weight ** 2,
+      reach: (flower ? 12.15 : 12.8) + 0.85 * Math.sin(phase),
+      r: (flower ? 5.95 : 4.45) + 4.9 * weight ** 2,
     };
   });
+  return ring(f.angle + roll, dots);
 }
 
 function waitingStar(f: Form, t: number) {
   const spin = tau * t - 0.28 * Math.sin(tau * t);
   const a = spin - pi / 4;
-  const x = 13.6 * Math.sin(a),
-    y = -13.6 * Math.cos(a);
   const scale = 0.45 - 0.036 * Math.cos(a);
-  const star = home(f).map((v, k) => v * scale + (k % 2 ? y : x));
-  const satellites = Array.from({ length: 3 }, (_, i) => {
-    const b = a + ((i + 1) * pi) / 2;
-    return { x: 14.85 * Math.sin(b), y: -14.85 * Math.cos(b), r: 5.9 - 1.2 * Math.cos(b) };
-  });
+  const dots = Array.from({ length: 3 }, (_, i) => ({
+    reach: 14.15,
+    r: 6.25 - 1.15 * Math.cos(a + ((i + 1) * pi) / 2),
+  }));
+  // A tip takes up more space than a concave side as the upright star orbits.
+  const starRadius = scale * lerp(14.8, 24.8, Math.sin(2 * a) ** 2);
+  const [center, ...satellites] = ring(a, [{ reach: 13.5, r: starRadius }, ...dots], true);
+  const star = home(f).map((v, k) => v * scale + (k % 2 ? center.y : center.x));
   return { ...frame(star, satellites), satellites: true };
 }
 
@@ -217,40 +257,44 @@ function home(f: Form) {
   return outline(f.lobes, f.angle, f.profile);
 }
 
-function petals(f: Form, reach = 14.95, r = 8.65, turn = 0) {
+function petals(f: Form, reach = 14.95, r = 8.65) {
   return Array.from({ length: f.lobes }, (_, i) => {
-    const a = f.angle + (tau * i) / f.lobes + turn;
+    const a = f.angle + (tau * i) / f.lobes;
     return { x: reach * Math.sin(a), y: -reach * Math.cos(a), r };
   });
 }
 
 function waiting(f: Form, t: number) {
   if (f.shape === "star") return waitingStar(f, t);
-  const triangle = f.shape === "triangle";
+  const flower = f.shape === "flower";
   const sway = 0.17 * Math.sin(tau * t);
-  const dots = triangle ? petals(f, 14.15, 7.3, sway) : petals(f, 14.95, 8.65, sway);
-  const group = dots.map(({ x, y, r }, i) => {
+  const dots = Array.from({ length: f.lobes }, (_, i) => {
     const wave = Math.cos(tau * (t - i / f.lobes));
-    const scale = 1 + 0.09 * wave;
-    return { x: x * scale, y: y * scale, r: r * (triangle ? 1 + 0.25 * wave : 0.88 + 0.13 * wave) };
+    return {
+      reach: flower ? 13.05 - 0.56 * wave : 14.95 + 0.8 * wave,
+      r: flower ? 8.05 + 1.9 * wave : 7.7 + 1.2 * wave,
+    };
   });
-  return frame(home(f), group, triangle ? 1 : lerp(cloverGap, 0.85, pulse(t)));
+  const balls = ring(f.angle + sway, dots);
+  return flower
+    ? orbitFrame(home(f), balls)
+    : frame(home(f), balls, lerp(cloverGap, 0.85, pulse(t)));
 }
 
-function pose(f: Form, phase: Phase, t: number) {
+function pose(f: Form, phase: Phase, t: number): Frame {
   const mark = home(f);
 
   switch (phase) {
     case "Idle":
       return f.shape === "clover" ? frame(mark, petals(f), cloverGap) : frame(mark);
     case "Thinking":
-      return f.shape === "star" ? twinStars(f, t) : frame(mark, orbit(f, t), 1);
+      return f.shape === "star" ? twinStars(f, t) : orbitFrame(mark, orbit(f, t));
     case "Reading":
-      return frame(mark, reading(f, t), 1);
+      return orbitFrame(mark, reading(f, t));
     case "Writing":
-      return frame(mark, writing(f, t), 1);
+      return { ...frame(mark, writing(f, t), 1), flow: "row" };
     case "Running":
-      return frame(mark, running(f, t), 1);
+      return orbitFrame(mark, running(f, t));
     case "Waiting":
       return waiting(f, t);
     case "Working":
@@ -258,32 +302,30 @@ function pose(f: Form, phase: Phase, t: number) {
   }
 }
 
-function working(f: Form, t: number) {
+function working(f: Form, t: number): Frame {
   const beat = Math.floor(3 * t),
     u = 3 * t - beat;
   // Material 3 LoadingIndicator uses 650 ms beats with damping ratio .6 and stiffness 200.
   const x = 0.65 * Math.sqrt(200) * u;
   const progress = 1 - Math.exp(-0.6 * x) * (Math.cos(0.8 * x) + 0.75 * Math.sin(0.8 * x));
-  const triangle = f.shape === "triangle";
   const turn = ((beat + progress + t) * pi) / 2;
   if (f.shape === "clover") {
     const spread = pulse(t);
-    const group = petals(f).map(({ x, y, r }, i) => {
+    const dots = Array.from({ length: f.lobes }, (_, i) => {
       const depth = Math.sin(f.angle + (tau * i) / f.lobes + turn);
-      const scale = 1 + 0.14 * depth * spread;
-      return { x: x * scale, y: y * scale, r: lerp(r, 6.45, spread) * scale };
+      return {
+        reach: 14.95 - spread * (1.1 + 0.62 * depth),
+        r: lerp(8.65, 7.1, spread) * (1 + 0.14 * depth * spread),
+      };
     });
-    return frame(home(f), group, lerp(cloverGap, 1, ease(spread * 1.25)), turn);
+    return frame(home(f), ring(f.angle, dots), lerp(cloverGap, 1, ease(spread * 1.25)), turn);
   }
-  const shapes = [
-    home(f),
-    outline(f.lobes, f.angle, triangle ? [22, 10, 7.3, 3.7, 13.3] : [22, 11, 7, 2, 16]),
-    outline(f.lobes, f.angle, triangle ? circle(3, 18.2) : [22, 9, 4.2, 5.5, 9]),
-  ];
-  const curve = blend(shapes[beat], shapes[(beat + 1) % 3], progress);
-  const spread = ease((t - 0.03) / 0.13) * ease((0.4 - t) / 0.13);
-  const beads = petals(f, 13.8, 7.1);
-  return frame(curve, beads, spread, turn);
+  const flower = f.shape === "flower";
+  const fold = ease(t / 0.1) * ease((1 - t) / 0.12);
+  const open = ease((t - 0.085) / 0.225) * ease((0.87 - t) / 0.24);
+  const round = outline(f.lobes, f.angle, circle(f.lobes, 18));
+  const group = petals(f, open * (flower ? 13.45 : 14.05), lerp(18, flower ? 9.1 : 7.6, open));
+  return { ...frame(blend(home(f), round, fold), group, open, turn), flow: "orbit" };
 }
 
 const strips = new Map<string, Frame[]>();
@@ -335,6 +377,11 @@ export function sample(strip: Frame[], time: number) {
 function gather(shape: Frame, t: number) {
   if (t === 0) return shape;
   const { base, balls, split } = shape;
+  if (!shape.flow && split > 0) {
+    if (t < 0.16) return { ...shape, split: lerp(split, 1, ease(t / 0.16)) };
+    t = (t - 0.16) / 0.84;
+  }
+  const flow = shape.flow ?? (split > 0 ? "orbit" : undefined);
   const n = (base.length - 2) / 12;
   const angle = Math.atan2(base[0] - base[6 * n], base[6 * n + 1] - base[1]);
   const dot = outline(n, angle, circle(n, 8.5));
@@ -347,8 +394,8 @@ function gather(shape: Frame, t: number) {
     ...shape,
     base: blend(base, dot, t),
     balls: group,
-    // Loose balls stay round until their centres coincide to subpixel precision.
-    split: split === 1 && t < 0.999 ? 1 : split * (1 - ease(t)),
+    flow,
+    split: flow ? clamp((shape.flow ? split : 1) * (1 - t)) : 0,
     trail: shape.trail.map((v) => v * (1 - t)),
   };
 }
@@ -363,15 +410,17 @@ const unitDisc = outline(2, -pi / 2, circle(2, 1));
 
 // One petal and its ball share four cubic segments. The two inside edges
 // meet at the origin when joined, then round off as the petal separates.
-function contours({ base, balls, split, satellites }: Frame) {
-  if (satellites)
-    return [
-      base,
-      ...balls
-        .filter((b) => b.r > 0.01)
-        .map(({ x, y, r }) => unitDisc.map((v, k) => v * r + (k % 2 ? y : x))),
-    ];
+function contours({ base, balls, split, satellites, flow }: Frame) {
+  if (satellites) return [base, ...balls.filter((b) => b.r > 0.01).map(disc)];
   if (!balls.length || split < 0.012) return [base];
+  if (flow && split < 1) {
+    const row = flow === "row";
+    const order = row ? [...balls].sort((a, b) => a.x - b.x) : balls;
+    return order.map((a, i) => {
+      const b = order[i + 1] ?? (row ? undefined : order[0]);
+      return b ? liquid(a, b) : disc(a);
+    });
+  }
   const n = balls.length;
   return balls.map(({ x, y, r }, i) => {
     const previous = 12 * ((i + n - 1) % n) + 6;
@@ -405,11 +454,100 @@ function contours({ base, balls, split, satellites }: Frame) {
   });
 }
 
+// Make the neck from three cubics of a clamped, uniform B-spline. Matching
+// the normal offset of the second handle to the circle keeps its curvature at the join.
+function liquid(a: Ball, b: Ball) {
+  const dx = b.x - a.x,
+    dy = b.y - a.y;
+  const d = Math.hypot(dx, dy);
+  const gap = d - a.r - b.r;
+  const reach = Math.min(2.9, 0.4 * Math.min(a.r, b.r));
+  if (gap >= reach) return disc(a);
+  if (d <= Math.abs(a.r - b.r) + 0.015) return disc(b.r > a.r ? b : a);
+  // Narrow the waist first. Keep the shoulders on the spheres until just before release.
+  const stretch = clamp(gap / reach);
+  const tension = 0.355 - 0.11 * ease(stretch);
+  const recoil = ease((stretch - 0.69) / 0.31);
+  function contact(r: number, q: number) {
+    const meet = Math.min(1, (d * d + r * r - q * q) / (2 * d * r));
+    return Math.acos(lerp(meet, (r - q) / d, tension));
+  }
+  const left = contact(a.r, b.r),
+    right = contact(b.r, a.r);
+  const span = d - a.r * Math.cos(left) - b.r * Math.cos(right);
+  const side = (x: number, r: number, theta: number, dir: number) => {
+    const c = Math.cos(theta),
+      s = Math.sin(theta);
+    const length = Math.min(span * 0.395, r * s * 0.765);
+    const handle = Math.min(length * 0.34, r * 0.19);
+    const inward = (3 * handle * handle) / r;
+    const tip = x + dir * r * c,
+      h = r * s;
+    return [
+      [tip, h],
+      [tip + dir * s * handle, h - c * handle],
+      [tip + dir * (s * length - c * inward), h - c * length - s * inward],
+    ];
+  };
+  const [p0, p1, p2] = side(0, a.r, left, 1),
+    [p5, p4, p3] = side(d, b.r, right, -1);
+  const mix = (p: number[], q: number[], t = 0.5) => [lerp(p[0], q[0], t), lerp(p[1], q[1], t)];
+  const c1 = mix(p1, p2),
+    c2 = mix(p2, p3, 1 / 3),
+    c3 = mix(p2, p3, 2 / 3),
+    c4 = mix(p3, p4);
+  const neck = pinch([p0, p1, c1, mix(c1, c2), c2, c3, mix(c3, c4), c4, p4, p5], recoil * 0.94);
+  const at = (x: number, y: number) => [a.x + (dx * x - dy * y) / d, a.y + (dy * x + dx * y) / d];
+  const path = neck.flatMap(([x, y]) => at(x, -y));
+  function rim(x: number, r: number, start: number, end: number) {
+    const count = Math.ceil((end - start) / (pi / 2));
+    const step = (end - start) / count,
+      h = (4 / 3) * r * Math.tan(step / 4);
+    const point = (v: number, t: number) =>
+      at(x + r * Math.cos(v) - t * Math.sin(v), r * Math.sin(v) + t * Math.cos(v));
+    for (let k = 0; k < count; k++) {
+      const v = start + k * step;
+      path.push(...point(v, h), ...point(v + step, -h), ...point(v + step, 0));
+    }
+  }
+  rim(d, b.r, right - pi, pi - right);
+  for (let i = neck.length - 2; i >= 0; i--) path.push(...at(neck[i][0], neck[i][1]));
+  rim(0, a.r, left, tau - left);
+  path[path.length - 2] = path[0];
+  path[path.length - 1] = path[1];
+  return path;
+}
+
+// Subdivide the three neck cubics before applying a compact cubic B-spline.
+// Its value and first two derivatives vanish at both ends of the affected span.
+function pinch(points: number[][], amount: number) {
+  if (!amount) return points;
+  const half = (x: number[], y: number[]) => [(x[0] + y[0]) / 2, (x[1] + y[1]) / 2];
+  const result = [points[0]];
+  for (let i = 0; i < points.length - 1; i += 3) {
+    const a = half(points[i], points[i + 1]),
+      b = half(points[i + 1], points[i + 2]),
+      c = half(points[i + 2], points[i + 3]);
+    const l = half(a, b),
+      r = half(b, c);
+    result.push(a, l, half(l, r), r, c, points[i + 3]);
+  }
+  const depth = amount * result[9][1];
+  for (const [i, weight] of [0.25, 0.5, 1, 1, 1, 0.5, 0.25].entries())
+    result[i + 6][1] -= weight * depth;
+  return result;
+}
+
+function disc({ x, y, r }: Ball) {
+  return unitDisc.map((v, k) => v * r + (k % 2 ? y : x));
+}
+
 export function paths(f: Frame) {
   const { turn, trail } = f;
   const c = Math.cos(turn),
     s = Math.sin(turn);
-  const round = (n: number) => Math.round(n * 100) / 100;
+  const precision = f.flow && f.split < 1 ? 1000 : 100;
+  const round = (n: number) => Math.round(n * precision) / precision;
   function d(p: number[]) {
     if (!p.length) return "";
     let path = "";

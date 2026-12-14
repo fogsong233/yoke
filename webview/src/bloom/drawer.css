@@ -3,8 +3,7 @@
     .app {
       --drawer-ease: 0.4s cubic-bezier(0.23, 0.58, 0.24, 1.065);
     }
-    .app::after {
-      content: "";
+    .bloom-drawer-scrim {
       position: absolute;
       inset: 0;
       background: #1114275c;
@@ -13,23 +12,34 @@
       opacity: 0;
       transition: opacity var(--drawer-ease);
     }
-    .app:has(> .sidebar-open)::after {
+    .app:has(> .sidebar-open) > .bloom-drawer-scrim {
       opacity: 1;
     }
     .app .sidebar-overlay {
       background: transparent;
     }
     .app .sidebar {
-      will-change: transform;
       transition: transform var(--drawer-ease);
       width: min(91vw, 412px) !important;
     }
+    @supports (transition-behavior: allow-discrete) {
+      .app .sidebar {
+        content-visibility: hidden;
+        transition:
+          transform var(--drawer-ease),
+          content-visibility var(--drawer-ease) allow-discrete;
+      }
+      .app .sidebar-open,
+      .app[data-dragging] .sidebar {
+        content-visibility: visible;
+      }
+    }
     .app[data-dragging] .sidebar {
-      transform: translateX(var(--drawer-x));
+      will-change: transform;
       transition: none;
     }
-    .app[data-dragging]::after {
-      opacity: var(--drawer-opacity);
+    .app[data-dragging] > .bloom-drawer-scrim {
+      will-change: opacity;
       transition: none;
     }
 
@@ -85,6 +95,7 @@
     }
     .sidebar > .drawer-tools {
       display: flex;
+      flex: none;
       flex-wrap: wrap;
       padding: 2px 12px 8px;
     }
@@ -195,6 +206,9 @@
     .task-list {
       padding: 0 12px 6px;
       overscroll-behavior: contain;
+    }
+    .task-list {
+      touch-action: pan-y pinch-zoom;
     }
     .ws-group {
       margin: 0 0 8px;
@@ -457,6 +471,55 @@
     }
     .project-sheet .bloom-scroll button:disabled {
       opacity: 0.45;
+    }
+    .project-sheet .drawer-report {
+      text-align: left;
+      line-height: 1.3;
+      justify-content: space-between;
+      small {
+        display: block;
+        color: var(--dim);
+        font-size: var(--fs-tag);
+        margin-top: 3px;
+        font-weight: 460;
+      }
+      .drawer-report-track {
+        display: flex;
+        align-items: center;
+        flex: none;
+        width: 48px;
+        height: 28px;
+        border-radius: 16px;
+        background: var(--soft);
+        box-shadow: inset 0 0 0 2px var(--mute);
+        &::before {
+          content: "";
+          width: 20px;
+          height: 20px;
+          border-radius: 50%;
+          background: var(--dim);
+          translate: 4px;
+          scale: 0.75;
+        }
+      }
+      &[aria-checked="true"] .drawer-report-track {
+        background: var(--accent);
+        box-shadow: none;
+        &::before {
+          background: var(--on);
+          translate: 24px;
+          scale: 1;
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .drawer-report-track,
+        .drawer-report-track::before {
+          transition:
+            background-color 180ms,
+            translate 270ms var(--ease),
+            scale 230ms var(--ease);
+        }
+      }
     }
     .project-sheet .bloom-scroll svg {
       color: var(--strong);

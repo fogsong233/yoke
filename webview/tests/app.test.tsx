@@ -1806,7 +1806,37 @@ it("preserves scroll intent across the floating inset and keyboard with reduced 
   }
 });
 
-it("returns from Bloom sent search to the selected message with the same editor and draft", () => {
+it("opens the Bloom drawer from the bottom of a streaming reply", () => {
+  vi.stubGlobal("matchMedia", (query: string) =>
+    Object.assign(new EventTarget(), { matches: query.includes("768px") }),
+  );
+  const stop = startAppearance();
+  try {
+    updateAppearance({ theme: "bloom" });
+    const socket = boot([settled(1), live]);
+    const chat = scroller();
+    fakeGeometry(chat, { top: 400, height: 900, client: 500 });
+    fireEvent.scroll(chat);
+    const side = document.querySelector<HTMLElement>(".sidebar")!;
+    Object.defineProperty(side, "offsetWidth", { value: 300 });
+    const point = (clientX: number, clientY = 430) => ({ clientX, clientY, identifier: 1 });
+    fireEvent.touchStart(chat, { touches: [point(90)] });
+    fireEvent.touchMove(chat, { touches: [point(104, 441)] });
+    socket.receive(delta("still generating"));
+    frame();
+    fireEvent.touchMove(chat, { touches: [point(220, 446)] });
+    fireEvent.touchMove(chat, { touches: [point(282, 449)] });
+    fireEvent.touchEnd(chat, { touches: [] });
+    expect(side.classList.contains("sidebar-open")).toBe(true);
+    expect(chat.textContent).toContain("still generating");
+    expect(chat.scrollTop).toBeGreaterThanOrEqual(400);
+  } finally {
+    act(() => updateAppearance({ theme: "one-dark" }));
+    stop();
+  }
+});
+
+it("loads Bloom sent search on demand and returns to the selected message with the same draft", async () => {
   vi.stubGlobal("matchMedia", (query: string) =>
     Object.assign(new EventTarget(), {
       matches: query.includes("768px") || query.includes("reduce"),
@@ -1835,11 +1865,14 @@ it("returns from Bloom sent search to the selected message with the same editor 
     fireEvent.change(editor, { target: { value: "still composing" } });
     act(() => editor.blur());
     const body = document.querySelector("#msg-mine .message-body")!;
+    fakeGeometry(scroller(), { top: 1900, height: 2500, client: 600 });
+    fireEvent.scroll(scroller());
     Object.defineProperty(scroller(), "clientWidth", { value: 360 });
     const point = (clientX: number) => ({ clientX, clientY: 200, identifier: 1 });
     fireEvent.touchStart(body, { touches: [point(290)] });
     fireEvent.touchMove(body, { touches: [point(80)] });
     fireEvent.touchEnd(body, { touches: [] });
+    await act(async () => vi.dynamicImportSettled());
     expect(scroller().hasAttribute("inert")).toBe(true);
     fireEvent.click(screen.getByLabelText("Search my messages"));
     fireEvent.change(screen.getByLabelText("Filter my messages"), {
@@ -2083,7 +2116,7 @@ describe("member conversations", () => {
       expect(localStorage.getItem("agent-team.draft.w1")).toBe(el.value);
     },
   );
-  it("filters replies and addressed questions in the conversation and sent search, with a workspace-local All switch", () => {
+  it("filters replies and addressed questions in the conversation and sent search, with a workspace-local All switch", async () => {
     const stop = bloomPhone();
     try {
       const sock = boot(
@@ -2113,6 +2146,7 @@ describe("member conversations", () => {
       expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
       expect(composer().value).toBe("draft");
       fireEvent.click(document.querySelector(".sent-entry")!);
+      await act(async () => vi.dynamicImportSettled());
       expect(document.querySelectorAll(".sent-card")).toHaveLength(2);
       fireEvent.click(screen.getByLabelText("Search my messages"));
       fireEvent.change(screen.getByLabelText("Filter my messages"), { target: { value: "first" } });
@@ -2169,13 +2203,16 @@ describe("member conversations", () => {
       }
     },
   );
-  it.each(["member", "sent"])("keeps replies unread while hidden by the %s view", (view) => {
+  it.each(["member", "sent"])("keeps replies unread while hidden by the %s view", async (view) => {
     const stop = bloomPhone();
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     try {
       const sock = boot([mine(1, "@Bob hi")], { agents });
       if (view === "member") choose("Bob");
-      else fireEvent.click(document.querySelector(".sent-entry")!);
+      else {
+        fireEvent.click(document.querySelector(".sent-entry")!);
+        await act(async () => vi.dynamicImportSettled());
+      }
       sock.sent = [];
       sock.receive({ type: "new_message", workspaceId: "w1", message: settled(2) });
       const marks = () => sock.frames().filter((f) => f.type === "mark_seen");

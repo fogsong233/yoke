@@ -1,7 +1,14 @@
 import { Surface } from "../ui/Surface";
 import { BloomIcon } from "../bloom/Art";
 import { ModelMeter } from "../bloom/ModelMeter";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  startTransition,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type { AgentInfo, ContextUsage, ModelOption, Workspace } from "../state/useServer";
 import { AgentAvatar } from "./avatar";
 import { EffortSelect, effortOf } from "./EffortSelect";
@@ -53,7 +60,7 @@ export function AgentPopover({
   const [focusId, setFocusId] = useState<string | null>(initialAgentId);
   const chooseAgent = (id: string | null) => {
     setFocusId(id);
-    onFilterAgent?.(id);
+    startTransition(() => onFilterAgent?.(id));
   };
   const [pos, setPos] = useState<CSSProperties | undefined>(undefined);
   const popRef = useRef<HTMLDivElement>(null);
@@ -70,11 +77,16 @@ export function AgentPopover({
   const archived = state === "archived";
   const tasks = workCount([w]);
 
-  useLayoutEffect(() => {
-    if (bloom)
-      popRef.current
-        ?.querySelector(".ap-tab.active")
-        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  useEffect(() => {
+    if (!bloom) return;
+    const tabs = popRef.current?.querySelector<HTMLElement>(".ap-tabs");
+    const active = tabs?.querySelector(".ap-tab.active");
+    if (!tabs || !active || tabs.scrollWidth <= tabs.clientWidth) return;
+    const strip = tabs.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    const offset =
+      tab.left < strip.left ? tab.left - strip.left : Math.max(0, tab.right - strip.right);
+    if (offset) tabs.scrollLeft += offset;
   }, [activeFocus, bloom]);
 
   useLayoutEffect(() => {

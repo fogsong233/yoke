@@ -103,6 +103,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
+    touch-action: pan-y pinch-zoom;
     gap: 8px;
     padding: 4px var(--sent-right) var(--fab-space) var(--sent-left);
     scroll-padding-bottom: var(--fab-space);

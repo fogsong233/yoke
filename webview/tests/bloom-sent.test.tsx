@@ -2,7 +2,8 @@ import { useCallback, useRef, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { type SentPull, useDrawerSwipe } from "../src/bloom/gestures";
-import { BloomFab, dismissSent, sentDestination, SentMessages } from "../src/bloom/SentMessages";
+import { SentMessages } from "../src/bloom/SentMessages";
+import { BloomFab, dismissSent, sentDestination } from "../src/bloom/sentShared";
 import type { Message, Workspace } from "../src/state/useServer";
 import styles from "../src/bloom/sent.css?raw";
 
@@ -117,6 +118,7 @@ function mount(ws = workspace) {
 }
 const original = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -125,16 +127,20 @@ afterEach(() => {
 });
 
 it("resists pulling the transcript, anchors my bubbles and opens a chronological list without touching the draft", () => {
+  vi.useFakeTimers();
   const { answer, app } = mount();
+  const surface = answer.parentElement!;
   start(answer);
   move(answer, 220);
-  const x = Number.parseFloat(app.style.getPropertyValue("--sent-x"));
+  const x = Number.parseFloat(surface.style.getPropertyValue("--sent-x"));
   expect(x).toBeGreaterThan(0);
   expect(x).toBeLessThan(40);
-  expect(Number(app.style.getPropertyValue("--sent-phase"))).toBeCloseTo(40 / 86.4);
+  expect(Number(surface.style.getPropertyValue("--sent-phase"))).toBeCloseTo(40 / 86.4);
   move(answer, 70);
-  expect(app.style.getPropertyValue("--sent-phase")).toBe("1");
-  expect(Number.parseFloat(app.style.getPropertyValue("--sent-x"))).toBeLessThan(65);
+  expect(surface.style.getPropertyValue("--sent-phase")).not.toBe("1");
+  vi.advanceTimersToNextFrame();
+  expect(surface.style.getPropertyValue("--sent-phase")).toBe("1");
+  expect(Number.parseFloat(surface.style.getPropertyValue("--sent-x"))).toBeLessThan(65);
   expect(app.dataset.sentDrag).toBe("open");
   expect(app.hasAttribute("data-dragging")).toBe(false);
   end(answer);

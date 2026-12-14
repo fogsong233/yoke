@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, act, fireEvent } from "@testing-library/react";
+import { startAppearance, updateAppearance } from "../src/appearance";
 import { App } from "../src/App";
 import type { Message, Project, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
@@ -220,6 +221,47 @@ describe("reporting to the lead from the chat header", () => {
       )!,
     );
   const last = (sock: FakeSocket) => JSON.parse(sock.sent.at(-1)!) as Record<string, unknown>;
+
+  it("routes Bloom reporting to the held worker and uses the server state without switching sessions", () => {
+    vi.stubGlobal("matchMedia", (query: string) =>
+      Object.assign(new EventTarget(), {
+        matches: query.includes("768px") || query.includes("reduce"),
+      }),
+    );
+    const stop = startAppearance();
+    try {
+      updateAppearance({ theme: "bloom" });
+      const own = ws("w2", {
+        name: "mine",
+        projectLink: { projectId: "p1", role: "worker", unreported: true },
+      });
+      const { sock, recv } = boot([lead, worker, own], [project()], "lead");
+      const item = [...document.querySelectorAll(".task-item")].find(
+        (el) => el.querySelector(".task-name-text")?.textContent === "mine",
+      )!;
+      fireEvent.keyDown(item, { key: "F10", shiftKey: true });
+      const reporting = () =>
+        document.querySelector<HTMLButtonElement>('.project-sheet [role="switch"]')!;
+      expect(reporting().getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(reporting());
+      expect(last(sock)).toEqual({ type: "set_reporting", workspaceId: "w2", reports: true });
+      expect(reporting().getAttribute("aria-checked")).toBe("false");
+      recv({
+        type: "workspace_updated",
+        workspace: { ...own, projectLink: { projectId: "p1", role: "worker" } },
+      });
+      expect(reporting().getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(reporting());
+      expect(last(sock)).toEqual({ type: "set_reporting", workspaceId: "w2", reports: false });
+      recv({ type: "workspace_updated", workspace: own });
+      expect(reporting().getAttribute("aria-checked")).toBe("false");
+      expect(document.querySelector(".task-item.active")?.textContent).toContain("lead");
+      expect(document.querySelector(".ws-report-btn")).toBeNull();
+    } finally {
+      act(() => updateAppearance({ theme: "one-dark" }));
+      stop();
+    }
+  });
 
   it("shows a session's state and switches it; a lead has none", () => {
     const own = ws("w2", {

@@ -30,7 +30,41 @@ const duration = {
 };
 
 const handoff = 355;
-const waits = new Map<string, { start: number; users: number }>();
+type Wait = { start: number; users: number };
+const waits = new Map<string, Wait>();
+const loops = new Map<Frame[] | Wait, Frame>();
+const outlines = new WeakMap<Frame, string[]>();
+const painters = new Set<(now: number) => void>();
+const observed = new Map<Element, (visible: boolean) => void>();
+let observer: IntersectionObserver | undefined;
+let raf = 0;
+
+function tick(now: number) {
+  raf = 0;
+  loops.clear();
+  for (const paint of painters) paint(now);
+  if (painters.size) raf = requestAnimationFrame(tick);
+}
+
+function watch(el: Element, visible: (value: boolean) => void) {
+  if (typeof IntersectionObserver === "undefined") {
+    visible(true);
+    return;
+  }
+  observer ??= new IntersectionObserver((entries) => {
+    for (const entry of entries) observed.get(entry.target)?.(entry.isIntersecting);
+  });
+  observed.set(el, visible);
+  observer.observe(el);
+  return () => {
+    observer?.unobserve(el);
+    observed.delete(el);
+    if (!observed.size) {
+      observer?.disconnect();
+      observer = undefined;
+    }
+  };
+}
 
 export function BloomSprite({
   agent,
@@ -61,6 +95,7 @@ export function BloomSprite({
     const el = ref.current;
     if (!el || (phase === "Idle" && current.current === idle)) return;
     const layers = el.querySelectorAll("path");
+    const drawn = Array.from(layers, (path) => path.getAttribute("d"));
     const strip = spriteFrames(index, phase);
     const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     const wait = waitId
@@ -73,42 +108,76 @@ export function BloomSprite({
       wait.users++;
       waits.set(waitId, wait);
     }
-    let raf = 0;
-    function start() {
-      cancelAnimationFrame(raf);
-      const moving = !media?.matches;
-      const began = performance.now();
-      const twin = phase === "Thinking" && forms[index].shape === "star";
-      const period = duration[wait ? "StarOrbit" : twin ? "TwinStars" : phase] * forms[index].pace;
-      const from = current.current;
-      function paint(now: number) {
-        const t = moving ? Math.max(0, (now - began) / handoff) : 1;
-        let next: Frame;
-        if (wait) {
-          if (!moving) next = strip[0];
-          else if (now < wait.start && from !== idle) next = transition(from, idle, Math.min(t, 1));
-          else next = waitOrbit(idle, strip, now - wait.start, period);
-        } else {
-          const target = sample(strip, moving && period ? now / period : 0.375);
-          next = t < 1 ? transition(from, target, t) : target;
-        }
-        if (next !== current.current) {
-          const contours = paths(next);
-          layers.forEach((p, i) => p.setAttribute("d", contours[i]));
-          current.current = next;
-        }
-        if (moving && (period || t < 1)) raf = requestAnimationFrame(paint);
-        else if (!period) media?.removeEventListener?.("change", start);
+    const twin = phase === "Thinking" && forms[index].shape === "star";
+    const period = duration[wait ? "StarOrbit" : twin ? "TwinStars" : phase] * forms[index].pace;
+    let visible = false;
+    let began = performance.now();
+    let from = current.current;
+    function stop() {
+      painters.delete(paint);
+      if (!painters.size && raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
       }
-      if (moving) raf = requestAnimationFrame(paint);
-      else paint(began);
     }
-    media?.addEventListener?.("change", start);
-    start();
+    function paint(now: number) {
+      const moving = !media?.matches;
+      const t = moving ? Math.max(0, (now - began) / handoff) : 1;
+      let next: Frame;
+      if (!moving) next = wait ? strip[0] : sample(strip, 0.375);
+      else if (wait && now < wait.start && from !== idle)
+        next = transition(from, idle, Math.min(t, 1));
+      else {
+        const key = wait ?? strip;
+        let target = loops.get(key);
+        if (!target) {
+          target = wait
+            ? waitOrbit(idle, strip, now - wait.start, period)
+            : sample(strip, period ? now / period : 0);
+          loops.set(key, target);
+        }
+        next = !wait && t < 1 ? transition(from, target, t) : target;
+      }
+      if (next !== current.current) {
+        let contours = outlines.get(next);
+        if (!contours) {
+          contours = paths(next);
+          outlines.set(next, contours);
+        }
+        layers.forEach((path, i) => {
+          const d = contours[i];
+          if (drawn[i] !== d) {
+            path.setAttribute("d", d);
+            drawn[i] = d;
+          }
+        });
+        current.current = next;
+      }
+      if (!moving || (!period && t >= 1)) stop();
+    }
+    function sync() {
+      if (media?.matches) paint(performance.now());
+      else if (visible && (period || current.current !== idle)) {
+        painters.add(paint);
+        if (!raf) raf = requestAnimationFrame(tick);
+      } else stop();
+    }
+    function motionChanged() {
+      began = performance.now();
+      from = current.current;
+      sync();
+    }
+    media?.addEventListener?.("change", motionChanged);
+    const unwatch = watch(el, (value) => {
+      visible = value;
+      sync();
+    });
+    if (media?.matches) sync();
     return () => {
       if (wait && waitId && --wait.users === 0) waits.delete(waitId);
-      cancelAnimationFrame(raf);
-      media?.removeEventListener?.("change", start);
+      unwatch?.();
+      stop();
+      media?.removeEventListener?.("change", motionChanged);
     };
   }, [index, phase, idle, waitId]);
 

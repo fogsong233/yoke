@@ -11,6 +11,7 @@ import { isAgentActive } from "../workspace/agents";
 import { Icon } from "../panels/Icon";
 import { DEFAULT_BRANCH } from "../panels/scope";
 import { formatBytes, formatRelative, formatResetTime } from "../format";
+import { ReportSwitch } from "../workspace/ReportSwitch";
 import { RoleTag } from "../workspace/RoleTag";
 import { NameInput } from "../project/NameInput";
 import { WorkspaceActivity } from "../bloom/Activity";
@@ -381,6 +382,7 @@ export interface SidebarProps {
   // One project's archived sessions, or (null) those in no project.
   onPurgeArchived: (projectId: string | null) => void;
   onArchiveProject?: (projectId: string) => void;
+  onSetReporting?: (id: string, reports: boolean) => void;
   onArchiveWorkspace?: (id: string) => void;
   onRestoreWorkspace?: (id: string) => void;
   onRenameProject?: (projectId: string, name: string) => void;
@@ -470,6 +472,15 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     const link = ws.projectLink;
     const lead = link?.role === "lead";
     return {
+      report:
+        link?.role === "worker" && p.onSetReporting ? (
+          <ReportSwitch
+            sheet
+            link={link}
+            disabled={!p.connected}
+            onSet={(reports) => p.onSetReporting?.(ws.id, reports)}
+          />
+        ) : null,
       onArchive:
         !lead && ws.archivedAt == null && p.onArchiveWorkspace
           ? () => p.onArchiveWorkspace?.(ws.id)
@@ -879,55 +890,57 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           )}
         </div>
       ) : (
-        <div className="task-list">
-          {groups.length === 0 && archived.length === 0 && (
-            <div className="sidebar-empty">No workspaces yet</div>
-          )}
-          {live.map((g) => renderGroup(g))}
-          {shelved.length > 0 && (
-            <div className="ws-group ws-shelf">
-              <div
-                className="ws-group-header ws-archived-header"
-                onClick={() => setShelfOpen((v) => !v)}
-                title="Projects filed away. Their leads and history are still there."
-              >
-                <span className="events-toggle">{arrow(showShelf)}</span>
-                <span className="ws-group-label">Archived projects</span>
-                <span className="ws-group-count">{shelved.length}</span>
+        <div className="bloom-stretch">
+          <div className="task-list">
+            {groups.length === 0 && archived.length === 0 && (
+              <div className="sidebar-empty">No workspaces yet</div>
+            )}
+            {live.map((g) => renderGroup(g))}
+            {shelved.length > 0 && (
+              <div className="ws-group ws-shelf">
+                <div
+                  className="ws-group-header ws-archived-header"
+                  onClick={() => setShelfOpen((v) => !v)}
+                  title="Projects filed away. Their leads and history are still there."
+                >
+                  <span className="events-toggle">{arrow(showShelf)}</span>
+                  <span className="ws-group-label">Archived projects</span>
+                  <span className="ws-group-count">{shelved.length}</span>
+                </div>
+                {showShelf && shelved.map((g) => renderGroup(g, true))}
               </div>
-              {showShelf && shelved.map((g) => renderGroup(g, true))}
-            </div>
-          )}
-          {archived.length > 0 && (
-            <div className="ws-group ws-archived">
-              <div
-                className="ws-group-header ws-archived-header"
-                onClick={() => setArchivedOpen((v) => !v)}
-                title="Idle workspaces. History stays on disk; sending a message restores one."
-              >
-                <span className="events-toggle">{arrow(showArchived)}</span>
-                <span className="ws-group-label">Archived</span>
-                {showArchived && <span className="ws-group-count">{archived.length}</span>}
+            )}
+            {archived.length > 0 && (
+              <div className="ws-group ws-archived">
+                <div
+                  className="ws-group-header ws-archived-header"
+                  onClick={() => setArchivedOpen((v) => !v)}
+                  title="Idle workspaces. History stays on disk; sending a message restores one."
+                >
+                  <span className="events-toggle">{arrow(showArchived)}</span>
+                  <span className="ws-group-label">Archived</span>
+                  {showArchived && <span className="ws-group-count">{archived.length}</span>}
+                  {showArchived && (
+                    <button
+                      className="ws-archived-purge"
+                      title="Delete the archived workspaces that belong to no project"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        p.onPurgeArchived(null);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
                 {showArchived && (
-                  <button
-                    className="ws-archived-purge"
-                    title="Delete the archived workspaces that belong to no project"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      p.onPurgeArchived(null);
-                    }}
-                  >
-                    Clear
-                  </button>
+                  <div className="ws-group-items">
+                    {archived.map((ws) => archivedItem(ws, ws.project))}
+                  </div>
                 )}
               </div>
-              {showArchived && (
-                <div className="ws-group-items">
-                  {archived.map((ws) => archivedItem(ws, ws.project))}
-                </div>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
       {p.systemStatus ? (

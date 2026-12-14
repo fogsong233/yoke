@@ -55,11 +55,12 @@ it("scopes Bloom motion and code typography to the phone theme", () => {
   );
   expect(css).toMatch(/\.bloom-idle \.input-row \.btn-abort \{[^}]*pointer-events: auto/);
   expect(css).toMatch(/\.btn-abort-others [^]+?\.btn-text \{\s+display: inline/);
-  expect(drawerCss).toContain("translateX(var(--drawer-x))");
+  expect(drawerCss).toMatch(/\[data-dragging\] \.sidebar \{[^}]*will-change: transform/);
 });
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -205,21 +206,25 @@ function drawer(enabled = true) {
     return (
       <div ref={ref}>
         <aside className="sidebar">
-          <div className="task-list">
-            <span className="task-item" role="button" tabIndex={0}>
-              Workspace
-            </span>
+          <div className="bloom-stretch">
+            <div className="task-list">
+              <span className="task-item" role="button" tabIndex={0}>
+                Workspace
+              </span>
+            </div>
           </div>
         </aside>
-        <div className="messages" ref={messages}>
-          <p>Text</p>
-          <a />
-          <button />
-          <pre />
-          <code />
-          <table />
-          <div style={{ overflowX: "auto" }}>
-            <b />
+        <div className="bloom-stretch">
+          <div className="messages" ref={messages}>
+            <p>Text</p>
+            <a />
+            <button />
+            <pre />
+            <code />
+            <table />
+            <div style={{ overflowX: "auto" }}>
+              <b />
+            </div>
           </div>
         </div>
       </div>
@@ -262,7 +267,7 @@ it("follows a mid-paragraph swipe, prevents click-through and supports fast swip
   const { toggle, root, side, touch, find } = drawer();
   touch("start");
   expect(touch("move", 236, 62, 200)).toBe(true);
-  expect(root.style.getPropertyValue("--drawer-x")).toBe("-164px");
+  expect((side as HTMLElement).style.transform).toBe("translateX(-164px)");
   touch("end", 236, 62, 400);
   expect(toggle).toHaveBeenCalledWith(true);
   expect(fireEvent.click(find("p"), { detail: 1 })).toBe(false);
@@ -282,7 +287,7 @@ it("follows a mid-paragraph swipe, prevents click-through and supports fast swip
 });
 
 it("yields to edge navigation, controls, native scrolling, selection, dialogs, long press and cancellation", () => {
-  const { toggle, root, touch, find } = drawer();
+  const { toggle, side, touch, find } = drawer();
   Object.defineProperty(find("b").parentElement, "scrollWidth", { value: 300 });
   for (const sel of ["a", "button", "pre", "code", "table", "b"]) {
     touch("start", 110, 60, 0, sel);
@@ -321,7 +326,7 @@ it("yields to edge navigation, controls, native scrolling, selection, dialogs, l
   touch("end");
   window.getSelection()?.removeAllRanges();
   expect(toggle).not.toHaveBeenCalled();
-  expect(root.style.getPropertyValue("--drawer-x")).toBe("");
+  expect((side as HTMLElement).style.transform).toBe("");
 });
 it("does not intercept gestures in other themes", () => {
   const { touch, toggle } = drawer(false);
@@ -415,22 +420,34 @@ it("integrates occupancy into the model with no second progress track", () => {
 });
 
 it("stretches only at a chat boundary without taking over vertical scroll, selection or a swipe", () => {
+  vi.useFakeTimers();
   const { touch, find } = drawer();
   const el = find(".messages") as HTMLElement;
-  const factor = () => Number(el.style.getPropertyValue("--stretch") || 1);
-  Object.defineProperties(el, { clientHeight: { value: 300 }, scrollHeight: { value: 600 } });
+  const factor = () => Number(el.style.scale.split(" ")[1] ?? 1);
+  const frame = () => vi.advanceTimersToNextFrame();
+  const height = vi.fn(() => 600);
+  Object.defineProperties(el, { clientHeight: { value: 300 }, scrollHeight: { get: height } });
   touch("start");
   expect(touch("move", 102, 126)).toBe(false);
-  expect(factor()).toBeGreaterThan(1);
+  touch("move", 102, 135);
+  expect(factor()).toBe(1);
+  frame();
+  expect(factor()).toBeCloseTo(1 + 0.089 * (1 - Math.exp(-75 / 118)), 10);
+  expect(el.style.clipPath).toBe("");
   expect(el.dataset.edge).toBe("top");
   touch("end");
   expect(factor()).toBe(1);
   el.scrollTop = 150;
   touch("start");
   touch("move", 102, 10);
+  frame();
   expect(factor()).toBe(1);
   el.scrollTop = 300;
   touch("move", 103, -65);
+  touch("move", 103, -72);
+  expect(height).toHaveBeenCalledTimes(1);
+  frame();
+  expect(height).toHaveBeenCalledTimes(2);
   expect(el.dataset.edge).toBe("bottom");
   expect(factor()).toBeGreaterThan(1);
   touch("cancel");
@@ -438,31 +455,66 @@ it("stretches only at a chat boundary without taking over vertical scroll, selec
   for (const target of ["button", "pre", "table", "a"]) {
     touch("start", 100, 60, 0, target);
     touch("move", 102, 10, 100, target);
+    frame();
     expect(factor()).toBe(1);
   }
   touch("start");
   touch("move", 180, 35);
+  frame();
   expect(factor()).toBe(1);
   touch("end");
   touch("start");
   touch("move", 100, 10, 100, "p", 2);
+  frame();
   expect(factor()).toBe(1);
   const selection = window.getSelection()!;
   selection.selectAllChildren(find("p"));
   touch("start");
   touch("move", 100, 10);
+  frame();
   expect(factor()).toBe(1);
   selection.removeAllRanges();
-  expect(css).toContain("scale: 1 var(--stretch, 1)");
+  expect(css).toMatch(/\.bloom-stretch \{[^}]*overflow: clip/);
+  expect(css).toMatch(/\.bloom-stretch > \[data-pulling\] \{[^}]*will-change: scale/);
+  touch("start");
+  touch("move", 100, 10);
+  touch("end");
+  frame();
+  expect(factor()).toBe(1);
+  vi.useRealTimers();
 });
 it("stretches the drawer list under the finger without moving the chat", () => {
+  vi.useFakeTimers();
   const { touch, find } = drawer();
   touch("start", 40, 70, 0, ".task-item");
   touch("move", 43, 136, 110, ".task-item");
+  vi.advanceTimersToNextFrame();
   expect(find(".task-list").getAttribute("data-edge")).toBe("top");
   expect(find(".messages").hasAttribute("data-edge")).toBe(false);
   touch("end", 43, 136, 120, ".task-item");
   expect(find(".task-list").hasAttribute("data-pulling")).toBe(false);
+  vi.useRealTimers();
+});
+it("picks up a second pull from the scale already visible during rebound", () => {
+  vi.useFakeTimers();
+  const { touch, find } = drawer();
+  const el = find(".messages") as HTMLElement;
+  touch("start");
+  touch("move", 100, 140);
+  vi.advanceTimersToNextFrame();
+  touch("end");
+
+  const style = getComputedStyle(el);
+  vi.spyOn(style, "scale", "get").mockReturnValue("1 1.04");
+  const computed = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((node) =>
+    node === el ? style : computed(node),
+  );
+  touch("start");
+  touch("move", 100, 72);
+  vi.advanceTimersToNextFrame();
+  expect(Number(el.style.scale.split(" ")[1])).toBeGreaterThan(1.04);
+  expect(Number(el.style.scale.split(" ")[1])).toBeLessThan(1.05);
 });
 it("keeps the chat stationary for reduced motion", () => {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
@@ -753,6 +805,8 @@ const spritePhases = [
 function silhouette(points: number[]) {
   let area = 0;
   let radius = 0;
+  let innerRadius = Infinity;
+  let winding = 0;
   let left = points[0],
     right = left,
     top = points[1],
@@ -775,12 +829,14 @@ function silhouette(points: number[]) {
       top = Math.min(top, ny);
       bottom = Math.max(bottom, ny);
       radius = Math.max(radius, Math.abs(nx), Math.abs(ny));
+      innerRadius = Math.min(innerRadius, Math.hypot(nx, ny));
+      winding += Math.atan2(x * ny - y * nx, x * nx + y * ny);
       area += x * ny - y * nx;
       x = nx;
       y = ny;
     }
   }
-  return { area: area / 2, radius, left, right, top, bottom };
+  return { area: area / 2, radius, innerRadius, winding, left, right, top, bottom };
 }
 
 function outlines(pose: ReturnType<typeof sample>) {
@@ -977,6 +1033,152 @@ it("orbits the four blue and three green balls continuously, including across th
   }
 });
 
+it("balances the visible gaps between adjacent balls over the entire orbit", () => {
+  for (const index of [0, 1, 2]) {
+    for (const phase of [
+      "Thinking",
+      "Running",
+      "Reading",
+      "Waiting",
+      "Working",
+      "Writing",
+    ] as const) {
+      const strip = spriteFrames(index, phase);
+      for (let i = 0; i < 96; i++) {
+        const pose = sample(strip, i / 96);
+        if (pose.split !== 1 && phase !== "Waiting") continue;
+        const line = phase === "Writing";
+        const row = line ? [...pose.balls].sort((a, b) => a.x - b.x) : pose.balls;
+        const gaps = row.slice(0, line || pose.satellites ? -1 : row.length).map((p, k) => {
+          const q = row[(k + 1) % row.length];
+          return Math.hypot(p.x - q.x, p.y - q.y) - p.r - q.r;
+        });
+        const widest = Math.max(...gaps),
+          narrowest = Math.min(...gaps);
+        expect(narrowest).toBeGreaterThan(line ? 2.5 : 3);
+        expect(widest).toBeLessThan(line ? 4.5 : pose.satellites ? 7.5 : 6.7);
+        expect(widest - narrowest).toBeLessThan(line ? 0.85 : 0.5);
+        if (line) {
+          const first = row[0],
+            last = row.at(-1)!;
+          expect(Math.abs(first.x - first.r + last.x + last.r)).toBeLessThan(0.02);
+        }
+      }
+    }
+  }
+});
+
+it("keeps the clover opening as its moving target reaches full separation", () => {
+  const idle = spriteFrames(0, "Idle")[0];
+  const strip = spriteFrames(0, "Working");
+  const at = (ms: number) => transition(idle, sample(strip, ms / 1950), (ms - 455) / 355);
+  const before = at(672);
+  const after = at(680);
+  expect(after.split).toBeGreaterThanOrEqual(before.split);
+  for (const frame of [before, after]) {
+    expect(outlines(frame).every((p) => p.length === 26)).toBe(true);
+  }
+});
+
+it("connects only consecutive balls in a row and closes the last gap on a ring", () => {
+  const idle = spriteFrames(0, "Idle")[0];
+  const links = (pose: ReturnType<typeof sample>) => outlines(pose).filter((p) => p.length > 26);
+  expect(links(transition(idle, spriteFrames(0, "Writing")[0], 0.65))).toHaveLength(3);
+  expect(links(transition(idle, spriteFrames(0, "Running")[0], 0.61))).toHaveLength(4);
+  expect(links(sample(spriteFrames(1, "Working"), 0.25))).toHaveLength(3);
+});
+
+it("forms a short curved neck only between close neighbours, with matching curvature at contact", () => {
+  const row = spriteFrames(0, "Writing")[0];
+  const pair = (gap: number, y: number) =>
+    outlines({
+      ...row,
+      split: 0.8,
+      balls: [
+        { x: -8 - gap / 2, y, r: 8 },
+        { x: 8 + gap / 2, y, r: 8 },
+      ],
+    })[0];
+  const curve = pair(0, 0);
+  const end = curve.length - 2;
+  const curvature = (offset: number, step: number) => {
+    const dx = curve[offset + step] - curve[offset],
+      dy = curve[offset + step + 1] - curve[offset + 1];
+    const ax = curve[offset + 2 * step] - curve[offset],
+      ay = curve[offset + 2 * step + 1] - curve[offset + 1];
+    return ((2 / 3) * (dx * ay - dy * ax)) / Math.hypot(dx, dy) ** 3;
+  };
+  expect(curvature(0, 2)).toBeCloseTo(1 / 8, 2);
+  expect(-curvature(end, -2)).toBeCloseTo(1 / 8, 2);
+  const waist = (gap: number) => {
+    const p = pair(gap, 0);
+    return -(p[7] + 3 * p[9] + 3 * p[11] + p[13]) / 8;
+  };
+  expect(waist(0)).toBeGreaterThan(3.5);
+  expect(waist(0)).toBeLessThan(5);
+  expect(waist(1)).toBeLessThan(waist(0));
+  expect(waist(2)).toBeLessThan(waist(1));
+  expect(2 * waist(2)).toBeGreaterThan(7);
+  const separating = pair(2.75, 0);
+  expect(Math.abs(separating[1]) * 2).toBeGreaterThan(8);
+  expect(Math.abs(separating[19])).toBeLessThan(1);
+  expect(pair(3, 0)).toHaveLength(26);
+  const pairAtOne = pair(1, 0);
+  expect(pair(1, 9).every((v, i) => Math.abs(v - pairAtOne[i] - (i % 2 ? 9 : 0)) < 0.01)).toBe(
+    true,
+  );
+});
+
+it("retains a broad shoulder on both an expanding and a receding ball", () => {
+  for (const [a, b] of [
+    [10, 5],
+    [5, 10],
+  ]) {
+    const [joined] = outlines({
+      ...spriteFrames(0, "Writing")[0],
+      split: 0.8,
+      balls: [
+        { x: -a - 0.95, y: 0, r: a },
+        { x: b + 0.95, y: 0, r: b },
+      ],
+    });
+    expect(Math.abs(joined[1]) * 2).toBeGreaterThanOrEqual(a);
+    expect(Math.abs(joined[37]) * 2).toBeGreaterThanOrEqual(b);
+    expect(Math.sign(joined[1] - joined[37])).toBe(Math.sign(b - a));
+  }
+});
+
+it("joins neighbours on the orbit without drawing a spoke to its centre", () => {
+  const idle = spriteFrames(0, "Idle")[0];
+  const active = spriteFrames(0, "Running")[0];
+  for (const frame of [transition(idle, active, 0.59), transition(active, idle, 0.11)]) {
+    const pieces = outlines(frame);
+    expect(pieces.some((p) => p.length > 26)).toBe(true);
+    for (const p of pieces) {
+      const { innerRadius, winding } = silhouette(p);
+      expect(innerRadius).toBeGreaterThan(0.5);
+      expect(winding).toBeCloseTo(0);
+    }
+  }
+});
+
+it("gives Isla six matching round petals in a single silhouette", () => {
+  const [flower] = outlines(spriteFrames(1, "Idle")[0]);
+  for (let i = 0; i < 6; i++) {
+    const j = 6 * i;
+    const midpoint = (k: number) =>
+      (flower[k] + 3 * flower[k + 2] + 3 * flower[k + 4] + flower[k + 6]) / 8;
+    const angle = (i * Math.PI) / 3;
+    const tip = Math.hypot(midpoint(j), midpoint(j + 1));
+    expect(tip).toBeGreaterThan(20);
+    expect(midpoint(j)).toBeCloseTo(tip * Math.sin(angle), 1);
+    expect(midpoint(j + 1)).toBeCloseTo(-tip * Math.cos(angle), 1);
+    const valley = Math.hypot(flower[j], flower[j + 1]);
+    expect(valley / tip).toBeGreaterThan(0.6);
+    expect(valley / tip).toBeLessThan(0.71);
+  }
+});
+
 it("moves the whole waiting star to the upper left, reveals three corners once and keeps orbiting", () => {
   const idle = spriteFrames(2, "Idle")[0];
   const strip = spriteFrames(2, "Waiting");
@@ -1163,4 +1365,56 @@ it("keeps the Bloom curves still when motion is reduced", () => {
     paths(spriteFrames(2, "Waiting")[0]),
   );
   expect(raf).not.toHaveBeenCalled();
+});
+
+it("shares one animation frame across visible avatars and suspends offscreen drawing", () => {
+  vi.useFakeTimers();
+  let notify!: (entries: { target: Element; isIntersecting: boolean }[]) => void;
+  const detach = vi.fn();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: typeof notify) {
+        notify = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect = detach;
+    },
+  );
+  const agent = {
+    id: "a",
+    name: "Kisara",
+    avatar: "K",
+    model: "m",
+    color: "#fff",
+    isDefault: true,
+    busy: true,
+    activity: "Read",
+  };
+  const { container, unmount } = render(
+    <>
+      <BloomSprite agent={agent} size={18} />
+      <BloomSprite agent={agent} size={32} />
+    </>,
+  );
+  const [a, b] = container.querySelectorAll("svg");
+  const contour = (svg: SVGSVGElement) => svg.querySelector("path")?.getAttribute("d");
+  const idle = contour(a);
+  expect(vi.getTimerCount()).toBe(0);
+  notify([{ target: a, isIntersecting: true }]);
+  vi.advanceTimersByTime(500);
+  expect(contour(a)).not.toBe(idle);
+  expect(contour(b)).toBe(idle);
+  notify([{ target: b, isIntersecting: true }]);
+  expect(vi.getTimerCount()).toBe(1);
+  vi.advanceTimersToNextFrame();
+  expect(contour(a)).toEqual(contour(b));
+  notify([a, b].map((target) => ({ target, isIntersecting: false })));
+  const stopped = contour(a);
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(500);
+  expect(contour(a)).toBe(stopped);
+  unmount();
+  expect(detach).toHaveBeenCalledOnce();
 });

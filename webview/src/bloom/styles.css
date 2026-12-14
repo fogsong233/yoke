@@ -375,23 +375,35 @@
       background: var(--pane);
       padding: 0 0 8px;
       overscroll-behavior: contain;
+      touch-action: pan-y pinch-zoom;
+    }
+    .bloom-stretch {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
+      overflow: clip;
     }
     @media (prefers-reduced-motion: no-preference) {
       [data-edge] {
-        --cut: calc(100% - 100% / var(--stretch, 1));
         transform-origin: top;
-        scale: 1 var(--stretch, 1);
-        clip-path: inset(0 0 var(--cut));
+        scale: 1 1;
+        transition: scale 380ms var(--ease);
+      }
+      [data-edge="bottom"] {
+        transform-origin: bottom;
+      }
+      [data-edge]:not(.bloom-stretch > *) {
+        clip-path: inset(0);
         transition:
           scale 380ms var(--ease),
           clip-path 380ms var(--ease);
       }
-      [data-edge="bottom"] {
-        transform-origin: bottom;
-        clip-path: inset(var(--cut) 0 0);
-      }
-      [data-pulling] {
+      [data-edge][data-pulling] {
         transition: none;
+      }
+      .bloom-stretch > [data-pulling] {
+        will-change: scale;
       }
     }
     .message {
@@ -1628,10 +1640,16 @@
       box-shadow: none;
     }
     .agent-popover-scrim,
-    .dialog-overlay,
+    .dialog-overlay::before,
     .board-overlay {
       background: #12142e54;
       backdrop-filter: blur(12px) saturate(110%);
+    }
+    .dialog-overlay::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
     }
     .agent-popover,
     .dialog,
@@ -1714,6 +1732,8 @@
       border: 0;
     }
     .dialog-overlay {
+      background: none;
+      backdrop-filter: none;
       top: var(--app-offset, 0px);
       height: var(--app-height, 100%);
       bottom: auto;
@@ -1721,6 +1741,7 @@
       align-items: flex-end;
     }
     .dialog {
+      z-index: 1;
       border-radius: 28px 28px 0 0;
       width: 100%;
       max-width: none;
@@ -2061,6 +2082,12 @@
 @media (max-width: 768px), (max-height: 500px) {
   :root[data-theme="bloom"] {
     @media (prefers-reduced-motion: no-preference) {
+      .dialog-overlay::before {
+        transition: opacity 245ms cubic-bezier(0.32, 0, 0.65, 0.55);
+      }
+      .dialog-overlay[data-sheet-closing]::before {
+        opacity: 0;
+      }
       button,
       .task-item,
       .ws-group-header,

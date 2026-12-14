@@ -101,7 +101,8 @@ describe("Bloom sheet dismissal", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(sheet.inert).toBe(true);
     expect(slide).toHaveBeenCalledOnce();
-    expect(fade).toHaveBeenCalledOnce();
+    expect(sheet.parentElement?.hasAttribute("data-sheet-closing")).toBe(true);
+    expect(fade).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
     finish();
     await Promise.resolve();
@@ -139,7 +140,10 @@ describe("Bloom sheet dismissal", () => {
       ],
       expect.anything(),
     );
-    expect(fade).toHaveBeenCalledOnce();
+    expect(fade).toHaveBeenCalledExactlyOnceWith(
+      [{ opacity: 1 }, { opacity: 0 }],
+      expect.objectContaining({ duration: 245 }),
+    );
     expect(close).not.toHaveBeenCalled();
     finish();
     await Promise.resolve();

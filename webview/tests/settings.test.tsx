@@ -63,3 +63,32 @@ it("keeps edits on conflict until the user explicitly reloads", async () => {
   fireEvent.click(screen.getByText("Reload"));
   expect((await screen.findByLabelText<HTMLInputElement>(/Archive idle/)).value).toBe("14");
 });
+
+it("keeps the loaded sheet out of unrelated conversation renders", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(data)),
+  );
+  const readLabel = vi.fn(() => "One");
+  const models = [
+    {
+      id: "one",
+      backend: "codex" as const,
+      get label() {
+        return readLabel();
+      },
+    },
+  ];
+  const onClose = vi.fn();
+  const view = (reply: string) => (
+    <>
+      <p>{reply}</p>
+      <SettingsDialog models={models} onClose={onClose} />
+    </>
+  );
+  const { rerender } = render(view("Streaming"));
+  await screen.findByRole("option", { name: "One" });
+  readLabel.mockClear();
+  rerender(view("Streaming the next chunk"));
+  expect(readLabel).not.toHaveBeenCalled();
+});

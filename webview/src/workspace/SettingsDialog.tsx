@@ -1,5 +1,5 @@
 import { Surface } from "../ui/Surface";
-import { useEffect, useRef, useState } from "react";
+import { memo, startTransition, useEffect, useRef, useState } from "react";
 import type { ModelOption } from "../state/useServer";
 import { effortOf } from "./EffortSelect";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
@@ -26,7 +26,7 @@ async function request(body?: { version: string; changes: Change[] }, signal?: A
   return data;
 }
 
-export function SettingsDialog({
+export const SettingsDialog = memo(function SettingsDialog({
   models,
   onClose,
 }: {
@@ -54,7 +54,7 @@ export function SettingsDialog({
     const controller = new AbortController();
     void request(undefined, controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted) setSnapshot(data);
+        if (!controller.signal.aborted) startTransition(() => setSnapshot(data));
       })
       .catch(() => {
         if (!controller.signal.aborted)
@@ -395,4 +395,4 @@ export function SettingsDialog({
       </div>
     </div>
   );
-}
+});

@@ -52,7 +52,8 @@ import { BloomIcon, bloomPanelIcon } from "./bloom/Art";
 
 import { LookSheet } from "./bloom/Sheet";
 import { type SentPull, useDrawerSwipe } from "./bloom/gestures";
-import { BloomFab, dismissSent, sentDestination, SentMessages } from "./bloom/SentMessages";
+import { BloomFab, dismissSent, sentDestination } from "./bloom/sentShared";
+import "./bloom/sent.css";
 import { SettingsDialog } from "./workspace/SettingsDialog";
 import { GitBar } from "./workspace/GitBar";
 import { ReportSwitch } from "./workspace/ReportSwitch";
@@ -82,6 +83,9 @@ export { GitBar } from "./workspace/GitBar";
 export { EventItem, SubAgentItem, StepGroup, MessageItem, BannerItem } from "./chat/messages";
 export { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
 export { Sidebar } from "./sidebar/Sidebar";
+
+const loadSentMessages = () => import("./bloom/SentMessages");
+const warmSentMessages = () => void loadSentMessages().catch(() => {});
 
 function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promise<Blob> {
   return new Promise((resolve, reject) => {
@@ -195,15 +199,24 @@ function mentionToken(agents: AgentInfo[], agent: AgentInfo) {
     : id;
 }
 
+const messageRecipients = new WeakMap<Message, string | null>();
+
 function memberThread(ws: Workspace, member: AgentInfo) {
+  const recipients = new Map<string, string | undefined>();
   return {
     ...ws,
     agents: [member],
     messages: ws.messages.filter((m) => {
       if (m.kind === "agent") return m.agentId === member.id;
       if (m.kind !== "user" || m.from) return false;
-      const to = addressedTo(m.content);
-      return to !== null && resolveMention(ws.agents, to)?.id === member.id;
+      let to = messageRecipients.get(m);
+      if (to === undefined) {
+        to = addressedTo(m.content);
+        if (m.status === "done") messageRecipients.set(m, to);
+      }
+      if (to === null) return false;
+      if (!recipients.has(to)) recipients.set(to, resolveMention(ws.agents, to)?.id);
+      return recipients.get(to) === member.id;
     }),
   };
 }
@@ -218,7 +231,8 @@ export function App() {
   const drafts = useDrafts(server.workspaces);
   const { theme } = useSyncExternalStore(subscribeAppearance, getAppearance);
   const [showSettings, setShowSettings] = useState(false);
-  const openSettings = () => setShowSettings(true);
+  const openSettings = useCallback(() => setShowSettings(true), []);
+  const closeSettings = useCallback(() => setShowSettings(false), []);
   return (
     <>
       {theme.Root ? (
@@ -231,9 +245,7 @@ export function App() {
           bloom={theme.id === "bloom"}
         />
       )}
-      {showSettings && (
-        <SettingsDialog models={server.models} onClose={() => setShowSettings(false)} />
-      )}
+      {showSettings && <SettingsDialog models={server.models} onClose={closeSettings} />}
     </>
   );
 }
@@ -544,8 +556,19 @@ function DefaultUI({
   useEffect(() => {
     if (!bloom) setShowLook(false);
   }, [bloom]);
-  const [sent, setSent] = useState<{ wsId: string; pull?: SentPull } | null>(null);
-  useEffect(() => setSent(null), [activeWsId, bloom]);
+  const [sent, setSent] = useState<{
+    wsId: string;
+    pull?: SentPull;
+    View: Awaited<ReturnType<typeof loadSentMessages>>["SentMessages"];
+  } | null>(null);
+  const sentRequest = useRef({ version: 0 });
+  useLayoutEffect(() => {
+    setSent(null);
+    const requests = sentRequest.current;
+    return () => {
+      requests.version++;
+    };
+  }, [activeWsId, bloom]);
   const showingSent = bloom && sent !== null && sent.wsId === activeWsId;
   // The drawer's overlay outlives it a moment: the second tap of a double
   // tap on a session lands on it, not on whatever the closing drawer uncovers.
@@ -990,6 +1013,7 @@ function DefaultUI({
   } | null>(null);
   const closeSent = useCallback(
     (id?: string, card?: HTMLElement) => {
+      sentRequest.current.version++;
       const view = appRef.current?.querySelector<HTMLElement>(".sent-view");
       if (view?.dataset.leaving) return;
       const chat = messagesContainerRef.current;
@@ -1016,12 +1040,25 @@ function DefaultUI({
   );
   const showSent = useCallback(
     (open: boolean, pull?: SentPull) => {
-      if (open && activeWsId) setSent({ wsId: activeWsId, pull });
-      else closeSent();
+      if (!open) {
+        closeSent();
+        return;
+      }
+      if (!activeWsId) return;
+      const request = ++sentRequest.current.version;
+      void loadSentMessages().then(
+        ({ SentMessages }) => {
+          if (sentRequest.current.version === request)
+            setSent({ wsId: activeWsId, pull, View: SentMessages });
+        },
+        () => {
+          if (sentRequest.current.version === request) setNotice("Could not load My messages.");
+        },
+      );
     },
     [activeWsId, closeSent],
   );
-  useDrawerSwipe(appRef, bloom, setSidebarOpen, showSent);
+  useDrawerSwipe(appRef, bloom, setSidebarOpen, showSent, warmSentMessages);
   const jumpToMessage = useCallback(
     (wsId: string, msgId: string) => {
       setActiveWsId(wsId);
@@ -1789,6 +1826,7 @@ function DefaultUI({
             ⚠ {lastError}
           </div>
         )}
+        {bloom && <div className="bloom-drawer-scrim" aria-hidden="true" />}
         {(sidebarOpen || sidebarShield) && (
           <div
             className={`sidebar-overlay${sidebarOpen ? "" : " closing"}`}
@@ -1826,6 +1864,7 @@ function DefaultUI({
             onPurgeArchived={onPurgeArchived}
             onArchiveProject={onArchiveProject}
             onRenameProject={renameProject}
+            onSetReporting={setReporting}
             onArchiveWorkspace={archiveWorkspace}
             onRestoreWorkspace={unarchiveWorkspace}
             onRestoreProject={onRestoreProject}
@@ -1911,106 +1950,114 @@ function DefaultUI({
                 )}
               </div>
 
-              <div
-                className="messages"
-                ref={messagesContainerRef}
-                onScroll={onMessagesScrollTrack}
-                inert={showingSent}
-              >
-                <FileOpenContext.Provider value={fileOpener(activeWs.id)}>
-                  {(() => {
-                    const msgs = thread?.messages ?? [];
-                    const total = msgs.length;
-                    if (!activeWs.messagesLoaded) {
-                      return (
-                        <HistoryHint hasMore={false} loading={false} loaded={false} count={0} />
-                      );
-                    }
-                    if (total === 0 && !member) {
-                      return (
-                        <div className="empty-state">
-                          {activeWs.agents.length === 0
-                            ? "Add an agent to get started."
-                            : "Send a message to start working."}
-                        </div>
-                      );
-                    }
-                    return (
-                      <>
-                        {member && activeWs.hasMore && !activeWs.loadingOlder ? (
-                          <div className="history-hint">
-                            <button
-                              className="btn-inline"
-                              disabled={!connected}
-                              onClick={loadEarlier}
-                            >
-                              Load earlier messages for @{member.name}
-                            </button>
-                          </div>
-                        ) : (
-                          <HistoryHint
-                            hasMore={!!activeWs.hasMore}
-                            loading={!!activeWs.loadingOlder}
-                            loaded
-                            count={total}
-                          />
-                        )}
-                        {member && total === 0 && !activeWs.loadingOlder && (
+              <div className="bloom-stretch">
+                <div
+                  className="messages"
+                  ref={messagesContainerRef}
+                  onScroll={onMessagesScrollTrack}
+                  inert={showingSent}
+                >
+                  <FileOpenContext.Provider value={fileOpener(activeWs.id)}>
+                    {(() => {
+                      const msgs = thread?.messages ?? [];
+                      const total = msgs.length;
+                      if (!activeWs.messagesLoaded) {
+                        return (
+                          <HistoryHint hasMore={false} loading={false} loaded={false} count={0} />
+                        );
+                      }
+                      if (total === 0 && !member) {
+                        return (
                           <div className="empty-state">
-                            No messages for @{member.name} in loaded history.
+                            {activeWs.agents.length === 0
+                              ? "Add an agent to get started."
+                              : "Send a message to start working."}
                           </div>
-                        )}
-                        {msgs.map((msg, i) => {
-                          const prev = i > 0 ? msgs[i - 1] : null;
-                          const compact =
-                            !!prev &&
-                            msg.kind === "agent" &&
-                            prev.kind === "agent" &&
-                            !!msg.turnId &&
-                            msg.turnId === prev.turnId;
-                          const item = (
-                            <MessageItem
-                              bloom={bloom}
-                              msg={msg}
-                              agents={msg.status === "streaming" ? activeWs.agents : settledAgents}
-                              compact={compact}
-                              highlight={msg.id === highlightMsgId}
-                              onQuote={handleQuote}
-                              onLoadSubagentEvents={onLoadSubagentEvents}
-                              onCancelSubagent={onCancelSubagent}
-                              onCancelQueued={onCancelQueued}
-                              onLoadDetails={onLoadDetails}
-                              onOpenWorkspace={openWorkspace}
-                              onOpenAgent={openAgentFromChat}
+                        );
+                      }
+                      return (
+                        <>
+                          {member && activeWs.hasMore && !activeWs.loadingOlder ? (
+                            <div className="history-hint">
+                              <button
+                                className="btn-inline"
+                                disabled={!connected}
+                                onClick={loadEarlier}
+                              >
+                                Load earlier messages for @{member.name}
+                              </button>
+                            </div>
+                          ) : (
+                            <HistoryHint
+                              hasMore={!!activeWs.hasMore}
+                              loading={!!activeWs.loadingOlder}
+                              loaded
+                              count={total}
                             />
-                          );
-                          const from = msg.from?.workspaceId;
-                          return (
-                            <MessageBoundary key={msg.id} messageId={msg.id}>
-                              {from && from !== activeWs.id && workspaceIds.has(from) ? (
-                                <FileOpenContext.Provider value={fileOpener(from)}>
-                                  {item}
-                                </FileOpenContext.Provider>
-                              ) : (
-                                item
-                              )}
-                            </MessageBoundary>
-                          );
-                        })}
-                      </>
-                    );
-                  })()}
-                </FileOpenContext.Provider>
-                <div ref={messagesEndRef} className={floating ? "bloom-clearance" : undefined} />
+                          )}
+                          {member && total === 0 && !activeWs.loadingOlder && (
+                            <div className="empty-state">
+                              No messages for @{member.name} in loaded history.
+                            </div>
+                          )}
+                          {msgs.map((msg, i) => {
+                            const prev = i > 0 ? msgs[i - 1] : null;
+                            const compact =
+                              !!prev &&
+                              msg.kind === "agent" &&
+                              prev.kind === "agent" &&
+                              !!msg.turnId &&
+                              msg.turnId === prev.turnId;
+                            const item = (
+                              <MessageItem
+                                bloom={bloom}
+                                msg={msg}
+                                agents={
+                                  msg.status === "streaming" ? activeWs.agents : settledAgents
+                                }
+                                compact={compact}
+                                highlight={msg.id === highlightMsgId}
+                                onQuote={handleQuote}
+                                onLoadSubagentEvents={onLoadSubagentEvents}
+                                onCancelSubagent={onCancelSubagent}
+                                onCancelQueued={onCancelQueued}
+                                onLoadDetails={onLoadDetails}
+                                onOpenWorkspace={openWorkspace}
+                                onOpenAgent={openAgentFromChat}
+                              />
+                            );
+                            const from = msg.from?.workspaceId;
+                            return (
+                              <MessageBoundary key={msg.id} messageId={msg.id}>
+                                {from && from !== activeWs.id && workspaceIds.has(from) ? (
+                                  <FileOpenContext.Provider value={fileOpener(from)}>
+                                    {item}
+                                  </FileOpenContext.Provider>
+                                ) : (
+                                  item
+                                )}
+                              </MessageBoundary>
+                            );
+                          })}
+                        </>
+                      );
+                    })()}
+                  </FileOpenContext.Provider>
+                  <div ref={messagesEndRef} className={floating ? "bloom-clearance" : undefined} />
+                </div>
               </div>
 
               {bloom && !showingSent && (
-                <button className="sent-entry" onClick={() => showSent(true)}>
+                <button
+                  className="sent-entry"
+                  onFocus={warmSentMessages}
+                  onClick={() => showSent(true)}
+                >
                   My messages
                 </button>
               )}
               {showingSent && (
-                <SentMessages
+                <sent.View
                   key={activeWs.id}
                   workspace={activeWs}
                   messages={thread?.messages}

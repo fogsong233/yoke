@@ -12,6 +12,7 @@ export function useDrawerSwipe(
   enabled: boolean,
   setOpen: (open: boolean) => void,
   setSentOpen?: (open: boolean, pull?: SentPull) => void,
+  warmSent?: () => void,
 ) {
   useEffect(() => {
     const root = app.current;
@@ -32,23 +33,48 @@ export function useDrawerSwipe(
           closing: boolean;
           sent: boolean;
           zone: HTMLElement;
+          target: Element;
+          surface: HTMLElement;
           active: boolean;
         }
       | undefined;
     let suppressUntil = 0;
+    let frame = 0;
     const selected = () => window.getSelection()?.isCollapsed === false;
+    function paint() {
+      frame = 0;
+      const d = drag;
+      if (!d?.active) return;
+      if (d.sent) {
+        if (!d.closing)
+          d.surface.style.setProperty("--sent-phase", String(phase(d.distance, d.width)));
+        const reach = d.width * (d.closing ? 0.48 : 0.18);
+        const pull = reach * (1 - Math.exp(-d.distance / reach));
+        d.surface.style.setProperty("--sent-x", pull + "px");
+        d.surface.style.setProperty("--sent-fade", String(1 - (0.45 * pull) / reach));
+      } else {
+        const travel = d.closing ? d.width - d.distance : d.distance;
+        drawer!.style.transform = `translateX(${travel - d.width}px)`;
+        scrim?.style.setProperty("opacity", String(travel / d.width));
+      }
+    }
+    const scrim = root.querySelector<HTMLElement>(".bloom-drawer-scrim");
     const cancel = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        paint();
+      }
       if (drag?.active) {
         // A flick can deliver the last move and release before the same paint.
         // Commit the finger position as the starting point of the transition.
-        (drag.sent ? drag.zone : drawer).getBoundingClientRect();
+        (drag.sent ? drag.surface : drawer).getBoundingClientRect();
         root.removeAttribute("data-sent-drag");
-        root.style.removeProperty("--sent-x");
-        root.style.removeProperty("--sent-fade");
-        root.style.removeProperty("--sent-phase");
+        drag.surface.style.removeProperty("--sent-x");
+        drag.surface.style.removeProperty("--sent-fade");
+        drag.surface.style.removeProperty("--sent-phase");
         root.removeAttribute("data-dragging");
-        root.style.removeProperty("--drawer-x");
-        root.style.removeProperty("--drawer-opacity");
+        drawer.style.removeProperty("transform");
+        scrim?.style.removeProperty("opacity");
         suppressUntil = performance.now() + 280;
       }
       drag = undefined;
@@ -66,7 +92,8 @@ export function useDrawerSwipe(
       const t = e.touches[0];
       if (t.clientX < 24 || t.clientX > innerWidth - 24) return;
       const closing = drawer.classList.contains("sidebar-open");
-      const returning = !closing && !!setSentOpen && !!root.querySelector(".sent-view");
+      const sentView = !closing && setSentOpen && root.querySelector<HTMLElement>(".sent-view");
+      const returning = !!sentView;
       const control = e.target.closest(interactive);
       if (
         control &&
@@ -78,13 +105,6 @@ export function useDrawerSwipe(
         closing ? ".sidebar" : returning ? ".sent-list" : ".messages",
       );
       if (!zone || !root.contains(zone)) return;
-      for (let el: Element | null = e.target; el && el !== zone; el = el.parentElement) {
-        if (
-          el.scrollWidth > el.clientWidth + 1 &&
-          /auto|scroll/.test(getComputedStyle(el).overflowX)
-        )
-          return;
-      }
       drag = {
         id: t.identifier,
         x: t.clientX,
@@ -95,10 +115,12 @@ export function useDrawerSwipe(
         speed: 0,
         tip: t.clientY,
         distance: 0,
-        width: returning ? zone.clientWidth || innerWidth : drawer.offsetWidth,
+        width: 0,
         closing: closing || returning,
         sent: returning,
         zone,
+        target: e.target,
+        surface: sentView || zone,
         active: false,
       };
     };
@@ -114,19 +136,26 @@ export function useDrawerSwipe(
       )
         return cancel();
       const delta = e.touches[0].clientX - d.x;
-      if (!d.active && !d.closing && delta < -6 && setSentOpen) {
-        d.sent = true;
-        d.width = d.zone.clientWidth || innerWidth;
-      }
+      if (!d.active && !d.closing) d.sent = delta < 0 && !!setSentOpen;
       const dx = delta * (d.closing !== d.sent ? -1 : 1);
       const dy = Math.abs(e.touches[0].clientY - d.y);
+      const starting = !d.active;
       if (!d.active) {
         if (e.timeStamp - d.time > 330 || dx < -6 || (dy > 7 && dy > dx)) return cancel();
-        if (dx < 10) return;
-        if (dx < dy * 1.45) return cancel();
+        if (dx < 10 || dx < dy * 1.45) return;
+        for (let el: Element | null = d.target; el && el !== d.zone; el = el.parentElement) {
+          if (
+            /auto|scroll/.test(getComputedStyle(el).overflowX) &&
+            el.scrollWidth > el.clientWidth + 1
+          )
+            return cancel();
+        }
+        d.width = (d.sent ? d.zone.clientWidth : drawer.offsetWidth) || innerWidth;
         d.active = true;
-        if (d.sent) root.dataset.sentDrag = d.closing ? "back" : "open";
-        else root.dataset.dragging = "";
+        if (d.sent) {
+          root.dataset.sentDrag = d.closing ? "back" : "open";
+          if (!d.closing) warmSent?.();
+        } else root.dataset.dragging = "";
       }
       e.preventDefault();
       d.speed = (dx - d.last) / Math.max(1, e.timeStamp - d.at);
@@ -135,26 +164,24 @@ export function useDrawerSwipe(
       if (d.sent) {
         d.tip = e.touches[0].clientY;
         d.distance = Math.max(0, dx);
-        if (!d.closing) root.style.setProperty("--sent-phase", String(phase(d.distance, d.width)));
-        const reach = d.width * (d.closing ? 0.48 : 0.18);
-        const pull = reach * (1 - Math.exp(-d.distance / reach));
-        root.style.setProperty("--sent-x", pull + "px");
-        root.style.setProperty("--sent-fade", String(1 - (0.45 * pull) / reach));
-        return;
+      } else {
+        // Ease the last quarter so even a full-width swipe has room to settle.
+        const edge = d.width * 0.75;
+        const overshoot = Math.max(0, dx - edge);
+        d.distance = overshoot
+          ? edge + overshoot / (1 + overshoot / (d.width - edge))
+          : Math.max(0, dx);
       }
-      // Ease the last quarter so even a full-width swipe has room to settle.
-      const edge = d.width * 0.75;
-      const overshoot = Math.max(0, dx - edge);
-      d.distance = overshoot
-        ? edge + overshoot / (1 + overshoot / (d.width - edge))
-        : Math.max(0, dx);
-      const travel = d.closing ? d.width - d.distance : d.distance;
-      root.style.setProperty("--drawer-x", `${travel - d.width}px`);
-      root.style.setProperty("--drawer-opacity", String(travel / d.width));
+      if (starting) paint();
+      else if (!frame) frame = requestAnimationFrame(paint);
     };
     function end(e: TouchEvent) {
       const d = drag;
       if (d?.active && !e.touches.length && !selected() && !document.querySelector(blocked)) {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          paint();
+        }
         if (e.cancelable) e.preventDefault();
         const v = e.timeStamp - d.at < 100 ? d.speed : 0;
         if (d.sent) {
@@ -186,5 +213,5 @@ export function useDrawerSwipe(
       root.removeEventListener("click", click, true);
       window.removeEventListener("blur", cancel);
     };
-  }, [app, enabled, setOpen, setSentOpen]);
+  }, [app, enabled, setOpen, setSentOpen, warmSent]);
 }

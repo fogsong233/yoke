@@ -334,6 +334,62 @@ it("wraps the project sessions without an arrow and reverses a fold, respecting 
   }
 });
 
+it("opens reporting only on a Bloom worker and requires a separate press after the hold", () => {
+  vi.useFakeTimers();
+  try {
+    const p = props();
+    p.onSetReporting = vi.fn();
+    const { getByText, getByRole, queryByRole, rerender } = render(<Sidebar {...p} />);
+    const row = getByText("Layout").closest(".task-item")!;
+    fireEvent.pointerDown(row, { button: 0, isPrimary: true, pointerType: "touch" });
+    act(() => {
+      vi.advanceTimersByTime(520);
+    });
+    const report = getByRole("switch", { name: "Report to lead" }) as HTMLButtonElement;
+    expect(report.getAttribute("aria-checked")).toBe("true");
+    expect(report.textContent).toContain("clears queued requests");
+    fireEvent.pointerUp(report);
+    fireEvent.click(report, { detail: 1 });
+    fireEvent.pointerDown(report);
+    fireEvent.pointerCancel(report);
+    fireEvent.click(report, { detail: 1 });
+    expect(p.onSetReporting).not.toHaveBeenCalled();
+    const label = getByText("Report to lead");
+    fireEvent.pointerDown(label);
+    fireEvent.pointerUp(label);
+    fireEvent.click(label, { detail: 1 });
+    expect(p.onSetReporting).toHaveBeenCalledExactlyOnceWith("worker", false);
+    expect(p.onSelect).not.toHaveBeenCalled();
+    expect(p.onDelete).not.toHaveBeenCalled();
+    rerender(<Sidebar {...p} connected={false} />);
+    expect(report.disabled).toBe(true);
+    fireEvent.click(report);
+    expect(p.onSetReporting).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(report, { key: "Escape" });
+    expect(document.activeElement).toBe(row);
+    fireEvent.contextMenu(getByText("Lead"));
+    expect(queryByRole("switch")).toBeNull();
+    fireEvent.contextMenu(getByText("Sample"));
+    expect(getByRole("dialog", { name: "Project actions for Sample" })).toBeTruthy();
+    expect(queryByRole("switch")).toBeNull();
+    fireEvent.keyDown(getByRole("dialog"), { key: "Escape" });
+    const plain = {
+      ...p.workspaces[0],
+      name: "Plain session",
+      id: "plain",
+      projectLink: undefined,
+    };
+    rerender(<Sidebar {...p} activeWsId={plain.id} workspaces={[plain]} />);
+    fireEvent.contextMenu(getByText("Plain session"));
+    expect(getByRole("dialog", { name: "Workspace actions for Plain session" })).toBeTruthy();
+    expect(queryByRole("switch")).toBeNull();
+    expect(drawer).toContain(".drawer-report-track");
+    expect(drawer).toContain('&[aria-checked="true"] .drawer-report-track');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("offers archive or restore on workspace hold, blocks busy archives and keeps delete a separate confirmation", () => {
   vi.useFakeTimers();
   try {
@@ -951,6 +1007,7 @@ it("resists near the edge and starts settling from the last drag frame, even on 
     useDrawerSwipe(ref, true, setOpen);
     return (
       <div ref={ref}>
+        <div className="bloom-drawer-scrim" />
         <aside className="sidebar" />
         <div className="messages">Text</div>
       </div>
@@ -958,28 +1015,30 @@ it("resists near the edge and starts settling from the last drag frame, even on 
   }
   const { container, getByText } = render(<Harness />);
   const side = container.querySelector("aside")!;
-  const root = side.parentElement!;
+  const scrim = container.querySelector<HTMLElement>(".bloom-drawer-scrim")!;
   Object.defineProperty(side, "offsetWidth", { value: 320 });
   const positions: string[] = [];
   vi.spyOn(side, "getBoundingClientRect").mockImplementation(() => {
-    positions.push(root.style.getPropertyValue("--drawer-x"));
+    positions.push(side.style.transform);
+    if (positions.length === 1) expect(scrim.style.opacity).toBe("0.875");
     return new DOMRect();
   });
   const point = (clientX: number) => ({ identifier: 1, clientX, clientY: 50 });
   const text = getByText("Text");
   fireEvent.touchStart(text, { touches: [point(50)] });
   fireEvent.touchMove(text, { touches: [point(210)] });
-  expect(root.style.getPropertyValue("--drawer-x")).toBe("-160px");
+  expect(side.style.transform).toBe("translateX(-160px)");
   fireEvent.touchMove(text, { touches: [point(370)] });
-  expect(root.style.getPropertyValue("--drawer-opacity")).toBe("0.875");
+  expect(side.style.transform).toBe("translateX(-160px)");
   fireEvent.touchEnd(text, { touches: [] });
-  expect(positions).toEqual(["-40px"]);
+  expect(positions).toEqual(["translateX(-40px)"]);
   expect(setOpen).toHaveBeenCalledWith(true);
   fireEvent.touchStart(text, { touches: [point(50)] });
   fireEvent.touchMove(text, { touches: [point(70)] });
   fireEvent.touchEnd(text, { touches: [] });
-  expect(positions).toEqual(["-40px", "-300px"]);
+  expect(positions).toEqual(["translateX(-40px)", "translateX(-300px)"]);
   expect(setOpen).toHaveBeenCalledOnce();
-  expect(drawer).toContain("transition: transform var(--drawer-ease)");
+  expect(drawer).toMatch(/transition:\s+transform var\(--drawer-ease\),/);
+  expect(drawer).toContain("content-visibility var(--drawer-ease) allow-discrete");
   expect(drawer).toContain("transition: opacity var(--drawer-ease)");
 });

@@ -1105,6 +1105,9 @@ button {
 
 /* ---- Messages ----------------------------------------------------------- */
 
+.bloom-stretch {
+  display: contents;
+}
 .messages {
   flex: 1;
   overflow-y: auto;

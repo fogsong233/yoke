@@ -1,10 +1,15 @@
 import { useEffect, type RefObject } from "react";
 
+const stretchLimit = 0.089;
+const resistance = 118;
+
 export function useEdgeStretch(ref: RefObject<HTMLElement | null>, session: string | undefined) {
   useEffect(() => {
     const root = ref.current;
     if (!session || !root) return;
     let box: HTMLElement | null = null;
+    let frame = 0;
+    let point: Touch | undefined;
     const pending = new Set<HTMLElement>();
     const scrollArea = (target: Element) => {
       let fallback: HTMLElement | null = null;
@@ -27,9 +32,13 @@ export function useEdgeStretch(ref: RefObject<HTMLElement | null>, session: stri
     const settle = () => {
       if (!box?.hasAttribute("data-pulling")) return;
       delete box.dataset.pulling;
-      box.style.removeProperty("--stretch");
+      box.style.removeProperty("scale");
+      box.style.removeProperty("clip-path");
     };
     const release = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      point = undefined;
       finger = undefined;
       settle();
     };
@@ -52,27 +61,47 @@ export function useEdgeStretch(ref: RefObject<HTMLElement | null>, session: stri
       const { clientX: x, clientY: y } = e.touches[0];
       finger = { x, y, last: y, pull: 0 };
     }
-    const move = (e: TouchEvent) => {
-      if (!finger || !box) return;
-      if (e.touches.length !== 1 || motion?.matches || window.getSelection()?.isCollapsed === false)
-        return release();
-      const { clientX: x, clientY: y } = e.touches[0];
+    function paint() {
+      frame = 0;
+      if (!finger || !box || !point) return;
+      const { clientX: x, clientY: y } = point;
       const dy = y - finger.last;
-      finger.last = y;
       if (Math.abs(y - finger.y) < 6 && !finger.pull) return;
       if (Math.abs(x - finger.x) >= Math.abs(y - finger.y)) return release();
-      const top = dy > 0 && box.scrollTop <= 0;
-      const bottom = dy < 0 && box.scrollTop + box.clientHeight >= box.scrollHeight - 1;
+      finger.last = y;
+      const scrollTop = box.scrollTop;
+      const top = dy > 0 && scrollTop <= 0;
+      const bottom = dy < 0 && scrollTop + box.clientHeight >= box.scrollHeight - 1;
       if (!top && !bottom) {
         if (finger.pull) settle();
         finger.pull = 0;
         return;
       }
+      const edge = top ? "top" : "bottom";
+      if (!box.hasAttribute("data-pulling")) {
+        if (box.dataset.edge === edge) {
+          const scale = getComputedStyle(box).scale.split(" ").at(-1);
+          const fraction = (Number(scale) - 1) / stretchLimit;
+          if (fraction > 0 && fraction < 1) finger.pull = -resistance * Math.log1p(-fraction);
+        }
+        pending.add(box);
+        box.dataset.pulling = "";
+      }
       finger.pull += Math.abs(dy);
-      pending.add(box);
-      box.dataset.pulling = "";
-      box.dataset.edge = top ? "top" : "bottom";
-      box.style.setProperty("--stretch", String(1 + 0.089 * (1 - Math.exp(-finger.pull / 118))));
+      if (box.dataset.edge !== edge) box.dataset.edge = edge;
+      const scale = 1 + stretchLimit * (1 - Math.exp(-finger.pull / resistance));
+      box.style.scale = `1 ${scale}`;
+      if (!box.parentElement?.classList.contains("bloom-stretch")) {
+        const cut = `${100 - 100 / scale}%`;
+        box.style.clipPath = top ? `inset(0 0 ${cut})` : `inset(${cut} 0 0)`;
+      }
+    }
+    const move = (e: TouchEvent) => {
+      if (!finger) return;
+      if (e.touches.length !== 1 || motion?.matches || window.getSelection()?.isCollapsed === false)
+        return release();
+      point = e.touches[0];
+      if (!frame) frame = requestAnimationFrame(paint);
     };
     const settled = (event: TransitionEvent) => {
       const target = event.target;
@@ -87,6 +116,7 @@ export function useEdgeStretch(ref: RefObject<HTMLElement | null>, session: stri
       }
     };
     document.addEventListener("transitionend", settled);
+    document.addEventListener("transitioncancel", settled);
     document.addEventListener("touchstart", start, { passive: true, capture: true });
     document.addEventListener("touchmove", move, { passive: true, capture: true });
     document.addEventListener("touchend", release);
@@ -96,6 +126,7 @@ export function useEdgeStretch(ref: RefObject<HTMLElement | null>, session: stri
       release();
       for (const target of pending) delete target.dataset.edge;
       document.removeEventListener("transitionend", settled);
+      document.removeEventListener("transitioncancel", settled);
       document.removeEventListener("touchstart", start, true);
       document.removeEventListener("touchmove", move, true);
       document.removeEventListener("touchend", release);
