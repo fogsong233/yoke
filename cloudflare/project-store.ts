@@ -1,4 +1,3 @@
-import type { DurableObjectState } from "@cloudflare/workers-types";
 import { randomUUID } from "node:crypto";
 import type { ProjectStorage } from "../service/src/project/manager";
 import type { Project } from "../service/src/project/store";
@@ -20,7 +19,11 @@ const dated = /^(\d\d-\d\d)#(\d+)$/;
 export class ProjectData implements ProjectStorage {
   private projects = new Map<string, Project>();
   private rows = new Map<string, Map<string, string>>();
-  constructor(_state: DurableObjectState) {}
+  constructor(private readonly allowEphemeral = false) {}
+  private writable() {
+    if (!this.allowEphemeral)
+      throw Error("Board and note writes require persistent project storage.");
+  }
   private group(id: string, kind: string) {
     if (!this.projects.has(id)) throw Error("Unknown project");
     const key = id + "/" + kind;
@@ -69,6 +72,7 @@ export class ProjectData implements ProjectStorage {
       get,
       list: () => [...rows().keys()].sort().map((key) => get(key)!),
       write: (o) => {
+        this.writable();
         checkId(o.id);
         if (o.archived || get(o.id)?.archived) throw Error("Archived objective");
         parse(o.id, serialize(o));
@@ -89,6 +93,7 @@ export class ProjectData implements ProjectStorage {
       return value ? (JSON.parse(value) as IssueModule) : undefined;
     };
     const writeAll = (modules: IssueModule[]) => {
+      this.writable();
       for (const m of modules) {
         checkModuleId(m.id);
         parseModule(m.id, serializeModule(m));
@@ -135,6 +140,7 @@ export class ProjectData implements ProjectStorage {
         return value;
       },
       write: (file, content) => {
+        this.writable();
         for (const name of rows().keys())
           if (file.startsWith(name + "/") || name.startsWith(file + "/"))
             throw Error("Note conflicts with a directory");

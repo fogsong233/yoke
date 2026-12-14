@@ -26,6 +26,7 @@ interface Env {
   ASSETS: Fetcher;
   PANEL_TOKEN: string;
   NODE_HASHES: string;
+  LOCAL_EPHEMERAL_BOARD?: string;
 }
 
 function registry(env: Env) {
@@ -153,11 +154,13 @@ export class Center {
       });
       hosts.set(id, host);
     }
-    this.panel = new Panel(hosts, new Store(state));
+    const store = new Store(state);
+    this.panel = new Panel(hosts, store, env.LOCAL_EPHEMERAL_BOARD === "1");
     for (const socket of state.getWebSockets()) {
       if (socket.readyState !== 1) continue;
-      if (state.getTags(socket).includes(this.browserTag)) this.panel.connect(socket, true);
-      else socket.close(1008, "Sign in again");
+      if (!state.getTags(socket).includes(this.browserTag)) socket.close(1008, "Sign in again");
+      else if (store.recoveredInterrupted) socket.close(1012, "Reload interrupted conversations");
+      else this.panel.connect(socket, true);
     }
   }
   webSocketMessage(socket: WorkerSocket, data: string | ArrayBuffer) {

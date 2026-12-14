@@ -21,6 +21,7 @@ type Saved = {
 type Options = { newestFirst?: boolean; limit?: number; offset?: number };
 
 export class Store {
+  recoveredInterrupted = false;
   private previous = new Map<string, Saved>();
   constructor(readonly state: DurableObjectState) {
     state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS history (
@@ -166,6 +167,7 @@ export class Store {
 
   restore(hosts: Map<string, RemoteHost>, callbacks: WorkspaceCallbacks) {
     this.previous.clear();
+    this.recoveredInterrupted = false;
     const result = new Map<string, Workspace>();
     const ids = this.state.storage.sql
       .exec<{ workspace: string }>(
@@ -216,6 +218,10 @@ export class Store {
           hot.set(message.id, { position, message });
         }
       }
+      if (
+        [...hot.values()].some(({ message }) => message.status === "streaming" || message.steering)
+      )
+        this.recoveredInterrupted = true;
       state.messages = [...hot.values()]
         .sort((a, b) => a.position - b.position)
         .map((item) => item.message);

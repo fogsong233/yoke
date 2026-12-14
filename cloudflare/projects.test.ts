@@ -58,6 +58,7 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   const tokens = { alpha: key(), beta: key() };
   const password = key();
   const vars = {
+    LOCAL_EPHEMERAL_BOARD: "1",
     PANEL_TOKEN: password,
     NODE_HASHES: JSON.stringify(
       Object.fromEntries(

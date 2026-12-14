@@ -8,13 +8,9 @@ import {
   Workspace,
   type WorkspaceCallbacks,
   type ProjectLink,
-  type Message,
 } from "../service/src/workspace/workspace";
 import { ProjectData } from "./project-store";
 
-const unavailable = (): never => {
-  throw Error("History tools are unavailable on this center");
-};
 type Emit = (body: { type: string; workspaceId?: string; [key: string]: unknown }) => void;
 const id = z.string().min(1).max(4096);
 const action = z.object({
@@ -57,12 +53,10 @@ export class Projects {
     private save: (w: Workspace) => void,
     private remove: (id: string) => void,
     private emit: Emit,
-    history?: ProjectHost["history"],
+    history: ProjectHost["history"],
+    allowEphemeral: boolean,
   ) {
-    this.data = new ProjectData(store["state"]);
-    const source: Store & {
-      messages?(id: string): Iterable<Message>;
-    } = store;
+    this.data = new ProjectData(allowEphemeral);
     // A retired device is offline. Undefined would select the manager's local Git and filesystem paths.
     const missing = new RemoteHost("offline", "Offline", "", () => {});
     this.manager = new ProjectManager(this.data, {
@@ -78,13 +72,8 @@ export class Projects {
       restoreWorkspace: (w) => this.restore(w),
       loadWorkspace: (w) => w.messagesLoaded,
       resumeInterrupted: false,
-      messages: (w) => source.messages?.(w.id) ?? w.getMessages(),
-      history: history ?? {
-        search: unavailable,
-        entries: () => Promise.resolve([]),
-        read: unavailable,
-        sql: unavailable,
-      },
+      messages: (w) => store.messages(w.id),
+      history,
       persistWorkspace: save,
       saveWorkspaceNow: save,
       workspaceChanged: (w) => {

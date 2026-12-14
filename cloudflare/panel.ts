@@ -52,6 +52,7 @@ export class Panel {
   constructor(
     readonly hosts: Map<string, RemoteHost>,
     private store: Store,
+    allowEphemeral = false,
   ) {
     this.workspaces = store.restore(hosts, this.callbacks);
     this.history = new History(store, this.workspaces);
@@ -73,6 +74,7 @@ export class Panel {
       },
       (msg) => this.broadcast(msg),
       this.history,
+      allowEphemeral,
     );
     this.projects.initialize();
   }

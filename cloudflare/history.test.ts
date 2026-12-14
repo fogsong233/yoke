@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import type { DurableObjectState, WebSocket } from "@cloudflare/workers-types";
 import { RemoteHost } from "../service/src/session/remote";
 import { Workspace, type Message } from "../service/src/workspace/workspace";
+import { ProjectData } from "./project-store";
 import { History } from "./history";
 import { Panel } from "./panel";
 import { Store } from "./store";
@@ -121,6 +122,37 @@ void test("a streaming entry handle cannot change from the output to its tool ca
   assert.equal(result?.kind, "tool_output");
 });
 
+void test("the default hosted panel refuses to acknowledge volatile board and note writes", async () => {
+  const data = new ProjectData();
+  const { id } = data.create("Team", "/project");
+  const blocked = /persistent project storage/;
+  assert.throws(
+    () =>
+      data
+        .board(id)
+        .write({
+          id: "test/cloud",
+          area: "test",
+          title: "Example",
+          goal: "Keep",
+          status: "active",
+          priority: "normal",
+          dependsOn: [],
+          tasks: [],
+          decisions: [],
+          sessions: [],
+          updatedAt: Date.now(),
+        }),
+    blocked,
+  );
+  assert.throws(() => data.issues(id).writeAll([]), blocked);
+  await assert.rejects(
+    data.notes(id, true).handler({ file: "private.md", content: "keep" }),
+    blocked,
+  );
+  assert.equal(data.note(id, "notes/private.md"), null);
+});
+
 void test("cold start skips completed bodies and SQLite pages include all boundary ties", (t) => {
   const { state, hosts, w, reads } = fixture(t);
   const original = new Store(state);
@@ -174,6 +206,7 @@ void test("interrupted streams, uncertain steers and queued cancellations leave 
   new Store(state).save(w);
   const store = new Store(state);
   const loaded = store.restore(hosts, cb).get("w")!;
+  assert.equal(store.recoveredInterrupted, true);
   assert.equal(loaded.messages.filter((m) => m.status === "queued").length, 2);
   assert.ok(loaded.messages.length < 10);
   assert.equal(store.message("w", "q0")!.status, "error");
@@ -184,6 +217,7 @@ void test("interrupted streams, uncertain steers and queued cancellations leave 
   store.save(loaded);
   const restored = new Store(state);
   const again = restored.restore(hosts, cb).get("w")!;
+  assert.equal(restored.recoveredInterrupted, false);
   assert.deepEqual(
     again.messages.filter((m) => m.status === "queued").map((m) => m.queuedPrompt),
     ["original", "offline"],
