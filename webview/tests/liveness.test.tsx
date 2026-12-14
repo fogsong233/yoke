@@ -60,8 +60,35 @@ describe("connection liveness", () => {
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
   });
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("stops reconnecting on a hosted session revocation, including foreground probes", () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const { ws, result } = connected();
+    act(() => ws.onclose?.({ code: 1008 }));
+    expect(result.current.connected).toBe(false);
+    act(() => {
+      setVisibility("visible");
+      vi.advanceTimersByTime(HEARTBEAT_MS * 2);
+    });
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("recognizes an expired hosted session on a fresh handshake after a network outage", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({ type: "opaqueredirect" })),
+    );
+    renderHook(() => useServer());
+    await act(async () => {
+      FakeSocket.instances[0].onclose?.({ code: 1006 });
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS * 2);
+    });
+    expect(FakeSocket.instances).toHaveLength(1);
   });
 
   it("replaces a socket that stops answering when the app returns to the foreground", () => {

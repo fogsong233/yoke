@@ -469,6 +469,19 @@ export const SettingsDialog = memo(function SettingsDialog({
         </fieldset>
         {!local && error && <div role="alert">{error}</div>}
         <div className="dialog-actions">
+          {!centerSettings && (
+            <form
+              action="/logout"
+              method="post"
+              onSubmit={(event) => {
+                if (saving || !discard()) event.preventDefault();
+              }}
+            >
+              <button type="submit" className="btn-secondary" disabled={saving}>
+                Sign out
+              </button>
+            </form>
+          )}
           {!local && error && (
             <button
               className="btn-secondary"

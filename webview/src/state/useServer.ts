@@ -1,3 +1,4 @@
+import { Outbox, isExpired } from "./outbox";
 import { Delivery } from "./delivery";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
@@ -428,6 +429,7 @@ function resolveWsUrl(): string {
 
 export function useServer() {
   const managedCenter = import.meta.env.MODE === "cloudflare";
+  const signingOut = useRef(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   // By project; a project with no issues has no entry.
@@ -455,6 +457,8 @@ export function useServer() {
     prefix: "",
     dirs: [],
   });
+  const [outbox] = useState(() => new Outbox(setLastError));
+  const ready = useRef<{ socket: WebSocket; sendAck: boolean } | null>(null);
   const [delivery] = useState(() => new Delivery(setLastError));
   const wsRef = useRef<WebSocket | null>(null);
   const demo = useRef<AbortController | null>(null);
@@ -1032,9 +1036,10 @@ export function useServer() {
   const connect = useCallback((): WebSocket => {
     const ws = new WebSocket(resolveWsUrl());
     wsRef.current = ws;
+    ready.current = null;
 
     ws.onopen = () => setConnected(true);
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       // A socket we already gave up on (failed probe) must not schedule a
       // second reconnect on top of the replacement.
       if (wsRef.current !== ws) return;
@@ -1042,16 +1047,36 @@ export function useServer() {
       wsRef.current = null;
       delivery.cancel();
       settleProbe();
+      const signIn = () => {
+        signingOut.current = true;
+        clearTimeout(reconnectRef.current);
+        window.location.replace("/login");
+      };
+      if (managedCenter && event?.code === 1008) return signIn();
+      if (managedCenter && event?.code === 1006 && !ready.current) {
+        // A rejected handshake hides the HTTP status from the WebSocket client.
+        void fetch("/", { headers: { Accept: "text/html" }, redirect: "manual", cache: "no-store" })
+          .then((response) => {
+            if (!wsRef.current && response.type === "opaqueredirect") signIn();
+          })
+          .catch(() => {});
+      }
       reconnectRef.current = setTimeout(connect, RECONNECT_DELAY_MS);
     };
     ws.onerror = () => ws.close();
     ws.onmessage = (e) => {
       if (wsRef.current !== ws) return;
       settleProbe();
-      handleServerMessage(JSON.parse(e.data as string) as Record<string, unknown>);
+      const msg = JSON.parse(e.data as string) as Record<string, unknown>;
+      if (msg.type === "init") {
+        const config = msg.config as { capabilities?: { sendAck?: boolean } };
+        ready.current = { socket: ws, sendAck: config.capabilities?.sendAck === true };
+      }
+      if (msg.type === "send_ack") delivery.acknowledge(msg);
+      else handleServerMessage(msg);
     };
     return ws;
-  }, [delivery, handleServerMessage, settleProbe]);
+  }, [delivery, handleServerMessage, managedCenter, settleProbe]);
 
   // Gives `ws` PROBE_TIMEOUT_MS to show it is alive: any frame, or for an
   // attempt still connecting, opening. Otherwise it is replaced by a new
@@ -1080,6 +1105,7 @@ export function useServer() {
   // Check that the socket still carries traffic; reconnect right away if it
   // is gone rather than waiting for the browser to notice.
   const probe = useCallback(() => {
+    if (signingOut.current) return;
     const ws = wsRef.current;
     if (!ws) {
       // Between attempts: skip the rest of the back-off.
@@ -1276,23 +1302,54 @@ export function useServer() {
         wsId: string,
         content: string,
         target?: string,
-        images?: Array<{ name: string; url: string }>,
+        images?: MessageImage[] | { files: File[]; upload: () => Promise<MessageImage[] | null> },
         quote?: { messageId: string; agentId: string | null; content: string },
       ): Promise<boolean> => {
-        if (probeRef.current) await new Promise<void>((r) => probeWaitersRef.current.push(r));
         const socket = wsRef.current;
-        if (socket?.readyState !== WebSocket.OPEN) {
+        const connection = ready.current;
+        const available = () =>
+          socket?.readyState === WebSocket.OPEN &&
+          socket === wsRef.current &&
+          connection === ready.current;
+        const offline = () => {
           setLastError("Not connected: the message was not sent");
           return false;
+        };
+        if (probeRef.current) await new Promise<void>((r) => probeWaitersRef.current.push(r));
+        if (!socket || connection?.socket !== socket || !available()) return offline();
+        const outgoing = {
+          workspaceId: wsId,
+          content,
+          target,
+          quote,
+          images: Array.isArray(images) ? images : undefined,
+        };
+        const upload = images && !Array.isArray(images) ? images : undefined;
+        const ticket = connection.sendAck
+          ? await outbox.reserve(outgoing, upload?.files ?? []).catch(() => {
+              setLastError("Could not prepare this message. Check the files and try again.");
+              return null;
+            })
+          : null;
+        if (connection.sendAck && !ticket) return false;
+        if (!available()) return offline();
+        const uploaded = upload ? await upload.upload() : outgoing.images;
+        if (uploaded === null) return false;
+        if (!available()) return offline();
+        if (ticket && isExpired(ticket)) {
+          setLastError("The retry period expired. Check history before sending again.");
+          return false;
         }
-
-        return delivery.send(
+        const accepted = await delivery.send(
           socket,
-          { workspaceId: wsId, content, target, images, quote },
+          { ...outgoing, images: uploaded },
           managedCenter && !target,
+          ticket?.clientId,
         );
+        if (accepted && ticket) await outbox.confirmed(ticket);
+        return accepted;
       },
-      [delivery, managedCenter],
+      [delivery, managedCenter, outbox],
     ),
     forwardMessage: useCallback(
       (wsId: string, messageId: string, targetAgentId: string) =>

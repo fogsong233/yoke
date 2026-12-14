@@ -1,5 +1,7 @@
+import { mockOutbox, picture } from "./ack-store";
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
-import { render, act, fireEvent, screen, cleanup } from "@testing-library/react";
+import { render, renderHook, act, fireEvent, screen, cleanup } from "@testing-library/react";
+import { useDraftStorage } from "../src/state/drafts";
 import { startAppearance, themes, updateAppearance } from "../src/appearance";
 import { App } from "../src/App";
 import css from "../src/styles.css?raw";
@@ -74,7 +76,12 @@ const live: Message = {
   events: [],
 };
 
-function openSocket(sock: FakeSocket, agents: AgentInfo[], others: string[] = []) {
+function openSocket(
+  sock: FakeSocket,
+  agents: AgentInfo[],
+  others: string[] = [],
+  sendAck?: boolean,
+) {
   const workspace = (id: string, name: string) => ({
     id,
     name,
@@ -89,7 +96,13 @@ function openSocket(sock: FakeSocket, agents: AgentInfo[], others: string[] = []
   sock.receive({
     type: "init",
     workspaces: [workspace("w1", "w"), ...others.map((id) => workspace(id, id))],
-    config: { presets: [], models: [], commands: [], hosts: {} },
+    config: {
+      presets: [],
+      models: [],
+      commands: [],
+      hosts: {},
+      capabilities: sendAck === undefined ? undefined : { sendAck },
+    },
     hosts: [],
   });
 }
@@ -97,11 +110,16 @@ function openSocket(sock: FakeSocket, agents: AgentInfo[], others: string[] = []
 // App connected to workspace w1 with `messages` as its newest page.
 function boot(
   messages: Message[],
-  { agents = [AGENT], hasMore = false, others = [] as string[] } = {},
+  {
+    agents = [AGENT],
+    hasMore = false,
+    others = [] as string[],
+    sendAck = undefined as boolean | undefined,
+  } = {},
 ) {
   render(<App />);
   const sock = FakeSocket.instances.at(-1)!;
-  openSocket(sock, agents, others);
+  openSocket(sock, agents, others, sendAck);
   sock.receive({ type: "workspace_messages", workspaceId: "w1", messages, hasMore });
   frame();
   return sock;
@@ -167,6 +185,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -2229,6 +2248,75 @@ describe("member conversations", () => {
       stop();
     }
   });
+  it("materializes the recipient without overwriting a newer draft in another tab", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const stop = bloomPhone();
+    const db = mockOutbox();
+    try {
+      const first = boot([settled(1)], { agents, sendAck: true });
+      await act(async () => {});
+      choose("Bob");
+      fireEvent.click(document.querySelector(".bloom-write")!);
+      fireEvent.change(composer(), { target: { value: "original" } });
+      localStorage.setItem("agent-team.draft.w1", "newer");
+      fireEvent.keyDown(composer(), { key: "Enter" });
+      const sent = () => first.frames().find((f) => f.type === "send_message");
+      await act(async () => {
+        await vi.waitFor(() => expect(sent()?.clientId).toBeTruthy(), { interval: 10 });
+      });
+      first.receive({ type: "send_ack", workspaceId: "w1", clientId: sent()?.clientId, ok: true });
+      await act(async () => {});
+      expect(localStorage.getItem("agent-team.draft.w1")).toBe("newer");
+    } finally {
+      db.close();
+      stop();
+    }
+  });
+  it("restores the pending hosted recipient and request ID after a rejected send", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const stop = bloomPhone();
+    const db = mockOutbox();
+    try {
+      const submit = async (socket: FakeSocket) => {
+        const messages = (sock: FakeSocket) =>
+          sock.frames().filter((f) => f.type === "send_message");
+        fireEvent.keyDown(composer(), { key: "Enter" });
+        await act(async () => {
+          await vi.waitFor(() => expect(messages(socket)).toHaveLength(1), { interval: 10 });
+        });
+        return messages(socket)[0];
+      };
+      const first = boot([settled(1)], { agents, sendAck: true });
+      await act(async () => {});
+      choose("Bob");
+      fireEvent.click(document.querySelector(".bloom-write")!);
+      fireEvent.change(composer(), { target: { value: "continue" } });
+      const original = await submit(first);
+      expect(original.content).toBe("@Bob continue");
+      expect(original.clientId).toBeTruthy();
+      first.receive({
+        type: "send_ack",
+        workspaceId: "w1",
+        clientId: original.clientId,
+        ok: false,
+        error: "Try later",
+      });
+      await act(async () => {});
+      choose("Alice");
+      expect(document.querySelector(".bloom-auto-mention")).toBeNull();
+      expect(document.querySelector(".btn-primary-slot")?.getAttribute("title")).toBe(
+        "Send to Bob",
+      );
+      cleanup();
+      const second = boot([settled(1)], { agents, sendAck: true });
+      await act(async () => {});
+      expect(composer().value).toBe("@Bob continue");
+      expect(await submit(second)).toEqual(original);
+    } finally {
+      db.close();
+      stop();
+    }
+  });
   it("adds one default recipient at send time, respects explicit mentions and falls back if the agent leaves", async () => {
     const stop = bloomPhone();
     try {
@@ -2504,17 +2592,23 @@ describe("message delivery", () => {
   it("keeps a cloud command attachment when a text-only echo does not confirm the image", async () => {
     vi.stubEnv("MODE", "cloudflare");
     const socket = boot([settled(1)]);
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:img");
+    const createPreview = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:img");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     vi.stubGlobal(
       "fetch",
       vi.fn(() => Promise.resolve(Response.json({ name: "pending.png", url: "uploaded" }))),
     );
     fireEvent.click(document.querySelector(".btn-quote")!);
-    attachImage("pending.png");
+    attachImage("图片 pending.png");
     type("/model");
     await send();
     await act(() => vi.advanceTimersByTimeAsync(10000));
+    const [, options] = vi.mocked(fetch).mock.calls[0];
+    expect(options?.headers).toMatchObject({
+      "X-Filename": encodeURIComponent("图片 pending.png"),
+    });
+    expect(options?.body).toBeInstanceOf(File);
+    expect(createPreview).toHaveBeenCalledTimes(1);
     expect(messages(socket)[0]).toMatchObject({
       content: "/model",
       images: [{ name: "pending.png", url: "uploaded" }],
@@ -2533,8 +2627,439 @@ describe("message delivery", () => {
     });
     await act(async () => {});
     expect(composer().value).toBe("/model");
-    expect(screen.getByAltText("pending.png")).toBeTruthy();
+    expect(screen.getByAltText("图片 pending.png")).toBeTruthy();
     expect(document.querySelector(".quote-bar")).toBeTruthy();
+  });
+
+  const echo = (content: string, id = "sent", quoteId?: string) => ({
+    type: "new_message",
+    workspaceId: "w1",
+    message: {
+      kind: "user",
+      id,
+      agentId: null,
+      status: "done",
+      timestamp: 9000,
+      content,
+      forwardRef: quoteId
+        ? { messageId: quoteId, fromAgent: "Alice", preview: "done 1" }
+        : undefined,
+    },
+  });
+  it.each(["text", "quote", "both"])(
+    "preserves a second tab's newer %s and the rest of its draft through reload",
+    async (change) => {
+      vi.stubEnv("MODE", "cloudflare");
+      const history = [settled(1), settled(2)];
+      const first = boot(history);
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type("original");
+      await send();
+      boot(history);
+      const second = document.querySelectorAll("textarea")[1];
+      const expected = change === "quote" ? "original" : "new draft";
+      expect(second.value).toBe("original");
+      if (change !== "quote") fireEvent.change(second, { target: { value: expected } });
+      if (change !== "text") fireEvent.click(document.querySelectorAll(".btn-quote")[3]);
+      first.receive(echo("original", "first", "s1"));
+      await act(async () => {});
+      expect(composer().value).toBe("");
+      expect(second.value).toBe(expected);
+      window.dispatchEvent(new Event("pagehide"));
+      cleanup();
+      boot(history);
+      expect(composer().value).toBe(expected);
+      expect(document.querySelector(".quote-bar-preview")?.textContent).toBe(
+        change === "text" ? "done 1" : "done 2",
+      );
+    },
+  );
+  it("restores both in-flight legacy workspace drafts and quotes on reload without replaying either", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const first = boot([settled(1)], { others: ["w2"] });
+    fireEvent.click(document.querySelector(".btn-quote")!);
+    type("first");
+    await send();
+    await send();
+    selectWorkspace("w2");
+    first.receive({
+      type: "workspace_messages",
+      workspaceId: "w2",
+      messages: [settled(2)],
+      hasMore: false,
+    });
+    fireEvent.click(document.querySelector(".btn-quote")!);
+    type("second");
+    await send();
+    await send();
+    expect(messages(first)).toHaveLength(2);
+    first.drop();
+    await act(async () => {});
+    cleanup();
+    const fresh = boot([settled(1)], { others: ["w2"] });
+    first.receive(echo("first", "stale", "s1"));
+    selectWorkspace("w");
+    expect(composer().value).toBe("first");
+    expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+    selectWorkspace("w2");
+    expect(composer().value).toBe("second");
+    expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 2");
+    expect(messages(fresh)).toEqual([]);
+  });
+  it("does not confirm a second legacy send with a duplicate of a previous echo", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const socket = boot([]);
+    type("same");
+    await send();
+    socket.receive(echo("same", "earlier"));
+    await act(async () => {});
+    expect(composer().value).toBe("");
+    type("same");
+    await send();
+    socket.receive(echo("same", "earlier"));
+    await act(async () => {});
+    expect(composer().value).toBe("same");
+    socket.receive(echo("same", "next"));
+    await act(async () => {});
+    expect(composer().value).toBe("");
+  });
+  it("keeps a replacement attachment from another tab when a legacy send completes", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const image = (name: string) =>
+      new File(["image"], name, { type: "image/png", lastModified: 10 });
+    let saved = [image("old.png")];
+    const db = {
+      onclose: () => {},
+      transaction: () => {
+        const tx = {
+          oncomplete: () => {},
+          objectStore: () => ({
+            get: () => {
+              const read = { result: saved, onsuccess: () => {} };
+              void Promise.resolve().then(() => read.onsuccess());
+              return read;
+            },
+            put: (files: File[]) => {
+              saved = files;
+            },
+            delete: () => {
+              saved = [];
+            },
+          }),
+        };
+        void Promise.resolve()
+          .then(() => Promise.resolve())
+          .then(() => tx.oncomplete());
+        return tx;
+      },
+    };
+    const open = { result: db, onsuccess: () => {} };
+    vi.stubGlobal("indexedDB", { open: () => open });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(Response.json({ name: "old.png", url: "uploaded" }))),
+    );
+    const socket = boot([settled(1)]);
+    try {
+      await act(async () => {
+        open.onsuccess();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type("image");
+      await send();
+      await act(() => vi.advanceTimersByTimeAsync(10000));
+      expect(messages(socket)[0].images).toEqual([{ name: "old.png", url: "uploaded" }]);
+      saved = [image("new.png")];
+      const frame = echo("image", "sent", "s1");
+      socket.receive({
+        ...frame,
+        message: { ...frame.message, images: messages(socket)[0].images },
+      });
+      await act(async () => {});
+      expect(composer().value).toBe("");
+      expect(saved.map((f) => f.name)).toEqual(["new.png"]);
+      expect(localStorage.getItem("agent-team.draft.w1")).toBe("image");
+      expect(localStorage.getItem("agent-team.draft.quote.w1")).toContain("done 1");
+    } finally {
+      db.onclose();
+    }
+  });
+  it("keeps a final IME edit made without an input event across a rejected send and reload", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const socket = boot([]);
+    type("earlier");
+    composer().value = "earlier 输入";
+    await send();
+    socket.receive({ type: "error", message: "unavailable" });
+    await act(async () => {});
+    expect(localStorage.getItem("agent-team.draft.w1")).toBe("earlier 输入");
+    cleanup();
+    boot([]);
+    expect(composer().value).toBe("earlier 输入");
+  });
+  describe("acknowledged sends", () => {
+    const ack = (clientId: unknown, ok = true, workspaceId = "w1") => ({
+      type: "send_ack",
+      workspaceId,
+      clientId,
+      ok,
+      error: ok ? undefined : "Agent not found",
+    });
+    const start = (messages: Message[] = [], others: string[] = []) => {
+      vi.stubEnv("MODE", "cloudflare");
+      return boot(messages, { sendAck: true, others });
+    };
+    it("requires the exact positive ACK and retains edits across an explicit rejection", async () => {
+      const socket = start([settled(1)]);
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type("review");
+      await send();
+      await send();
+      expect(messages(socket)).toHaveLength(1);
+      const id = messages(socket)[0].clientId;
+      expect(id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
+      socket.receive(echo("review", "msg", "s1"));
+      socket.receive({ type: "error", message: "unrelated" });
+      socket.receive(ack("wrong"));
+      socket.receive(ack(id, true, "w2"));
+      socket.receive({ ...ack(id), ok: "true" });
+      await act(async () => {});
+      expect(composer().value).toBe("review");
+      expect(document.querySelector(".btn-primary-slot")?.getAttribute("aria-busy")).toBe("true");
+      socket.receive(ack(id, false));
+      await act(async () => {});
+      expect(composer().value).toBe("review");
+      expect(document.querySelector(".error-toast")?.textContent).toContain("Agent not found");
+      expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+      await send();
+      expect(messages(socket)[1]).toEqual(messages(socket)[0]);
+      type("next");
+      socket.receive(ack(id));
+      socket.drop();
+      await act(async () => {});
+      expect(composer().value).toBe("next");
+      expect(document.querySelector(".quote-bar-preview")).toBeNull();
+    });
+    it("keeps unknown sends on timeout and disconnect and ignores late responses on the dead socket", async () => {
+      const socket = start([settled(1)]);
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type("hold");
+      await send();
+      const sent = messages(socket)[0];
+      expect(sent.clientId).toBeTruthy();
+      expect(document.querySelector(".error-toast")?.textContent).toMatch(
+        /history.*reload|reload.*history/i,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(20001));
+      expect(composer().value).toBe("hold");
+      expect(messages(socket)).toHaveLength(1);
+      await send();
+      expect(messages(socket)[1]).toEqual(sent);
+      socket.drop();
+      socket.receive(ack(sent.clientId));
+      await act(() => vi.advanceTimersByTimeAsync(2100));
+      const fresh = FakeSocket.instances.at(-1)!;
+      act(() => fresh.open());
+      await send();
+      expect(messages(fresh)).toEqual([]);
+      openSocket(fresh, [AGENT], [], true);
+      await act(async () => {});
+      expect(messages(fresh)).toEqual([]);
+      expect(composer().value).toBe("hold");
+      await send();
+      expect(messages(fresh)).toEqual([sent]);
+      socket.receive(ack(sent.clientId));
+      await act(async () => {});
+      expect(composer().value).toBe("hold");
+      fresh.receive(ack(sent.clientId));
+      await act(async () => {});
+      expect(composer().value).toBe("");
+      expect(document.querySelector(".quote-bar")).toBeNull();
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type("hold");
+      await send();
+      expect(messages(fresh)[1].clientId).not.toBe(sent.clientId);
+    });
+    it("correlates identical text per workspace and does not clear an edited quote", async () => {
+      const socket = start([settled(1), settled(2)], ["w2"]);
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type("same");
+      await send();
+      fireEvent.click(document.querySelectorAll(".btn-quote")[1]);
+      selectWorkspace("w2");
+      type("same");
+      await send();
+      const [first, second] = messages(socket);
+      expect(first.clientId).not.toBe(second.clientId);
+      socket.receive(ack(first.clientId));
+      socket.receive(ack(second.clientId, false, "w2"));
+      await act(async () => {});
+      expect(composer().value).toBe("same");
+      selectWorkspace("w");
+      expect(composer().value).toBe("");
+      expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 2");
+    });
+    const waitForWrite = async (socket: FakeSocket, count = 1) =>
+      act(async () => {
+        await vi.waitFor(() => expect(messages(socket)).toHaveLength(count), { interval: 10 });
+      });
+    it("reuses an uncertain send across a reload and another tab, each awaiting its own receipt", async () => {
+      const db = mockOutbox();
+      try {
+        const first = start([settled(1)]);
+        await act(async () => {});
+        fireEvent.click(document.querySelector(".btn-quote")!);
+        type("shared");
+        await send();
+        await waitForWrite(first);
+        const original = messages(first)[0];
+        expect(db.sends.size).toBe(1);
+        cleanup();
+        const second = start([settled(1)]);
+        await act(async () => {});
+        expect(messages(second)).toEqual([]);
+        expect(composer().value).toBe("shared");
+        expect(document.querySelector(".quote-bar-preview")).toBeTruthy();
+        const third = start([settled(1)]);
+        await act(async () => {});
+        const other = document.querySelectorAll("textarea")[1];
+        fireEvent.keyDown(other, { key: "Enter" });
+        await send();
+        await waitForWrite(second);
+        await waitForWrite(third);
+        expect(messages(second)[0]).toEqual(original);
+        expect(messages(third)[0]).toEqual(original);
+        second.receive(ack(original.clientId));
+        await act(async () => {});
+        expect(composer().value).toBe("");
+        expect(other.value).toBe("shared");
+        third.receive(ack(original.clientId));
+        await act(async () => {});
+        expect(other.value).toBe("");
+        expect(db.sends.size).toBe(0);
+      } finally {
+        db.close();
+      }
+    });
+    it("reserves before upload and resends the same original bytes with a different URL and the same ID", async () => {
+      const db = mockOutbox();
+      try {
+        let uploads = 0;
+        const reservations: number[] = [];
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(() => {
+            reservations.push(db.sends.size);
+            return Promise.resolve(Response.json({ name: "画.png", url: "/upload/" + ++uploads }));
+          }),
+        );
+        vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:img");
+        vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+        vi.stubGlobal(
+          "Image",
+          class {
+            onerror?: () => void;
+            set src(_value: string) {
+              this.onerror?.();
+            }
+          },
+        );
+        const socket = start([]);
+        await act(async () => {});
+        const attach = (bytes: string) =>
+          fireEvent.change(document.querySelector('input[type="file"]')!, {
+            target: { files: [picture("画.png", bytes)] },
+          });
+        attach("old");
+        type("photo");
+        await send();
+        await waitForWrite(socket);
+        const first = messages(socket)[0];
+        expect(reservations).toEqual([1]);
+        socket.receive(ack(first.clientId, false));
+        await act(async () => {});
+        expect(screen.getByAltText("画.png")).toBeTruthy();
+        await send();
+        await waitForWrite(socket, 2);
+        const second = messages(socket)[1];
+        expect(second.clientId).toBe(first.clientId);
+        expect(second.images).not.toEqual(first.images);
+        socket.receive(ack(second.clientId, false));
+        await act(async () => {});
+        fireEvent.click(document.querySelector(".image-preview-remove")!);
+        attach("new");
+        await send();
+        await waitForWrite(socket, 3);
+        const third = messages(socket)[2];
+        expect(third.clientId).not.toBe(first.clientId);
+        socket.receive(ack(first.clientId));
+        await act(async () => {});
+        expect(composer().value).toBe("photo");
+        socket.receive(ack(third.clientId));
+        await act(async () => {});
+        expect(composer().value).toBe("");
+        expect(screen.queryByAltText("画.png")).toBeNull();
+      } finally {
+        db.close();
+      }
+    });
+    it("does not restore the previous image and quote when typing during ACK cleanup", async () => {
+      const db = mockOutbox();
+      try {
+        const ids = new Set(["w1"]);
+        const { result } = renderHook(() => useDraftStorage("w1", ids));
+        await act(async () => {});
+        const image = { file: picture("one.png", "old"), preview: "blob:test" };
+        const extras = { images: [image], quote: { id: "q", agentId: "bob", content: "old" } };
+        const input = result.current.inputMapRef.current;
+        input.set("w1", "old");
+        act(() => result.current.updateExtras(() => extras));
+        await act(async () => {});
+        act(() => {
+          result.current.confirmSend(extras, input.snapshot("w1"));
+          input.set("w1", "next");
+        });
+        await act(async () => {});
+        expect(db.images.has("w1")).toBe(false);
+        expect(localStorage.getItem("agent-team.draft.quote.w1")).toBeNull();
+        expect(localStorage.getItem("agent-team.draft.w1")).toBe("next");
+      } finally {
+        db.close();
+      }
+    });
+    it("still sends text and warns about reload when both draft and retry database opens stall", async () => {
+      const req = { onsuccess() {}, result: { close: vi.fn() } };
+      vi.stubGlobal("indexedDB", { open: () => req });
+      const socket = start([]);
+      type("keep going");
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      await send();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(messages(socket)[0]?.clientId).toBeTruthy();
+      expect(document.querySelector(".error-toast")?.textContent).toMatch(
+        /history.*reload|reload.*history/i,
+      );
+      socket.receive(ack(messages(socket)[0].clientId));
+      await act(async () => {});
+      expect(composer().value).toBe("");
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(localStorage.getItem("agent-team.draft.w1")).toBeNull();
+      cleanup();
+      start([]);
+      expect(composer().value).toBe("");
+    });
+    it("keeps the legacy protocol when the capability is explicitly false", async () => {
+      const socket = boot([], { sendAck: false });
+      type("legacy");
+      await send();
+      expect(messages(socket)).toEqual([
+        { type: "send_message", workspaceId: "w1", content: "legacy" },
+      ]);
+      expect(composer().value).toBe("");
+    });
   });
   it("limits cloud settings to Appearance until a device comes online", async () => {
     vi.stubEnv("MODE", "cloudflare");

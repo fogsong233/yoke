@@ -190,6 +190,9 @@ it("uses the first online device without exposing center settings or Login", asy
   const select = screen.getByLabelText<HTMLSelectElement>("Configuration");
   expect(select.value).toBe("right");
   await screen.findByLabelText("Model");
+  const logout = screen.getByRole("button", { name: "Sign out" }).closest("form")!;
+  expect(logout.method).toBe("post");
+  expect(logout.getAttribute("action")).toBe("/logout");
   expect(screen.queryByText("Center")).toBeNull();
   expect(screen.queryByText("Login")).toBeNull();
   expect(screen.queryByLabelText(/Archive idle/)).toBeNull();

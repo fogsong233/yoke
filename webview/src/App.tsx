@@ -125,26 +125,38 @@ function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promise<Blob
   });
 }
 
-async function uploadImage(file: File): Promise<{ name: string; url: string }> {
-  let blob: Blob;
+async function prepareImage(file: File): Promise<Blob> {
+  // Hosted retries compare the exact uploaded bytes, including across browsers.
+  if (import.meta.env.MODE === "cloudflare" && file.size <= 5 * 1024 * 1024) return file;
   try {
-    blob = await Promise.race([
+    return await Promise.race([
       compressToBlob(file),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error("Compression timeout")), 10000),
       ),
     ]);
   } catch {
-    blob = file;
+    return file;
   }
+}
+
+async function uploadImage(file: File): Promise<{ name: string; url: string }> {
+  const blob = await prepareImage(file);
   const contentType = blob instanceof File ? blob.type || "image/jpeg" : "image/jpeg";
   const res = await fetch("upload", {
     method: "POST",
-    headers: { "Content-Type": contentType, "X-Filename": file.name },
+    headers: {
+      "Content-Type": contentType,
+      "X-Filename":
+        import.meta.env.MODE === "cloudflare" ? encodeURIComponent(file.name) : file.name,
+    },
     credentials: "include",
     body: blob,
   });
-  if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(detail?.error || `Upload failed: ${res.status}`);
+  }
   return res.json() as Promise<{ name: string; url: string }>;
 }
 
@@ -285,6 +297,7 @@ function DefaultUI({
     pendingImages,
     restoringImages,
     quotedMsg,
+    confirmSend,
     updateExtras,
   } = drafts;
   const {
@@ -1577,7 +1590,7 @@ function DefaultUI({
   // Set while a send is in flight (uploading, or waiting on a liveness probe)
   // so a second tap cannot send the same draft twice.
   const handleSend = useCallback(async () => {
-    const raw = textareaRef.current?.value ?? "";
+    let raw = textareaRef.current?.value ?? "";
     const text = raw.trim();
     const ws = activeWsRef.current;
     if (
@@ -1587,27 +1600,41 @@ function DefaultUI({
       restoringImages
     )
       return;
+    const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
+    const content = recipient ? ("@" + recipient + " " + text).trim() : text;
+    if (recipient && server.managedCenter && textareaRef.current) {
+      inputMapRef.current.set(ws.id, content, raw);
+      raw = content;
+      textareaRef.current.value = content;
+      setMentionTarget(recipient);
+    }
+    if (inputMapRef.current.get(ws.id) !== raw) inputMapRef.current.set(ws.id, raw);
     const draft = inputMapRef.current.snapshot(ws.id);
     markSending(ws.id, pendingImages.length ? "Uploading..." : "Sending...");
     let sent = false;
     try {
-      let images: Array<{ name: string; url: string }> | undefined;
-      if (pendingImages.length > 0) {
-        try {
-          images = await Promise.all(pendingImages.map(({ file }) => uploadImage(file)));
-        } catch (e) {
-          console.error("Image upload failed:", e);
-          alert(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`);
-          return;
-        }
-        markSending(ws.id, "Sending...");
-      }
-      const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
       sent = await sendMessage(
         ws.id,
-        recipient ? ("@" + recipient + " " + text).trim() : text,
+        content,
         undefined,
-        images,
+        pendingImages.length
+          ? {
+              files: pendingImages.map(({ file }) => file),
+              upload: async () => {
+                try {
+                  const uploaded = await Promise.all(
+                    pendingImages.map(({ file }) => uploadImage(file)),
+                  );
+                  markSending(ws.id, "Sending...");
+                  return uploaded;
+                } catch (e) {
+                  console.error("Image upload failed:", e);
+                  alert(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`);
+                  return null;
+                }
+              },
+            }
+          : undefined,
         quotedMsg
           ? { messageId: quotedMsg.id, agentId: quotedMsg.agentId, content: quotedMsg.content }
           : undefined,
@@ -1617,11 +1644,12 @@ function DefaultUI({
     }
     // Not sent: the draft, images and quote stay for another try.
     if (!sent) return;
-    if (
-      bloom &&
-      activeWsIdRef.current === ws.id &&
-      !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-    ) {
+    const el = textareaRef.current;
+    const active = activeWsIdRef.current === ws.id;
+    if (active && el && el.value !== raw && inputMapRef.current.snapshot(ws.id) === draft)
+      inputMapRef.current.set(ws.id, el.value);
+    if (!confirmSend({ images: pendingImages, quote: quotedMsg }, draft) || !active) return;
+    if (bloom && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       textareaRef.current
         ?.closest(".input-row")
         ?.animate?.(
@@ -1634,19 +1662,6 @@ function DefaultUI({
           { duration: 410, easing: "cubic-bezier(.2,.8,.24,1)" },
         );
     }
-    updateExtras((prev) => ({
-      images: prev.images.filter((image) => !pendingImages.includes(image)),
-      quote: prev.quote === quotedMsg ? null : prev.quote,
-    }));
-    if (inputMapRef.current.snapshot(ws.id) !== draft) return;
-    const el = textareaRef.current;
-    const active = activeWsIdRef.current === ws.id;
-    if (active && el && el.value !== raw) {
-      inputMapRef.current.set(ws.id, el.value);
-      return;
-    }
-    inputMapRef.current.delete(ws.id);
-    if (!active) return;
     setMentionQuery(null);
     setCmdQuery(null);
     if (el) {
@@ -1661,6 +1676,7 @@ function DefaultUI({
     setHasInput(false);
   }, [
     sendMessage,
+    server.managedCenter,
     bloom,
     member,
     pendingImages,
@@ -1672,7 +1688,7 @@ function DefaultUI({
     setHasInput,
     markSending,
     textareaRef,
-    updateExtras,
+    confirmSend,
   ]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -2484,7 +2500,10 @@ function DefaultUI({
         {boardProject && (
           <BoardPage
             key={boardProject.id}
-            allowEditor={!server.managedCenter}
+            allowEditor={
+              !server.managedCenter ||
+              hosts.some((h) => h.id === boardProject.hostId && h.connected)
+            }
             project={boardProject}
             issues={issues[boardProject.id] ?? NO_ISSUES}
             sessions={boardSessions}

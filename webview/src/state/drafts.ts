@@ -41,9 +41,16 @@ export class DraftText {
   get(id: string) {
     return this.snapshot(id).text;
   }
-  set(id: string, text: string) {
+  set(id: string, text: string, expected?: string) {
     this.values.set(id, { text });
+    if (expected !== undefined && (read(key(id)) ?? "") !== expected) return;
     if (!write(key(id), text)) this.onError();
+  }
+  clearSent(id: string) {
+    // Keep an empty snapshot here so pagehide cannot borrow another tab’s draft and erase it.
+    const cleared = { text: "" };
+    this.values.set(id, cleared);
+    return cleared;
   }
   delete(id: string) {
     this.values.delete(id);
@@ -80,9 +87,22 @@ function database() {
   return (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open("agent-team.drafts", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("images");
-    req.onerror = () => reject(req.error ?? new Error("Draft storage unavailable"));
+    let failed = false;
+    const fail = () => {
+      failed = true;
+      clearTimeout(timeout);
+      reject(new Error("Draft storage unavailable"));
+    };
+    const timeout = setTimeout(fail, 4000);
+    req.onerror = fail;
+    req.onblocked = fail;
     req.onsuccess = () => {
+      clearTimeout(timeout);
       const db = req.result;
+      if (failed) {
+        db.close();
+        return;
+      }
       db.onversionchange = () => {
         db.close();
         opening = undefined;
@@ -114,20 +134,90 @@ export async function loadImages(id: string) {
     request.onerror = () => reject(request.error ?? new Error("Draft storage unavailable"));
   });
 }
-export async function saveImages(id: string, images: DraftExtras["images"]) {
-  if (!images.length && typeof indexedDB === "undefined") return;
+async function equalBytes(a: File, b: File) {
+  const [left, right] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]);
+  const bytes = new Uint8Array(right);
+  return new Uint8Array(left).every((value, i) => bytes[i] === value);
+}
+
+export async function saveImages(
+  id: string,
+  images: DraftExtras["images"],
+  expected?: DraftExtras["images"],
+  owns = () => true,
+) {
+  if (!images.length && typeof indexedDB === "undefined") return true;
   const db = await database();
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<boolean>((resolve, reject) => {
     const tx = db.transaction("images", "readwrite");
     const store = tx.objectStore("images");
-    if (images.length)
-      store.put(
-        images.map((image) => image.file),
-        id,
-      );
-    else store.delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error("Draft storage unavailable"));
+    let saved = false;
+    const save = () => {
+      if (!owns()) return;
+      if (images.length)
+        store.put(
+          images.map(({ file }) => file),
+          id,
+        );
+      else if (!expected || expected.length) store.delete(id);
+      saved = true;
+    };
+    if (!expected) save();
+    else {
+      const request = store.get(id);
+      request.onsuccess = () => {
+        const current: unknown = request.result ?? [];
+        if (!Array.isArray(current) || current.length !== expected.length) return;
+        if (!expected.length) {
+          save();
+          return;
+        }
+        const files: File[] = [];
+        for (const [i, { file }] of expected.entries()) {
+          const other: unknown = current[i];
+          if (
+            !(other instanceof File) ||
+            other.name !== file.name ||
+            other.type !== file.type ||
+            other.lastModified !== file.lastModified ||
+            other.size !== file.size
+          )
+            return;
+          files.push(other);
+        }
+        let matches: boolean | undefined;
+        void (async () => {
+          for (const [i, file] of files.entries())
+            if (!(await equalBytes(file, expected[i].file))) return false;
+          return true;
+        })().then(
+          (ok) => {
+            matches = ok;
+          },
+          () => {
+            matches = false;
+            reject(Error("Unable to compare draft images"));
+          },
+        );
+        // File reads finish outside IDB callbacks. Keep the same write transaction active until the comparison finishes.
+        const deadline = Date.now() + 10000;
+        const check = () => {
+          if (matches) {
+            save();
+            return;
+          }
+          if (matches === false) return;
+          if (Date.now() > deadline) {
+            tx.abort();
+            return;
+          }
+          store.getKey(id).onsuccess = check;
+        };
+        check();
+      };
+    }
+    tx.oncomplete = () => resolve(saved);
+    tx.onabort = () => reject(tx.error ?? Error("Draft storage unavailable"));
   });
 }
 
@@ -230,6 +320,53 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
     },
     [active, replace, report],
   );
+  const confirmSend = useCallback(
+    (sent: DraftExtras, draft: { text: string }) => {
+      if (!active || !membership.current.has(active)) return false;
+      const prev = records.current.get(active) ?? empty;
+      const text = inputMapRef.current;
+      const current = text.snapshot(active);
+      const cleared = current === draft ? text.clearSent(active) : undefined;
+      const matches = () => {
+        const latest = text.snapshot(active);
+        return (
+          (read(key(active)) ?? "") === (latest === cleared ? current.text : latest.text) &&
+          read(quoteKey(active)) === (prev.quote ? JSON.stringify(prev.quote) : null)
+        );
+      };
+      const images = prev.images.filter((i) => !sent.images.includes(i));
+      const quote = prev.quote === sent.quote ? null : prev.quote;
+      const clear = () => {
+        if (!matches()) return;
+        if (quote !== prev.quote && !saveQuote(active, quote)) report();
+        if (text.snapshot(active) === cleared && !write(key(active), "")) report();
+      };
+      if (matches()) {
+        if ("indexedDB" in window)
+          void saveImages(active, images, prev.images, matches)
+            .then((saved) => {
+              if (saved) clear();
+            })
+            .catch(() => {
+              report();
+              if (!prev.images.length) clear();
+            });
+        else clear();
+      }
+      if (quote !== prev.quote || images.length !== prev.images.length)
+        replace(active, { images, quote });
+      return !!cleared;
+    },
+    [active, replace, report],
+  );
   const { images: pendingImages, quote: quotedMsg } = snapshot.get(active ?? "") ?? empty;
-  return { inputMapRef, pendingImages, restoringImages, quotedMsg, updateExtras, failed };
+  return {
+    inputMapRef,
+    pendingImages,
+    restoringImages,
+    quotedMsg,
+    updateExtras,
+    confirmSend,
+    failed,
+  };
 }

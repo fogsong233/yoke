@@ -1,6 +1,6 @@
 import type { Message, MessageImage } from "./useServer";
 
-type Outgoing = {
+export type Outgoing = {
   workspaceId: string;
   content: string;
   target?: string;
@@ -40,26 +40,50 @@ function matches(sent: Outgoing, message: Message) {
   );
 }
 
+type Pending = { sent: Outgoing; clientId?: string; finish: (ok: boolean, error?: string) => void };
 export class Delivery {
-  private readonly pending = new Map<
-    string,
-    { sent: Outgoing; finish: (ok: boolean, error?: string) => void }
-  >();
+  private readonly confirmed = new Set<string>();
+  private readonly pending = new Map<string, Pending>();
   constructor(private readonly report: (message: string) => void) {}
   echo(id: string, message: Message) {
-    const pending = this.pending.get(id);
-    if (pending && matches(pending.sent, message)) pending.finish(true);
+    const pending = this.pending.get("echo:" + id);
+    if (!pending || !matches(pending.sent, message)) return;
+    const key = JSON.stringify([id, message.id]);
+    if (this.confirmed.has(key)) return;
+    this.confirmed.add(key);
+    if (this.confirmed.size > 128) this.confirmed.delete(this.confirmed.values().next().value!);
+    pending.finish(true);
+  }
+  acknowledge(frame: Record<string, unknown>) {
+    if (typeof frame.clientId !== "string" || typeof frame.ok !== "boolean") return;
+    const pending = this.pending.get(frame.clientId);
+    if (
+      !pending ||
+      pending.clientId !== frame.clientId ||
+      pending.sent.workspaceId !== frame.workspaceId
+    )
+      return;
+    if (frame.ok) pending.finish(true);
+    else
+      pending.finish(
+        false,
+        typeof frame.error === "string" && frame.error
+          ? frame.error
+          : "The message was rejected. Your draft was kept.",
+      );
   }
   unscopedError() {
-    if (this.pending.size === 1) this.cancel(true);
+    if (this.pending.size !== 1) return;
+    const only = this.pending.values().next().value;
+    if (only && !only.clientId) only.finish(false);
   }
   cancel(silent = false) {
     if (!silent && this.pending.size) this.report(unconfirmed);
     for (const p of this.pending.values()) p.finish(false);
   }
-  send(socket: WebSocket, message: Outgoing, waitForEcho: boolean) {
-    const { workspaceId } = message;
-    if (waitForEcho && this.pending.has(workspaceId)) return Promise.resolve(false);
+  send(socket: WebSocket, message: Outgoing, waitForEcho: boolean, clientId?: string) {
+    const key = clientId ?? (waitForEcho ? "echo:" + message.workspaceId : null);
+    if (key && this.pending.has(key)) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
@@ -67,18 +91,18 @@ export class Delivery {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (waitForEcho) this.pending.delete(workspaceId);
+        if (key) this.pending.delete(key);
         if (error) this.report(error);
         resolve(ok);
       };
-      if (waitForEcho) {
-        this.pending.set(workspaceId, { sent: message, finish });
+      if (key) {
+        this.pending.set(key, { sent: message, clientId, finish });
         timer = setTimeout(() => finish(false, unconfirmed), 20000);
       }
       try {
-        socket.send(JSON.stringify({ type: "send_message", ...message }));
+        socket.send(JSON.stringify({ type: "send_message", ...message, clientId }));
         if (socket.readyState !== WebSocket.OPEN) finish(false, unconfirmed);
-        else if (!waitForEcho) finish(true);
+        else if (!key) finish(true);
       } catch {
         finish(false, "The message could not be sent. Try again.");
       }

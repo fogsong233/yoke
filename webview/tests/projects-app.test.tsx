@@ -359,6 +359,52 @@ describe("the board page", () => {
     ],
   });
 
+  it.each([true, false])(
+    "uses the hosted project editor only on its online device (%s)",
+    async (online) => {
+      vi.stubEnv("MODE", "cloudflare");
+      try {
+        vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Code/1.140 Electron/37");
+        const request = vi.fn(() => Promise.resolve(Response.json({ kind: "dir", entries: [] })));
+        vi.stubGlobal("fetch", request);
+        const board = {
+          ...withBoard,
+          hostId: "wsl",
+          objectives: [{ ...withBoard.objectives[0], goal: "Inspect src/test.ts:16" }],
+        };
+        const { recv } = boot([{ ...lead, hostId: "wsl" }, worker], [board], worker.id);
+        recv({
+          type: "hosts_update",
+          hosts: [
+            { id: "local", type: "remote", connected: true, label: "Windows" },
+            { id: "wsl", type: "remote", connected: online, label: "Linux" },
+          ],
+        });
+        fireEvent.click(document.querySelector('.side-rail [aria-label="Objectives of clice"]')!);
+        fireEvent.click(document.querySelector(".bp-card")!);
+        const ref = [...document.querySelectorAll(".file-ref, .bp-ref")].find((e) =>
+          e.textContent?.includes("src/test.ts"),
+        );
+        expect(ref).toBeTruthy();
+        fireEvent.click(ref!);
+        await act(() => Promise.resolve());
+        if (online)
+          expect(request).toHaveBeenCalledWith(
+            "api/open",
+            expect.objectContaining({
+              body: JSON.stringify({ project: "p1", path: "src/test.ts", line: 16 }),
+            }),
+          );
+        else {
+          expect(request).not.toHaveBeenCalledWith("api/open", expect.anything());
+          expect(document.querySelector(".bp-notes, .bn-path, .bn-tree")).toBeTruthy();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("opens over any workspace from the header or the sidebar, and closes", () => {
     boot([lead, worker], [withBoard], "w1");
     fireEvent.click(document.querySelector('.side-rail [aria-label="Objectives of clice"]')!);
