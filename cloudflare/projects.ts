@@ -10,6 +10,7 @@ import {
   type ProjectLink,
 } from "../service/src/workspace/workspace";
 import { ProjectData } from "./project-store";
+import { historyToolDescriptions } from "./history";
 
 type Emit = (body: { type: string; workspaceId?: string; [key: string]: unknown }) => void;
 const id = z.string().min(1).max(4096);
@@ -54,12 +55,19 @@ export class Projects {
     private remove: (id: string) => void,
     private emit: Emit,
     history: ProjectHost["history"],
-    allowEphemeral: boolean,
   ) {
-    this.data = new ProjectData(allowEphemeral);
+    this.data = new ProjectData(store);
     // A retired device is offline. Undefined would select the manager's local Git and filesystem paths.
     const missing = new RemoteHost("offline", "Offline", "", () => {});
-    this.manager = new ProjectManager(this.data, {
+    class HostedManager extends ProjectManager {
+      override create(...args: Parameters<ProjectManager["create"]>) {
+        return store.state.storage.transactionSync(() => super.create(...args));
+      }
+      override delete(id: string) {
+        store.state.storage.transactionSync(() => super.delete(id));
+      }
+    }
+    this.manager = new HostedManager(this.data, {
       workspace: (id) => workspaces.get(id),
       workspaces: () => workspaces.values(),
       createWorkspace: (name, cwd, link, device) => this.create(name, cwd, link, id.parse(device)),
@@ -74,6 +82,7 @@ export class Projects {
       resumeInterrupted: false,
       messages: (w) => store.messages(w.id),
       history,
+      toolDescriptions: historyToolDescriptions,
       persistWorkspace: save,
       saveWorkspaceNow: save,
       workspaceChanged: (w) => {
@@ -87,10 +96,11 @@ export class Projects {
     });
   }
   initialize() {
+    const leads = [];
     for (const w of this.workspaces.values()) {
       const link = w.projectLink;
-      if (link?.role !== "lead" || this.data.get(link.projectId)) continue;
-      this.data.save({
+      if (link?.role !== "lead") continue;
+      leads.push({
         id: link.projectId,
         name: w.name.replace(/ · lead$/, ""),
         root: w.cwd,
@@ -100,6 +110,7 @@ export class Projects {
         archivedAt: w.archivedAt,
       });
     }
+    this.data.restore(leads);
     for (const w of this.workspaces.values()) {
       const tools = this.manager.toolsFor(w);
       for (const a of w.agents.values()) a.session.setPanelTools?.(tools);

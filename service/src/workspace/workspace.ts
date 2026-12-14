@@ -106,6 +106,7 @@ export interface AgentState extends AgentInfo {
   // A rate-limit pause still to be retried, with the prompt the retry sends.
   pausedUntil?: number;
   lastPrompt?: string;
+  lastImageUrls?: string[];
 }
 
 // A workspace in a project: its lead agent's, or a worker session the lead
@@ -192,6 +193,7 @@ export interface AgentEntry {
   currentMsg: Message | null;
   // Last prompt dispatched to the session — the retry unit for rate limits.
   lastPrompt?: string;
+  lastImageUrls?: string[];
   // While set (epoch ms), the queue holds and dequeueNext is a no-op.
   pausedUntil?: number;
   // The pause ends in a retry of lastPrompt (a rate limit), not just in the
@@ -1277,6 +1279,7 @@ export class Workspace {
     target?: string,
     images?: Array<{ name: string; url: string; path: string }>,
     quote?: { messageId: string; agentId: string | null; content: string },
+    beforePublish?: (message: Message) => void,
   ): Promise<void> {
     let resolvedTarget = target;
     let cleanContent = content;
@@ -1291,29 +1294,12 @@ export class Workspace {
       throw new Error(resolvedTarget ? `Agent not found: ${resolvedTarget}` : "No default agent");
 
     let cmdResult = await this.tryHandleCommand(cleanContent.trim(), agent);
+    if (this.disposed || this.agents.get(agent.info.id) !== agent)
+      throw Error("Workspace or recipient no longer available");
     if (cmdResult !== null && typeof cmdResult !== "string") {
       cleanContent = cmdResult.forward;
       cmdResult = null;
     }
-    if (cmdResult !== null) {
-      const userMsg: Message = {
-        id: genId("msg"),
-        kind: "user",
-        agentId: null,
-        content,
-        timestamp: Date.now(),
-        status: "done",
-      };
-      this.pushMessage(userMsg);
-
-      const agentMsg = this.makeAgentMsg(agent.info.id);
-      agentMsg.content = cmdResult;
-      agentMsg.status = "done";
-      this.pushMessage(agentMsg);
-      this.finished(agentMsg.id, "done", cmdResult);
-      return;
-    }
-
     const msgImages = images?.map(({ name, url }) => ({ name, url }));
 
     let forwardRef: ForwardRef | undefined;
@@ -1329,6 +1315,28 @@ export class Workspace {
         fromAvatar: author.avatar,
         preview,
       };
+    }
+
+    if (cmdResult !== null) {
+      const userMsg: Message = {
+        id: genId("msg"),
+        kind: "user",
+        images: msgImages?.length ? msgImages : undefined,
+        forwardRef,
+        agentId: null,
+        content,
+        timestamp: Date.now(),
+        status: "done",
+      };
+      beforePublish?.(userMsg);
+      this.pushMessage(userMsg);
+
+      const agentMsg = this.makeAgentMsg(agent.info.id);
+      agentMsg.content = cmdResult;
+      agentMsg.status = "done";
+      this.pushMessage(agentMsg);
+      this.finished(agentMsg.id, "done", cmdResult);
+      return;
     }
 
     let prompt = cleanContent;
@@ -1366,6 +1374,7 @@ export class Workspace {
       ...(busy && { queuedFor: agent.info.id, queuedPrompt: prompt }),
       ...(steering && { steering: true }),
     };
+    beforePublish?.(userMsg);
     this.pushMessage(userMsg);
     if (steering) await this.steer(agent, userMsg);
     if (busy) return;
@@ -1398,9 +1407,11 @@ export class Workspace {
   private async steer(agent: AgentEntry, msg: Message): Promise<void> {
     if (this.projectLink && (msg.from?.role === "lead" || msg.from?.role === "panel"))
       this.steerLinks.set(msg, this.projectLink);
-    const taken = await agent.session.steer!(msg.queuedPrompt ?? msg.content, msg.id).catch(
-      () => false,
-    );
+    const taken = await agent.session.steer!(
+      msg.queuedPrompt ?? msg.content,
+      msg.id,
+      msg.images?.map((image) => image.url) ?? [],
+    ).catch(() => false);
     // Given back meanwhile (unread) when the turn ended under the request.
     if (taken || !msg.steering) return;
     this.unread([msg.id]);
@@ -1504,11 +1515,12 @@ export class Workspace {
   private async dispatchPrompt(
     agent: AgentEntry,
     prompt: string,
-    input?: Message,
+    input?: Message | "retry",
     banner?: StreamEvent,
   ): Promise<void> {
     agent.lastPrompt = prompt;
-    if (input) {
+    if (input !== "retry") agent.lastImageUrls = input?.images?.map((image) => image.url) ?? [];
+    if (input && input !== "retry") {
       agent.input = { id: input.id, replies: [] };
       if (input.from) agent.delivered = agent.input;
     }
@@ -1521,7 +1533,7 @@ export class Workspace {
     if (banner) agent.handler(banner);
 
     try {
-      await agent.session.send(prompt);
+      await agent.session.send(prompt, agent.lastImageUrls);
     } catch (err) {
       console.error("[dispatchPrompt]", err);
       agent.handler({
@@ -1630,7 +1642,7 @@ export class Workspace {
     entry.pausedUntil = undefined;
     entry.retryPending = false;
     if (entry.lastPrompt) {
-      void this.dispatchPrompt(entry, entry.lastPrompt);
+      void this.dispatchPrompt(entry, entry.lastPrompt, "retry");
       return true;
     }
     // A message waiting for the agent resumes it as well as a carry-on.
@@ -1876,7 +1888,7 @@ export class Workspace {
     return this.messages;
   }
 
-  getState(): WorkspaceState {
+  getState({ includeRetryImages = false } = {}): WorkspaceState {
     return {
       id: this.id,
       name: this.name,
@@ -1894,6 +1906,9 @@ export class Workspace {
             delivered: { ...a.delivered, ...(a.input !== a.delivered && { since: true }) },
           }),
           ...(a.retryPending && { pausedUntil: a.pausedUntil, lastPrompt: a.lastPrompt }),
+          ...(includeRetryImages && a.retryPending && a.lastPrompt && a.lastImageUrls?.length
+            ? { lastImageUrls: a.lastImageUrls }
+            : {}),
         };
       }),
       ...(this.messagesLoaded && { messages: this.messages }),
@@ -1981,6 +1996,7 @@ export class Workspace {
         currentMsg: null,
         pausedUntil: agentState.pausedUntil,
         lastPrompt: agentState.lastPrompt,
+        lastImageUrls: agentState.lastImageUrls,
         retryPending: agentState.pausedUntil !== undefined,
       });
       if (agentState.delivered) {

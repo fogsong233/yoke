@@ -85,6 +85,40 @@ function connect(panel: Panel) {
   };
 }
 
+void test("a closing tab cannot suppress a broadcast to another tab or fail its request", async (t) => {
+  const { state, hosts, w } = fixture(t);
+  const store = new Store(state);
+  w.unseen = 2;
+  store.save(w);
+  const panel = new Panel(hosts, store);
+  let attempts = 0;
+  const bad = {
+    readyState: 1,
+    send() {
+      if (++attempts > 1) throw Error("socket closing");
+    },
+    close() {
+      throw Error("already closed");
+    },
+  } as unknown as WebSocket;
+  const seen: string[] = [];
+  const good = {
+    readyState: 1,
+    send(s: string) {
+      seen.push((JSON.parse(s) as { type: string }).type);
+    },
+  } as unknown as WebSocket;
+  panel.connect(bad);
+  panel.connect(good);
+  const mark = JSON.stringify({ type: "mark_seen", workspaceId: w.id });
+  await panel.receive(good, mark);
+  await panel.receive(bad, mark);
+  await panel.receive(good, mark);
+  assert.deepEqual(seen, ["init", "workspace_seen", "workspace_seen"]);
+  assert.equal(attempts, 2);
+  assert.equal(new Store(state).restore(hosts, cb).get(w.id)?.unseen, 0);
+});
+
 void test("search advances past a thousand results without repeating a page", async (t) => {
   const { state, w } = fixture(t);
   const store = new Store(state);
@@ -122,33 +156,43 @@ void test("a streaming entry handle cannot change from the output to its tool ca
   assert.equal(result?.kind, "tool_output");
 });
 
-void test("the default hosted panel refuses to acknowledge volatile board and note writes", async () => {
-  const data = new ProjectData();
-  const { id } = data.create("Team", "/project");
-  const blocked = /persistent project storage/;
-  assert.throws(
-    () =>
-      data.board(id).write({
-        id: "test/cloud",
-        area: "test",
-        title: "Example",
-        goal: "Keep",
-        status: "active",
-        priority: "normal",
-        dependsOn: [],
-        tasks: [],
-        decisions: [],
-        sessions: [],
-        updatedAt: Date.now(),
-      }),
-    blocked,
+void test("acknowledged board and note writes are durable and failed writes abort", async (t) => {
+  const { state, db } = fixture(t);
+  const store = new Store(state);
+  const data = new ProjectData(store);
+  const project = data.create("Team", "/project");
+  data.save(project);
+  const { id } = project;
+  data.board(id).write({
+    id: "test/cloud",
+    area: "test",
+    title: "Example",
+    goal: "Keep",
+    status: "active",
+    priority: "normal",
+    dependsOn: [],
+    tasks: [],
+    decisions: [],
+    sessions: [],
+    updatedAt: Date.now(),
+  });
+  await data.notes(id, true).handler({ file: "private.md", content: "keep" });
+  const restored = new ProjectData(store);
+  assert.equal(restored.board(id).get("test/cloud")?.title, "Example");
+  assert.equal(restored.note(id, "notes/private.md")?.kind, "text");
+  db.exec(
+    "CREATE TRIGGER refuse_project BEFORE INSERT ON projects_data BEGIN SELECT RAISE(ABORT, 'disk full'); END",
   );
-  assert.throws(() => data.issues(id).writeAll([]), blocked);
   await assert.rejects(
-    data.notes(id, true).handler({ file: "private.md", content: "keep" }),
-    blocked,
+    restored.notes(id, true).handler({ file: "private.md", content: "lost" }),
+    /persist/,
   );
-  assert.equal(data.note(id, "notes/private.md"), null);
+  assert.deepEqual(restored.note(id, "notes/private.md"), {
+    kind: "text",
+    path: "notes/private.md",
+    content: "keep",
+    truncated: false,
+  });
 });
 
 void test("cold start skips completed bodies and SQLite pages include all boundary ties", (t) => {

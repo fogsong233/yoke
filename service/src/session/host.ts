@@ -26,9 +26,9 @@ export interface HostSessionHandle extends EventEmitter {
   // waits for the process to become idle.
   readonly nextTurnOptions?: { model?: string; effort?: string; fast?: boolean };
   readonly optionsPending?: boolean;
-  send(message: string): Promise<void>;
+  send(message: string, imageUrls?: string[]): Promise<void>;
   // Codex: a message for the running turn; false when no turn takes it.
-  steer?(message: string, inputId: string): Promise<boolean>;
+  steer?(message: string, inputId: string, imageUrls?: string[]): Promise<boolean>;
   // False while the running turn takes no message (it waits to retry).
   readonly canSteer?: boolean;
   abort(by?: "user" | "restart"): void;

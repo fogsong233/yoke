@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile, readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -19,14 +19,17 @@ type Wrangler = {
 };
 type Frame = {
   type: string;
+  clientId?: string;
+  ok?: boolean;
+  error?: string;
   hits?: { workspaceId: string; messageId: string; snippet: string }[];
-  config?: { models: { id: string; backend: string }[] };
+  config?: { models: { id: string; backend: string }[]; capabilities?: { sendAck?: boolean } };
   workspaceId?: string;
   workspace?: {
     id: string;
     hostId: string;
     name: string;
-    projectLink?: { role: string; unreported?: boolean };
+    projectLink?: { projectId: string; role: string; unreported?: boolean };
   };
   workspaces?: {
     id: string;
@@ -52,7 +55,7 @@ const wait = async (check: () => boolean) => {
   assert.fail(check.toString());
 };
 
-void test("Cloudflare authenticates both sockets and restores history and queued work across two restarts", async (t) => {
+void test("Cloudflare authenticates both sockets and restores history and queued work across three restarts", async (t) => {
   process.env.VITEST = "1";
   process.env.CLOUDFLARE_CF_FETCH_ENABLED = "false";
   const root = await mkdtemp(join(tmpdir(), "worker-center-"));
@@ -102,8 +105,31 @@ void test("Cloudflare authenticates both sockets and restores history and queued
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   assert.equal((await fetch(origin)).status, 401);
+  const login = await fetch(origin + "/login", {
+    method: "POST",
+    redirect: "manual",
+    headers: { Origin: origin },
+    body: new URLSearchParams({ password }),
+  });
+  assert.equal(login.status, 303);
+  const cookie = login.headers.get("set-cookie")!.split(";")[0];
+  assert.equal((await fetch(origin, { headers: { cookie } })).status, 200);
+  assert.equal((await fetch(origin + "/.agent-team/session", { headers })).status, 400);
+  const manifest = await fetch(origin + "/manifest.webmanifest");
+  assert.equal(manifest.status, 200);
+  assert.equal(((await manifest.json()) as { display: string }).display, "standalone");
+  for (const icon of ["apple-touch-icon", "icon-192", "icon-512"]) {
+    const image = await fetch(origin + "/icons/" + icon + ".png");
+    assert.equal(image.status, 200);
+    assert.equal(image.headers.get("content-type"), "image/png");
+  }
+  for (const path of ["/icons/other.png", "/index.html", "/api/settings", "/assets/unknown.js"])
+    assert.equal((await fetch(origin + path)).status, 401);
   const page = await fetch(origin, { headers });
   assert.equal(page.status, 200);
+  assert.match(page.headers.get("cache-control") ?? "", /no-store/);
+  assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(page.headers.get("referrer-policy"), "same-origin");
   assert.match(await page.text(), /<div id="root"/);
   const rejected = async (path: string, options: Record<string, string>, code: number) => {
     const bad = new WebSocket(ws + path, { headers: options });
@@ -139,6 +165,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
         password,
         createHash("sha256").update(token).digest("hex"),
         headers.Authorization,
+        cookie.split("=")[1],
       ])
         assert.equal(bytes.includes(secret), false);
     }
@@ -155,6 +182,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   };
   const send = (type: string, body: object = {}) => ui.send(JSON.stringify({ type, ...body }));
   await wait(() => frames[0]?.type === "init");
+  assert.equal(frames[0].config?.capabilities?.sendAck, true);
   const connected = () =>
     frames
       .slice()
@@ -195,10 +223,33 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   send("add_agent", {
     workspaceId,
     name: "Fake",
-    model: frames[0].config!.models.find((m) => m.backend === "codex")!.id,
+    model: frames[0].config.models.find((m) => m.backend === "codex")!.id,
   });
   await wait(() => frames.some((f) => f.type === "agent_added" && f.workspaceId === workspaceId));
-  send("send_message", { workspaceId, content: "First" });
+  const other = new WebSocket(ws, { origin, headers: { cookie } });
+  sockets.push(other);
+  const otherFrames: Frame[] = [];
+  other.on("message", (raw) => otherFrames.push(JSON.parse((raw as Buffer).toString()) as Frame));
+  await wait(() => otherFrames[0]?.type === "init");
+  const first = { workspaceId, content: "First", clientId: randomUUID() };
+  const ack = (clientId: string, source = frames) =>
+    source.filter((f) => f.type === "send_ack" && f.clientId === clientId);
+  send("send_message", { ...first, target: "Nobody" });
+  await wait(() => ack(first.clientId).length === 1);
+  assert.equal(ack(first.clientId)[0].ok, false);
+  assert.equal(ack(first.clientId, otherFrames).length, 0);
+  send("send_message", first);
+  other.send(JSON.stringify({ type: "send_message", ...first }));
+  await wait(
+    () => ack(first.clientId).length === 2 && ack(first.clientId, otherFrames).length === 1,
+  );
+  assert.equal(ack(first.clientId)[1].ok, true);
+  assert.equal(ack(first.clientId, otherFrames)[0].ok, true);
+  assert.equal(frames.filter((f) => f.message?.content === "First").length, 1);
+  send("send_message", { ...first, content: "Something else" });
+  await wait(() => ack(first.clientId).length === 3);
+  assert.equal(ack(first.clientId)[2].ok, false);
+  other.terminate();
   await wait(() => host.lastSession?.sent[0] === "First");
   const agent = host.lastSession!;
   agent.getState().config.providerEnv = { API_KEY: providerKey };
@@ -244,6 +295,44 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   );
   const channel = node["channel"];
   const original = channel["handle"];
+  const opens: unknown[] = [];
+  channel["handle"] = (method, payload) => {
+    if (method !== "file") return original(method, payload);
+    opens.push(payload);
+    const { query } = payload as { query: { path: string } };
+    return query.path === "test.txt"
+      ? { missing: true, candidates: ["src/test.txt"] }
+      : { opened: join(root, query.path) };
+  };
+  const open = (path: string, source = origin, authenticated = true) =>
+    fetch(origin + "/api/open", {
+      method: "POST",
+      headers: {
+        ...(authenticated ? headers : {}),
+        Origin: source,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ project: workspace.projectLink!.projectId, path, line: 16 }),
+    });
+  try {
+    assert.equal((await open("test.txt", origin, false)).status, 401);
+    assert.equal((await open("test.txt", "https://unrelated.invalid")).status, 403);
+    assert.equal((await open("notes/shared.md")).status, 400);
+    assert.equal(opens.length, 0);
+    assert.equal((await open("test.txt")).status, 200);
+    assert.deepEqual(
+      opens,
+      ["test.txt", "src/test.txt"].map((path) => ({
+        project: true,
+        op: "/api/open",
+        cwd: root,
+        query: { path },
+        line: 16,
+      })),
+    );
+  } finally {
+    channel["handle"] = original;
+  }
   let reading = false;
   let releaseRead!: () => void;
   const slow = new Promise<void>((r) => {
@@ -298,6 +387,23 @@ void test("Cloudflare authenticates both sockets and restores history and queued
     frames.some((f) => f.message?.content === "After restart" && f.message.status === "queued"),
   );
   await restart();
+  assert.equal((await fetch(origin, { headers: { cookie } })).status, 200);
+  const loginSocket = new WebSocket(ws, { origin, headers: { cookie } });
+  sockets.push(loginSocket);
+  await once(loginSocket, "open");
+  const closed = once(loginSocket, "close");
+  const logout = await fetch(origin + "/logout", {
+    method: "POST",
+    redirect: "manual",
+    headers: { cookie, Origin: origin },
+  });
+  assert.equal(logout.status, 303);
+  assert.equal((await closed)[0], 1008);
+  assert.equal((await fetch(origin, { headers: { cookie } })).status, 401);
+  send("send_message", first);
+  await wait(() => ack(first.clientId).length === 1);
+  assert.equal(ack(first.clientId)[0].ok, true);
+  assert.equal(frames.filter((f) => f.message?.content === "First").length, 0);
   const restored = frames[0].workspaces!.find((w) => w.id === workspaceId)!;
   assert.equal(restored.hostId, "desktop");
   assert.equal(restored.id, workspaceId);
@@ -338,7 +444,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   send("add_agent", {
     workspaceId: gone,
     name: "Transient",
-    model: frames[0].config!.models.find((m) => m.backend === "codex")!.id,
+    model: frames[0].config.models.find((m) => m.backend === "codex")!.id,
   });
   await wait(() => frames.some((f) => f.type === "agent_added" && f.workspaceId === gone));
   nextNode.close();
@@ -370,13 +476,62 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   assert.ok(!history.some((m) => m.status === "queued"));
   assert.ok(!history.some((m) => m.content === long));
   const third = new Sessions();
-  await attach(third);
+  const thirdNode = await attach(third);
   await wait(() => !!third.byId.get(agentId));
   send("send_message", { workspaceId, content: "Fresh" });
   await wait(() => !!third.byId.get(agentId)?.sent.length);
   assert.deepEqual(third.byId.get(agentId)!.sent, ["Fresh"]);
+  thirdNode.close();
+  nodes.pop();
+  await wait(() => connected() === false);
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const name = "截图 1.png";
+  const upload = (source = origin) =>
+    fetch(origin + "/upload", {
+      method: "POST",
+      headers: {
+        ...headers,
+        Origin: source,
+        "X-Filename": encodeURIComponent(name),
+        "Content-Type": "image/png",
+      },
+      body: png,
+    });
+  assert.equal((await upload("https://unrelated.invalid")).status, 403);
+  const uploaded = await upload();
+  assert.equal(uploaded.status, 200);
+  const image = (await uploaded.json()) as { name: string; url: string };
+  assert.equal(image.name, name);
+  const picture = { workspaceId, clientId: randomUUID(), content: "Look", images: [image] };
+  send("send_message", picture);
+  await wait(() => ack(picture.clientId).length === 1);
+  assert.equal(ack(picture.clientId)[0].ok, true);
+  assert.equal(frames.find((f) => f.message?.content === "Look")?.message?.status, "queued");
+  await restart();
+  const imagePath = origin + "/" + image.url;
+  assert.equal((await fetch(imagePath)).status, 401);
+  assert.deepEqual(Buffer.from(await (await fetch(imagePath, { headers })).arrayBuffer()), png);
+  const reuploaded = (await (await upload()).json()) as typeof image;
+  assert.notEqual(reuploaded.url, image.url);
+  send("send_message", { ...picture, images: [reuploaded] });
+  await wait(() => ack(picture.clientId).length === 1);
+  assert.equal(ack(picture.clientId)[0].ok, true);
+  const fourth = new Sessions();
+  await attach(fourth);
+  await wait(() => !!fourth.byId.get(agentId)?.sent.length);
+  const prompts = fourth.byId.get(agentId)!.sent;
+  assert.equal(prompts.length, 1);
+  const localFile = join(root, image.url);
+  assert.ok(prompts[0].includes(localFile));
+  assert.deepEqual(await readFile(localFile), png);
   send("delete_workspace", { workspaceId });
-  await wait(() => frames.some((f) => f.type === "workspace_deleted"));
+  await wait(() =>
+    frames.some((f) => f.type === "workspace_deleted" && f.workspaceId === workspaceId),
+  );
+  assert.equal((await fetch(imagePath, { headers })).status, 404);
   assert.equal(
     (await fetch(origin + "/api/file?ws=" + workspaceId + "&path=test.txt", { headers })).status,
     404,

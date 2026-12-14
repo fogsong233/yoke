@@ -5,11 +5,19 @@ import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { DurableObjectState } from "@cloudflare/workers-types";
 import { setTimeout as sleep } from "node:timers/promises";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
 import { ExecutionNode } from "../service/src/session/node";
 import { FakeHost, type FakeSession } from "../service/tests/unit/fakes";
+import { ProjectData } from "./project-store";
+import { IssueBoard } from "../service/src/project/issue-board";
+import { Workspace } from "../service/src/workspace/workspace";
+import { RemoteHost } from "../service/src/session/remote";
+import { Panel } from "./panel";
+import { Store } from "./store";
 
 type Wrangler = {
   unstable_dev(
@@ -24,12 +32,25 @@ type Frame = {
     id: string;
     hostId: string;
     name: string;
+    agents: { id: string; name: string }[];
+    archivedAt?: number | null;
     projectLink?: { role: string; projectId: string; unreported?: boolean };
   };
   hosts?: { connected: boolean }[];
   workspaceId?: string;
   workspaces?: NonNullable<Frame["workspace"]>[];
-  projects?: { id: string; leadWorkspaceId: string; hostId: string; root: string; name: string }[];
+  projects?: {
+    id: string;
+    leadWorkspaceId: string;
+    hostId: string;
+    root: string;
+    name: string;
+    archivedAt?: number | null;
+    objectives: { id: string; title: string }[];
+  }[];
+  issues?: Record<string, { id: string; issues: { id: string; text: string }[] }[]>;
+  projectId?: string;
+  agent?: { id: string; name: string };
   message?: { content: string };
 };
 const key = () => randomBytes(32).toString("base64url");
@@ -58,7 +79,6 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   const tokens = { alpha: key(), beta: key() };
   const password = key();
   const vars = {
-    LOCAL_EPHEMERAL_BOARD: "1",
     PANEL_TOKEN: password,
     NODE_HASHES: JSON.stringify(
       Object.fromEntries(
@@ -124,7 +144,7 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   await once(ui, "open");
   const attach = async (id: keyof typeof tokens) => {
     const dir = join(root, id);
-    await mkdir(dir);
+    await mkdir(dir, { recursive: true });
     await writeFile(
       join(dir, "config.toml"),
       '[server]\nenabled=false\n[node]\nid="' +
@@ -135,7 +155,15 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
         tokens[id] +
         '"\n',
     );
-    const host = new FakeHost();
+    class TrackedHost extends FakeHost {
+      readonly sessions = new Map<string, FakeSession>();
+      override restoreSession(...args: Parameters<FakeHost["restoreSession"]>) {
+        const result = super.restoreSession(...args);
+        this.sessions.set(args[0], this.lastSession!);
+        return result;
+      }
+    }
+    const host = new TrackedHost();
     nodes.push(new ExecutionNode(dir, host));
     return host;
   };
@@ -145,6 +173,8 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   send("create_project", { hostId: "alpha", path: root, name: "Cloud" });
   await wait(() => !!alpha.lastSession?.panelTools && frames.some((f) => !!f.project));
   const lead = alpha.lastSession!;
+  assert.match(tool(lead, "query_history")!.description, /read-only SELECT/);
+  assert.match(tool(lead, "search_history")!.description, /RE2/);
   assert.equal(lead.panelTools?.workerReporting, undefined);
   const project = frames.find((f) => f.project)?.project;
   assert.ok(project);
@@ -277,8 +307,368 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   const detached = init.workspaces!.find((s) => s.id === w.id);
   assert.ok(detached);
   assert.equal(detached.projectLink, undefined);
+  const retainedLead = init.workspaces!.find((s) => s.id === retained.leadWorkspaceId)!;
+  const leadId = retainedLead.agents[0].id;
+  const restoredBeta = await attach("beta");
+  await wait(() => !!restoredBeta.sessions.get(leadId)?.panelTools);
+  const restoredLead = restoredBeta.sessions.get(leadId)!;
+  const note = () =>
+    fetch("http://" + address + "/api/file?project=" + retained.id + "&path=notes/sub/info.md", {
+      headers,
+    });
+  assert.equal((await note()).status, 404);
+  send("create_workspace", { hostId: "beta", name: "Again", path: root });
+  await wait(() => frames.some((f) => f.workspace?.name === "Again"));
+  const again = frames.find((f) => f.workspace?.name === "Again")!.workspace!;
+  assert.equal(again.projectLink?.projectId, retained.id);
+  assert.equal(
+    frames.filter(
+      (f) => f.type === "workspace_created" && f.workspace?.projectLink?.role === "lead",
+    ).length,
+    0,
+  );
+  send("add_agent", { workspaceId: again.id, name: "Reader", model: "claude-opus-5-5" });
+  await wait(() => frames.some((f) => f.agent?.name === "Reader"));
+  const readerId = frames.find((f) => f.agent?.name === "Reader")!.agent!.id;
+  await wait(() => !!restoredBeta.sessions.get(readerId)?.panelTools);
+  const reader = restoredBeta.sessions.get(readerId)!;
+  assert.equal(reader.panelTools?.workerReporting, false);
+  assert.equal(tool(reader, "write_issues"), undefined);
+  send("rename_project", { projectId: retained.id, name: "Renamed beta" });
+  await wait(() => frames.some((f) => f.project?.name === "Renamed beta"));
+  await call(restoredLead, "write_objective", {
+    id: "test/keep",
+    title: "Retained objective",
+    goal: "Keep the board",
+  });
+  await call(restoredLead, "write_issue_group", { module: "team", title: "Team" });
+  await call(restoredLead, "write_issues", {
+    issues: [{ module: "team", text: "Retained issue" }],
+  });
+  const allocate = async (session: FakeSession, text: string) => {
+    const response = await call(session, "write_issues", { issues: [{ module: "team", text }] });
+    const match = response.match(/\b\d\d-\d\d#\d+\b/);
+    assert.ok(match, response);
+    return match[0];
+  };
+  const closed = await allocate(restoredLead, "Resolved before restart");
+  await call(restoredLead, "close_issues", { ids: [closed], fixed_by: "Regression fixture" });
+  assert.doesNotMatch(await call(restoredLead, "list_issues"), /Resolved before restart/);
+  const noteContent = "界".repeat(200000) + " Persistent 记录";
+  assert.equal(
+    await call(restoredLead, "project_notes", { file: "sub/info.md", content: noteContent }),
+    "Saved",
+  );
+  assert.equal(
+    await call(reader, "project_notes", { file: "sub/info.md", content: "not permitted" }),
+    noteContent,
+  );
+  assert.match(await call(reader, "list_issues"), /Retained issue/);
+  assert.match(await call(reader, "list_objectives"), /Retained objective/);
+  assert.equal((await note()).status, 200);
+  send("archive_project", { projectId: retained.id, archived: true });
+  await wait(() =>
+    frames.some((f) => f.type === "workspace_archived" && f.workspaceId === again.id),
+  );
+  await restart();
+  const offline = frames[0];
+  const saved = offline.projects![0];
+  assert.equal(offline.projects!.length, 1);
+  assert.equal(saved.id, retained.id);
+  assert.equal(saved.leadWorkspaceId, retained.leadWorkspaceId);
+  assert.equal(saved.name, "Renamed beta");
+  assert.equal(saved.hostId, retained.hostId);
+  assert.equal(saved.root, retained.root);
+  assert.ok(saved.archivedAt);
+  assert.ok(offline.workspaces!.find((s) => s.id === again.id)?.archivedAt);
+  await t.test("restores objectives in offline init", () => {
+    assert.deepEqual(
+      saved.objectives.map((o) => o.id),
+      ["test/keep"],
+    );
+  });
+  await t.test("restores issues in offline init", () => {
+    assert.deepEqual(
+      offline.issues?.[saved.id]?.[0]?.issues.map((issue) => issue.text),
+      ["Retained issue"],
+    );
+  });
+  await t.test("serves shared notes offline after restart", async () => {
+    const response = await note();
+    assert.equal(response.status, 200);
+    const result = (await response.json()) as { content: string };
+    assert.equal(result.content.length, noteContent.length);
+    assert.ok(result.content === noteContent);
+  });
+  const after = await attach("beta");
+  await wait(
+    () => !!after.sessions.get(readerId)?.panelTools && !!after.sessions.get(leadId)?.panelTools,
+  );
+  const readOnly = after.sessions.get(readerId)!;
+  assert.equal(readOnly.panelTools?.workerReporting, false);
+  assert.equal(tool(readOnly, "finish_task"), undefined);
+  assert.equal(tool(readOnly, "write_objective"), undefined);
+  await t.test("shares restored project memory with read-only members", async () => {
+    assert.match(await call(readOnly, "list_objectives"), /Retained objective/);
+    assert.match(await call(readOnly, "list_issues"), /Retained issue/);
+    assert.equal(
+      await call(readOnly, "project_notes", { file: "sub/info.md", content: "blocked" }),
+      noteContent,
+    );
+  });
+  await t.test("does not reissue a closed issue id across restart", async () => {
+    const newLead = after.sessions.get(leadId)!;
+    const created = await allocate(newLead, "Created after restart");
+    assert.notEqual(created, closed);
+  });
+  send("unarchive_workspace", { workspaceId: own.id });
+  await wait(() =>
+    frames.some((f) => f.type === "workspace_unarchived" && f.workspaceId === own.id),
+  );
+  send("purge_archived", { projectId: saved.id });
+  await wait(() =>
+    frames.some((f) => f.type === "workspace_deleted" && f.workspaceId === again.id),
+  );
+  send("delete_project", { projectId: saved.id });
+  await wait(() => frames.some((f) => f.type === "project_deleted" && f.projectId === saved.id));
+  await restart();
+  assert.deepEqual(frames[0].projects, []);
+  assert.deepEqual(frames[0].issues, {});
+  assert.equal((await note()).status, 404);
+  const remaining = frames[0].workspaces!;
+  for (const deleted of [again.id, saved.leadWorkspaceId])
+    assert.equal(
+      remaining.some((s) => s.id === deleted),
+      false,
+    );
+  assert.ok(remaining.some((s) => s.id === w.id && !s.projectLink));
+  assert.ok(remaining.some((s) => s.id === own.id && !s.projectLink && !s.archivedAt));
   assert.deepEqual(
     frames.filter((f) => f.type === "error"),
     [],
   );
+});
+
+function database(t: TestContext) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const state = {
+    storage: {
+      sql: {
+        exec(sql: string, ...args: SQLInputValue[]) {
+          const statement = db.prepare(sql);
+          if (!statement.columns().length) return statement.run(...args);
+          const rows = statement.all(...args);
+          return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
+        },
+      },
+      transactionSync<T>(fn: () => T) {
+        db.exec("SAVEPOINT atomic");
+        try {
+          const result = fn();
+          db.exec("RELEASE atomic");
+          return result;
+        } catch (error) {
+          db.exec("ROLLBACK TO atomic; RELEASE atomic");
+          throw error;
+        }
+      },
+    },
+    abort(reason: string) {
+      throw Error(reason);
+    },
+  } as unknown as DurableObjectState;
+  return { db, state };
+}
+
+void test("interrupted project deletion preserves its lead and other projects across restart", (t) => {
+  const { db, state } = database(t);
+  const hosts = new Map(["alpha", "beta"].map((id) => [id, new RemoteHost(id, id, "", () => {})]));
+  const store = new Store(state);
+  for (const id of hosts.keys()) {
+    const w = new Workspace(id, id, "repo", id, "/repo", hosts);
+    w.projectLink = { role: "lead", projectId: id };
+    store.save(w);
+  }
+  const worker = new Workspace("worker", "Worker", "repo", "beta", "/repo", hosts);
+  worker.projectLink = { role: "worker", projectId: "alpha" };
+  store.save(worker);
+  const open = () => new Panel(hosts, new Store(state));
+  const panel = open();
+  db.exec(
+    "CREATE TRIGGER fail_delete BEFORE DELETE ON projects_data WHEN OLD.project='alpha' BEGIN SELECT RAISE(ABORT,'fixture'); END",
+  );
+  assert.throws(() => panel.projects.manager.delete("alpha"), /Failed to persist project data/);
+  const restored = open();
+  assert.equal(restored.resource("worker", false)?.projectId, "alpha");
+  assert.equal(restored.projects.manager.get("alpha")?.leadWorkspaceId, "alpha");
+  assert.equal(restored.projects.manager.get("beta")?.leadWorkspaceId, "beta");
+  db.exec("DROP TRIGGER fail_delete");
+  restored.projects.manager.delete("alpha");
+  const after = open();
+  assert.deepEqual(
+    after.projects.manager.list().map((p) => p.id),
+    ["beta"],
+  );
+  assert.equal(after.resource("worker", false)!.projectId, undefined);
+});
+
+void test("interrupted creation cannot resurrect a partial lead as a legacy project", (t) => {
+  const { db, state } = database(t);
+  const host = new RemoteHost("alpha", "alpha", "", () => {});
+  Object.defineProperty(host, "connected", { value: true });
+  const hosts = new Map([["alpha", host]]);
+  const open = () => new Panel(hosts, new Store(state));
+  const panel = open();
+  db.exec(`CREATE TRIGGER fail_create BEFORE INSERT ON projects_data WHEN NEW.kind='project' BEGIN SELECT RAISE(ABORT,'fixture'); END;
+    CREATE TRIGGER fail_cleanup BEFORE DELETE ON history BEGIN SELECT RAISE(ABORT,'fixture'); END`);
+  assert.throws(() => panel.projects.manager.create("A", "/a", undefined, "alpha"), /fixture/);
+  db.exec("DROP TRIGGER fail_create; DROP TRIGGER fail_cleanup");
+  assert.equal(open().projects.manager.list().length, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM history").get()!.n, 0);
+  const project = open().projects.manager.create("A", "/a", undefined, "alpha");
+  assert.equal(open().projects.manager.get(project.id)?.leadWorkspaceId, project.leadWorkspaceId);
+});
+
+void test("interrupted issue move never duplicates an issue across modules", (t) => {
+  const { db, state } = database(t);
+  const data = new ProjectData({ state });
+  const p = data.create("A", "/a");
+  data.save(p);
+  const issues = data.issues(p.id);
+  const board = new IssueBoard(issues, () => []);
+  for (const module of ["a", "b"]) board.writeGroup({ module, title: module });
+  board.write([{ id: "q", module: "a", text: "question" }]);
+  db.exec(
+    `CREATE TRIGGER fail_move BEFORE INSERT ON projects_data WHEN NEW.kind='issues' AND NEW.name='a' AND json_array_length(CAST(NEW.data AS TEXT),'$.issues')=0 BEGIN SELECT RAISE(ABORT,'fixture'); END`,
+  );
+  assert.throws(() => board.write([{ id: "q", module: "b" }]), /Failed to persist/);
+  let commits = 0;
+  const restored = new ProjectData({
+    state,
+    checkCapacity: () => {
+      commits++;
+    },
+  }).issues(p.id);
+  assert.deepEqual(
+    restored.get("a")?.issues.map((i) => i.id),
+    ["q"],
+  );
+  assert.deepEqual(restored.get("b")?.issues, []);
+  db.exec("DROP TRIGGER fail_move");
+  new IssueBoard(restored, () => []).write([{ id: "q", module: "b" }]);
+  assert.equal(commits, 1);
+  assert.deepEqual(restored.get("a")?.issues, []);
+  assert.deepEqual(
+    restored.get("b")?.issues.map((i) => i.id),
+    ["q"],
+  );
+});
+
+void test("an existing history-only center upgrades once without adopting unrelated workspaces", (t) => {
+  const { db, state } = database(t);
+  const hosts = new Map(["alpha", "beta"].map((id) => [id, new RemoteHost(id, id, "", () => {})]));
+  const old = new Store(state);
+  const loose = new Workspace("plain", "Plain", "repo", "alpha", "/repo", hosts);
+  old.save(loose);
+  for (const host of hosts.keys()) {
+    const lead = new Workspace(host, host + " · lead", "repo", host, "/repo", hosts);
+    lead.projectLink = { projectId: "old-" + host, role: "lead" };
+    old.save(lead);
+  }
+  const snapshot = () => db.prepare("SELECT * FROM history ORDER BY workspace,position,part").all();
+  const before = snapshot();
+  assert.equal(
+    db.prepare("SELECT name FROM sqlite_master WHERE name='projects_data'").get(),
+    undefined,
+  );
+  for (let i = 0; i < 2; i++) {
+    const panel = new Panel(hosts, new Store(state));
+    assert.equal(panel.projects.manager.list().length, 2);
+    for (const host of hosts.keys())
+      assert.deepEqual(panel.projects.get("old-" + host), { root: "/repo", hostId: host });
+    assert.equal(panel.resource("plain", false)?.projectId, undefined);
+    assert.deepEqual(snapshot(), before);
+  }
+  assert.equal(
+    db.prepare("SELECT count(*) AS n FROM projects_data WHERE kind='project'").get()!.n,
+    2,
+  );
+  const p = new ProjectData({ state });
+  const alpha = p.get("old-alpha")!;
+  assert.throws(() => p.restore([alpha, alpha]), /Multiple lead/);
+  assert.throws(() => p.restore([{ ...alpha, hostId: "beta" }]), /does not match/);
+  assert.throws(() => p.restore([{ ...alpha, leadWorkspaceId: "beta" }]), /does not match/);
+  assert.throws(() => p.restore([alpha]), /missing its lead/);
+});
+
+void test("project records stay bounded, roll back in full and delete only their owner's rows", async (t) => {
+  const { db, state } = database(t);
+  let checks = 0;
+  const store = {
+    state,
+    checkCapacity: () => {
+      checks++;
+    },
+  };
+  const data = new ProjectData(store);
+  const p = data.create("First", "/repo"),
+    q = data.create("Second", "/repo");
+  data.save({ ...p, hostId: "alpha", leadWorkspaceId: "first" });
+  data.save({ ...q, hostId: "beta", leadWorkspaceId: "second" });
+  const large = "界".repeat(730000);
+  const base = {
+    id: "core",
+    title: "Before",
+    issues: [],
+    groups: [],
+    objectives: [],
+    updatedAt: 1,
+  };
+  const issues = data.issues(p.id);
+  issues.writeAll([base, { ...base, id: "other" }]);
+  issues.reserve(["01-01#42"]);
+  const previous = checks;
+  db.exec(
+    "CREATE TRIGGER fail_part BEFORE INSERT ON projects_data WHEN NEW.kind='issues' AND NEW.name='other' AND NEW.part=1 BEGIN SELECT RAISE(ABORT,'fixture'); END",
+  );
+  assert.throws(
+    () =>
+      issues.writeAll([
+        { ...base, title: "After" },
+        { ...base, id: "other", notes: large },
+      ]),
+    /Failed to persist/,
+  );
+  assert.equal(checks, previous);
+  assert.equal(issues.get("core")?.title, "Before");
+  assert.equal(issues.get("other")?.notes, undefined);
+  db.exec("DROP TRIGGER fail_part");
+  issues.write({ ...base, id: "other", notes: large });
+  assert.equal(checks, previous + 1);
+  const max = db.prepare("SELECT MAX(length(data)) AS bytes FROM projects_data").get()!;
+  assert.ok(Number(max.bytes) <= 512 * 1024);
+  const note = data.notes(p.id, true);
+  await note.handler({ file: "sub/test.md", content: "界".repeat(400000) });
+  await note.handler({ file: "sub/test.md", content: "" });
+  await data.notes(q.id, true).handler({ file: "sub/test.md", content: "kept" });
+  const restored = new ProjectData(store);
+  assert.ok(restored.issues(p.id).get("other")?.notes === large);
+  assert.equal(restored.issues(p.id).allocate([], new Date("2026-01-01T12:00:00Z")), "01-01#43");
+  assert.equal(restored.notesSize(p.id).bytes, 0);
+  assert.equal(await restored.notes(p.id, false).handler({ file: "sub/test.md" }), "");
+  assert.equal(
+    db
+      .prepare("SELECT count(*) AS n FROM projects_data WHERE project=? AND kind='notes'")
+      .get(p.id)!.n,
+    1,
+  );
+  restored.remove(p.id);
+  assert.equal(
+    db.prepare("SELECT count(*) AS n FROM projects_data WHERE project=?").get(p.id)!.n,
+    0,
+  );
+  const reopened = new ProjectData(store);
+  assert.equal(reopened.get(p.id), undefined);
+  assert.equal(await reopened.notes(q.id, false).handler({ file: "sub/test.md" }), "kept");
 });

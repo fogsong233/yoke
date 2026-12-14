@@ -706,6 +706,35 @@ describe("agent run state on the wire", () => {
 describe("fast mode and goal commands", () => {
   const lastReply = (ws: Workspace) => ws.messages.filter((m) => m.kind === "agent").at(-1)!;
 
+  it("does not acknowledge or dispatch after shutdown during command resolution", async () => {
+    const { ws, session } = makeWorkspace("gpt-6-astra[1m]");
+    const published: unknown[] = [];
+    const send = ws.sendMessage("late", undefined, undefined, undefined, (m) => published.push(m));
+    ws.abortAll("restart");
+    await expect(send).rejects.toThrow("no longer available");
+    expect(published).toEqual([]);
+    expect(session.sent).toEqual([]);
+  });
+
+  it("retains the uploaded image and quote on an acknowledged local command", async () => {
+    const { ws, session } = makeWorkspace("gpt-6-astra[1m]");
+    const image = { name: "note.png", url: "uploads/test.png" };
+    const quote = { messageId: "old", agentId: null, content: "a note" };
+    const published: unknown[] = [];
+    await ws.sendMessage(
+      "/fast",
+      undefined,
+      [{ ...image, path: "/uploads/test.png" }],
+      quote,
+      (m) => published.push(m),
+    );
+    expect(published).toMatchObject([
+      { content: "/fast", images: [image], forwardRef: { messageId: "old", preview: "a note" } },
+    ]);
+    expect(ws.messages).toContain(published[0]);
+    expect(session.sent).toEqual([]);
+  });
+
   it("/fast toggles the session and marks the following turns", async () => {
     const { ws, session, emit, agentMsgs } = makeWorkspace("gpt-6-astra[1m]");
     await ws.sendMessage("/fast");

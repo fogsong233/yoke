@@ -65,6 +65,7 @@ export type DeviceSettings = {
 };
 export class RemoteHost implements Host {
   private ready = false;
+  readUploads?: (paths: string[]) => Record<string, string>;
   commands = mergeLocalCommands([]);
   readonly type = "remote" as const;
   private sessions = new Map<string, RemoteSession>();
@@ -291,25 +292,32 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
   private call<T>(action: string, ...args: unknown[]) {
     return this.host.channel.call<T>("action", { id: this.id, action, args });
   }
-  private attachments(prompt: string) {
+  private attachments(prompt: string, imageUrls?: string[]) {
     const files: Record<string, string> = {};
-    if (prompt.startsWith("[User attached image(s)."))
-      for (const file of prompt.split("]\n\n", 1)[0].split("\n").slice(1)) {
-        if (
-          path.dirname(file) !== this.host.uploads ||
-          !/^\d+-[a-z0-9]+\.[\w-]+$/.test(path.basename(file))
-        )
-          continue;
-        files[file] = fs.readFileSync(file).toString("base64");
-      }
+    if (this.host.readUploads)
+      return this.host.readUploads((imageUrls ?? []).map((url) => "/" + url));
+    // Only restored self-hosted retries lack the original image list.
+    const paths = imageUrls
+      ? imageUrls.map((url) => path.join(this.host.uploads, path.basename(url)))
+      : prompt.startsWith("[User attached image(s).")
+        ? prompt.split("]\n\n", 1)[0].split("\n").slice(1)
+        : [];
+    for (const file of paths) {
+      if (
+        path.dirname(file) !== this.host.uploads ||
+        !/^\d+-[a-z0-9]+\.[\w-]+$/.test(path.basename(file))
+      )
+        continue;
+      files[file] = fs.readFileSync(file).toString("base64");
+    }
     return files;
   }
-  async send(prompt: string) {
+  async send(prompt: string, imageUrls?: string[]) {
     this.started = true;
     const turn = ++this.turn;
     this.sending = true;
     try {
-      await this.call("send", prompt, this.attachments(prompt), turn);
+      await this.call("send", prompt, this.attachments(prompt, imageUrls), turn);
     } catch (e) {
       if (turn === this.turn) throw e;
     } finally {
@@ -319,8 +327,8 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
       }
     }
   }
-  steer(prompt: string, id: string) {
-    return this.call<boolean>("steer", prompt, id, this.attachments(prompt));
+  async steer(prompt: string, id: string, imageUrls: string[] = []) {
+    return this.call<boolean>("steer", prompt, id, this.attachments(prompt, imageUrls));
   }
   abort(by?: "user" | "restart") {
     this.abortedTurn = this.turn;

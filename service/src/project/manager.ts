@@ -115,6 +115,7 @@ export interface ProjectHost {
   restoreWorkspace(workspace: Workspace): boolean;
   loadWorkspace(workspace: Workspace): boolean;
   history: Pick<HistoryService, "search" | "read" | "entries" | "sql">;
+  toolDescriptions?: Readonly<Record<string, string>>;
   resumeInterrupted?: boolean;
   messages?(workspace: Workspace): Iterable<Message>;
   persistWorkspace(workspace: Workspace): void;
@@ -624,6 +625,12 @@ export class ProjectManager {
           " on " +
           workspace.hostId +
           ". The project's root is on a different device.";
+    }
+    if (this.host.toolDescriptions) {
+      for (const tool of tools.tools) {
+        const description = this.host.toolDescriptions[tool.name];
+        if (description) tool.description = description;
+      }
     }
     return tools;
   }

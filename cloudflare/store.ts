@@ -8,6 +8,7 @@ import {
 } from "../service/src/workspace/workspace";
 import { summarizeMessage } from "../service/src/workspace/summary";
 import { RemoteHost } from "../service/src/session/remote";
+import { HistoryCatalog } from "./history-catalog";
 
 const chunk = 512 * 1024;
 const uncertain =
@@ -22,12 +23,37 @@ type Options = { newestFirst?: boolean; limit?: number; offset?: number };
 
 export class Store {
   recoveredInterrupted = false;
+  readonly catalog: HistoryCatalog;
   private previous = new Map<string, Saved>();
-  constructor(readonly state: DurableObjectState) {
+  private readonly budgetBytes: number;
+  private pressure = 0;
+  constructor(
+    readonly state: DurableObjectState,
+    { budgetBytes = 1_000_000_000 }: { budgetBytes?: number } = {},
+  ) {
+    if (!Number.isSafeInteger(budgetBytes) || budgetBytes <= 0)
+      throw Error("Invalid storage budget");
+    this.budgetBytes = budgetBytes;
     state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS history (
       workspace TEXT NOT NULL, position INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
       PRIMARY KEY(workspace,position,part)
     )`);
+    this.catalog = new HistoryCatalog(state);
+    this.checkCapacity();
+  }
+
+  checkCapacity() {
+    const bytes = this.state.storage.sql.databaseSize;
+    const ratio = bytes / this.budgetBytes;
+    const level = ratio >= 0.95 ? 95 : ratio >= 0.8 ? 80 : 0;
+    if (level > this.pressure)
+      console.warn("SQLite capacity threshold reached", {
+        bytes,
+        budgetBytes: this.budgetBytes,
+        thresholdPercent: level,
+      });
+    this.pressure = level;
+    return { bytes, budgetBytes: this.budgetBytes, thresholdPercent: level };
   }
 
   private read(id: string, position: number) {
@@ -44,6 +70,20 @@ export class Store {
     return (parts.length === 1 ? parts[0] : Buffer.concat(parts)).toString();
   }
 
+  private advance(id: string, limit: number) {
+    const result = this.catalog.advance(
+      id,
+      (position) => JSON.parse(this.read(id, position)) as Message,
+      limit,
+    );
+    if (result.count) this.checkCapacity();
+    return result;
+  }
+
+  backfill(id: string) {
+    return this.advance(id, 32).ready;
+  }
+
   private load(id: string, position: number) {
     const m = JSON.parse(this.read(id, position)) as Message;
     const live = this.previous.get(id)?.hot.get(m.id);
@@ -54,15 +94,21 @@ export class Store {
   // Only SQLite-filter complete records; verify fragmented candidates after joining.
   private *select(
     id: string,
+    indexed: string,
     condition: string,
     values: (string | number)[],
     match: (m: Message) => boolean,
     newestFirst = true,
+    end?: number,
   ) {
+    const ready = this.catalog.ready(id);
     for (const row of this.state.storage.sql.exec<{ position: number; size: number }>(
-      `SELECT position,length(data) AS size FROM history WHERE workspace=? AND position>=0 AND part=0 AND
+      ready
+        ? `SELECT position,0 AS size FROM history_catalog WHERE workspace=? ${end === undefined ? "" : "AND position<?"} AND ${indexed} ORDER BY position ${newestFirst ? "DESC" : "ASC"}`
+        : `SELECT position,length(data) AS size FROM history WHERE workspace=? AND position>=0 ${end === undefined ? "" : "AND position<?"} AND part=0 AND
        CASE WHEN length(data)>=${chunk} THEN 1 ELSE ${condition} END ORDER BY position ${newestFirst ? "DESC" : "ASC"}`,
       id,
+      ...(end === undefined ? [] : [end]),
       ...values,
     )) {
       const load = () => this.load(id, row.position);
@@ -80,6 +126,7 @@ export class Store {
   private find(id: string, key: string) {
     return this.select(
       id,
+      "message=?",
       "json_extract(CAST(data AS TEXT),'$.id')=?",
       [key],
       (m) => m.id === key,
@@ -95,36 +142,87 @@ export class Store {
   }
 
   private *positions(id: string, { newestFirst = false, limit = -1, offset = 0 }: Options) {
-    for (const row of this.state.storage.sql.exec<{ position: number }>(
-      `SELECT position FROM history WHERE workspace=? AND position>=0 AND part=0
-      ORDER BY position ${newestFirst ? "DESC" : "ASC"} LIMIT ? OFFSET ?`,
+    for (const row of this.state.storage.sql.exec<{ position: number; first: number }>(
+      `SELECT position,min(part) AS first FROM history WHERE workspace=? AND position>=0
+      GROUP BY position ORDER BY position ${newestFirst ? "DESC" : "ASC"} LIMIT ? OFFSET ?`,
       id,
       limit,
       offset,
-    ))
+    )) {
+      if (row.first !== 0) throw Error("Missing history fragment");
       yield row.position;
+    }
+  }
+
+  private normalized(id: string, message: Message) {
+    if (message.events && !this.previous.get(id)?.hot.has(message.id))
+      normalizeEvents(message.events);
+    return message;
   }
 
   *messages(id: string, options: Options = {}): Generator<Message> {
-    for (const position of this.positions(id, options)) {
-      const message = this.load(id, position);
-      if (message.events && !this.previous.get(id)?.hot.has(message.id))
-        normalizeEvents(message.events);
-      yield message;
+    for (const position of this.positions(id, options))
+      yield this.normalized(id, this.load(id, position));
+  }
+
+  *mainMessages(id: string): Generator<Message> {
+    for (const row of this.state.storage.sql.exec<{ position: number; fields: string | null }>(
+      this.backfill(id)
+        ? "SELECT position,fields FROM history_catalog WHERE workspace=? ORDER BY position DESC"
+        : `SELECT position, CASE WHEN length(data)<${chunk} THEN
+      json_extract(CAST(data AS TEXT),'$.id','$.timestamp','$.kind','$.content','$.agentId','$.status') END AS fields
+      FROM history WHERE workspace=? AND position>=0 AND part=0 ORDER BY position DESC`,
+      id,
+    )) {
+      if (row.fields == null) {
+        yield this.normalized(id, this.load(id, row.position));
+        continue;
+      }
+      const [key, timestamp, kind, content, agentId, status] = JSON.parse(row.fields) as [
+        string,
+        number,
+        Message["kind"],
+        string,
+        Message["agentId"],
+        Message["status"],
+      ];
+      const live = this.previous.get(id)?.hot.get(key);
+      yield live?.message ?? { id: key, timestamp, kind, content, agentId, status };
     }
   }
 
   private summary(id: string, message: Message) {
-    if (message.events && !this.previous.get(id)?.hot.has(message.id))
-      normalizeEvents(message.events);
-    return summarizeMessage(message);
+    return summarizeMessage(this.normalized(id, message));
   }
 
   page(id: string, before?: number | null, limit = 50) {
-    const n = Math.min(200, Math.max(1, limit));
+    const n = Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.trunc(limit))) : 50;
+    if (before != null && !Number.isFinite(before)) throw Error("Invalid history cursor");
     const messages: Message[] = [];
     let hasMore = false;
-    if (before == null) {
+    const ties: Message[] = [];
+    const ready = this.backfill(id);
+    if (ready && before != null) {
+      const sql = this.state.storage.sql;
+      for (const row of sql.exec<{ position: number }>(
+        `SELECT position FROM history_catalog WHERE workspace=? AND stamp<? ORDER BY position DESC LIMIT ?`,
+        id,
+        before,
+        n + 1,
+      )) {
+        if (messages.length === n) {
+          hasMore = true;
+          break;
+        }
+        messages.push(this.summary(id, this.load(id, row.position)));
+      }
+      for (const row of sql.exec<{ position: number }>(
+        "SELECT position FROM history_catalog WHERE workspace=? AND stamp=? ORDER BY position DESC",
+        id,
+        before,
+      ))
+        ties.push(this.summary(id, this.load(id, row.position)));
+    } else if (before == null) {
       for (const pos of this.positions(id, { newestFirst: true, limit: n + 1 })) {
         if (messages.length === n) {
           hasMore = true;
@@ -134,27 +232,40 @@ export class Store {
       }
     } else {
       const stamp = "json_extract(CAST(data AS TEXT),'$.timestamp')";
-      for (const item of this.select(id, stamp + "<?", [before], (m) => m.timestamp < before)) {
-        if (messages.length === n) {
+      let remaining: number | undefined;
+      for (const row of this.state.storage.sql.exec<{ position: number; stamp: number | null }>(
+        `SELECT position,CASE WHEN length(data)<${chunk} THEN ${stamp} END AS stamp
+        FROM history WHERE workspace=? AND position>=0 AND part=0 AND (stamp IS NULL OR stamp<=?)
+        ORDER BY position DESC`,
+        id,
+        before,
+      )) {
+        const loaded = row.stamp == null ? this.load(id, row.position) : undefined;
+        const time = row.stamp ?? loaded!.timestamp;
+        if (time > before) continue;
+        if (time < before && messages.length === n) {
           hasMore = true;
+          remaining = row.position;
           break;
         }
-        messages.push(this.summary(id, item.message));
+        (time === before ? ties : messages).push(
+          this.summary(id, loaded ?? this.load(id, row.position)),
+        );
       }
+      // Late ties may be separated by older messages. Only scan the untouched prefix.
+      if (remaining !== undefined)
+        for (const { message } of this.select(
+          id,
+          "stamp=?",
+          stamp + "=?",
+          [before],
+          (m) => m.timestamp === before,
+          true,
+          remaining,
+        ))
+          ties.push(this.summary(id, message));
     }
-    messages.reverse();
-    if (before != null) {
-      const ties: Message[] = [];
-      for (const { message } of this.select(
-        id,
-        "json_extract(CAST(data AS TEXT),'$.timestamp')=?",
-        [before],
-        (m) => m.timestamp === before,
-      ))
-        ties.push(this.summary(id, message));
-      return { messages: messages.concat(ties.reverse()), hasMore };
-    }
-    return { messages, hasMore };
+    return { messages: messages.reverse().concat(ties.reverse()), hasMore };
   }
 
   capacity() {
@@ -169,17 +280,33 @@ export class Store {
     this.previous.clear();
     this.recoveredInterrupted = false;
     const result = new Map<string, Workspace>();
-    const ids = this.state.storage.sql
-      .exec<{ workspace: string }>(
-        "SELECT workspace FROM history WHERE position=-1 AND part=0 ORDER BY rowid",
-      )
-      .toArray();
+    // Seek to the first fragment of each workspace using the original primary key.
+    type FirstRow = { workspace: string; rowid: number; position: number; part: number };
+    const ids: FirstRow[] = [];
+    let last: string | undefined;
+    for (;;) {
+      const row: FirstRow | undefined = this.state.storage.sql
+        .exec<FirstRow>(
+          `SELECT workspace,rowid,position,part FROM history ${last == null ? "" : "WHERE workspace>?"}
+           ORDER BY workspace,position,part LIMIT 1`,
+          ...(last == null ? [] : [last]),
+        )
+        .toArray()[0];
+      if (!row) break;
+      if (row.position !== -1 || row.part !== 0) throw Error("Missing history fragment");
+      ids.push(row);
+      last = row.workspace;
+    }
+    ids.sort((a, b) => a.rowid - b.rowid);
+    let allowance = 32;
     for (const { workspace: id } of ids) {
+      if (allowance) allowance -= this.advance(id, allowance).count;
       const meta = this.read(id, -1);
       const state = JSON.parse(meta) as WorkspaceState;
       const hot: Saved["hot"] = new Map();
       for (const item of this.select(
         id,
+        "active=1",
         `json_extract(CAST(data AS TEXT),'$.status') IN ('streaming','queued')
         OR json_extract(CAST(data AS TEXT),'$.steering')=1`,
         [],
@@ -197,6 +324,7 @@ export class Store {
       if (state.projectLink?.role === "worker") {
         const first = this.select(
           id,
+          "nonsystem=1",
           "json_extract(CAST(data AS TEXT),'$.kind')!='system'",
           [],
           (m) => m.kind !== "system",
@@ -206,6 +334,7 @@ export class Store {
         let count = 0;
         for (const item of this.select(
           id,
+          "lead=1",
           "json_extract(CAST(data AS TEXT),'$.from.role')='lead'",
           [],
           (m) => m.from?.role === "lead",
@@ -240,6 +369,7 @@ export class Store {
         a.lastContext =
           this.select(
             id,
+            "context_agent=?",
             `json_extract(CAST(data AS TEXT),'$.agentId')=? AND json_extract(CAST(data AS TEXT),'$.context') IS NOT NULL`,
             [agentId],
             (m) => m.agentId === agentId && !!m.context,
@@ -257,7 +387,7 @@ export class Store {
     let part = 0;
     for (let start = 0; start < bytes.length; start += chunk)
       sql.exec(
-        "INSERT OR REPLACE INTO history VALUES (?,?,?,?)",
+        `INSERT INTO history VALUES (?,?,?,?) ON CONFLICT(workspace,position,part) DO UPDATE SET data=excluded.data WHERE history.data<>excluded.data`,
         id,
         position,
         part++,
@@ -271,9 +401,9 @@ export class Store {
     );
   }
 
-  save(w: Workspace) {
+  save(w: Workspace, commit?: () => void) {
     const previous = this.previous.get(w.id);
-    const { messages, ...state } = w.getState();
+    const { messages, ...state } = w.getState({ includeRetryImages: true });
     const meta = JSON.stringify(state);
     const dirty = w.takeChanged();
     const hot: Saved["hot"] = new Map();
@@ -295,47 +425,63 @@ export class Store {
     }
     // Only a removal from the previous live set is a deletion. Gaps in
     // position survive restarts, so cancelling a queue never shifts cold rows.
+    let changed = previous?.meta !== meta;
     try {
       this.state.storage.transactionSync(() => {
-        if (previous?.meta !== meta) this.write(w.id, -1, meta);
-        if (!messages) return;
-        const removed = new Set(previous?.hot.keys());
-        for (const [i, m] of messages.entries()) {
-          const old = previous?.hot.get(m.id);
-          removed.delete(m.id);
-          const position = old?.position ?? next++;
-          if (!old || dirty.has(m.id) || old.steering !== m.steering)
-            this.write(w.id, position, JSON.stringify(m));
-          if (
-            i >= messages.length - 2 ||
-            m.status === "streaming" ||
-            m.status === "queued" ||
-            keep.has(m.id) ||
-            m.events?.some(
-              (e) =>
-                (e.kind === "subagent_start" &&
-                  (!e.subagent?.status || e.subagent.status === "running")) ||
-                (e.kind === "tool_use" && e.toolResult == null),
+        if (!previous) this.catalog.initialize(w.id);
+        if (changed) this.write(w.id, -1, meta);
+        if (messages) {
+          const removed = new Set(previous?.hot.keys());
+          for (const [i, m] of messages.entries()) {
+            const old = previous?.hot.get(m.id);
+            removed.delete(m.id);
+            const position = old?.position ?? next++;
+            if (!old || dirty.has(m.id) || old.steering !== m.steering) {
+              this.write(w.id, position, JSON.stringify(m));
+              this.catalog.put(w.id, position, m);
+              changed = true;
+            }
+            if (
+              i >= messages.length - 2 ||
+              m.status === "streaming" ||
+              m.status === "queued" ||
+              keep.has(m.id) ||
+              m.events?.some(
+                (e) =>
+                  (e.kind === "subagent_start" &&
+                    (!e.subagent?.status || e.subagent.status === "running")) ||
+                  (e.kind === "tool_use" && e.toolResult == null),
+              )
             )
-          )
-            hot.set(m.id, { position, message: m, steering: m.steering });
+              hot.set(m.id, { position, message: m, steering: m.steering });
+          }
+          if (removed.size) changed = true;
+          for (const key of removed) {
+            this.catalog.remove(w.id, previous!.hot.get(key)!.position, key);
+            this.state.storage.sql.exec(
+              "DELETE FROM history WHERE workspace=? AND position=?",
+              w.id,
+              previous!.hot.get(key)!.position,
+            );
+          }
         }
-        for (const key of removed)
-          this.state.storage.sql.exec(
-            "DELETE FROM history WHERE workspace=? AND position=?",
-            w.id,
-            previous!.hot.get(key)!.position,
-          );
+        commit?.();
       });
       if (messages) w.messages = messages.filter((m) => hot.has(m.id));
       this.previous.set(w.id, { meta, hot, next });
     } catch {
       this.state.abort("Failed to persist workspace");
     }
+    if (changed || commit) this.checkCapacity();
   }
 
-  delete(id: string) {
-    this.state.storage.sql.exec("DELETE FROM history WHERE workspace=?", id);
+  delete(id: string, commit?: () => void) {
+    this.state.storage.transactionSync(() => {
+      this.state.storage.sql.exec("DELETE FROM history WHERE workspace=?", id);
+      this.catalog.delete(id);
+      commit?.();
+    });
     this.previous.delete(id);
+    this.checkCapacity();
   }
 }

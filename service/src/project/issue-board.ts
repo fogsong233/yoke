@@ -62,7 +62,7 @@ const OPEN: IssueState[] = ["open", "decision"];
 
 export class IssueBoard {
   constructor(
-    private store: Omit<IssueStore, "dir">,
+    private store: Omit<IssueStore, "dir"> & { atomicWriteAll?: boolean },
     private objectives: () => Objective[],
   ) {}
 
@@ -506,7 +506,7 @@ export class IssueBoard {
       if (gone.length) gaveUp.set(id, gone);
     }
     const final = (id: string) => ({ ...modules.get(id)!, updatedAt: now });
-    if (gaveUp.size) {
+    if (gaveUp.size && !this.store.atomicWriteAll) {
       this.store.writeAll(
         [...touched].map((id) => {
           const m = final(id);

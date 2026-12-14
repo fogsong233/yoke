@@ -1,4 +1,5 @@
 import path from "node:path";
+import { z } from "zod";
 import type {
   Request as WorkerRequest,
   Response as WorkerResponse,
@@ -99,11 +100,55 @@ async function settings(req: WorkerRequest, url: URL, panel: Resources) {
   }
 }
 
+const editorRequest = z.object({
+  project: z.string().min(1).max(4096),
+  path: z.string().min(1).max(4096),
+  line: z.int().positive().optional(),
+});
+
+async function openEditor(request: WorkerRequest, panel: Resources) {
+  if (request.method !== "POST") return json({ error: "Use POST." }, 405);
+  if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json")
+    return json({ error: "Expected JSON." }, 415);
+  const raw = await limitedBody(request, 65536);
+  if (!raw) return json({ error: "Request too large." }, 413);
+  let input: z.infer<typeof editorRequest>;
+  try {
+    input = editorRequest.parse(JSON.parse(raw.toString()));
+  } catch {
+    return json({ error: "Invalid project or file." }, 400);
+  }
+  const location = panel.resource(input.project, true);
+  if (!location) return json({ error: "Unknown project" }, 404);
+  if (/^notes(\/|$)/.test(input.path.trim().replaceAll("\\", "/")))
+    return json({ error: "Shared notes are on the center." }, 400);
+  const host = device(panel, location.hostId);
+  const open = (path: string) =>
+    host.request<{ missing?: boolean; candidates?: string[]; opened?: string }>("file", {
+      op: "/api/open",
+      project: true,
+      cwd: location.cwd,
+      query: { path },
+      line: input.line,
+    } satisfies FileQuery);
+  let result = await open(input.path);
+  if (result.missing && result.candidates?.length === 1) {
+    const current = panel.resource(input.project, true);
+    if (current?.hostId !== host.id || current.cwd !== location.cwd)
+      return json({ error: "Project changed." }, 409);
+    result = await open(result.candidates[0]);
+  }
+  if (result.missing) return json({ error: "File not found", candidates: result.candidates }, 404);
+  if (!result.opened) return json({ error: "Editor unavailable." }, 502);
+  return json({ opened: result.opened });
+}
+
 export async function resources(request: WorkerRequest, panel: Resources): Promise<WorkerResponse> {
   const url = new URL(request.url),
     op = url.pathname;
   try {
     if (op === "/api/settings") return await settings(request, url, panel);
+    if (op === "/api/open") return await openEditor(request, panel);
     if (!["/api/file", "/api/file/raw", "/api/diff", "/api/diff/file"].includes(op))
       return json({ error: "Unknown endpoint" }, 404);
     const query = Object.fromEntries(url.searchParams),

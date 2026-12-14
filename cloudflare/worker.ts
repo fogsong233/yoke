@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type {
   DurableObjectNamespace,
@@ -16,6 +16,14 @@ import { RemoteHost } from "../service/src/session/remote";
 import { resources } from "./http";
 import { Panel } from "./panel";
 import { Store } from "./store";
+import { Uploads } from "./uploads";
+import {
+  BrowserSessions,
+  browserAccess,
+  credentialQuery,
+  SESSION_HEADER,
+  SESSION_PATH,
+} from "./auth";
 
 declare const WebSocketPair: typeof Pair;
 declare const WebSocketRequestResponsePair: typeof AutoResponse;
@@ -26,7 +34,7 @@ interface Env {
   ASSETS: Fetcher;
   PANEL_TOKEN: string;
   NODE_HASHES: string;
-  LOCAL_EPHEMERAL_BOARD?: string;
+  STORAGE_BUDGET_BYTES?: string;
 }
 
 function registry(env: Env) {
@@ -47,12 +55,21 @@ function matches(value: string, hash: string) {
   return timingSafeEqual(createHash("sha256").update(value).digest(), Buffer.from(hash, "hex"));
 }
 
-function deny(browser = false) {
+function deny() {
   return new Response("Unauthorized", {
     status: 401,
-    headers: browser ? { "WWW-Authenticate": 'Basic realm="agent-team"' } : {},
+    headers: {
+      "Cache-Control": "no-store",
+    },
   });
 }
+
+const installFiles = new Set([
+  "/manifest.webmanifest",
+  "/icons/apple-touch-icon.png",
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
+]);
 
 export default {
   async fetch(request: WorkerRequest, env: Env): Promise<WorkerResponse> {
@@ -61,7 +78,12 @@ export default {
     const upgrade = headers.get("upgrade")?.toLowerCase() === "websocket";
     if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
       return new Response("HTTPS required", { status: 403 });
-    const write = request.method === "PATCH" && url.pathname === "/api/settings";
+    if (url.pathname === SESSION_PATH || credentialQuery(url))
+      return new Response("Bad request", { status: 400 });
+    const write =
+      (request.method === "PATCH" && url.pathname === "/api/settings") ||
+      (request.method === "POST" &&
+        ["/api/open", "/upload", "/login", "/logout"].includes(url.pathname));
     if (request.method !== "GET" && request.method !== "HEAD" && !write)
       return new Response("Method not allowed", { status: 405 });
     if (
@@ -77,6 +99,10 @@ export default {
     if (!env.PANEL_TOKEN || !/^[a-zA-Z0-9_-]{43,}$/.test(env.PANEL_TOKEN) || !env.NODE_HASHES)
       return new Response("Center not configured", { status: 503 });
     const auth = headers.get("authorization") ?? "";
+    const forwarded = new Headers([...request.headers]);
+    forwarded.delete("authorization");
+    forwarded.delete("cookie");
+    forwarded.delete(SESSION_HEADER);
     if (url.pathname === "/api/node") {
       const id = headers.get("x-agent-node") ?? "";
       let hash: string | undefined;
@@ -93,18 +119,32 @@ export default {
         !matches(auth.slice(7), hash)
       )
         return deny();
-    } else {
-      const expected = "Basic " + Buffer.from("panel:" + env.PANEL_TOKEN).toString("base64");
-      if (!matches(auth, createHash("sha256").update(expected).digest("hex"))) return deny(true);
+    } else if (upgrade || !installFiles.has(url.pathname)) {
+      const grant = await browserAccess(request, env.PANEL_TOKEN, env.CENTER.getByName("panel"));
+      if (typeof grant !== "string") return grant;
+      if (grant && upgrade) forwarded.set(SESSION_HEADER, grant);
       if (upgrade && (url.pathname !== "/" || headers.get("origin") !== url.origin))
         return new Response("Forbidden", { status: 403 });
     }
-    const target =
-      !upgrade && !url.pathname.startsWith("/api/") ? env.ASSETS : env.CENTER.getByName("panel");
-    const forwarded = new Headers([...request.headers]);
-    forwarded.delete("authorization");
-    forwarded.delete("cookie");
-    return target.fetch(request, { headers: forwarded });
+    if (
+      upgrade ||
+      url.pathname.startsWith("/api/") ||
+      url.pathname === "/upload" ||
+      url.pathname.startsWith("/uploads/")
+    )
+      return env.CENTER.getByName("panel").fetch(request, { headers: forwarded });
+    const asset = await env.ASSETS.fetch(request, { headers: forwarded });
+    const response = new Response(asset.body, asset);
+    response.headers.set("X-Content-Type-Options", "nosniff");
+    response.headers.set("Referrer-Policy", "same-origin");
+    if (!installFiles.has(url.pathname))
+      response.headers.set(
+        "Cache-Control",
+        asset.headers.get("Content-Type")?.startsWith("text/html")
+          ? "private, no-store"
+          : "private, no-cache",
+      );
+    return response;
   },
 };
 
@@ -127,14 +167,17 @@ class NodeSocket extends EventEmitter {
 
 export class Center {
   private panel: Panel;
-  private readonly browserTag: string;
+  private readonly auth: BrowserSessions;
+  private readonly uploads: Uploads;
+  private readonly store: Store;
   constructor(
     private state: DurableObjectState,
     env: Env,
   ) {
-    this.browserTag = createHmac("sha256", env.PANEL_TOKEN)
-      .update("agent-team/browser/v1")
-      .digest("hex");
+    this.auth = new BrowserSessions(state, env.PANEL_TOKEN, (socket) =>
+      this.panel.disconnect(socket),
+    );
+    this.uploads = new Uploads(state);
     state.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'),
     );
@@ -149,19 +192,29 @@ export class Center {
           ? undefined
           : setTimeout(() => {
               grace = undefined;
+              if (!host.channel.connected)
+                console.warn("Execution device offline beyond reconnect window", { id });
             }, 30_000);
         this.panel.changed(host);
       });
+      this.uploads.enable(host);
       hosts.set(id, host);
     }
-    const store = new Store(state);
-    this.panel = new Panel(hosts, store, env.LOCAL_EPHEMERAL_BOARD === "1");
+    const store = new Store(state, {
+      budgetBytes:
+        env.STORAGE_BUDGET_BYTES === undefined ? undefined : Number(env.STORAGE_BUDGET_BYTES),
+    });
+    this.store = store;
+    this.panel = new Panel(hosts, store, this.uploads, (socket) => this.auth.allow(socket));
     for (const socket of state.getWebSockets()) {
       if (socket.readyState !== 1) continue;
-      if (!state.getTags(socket).includes(this.browserTag)) socket.close(1008, "Sign in again");
-      else if (store.recoveredInterrupted) socket.close(1012, "Reload interrupted conversations");
+      if (!this.auth.allow(socket)) continue;
+      if (store.recoveredInterrupted) socket.close(1012, "Reload interrupted conversations");
       else this.panel.connect(socket, true);
     }
+  }
+  alarm() {
+    return this.auth.alarm();
   }
   webSocketMessage(socket: WorkerSocket, data: string | ArrayBuffer) {
     return this.panel.receive(socket, data);
@@ -175,7 +228,13 @@ export class Center {
   }
   async fetch(request: WorkerRequest): Promise<WorkerResponse> {
     const url = new URL(request.url);
+    if (url.pathname === SESSION_PATH) return this.auth.handle(request);
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      if (url.pathname === "/upload" || url.pathname.startsWith("/uploads/")) {
+        const response = await this.uploads.handle(request);
+        if (request.method === "POST" && response.ok) this.store.checkCapacity();
+        return response;
+      }
       return resources(request, this.panel);
     }
     const [client, socket] = Object.values(new WebSocketPair());
@@ -187,7 +246,9 @@ export class Center {
       socket.accept();
       host.channel.attach(new NodeSocket(socket));
     } else {
-      this.state.acceptWebSocket(socket, [this.browserTag]);
+      const tags = this.auth.tags(request);
+      if (!tags) return deny();
+      this.state.acceptWebSocket(socket, tags);
       this.panel.connect(socket);
     }
     return new Response(null, { status: 101, webSocket: client });

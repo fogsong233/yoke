@@ -1,13 +1,19 @@
 import { History } from "./history";
 import { FolderScanner } from "../service/src/repo/folder-scanner";
 import { Projects } from "./projects";
+import { Receipts } from "./receipts";
+import type { Uploads } from "./uploads";
 import type { WebSocket as WorkerSocket } from "@cloudflare/workers-types";
 import { z } from "zod";
 import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "../service/src/config/presets";
 import { mergeLocalCommands } from "../service/src/server/commands";
 import type { RemoteHost } from "../service/src/session/remote";
 import type { Store } from "./store";
-import { Workspace, type WorkspaceCallbacks } from "../service/src/workspace/workspace";
+import {
+  Workspace,
+  type Message,
+  type WorkspaceCallbacks,
+} from "../service/src/workspace/workspace";
 
 const string = z.string().max(4096);
 const message = z.object({
@@ -15,6 +21,7 @@ const message = z.object({
   query: string.optional(),
   hostId: string.optional(),
   workspaceId: string.optional(),
+  clientId: z.uuid().optional(),
   agentId: string.optional(),
   taskId: string.optional(),
   name: string.optional(),
@@ -37,10 +44,6 @@ const message = z.object({
   limit: z.number().int().positive().optional(),
 });
 
-function send(socket: WorkerSocket, body: object) {
-  if (socket.readyState === 1) socket.send(JSON.stringify(body));
-}
-
 export class Panel {
   private clients = new Set<WorkerSocket>();
   private workspaces: Map<string, Workspace>;
@@ -48,12 +51,15 @@ export class Panel {
   private scanners = new Map<string, FolderScanner<Workspace>>();
   private online = new Set<string>();
   private history: History;
+  private receipts: Receipts;
   readonly projects: Projects;
   constructor(
     readonly hosts: Map<string, RemoteHost>,
     private store: Store,
-    allowEphemeral = false,
+    private uploads?: Uploads,
+    private authorized: (socket: WorkerSocket) => boolean = () => true,
   ) {
+    this.receipts = new Receipts(store.state);
     this.workspaces = store.restore(hosts, this.callbacks);
     this.history = new History(store, this.workspaces);
     this.projects = new Projects(
@@ -65,7 +71,10 @@ export class Panel {
         if (this.workspaces.get(w.id) === w) store.save(w);
       },
       (id) => {
-        store.delete(id);
+        store.delete(id, () => {
+          this.receipts.delete(id);
+          this.uploads?.delete(id);
+        });
         const w = this.workspaces.get(id);
         this.workspaces.delete(id);
         this.checkpoint.delete(id);
@@ -74,22 +83,49 @@ export class Panel {
       },
       (msg) => this.broadcast(msg),
       this.history,
-      allowEphemeral,
     );
     this.projects.initialize();
   }
 
-  private broadcast<T extends { type: string; workspaceId?: string }>(body: T) {
+  private send(socket: WorkerSocket, body: object | string) {
+    if (!this.clients.has(socket) || !this.authorized(socket)) return;
+    if (socket.readyState !== 1) return this.disconnect(socket);
+    const payload = typeof body === "string" ? body : JSON.stringify(body);
+    try {
+      socket.send(payload);
+    } catch {
+      this.disconnect(socket);
+      try {
+        socket.close(1011, "Delivery failed");
+      } catch {
+        // The peer may have finished closing between readyState and send.
+      }
+    }
+  }
+  private broadcast<
+    T extends { type: string; workspaceId?: string; message?: Message; messageId?: string },
+  >(body: T) {
     const w = body.workspaceId && this.workspaces.get(body.workspaceId);
     if (
       w &&
       body.type !== "workspace_git_update" &&
       (body.type !== "stream_event" || Date.now() >= (this.checkpoint.get(w.id) ?? 0))
     ) {
-      this.store.save(w);
+      const added = body.type === "new_message" ? body.message : undefined;
+      this.store.save(w, () => {
+        if (added) {
+          if (added.images?.length) this.uploads?.bind(w.id, added.id, added.images);
+          this.receipts.record(added);
+        }
+        if (body.type === "message_removed" && body.messageId)
+          this.uploads?.cancel(w.id, body.messageId);
+      });
+      if (added) this.receipts.confirm(added);
       this.checkpoint.set(w.id, Date.now() + 2000);
     }
-    for (const socket of this.clients) send(socket, body);
+    if (!this.clients.size) return;
+    const payload = JSON.stringify(body);
+    for (const socket of this.clients) this.send(socket, payload);
   }
   private scan(host: RemoteHost) {
     if (!this.clients.size || !host.connected) return;
@@ -139,12 +175,12 @@ export class Panel {
     this.clients.delete(socket);
   }
   async receive(socket: WorkerSocket, data: string | ArrayBuffer) {
-    if (!this.clients.has(socket)) return;
+    if (!this.clients.has(socket) || !this.authorized(socket)) return;
     if (typeof data !== "string") return socket.close(1003, "Text only");
     try {
       await this.handle(socket, data);
     } catch (e) {
-      send(socket, {
+      this.send(socket, {
         type: "error",
         message: e instanceof Error && !(e instanceof z.ZodError) ? e.message : "Invalid request",
       });
@@ -154,13 +190,14 @@ export class Panel {
     this.clients.add(socket);
     if (resumed) return;
     for (const host of this.hosts.values()) this.scan(host);
-    send(socket, {
+    this.send(socket, {
       type: "init",
       workspaces: [...this.workspaces.values()].map((w) => ({
         ...w.getInfo(false),
         awaitsUser: this.projects.manager.awaitsUser(w),
       })),
       config: {
+        capabilities: { sendAck: true },
         presets: AGENT_PRESETS,
         models: MODEL_OPTIONS.map((m) => ({ ...m, effortLevels: effortLevelsForModel(m.id) })),
         commands: mergeLocalCommands([]),
@@ -200,6 +237,20 @@ export class Panel {
   }
   private async handle(socket: WorkerSocket, data: string) {
     const raw: unknown = JSON.parse(data);
+    if (raw && typeof raw === "object" && "type" in raw && raw.type === "send_message") {
+      const envelope = z.object({ workspaceId: string.min(1), clientId: z.uuid() }).safeParse(raw);
+      if (!envelope.success) return this.submit(message.parse(raw));
+      const ack = { type: "send_ack", ...envelope.data };
+      try {
+        await this.submit(message.parse(raw));
+        this.send(socket, { ...ack, ok: true });
+      } catch (e) {
+        const error =
+          e instanceof Error && !(e instanceof z.ZodError) ? e.message : "Invalid message";
+        this.send(socket, { ...ack, ok: false, error });
+      }
+      return;
+    }
     const m = message.parse(raw);
     const handled = this.projects.handle(raw, () => this.clients.has(socket));
     if (handled !== false) {
@@ -208,12 +259,12 @@ export class Panel {
         for (const host of this.hosts.values()) this.scan(host);
       return;
     }
-    if (m.type === "ping") return send(socket, { type: "pong" });
+    if (m.type === "ping") return this.send(socket, { type: "pong" });
     if (m.type === "list_dirs") {
       const host = this.target(m.hostId);
       const prefix = m.prefix ?? "";
       const dirs = await host.request("dirs", { cwd: prefix });
-      return send(socket, { type: "dirs", hostId: host.id, prefix, dirs });
+      return this.send(socket, { type: "dirs", hostId: host.id, prefix, dirs });
     }
     if (m.type === "set_default_account") {
       await this.target(m.hostId).request("account", { account: m.account ?? null });
@@ -221,18 +272,18 @@ export class Panel {
     }
     if (m.type === "search") {
       const query = m.query ?? "";
-      return send(socket, {
+      return this.send(socket, {
         type: "search_results",
         query,
         hits: await this.history.sidebar(query),
       });
     }
     const w = this.workspaces.get(m.workspaceId ?? "");
-    if (!w) throw Error("Unavailable on this preview center");
+    if (!w) throw Error(m.workspaceId ? "Unknown workspace" : "Unsupported center action");
     const workspaceId = w.id;
     switch (m.type) {
       case "load_messages": {
-        return send(socket, {
+        return this.send(socket, {
           type: "workspace_messages",
           workspaceId,
           ...this.store.page(workspaceId, m.before, m.limit),
@@ -242,7 +293,7 @@ export class Panel {
       case "load_message_details": {
         const msg = m.messageId && this.store.message(workspaceId, m.messageId);
         if (!msg) return;
-        return send(socket, {
+        return this.send(socket, {
           type: "message_details",
           workspaceId,
           messageId: msg.id,
@@ -263,7 +314,7 @@ export class Panel {
       case "load_subagent_events": {
         const msg = m.messageId ? this.store.message(workspaceId, m.messageId) : undefined;
         const sub = msg?.events?.find((e) => e.subagent?.taskId === m.taskId)?.subagent;
-        return send(socket, {
+        return this.send(socket, {
           type: "subagent_events",
           workspaceId,
           messageId: m.messageId,
@@ -271,10 +322,6 @@ export class Panel {
           events: sub?.events ?? [],
         });
       }
-      case "send_message":
-        if (m.images?.length) throw Error("Attachments unavailable on this preview center");
-        this.projects.restore(w);
-        return w.sendMessage(z.string().parse(m.content), m.target, undefined, m.quote);
       case "cancel_queued":
         if (m.messageId && w.cancelQueued(m.messageId))
           this.broadcast({ type: "message_removed", workspaceId, messageId: m.messageId });
@@ -315,8 +362,32 @@ export class Panel {
         w.unseen = 0;
         return this.broadcast({ type: "workspace_seen", workspaceId });
       default:
-        throw Error("Unavailable on this preview center");
+        throw Error("Unsupported workspace action");
     }
+  }
+  private submit(m: z.infer<typeof message>) {
+    const w = this.workspaces.get(m.workspaceId ?? "");
+    if (!w) throw Error("Unknown workspace");
+    const content = z.string().parse(m.content);
+    if (m.images?.length && !this.uploads) throw Error("Attachments unavailable");
+    const images = this.uploads?.resolve(m.images);
+    if (!content.trim() && !images?.length) throw Error("Empty message");
+    const run = async (beforePublish?: (message: Message) => void) => {
+      this.projects.restore(w);
+      await w.sendMessage(content, m.target, images, m.quote, beforePublish);
+    };
+    if (!m.clientId) return run();
+    return this.receipts.submit(
+      w.id,
+      m.clientId,
+      {
+        content,
+        target: m.target,
+        quote: m.quote,
+        images: images?.map(({ name, sha256 }) => ({ name, sha256 })),
+      },
+      run,
+    );
   }
   private callbacks: WorkspaceCallbacks = {
     lookupMessage: (workspaceId, messageId) => this.store.message(workspaceId, messageId),

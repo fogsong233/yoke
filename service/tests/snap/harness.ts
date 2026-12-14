@@ -289,6 +289,9 @@ function restart(ws: Workspace, host: SnapHost, tools: PanelToolset | null): voi
     entry.handler = attach(id, session);
     entry.session = session;
   }
+  // Replay retains the workspace object across processes. The real server starts
+  // with a fresh Workspace and only the old instance stays shut down.
+  ws["disposed"] = false;
 }
 
 export async function replay(backend: Backend, rec: Recording, fixture: Fixture): Promise<Replay> {
