@@ -437,7 +437,6 @@ export const EventItem = memo(function EventItem({
   const isResult = ev.kind === "tool_result";
   const isToolUse = ev.kind === "tool_use";
   const toolName = isToolUse ? toolNameOf(ev) : null;
-  const summary = isToolUse ? toolSummary(ev) : "";
   const label = toolName
     ? toolChip(toolName, bloom)
     : ev.kind === "thinking"
@@ -448,6 +447,11 @@ export const EventItem = memo(function EventItem({
   // single-line ones (Read, Grep) get a summary and an optional details toggle.
   const bodyLen = ev.bodyLength ?? ev.content.length;
   const multiLine = isToolUse && (ev.content.includes("\n") || bodyLen > ev.content.length);
+  const path =
+    toolName === "ViewImage" &&
+    !multiLine &&
+    /^\*\*ViewImage\*\* `([^\r\n]+)`$/.exec(ev.content)?.[1];
+  const summary = path || (isToolUse ? toolSummary(ev) : "");
   const showBodyByDefault = isToolUse && (multiLine || !summary);
   const hasHiddenBody = isToolUse && !showBodyByDefault && bodyLen > summary.length + 16;
   const resultLen = isResult
@@ -460,11 +464,6 @@ export const EventItem = memo(function EventItem({
     summarized && isToolUse && showBodyByDefault && bodyLen > ev.content.length;
   // A summary page cuts a long first line short: nothing whole to copy yet.
   const summaryCut = summarized && ev.content.endsWith("…");
-  const path =
-    toolName === "ViewImage" &&
-    !multiLine &&
-    !summaryCut &&
-    /^\*\*ViewImage\*\* `([^\r\n]+)`$/.exec(ev.content)?.[1];
   // ViewImage reports a filesystem path. Preserve literal #, ? and % in filenames.
   const image =
     path &&

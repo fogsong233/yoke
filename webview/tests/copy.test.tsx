@@ -280,6 +280,7 @@ describe("ViewImage tool previews", () => {
     ["D:\\Work Photos\\进度 #5.png", "D:/Work Photos/进度 #5.png"],
     ["/tmp/a b/100%20.png", "/tmp/a b/100%20.png"],
     ["assets/card.webp", "assets/card.webp"],
+    ["/tmp/a`b.png", "/tmp/a`b.png"],
   ])(
     "opens %s from the expanded chip and path, keeping the step and result controls separate",
     (path, expected) => {

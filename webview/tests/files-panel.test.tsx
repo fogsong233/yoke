@@ -9,11 +9,22 @@ import {
 } from "../src/panels/FilesPanel";
 import { fileRoots } from "../src/panels/scope";
 import { autoPanelWidth } from "../src/panels/SidePanel";
-import { FileOpenContext, fileTarget, parseFileRef } from "../src/chat/fileRef";
+import { FileOpenContext, fileTarget, inlineFileRef, parseFileRef } from "../src/chat/fileRef";
 import { MdBlock } from "../src/chat/markdown";
 import type { Workspace } from "../src/state/useServer";
 
 describe("parseFileRef", () => {
+  it("preserves a literal hash in a Windows inline filename", () => {
+    expect(inlineFileRef("D:\\pics\\chart#dark.png")).toBe("D:/pics/chart#dark.png");
+  });
+  it("distinguishes numeric section anchors from line ranges", () => {
+    expect(parseFileRef("docs/guide.md#2026-release")).toEqual({ path: "docs/guide.md" });
+    expect(parseFileRef("docs/guide.md#2026-2028")).toEqual({
+      path: "docs/guide.md",
+      line: 2026,
+      endLine: 2028,
+    });
+  });
   it("reads paths with lines and ranges", () => {
     expect(parseFileRef("src/a.ts")).toEqual({ path: "src/a.ts" });
     expect(parseFileRef("src/a.ts:12")).toEqual({ path: "src/a.ts", line: 12 });

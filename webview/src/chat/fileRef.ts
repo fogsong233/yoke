@@ -27,7 +27,7 @@ const DOMAIN = /^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|app|ai|co|cn|me|so)$/i;
 export function parseFileRef(text: string): FileRef | null {
   const s = text.trim();
   if (!s || /\s/.test(s) || s.includes("://") || NOT_A_PATH.test(s)) return null;
-  const ref = fileTarget(s.replace(/#(?!L?\d)[\w.-]*$/, ""));
+  const ref = fileTarget(s.replace(SECTION, ""));
   const { path } = ref;
   const anchored = /^(\/|~\/|\.\.?\/)/.test(path);
   const segments = path.split("/");
@@ -59,7 +59,7 @@ export function linkFileRef(href: string): string | null {
   let s = href
     .trim()
     .replace(/\?[^#]*/, "")
-    .replace(/#(?!L?\d).*$/, "");
+    .replace(/#(?!L?\d+(?:-L?\d+)?$).*$/, "");
   try {
     s = decodeURIComponent(s);
   } catch {
@@ -79,11 +79,13 @@ export function linkFileRef(href: string): string | null {
 }
 
 export const DRIVE = /^[a-z]:[\\/]/i;
+const SECTION = /#(?!L?\d+(?:-L?\d+)?$)[\w.-]*$/;
 
 export function inlineFileRef(text: string): string | null {
   if (/^(?:file|sandbox):\//i.test(text)) return linkFileRef(text);
   const s = text.replaceAll("\\", "/");
   if (s.startsWith("//")) return null;
-  if (!DRIVE.test(s) && !parseFileRef(s)) return null;
-  return s.replace(/#(?!L?\d)[\w.-]*$/, "");
+  if (DRIVE.test(s)) return s;
+  if (!parseFileRef(s)) return null;
+  return s.replace(SECTION, "");
 }
