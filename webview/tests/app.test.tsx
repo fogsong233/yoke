@@ -177,6 +177,54 @@ function attachImage(name: string) {
   });
 }
 
+it("waits for stored images before sending and merges attachments added during restoration", async () => {
+  const put = vi.fn();
+  const read = {
+    result: [new File(["old"], "old.png", { type: "image/png" })],
+    onsuccess: () => {},
+  };
+  const db = {
+    onclose: () => {},
+    transaction: () => {
+      const tx = {
+        oncomplete: () => {},
+        objectStore: () => ({ get: () => read, put }),
+      };
+      void Promise.resolve().then(() => tx.oncomplete());
+      return tx;
+    },
+  };
+  const req = { result: db, onsuccess: () => {} };
+  vi.stubGlobal("indexedDB", { open: () => req });
+  vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:new").mockReturnValueOnce("blob:old");
+  localStorage.setItem("agent-team.draft.w1", "restored");
+  const sock = boot([]);
+  try {
+    await act(async () => {
+      req.onsuccess();
+    });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await act(async () => {});
+    attachImage("new.png");
+    await act(async () => {
+      read.onsuccess();
+    });
+    expect(sock.frames().some((f) => f.type === "send_message")).toBe(false);
+    expect(composer().value).toBe("restored");
+    expect(
+      [...document.querySelectorAll(".image-preview-item img")].map((el) => el.getAttribute("alt")),
+    ).toEqual(["old.png", "new.png"]);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledWith(
+      [read.result[0], expect.objectContaining({ name: "new.png" })],
+      "w1",
+    );
+    expect(document.querySelector(".btn-primary-slot:disabled")).toBeNull();
+  } finally {
+    db.onclose();
+  }
+});
+
 it("discards frames from an earlier Replay when the demo is restarted", async () => {
   boot([settled(1)]);
   for (let i = 0; i < 2; i++) {

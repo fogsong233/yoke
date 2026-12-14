@@ -133,6 +133,8 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
   const records = useRef(new Map<string, DraftExtras>());
   const [snapshot, setSnapshot] = useState(records.current);
   const membership = useRef(ids);
+  const restoring = useRef(new Map<string, symbol>());
+  const [loaded, setLoaded] = useState(() => new Set<string>());
   const replace = useCallback((id: string, draft: DraftExtras) => {
     const map = new Map(records.current);
     if (draft.quote || draft.images.length) map.set(id, draft);
@@ -146,36 +148,49 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
     membership.current = ids;
     for (const id of previous) {
       if (ids.has(id)) continue;
+      restoring.current.delete(id);
+      if (loaded.has(id))
+        setLoaded((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
       inputMapRef.current.delete(id);
       saveQuote(id, null);
       void saveImages(id, []).catch(report);
       if (records.current.has(id)) replace(id, empty);
     }
-  }, [ids, replace, report]);
+  }, [ids, loaded, replace, report]);
 
-  const loaded = useRef(new Set<string>());
   useLayoutEffect(() => {
-    if (!active || !ids.has(active) || loaded.current.has(active)) return;
+    const pending = restoring.current;
+    return () => pending.clear();
+  }, []);
+  const restoringImages = !!active && typeof indexedDB !== "undefined" && !loaded.has(active);
+  useLayoutEffect(() => {
+    if (!active || !ids.has(active) || loaded.has(active) || restoring.current.has(active)) return;
     const quote = readQuote(active);
-    if (quote) replace(active, { quote, images: [] });
-    let cancelled = false;
+    if (quote && !records.current.has(active)) replace(active, { quote, images: [] });
+    if (typeof indexedDB === "undefined") return;
+    const token = Symbol();
+    restoring.current.set(active, token);
     void loadImages(active)
+      .catch(() => {
+        report();
+        return [];
+      })
       .then((files) => {
-        if (cancelled || loaded.current.has(active)) return;
-        loaded.current.add(active);
+        if (restoring.current.get(active) !== token) return;
+        restoring.current.delete(active);
+        setLoaded((prev) => new Set(prev).add(active));
         const current = records.current.get(active) ?? empty;
-        if (files.length && !current.images.length) {
-          replace(active, {
-            ...current,
-            images: files.map((file) => ({ file, preview: URL.createObjectURL(file) })),
-          });
-        }
+        const images = files.map((file) => ({ file, preview: URL.createObjectURL(file) }));
+        images.push(...current.images);
+        if (files.length) replace(active, { ...current, images });
+        if (current.images.length) void saveImages(active, images).catch(report);
       })
       .catch(report);
-    return () => {
-      cancelled = true;
-    };
-  }, [active, ids, replace, report]);
+  }, [active, ids, loaded, replace, report]);
 
   const previews = useRef(new Set<string>());
   useEffect(() => {
@@ -202,13 +217,12 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
         next.images.length !== prev.images.length ||
         next.images.some((img, i) => img !== prev.images[i])
       ) {
-        loaded.current.add(active);
-        void saveImages(active, next.images).catch(report);
+        if (!restoring.current.has(active)) void saveImages(active, next.images).catch(report);
       }
       replace(active, next);
     },
     [active, replace, report],
   );
   const { images: pendingImages, quote: quotedMsg } = snapshot.get(active ?? "") ?? empty;
-  return { inputMapRef, pendingImages, quotedMsg, updateExtras, failed };
+  return { inputMapRef, pendingImages, restoringImages, quotedMsg, updateExtras, failed };
 }

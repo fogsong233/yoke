@@ -257,6 +257,7 @@ function DefaultUI({
     uploading,
     setUploading,
     pendingImages,
+    restoringImages,
     quotedMsg,
     updateExtras,
   } = drafts;
@@ -1503,7 +1504,8 @@ function DefaultUI({
   const handleSend = useCallback(async () => {
     const text = (textareaRef.current?.value ?? "").trim();
     const ws = activeWsRef.current;
-    if ((!text && pendingImages.length === 0) || !ws || sendingRef.current) return;
+    if ((!text && pendingImages.length === 0) || !ws || sendingRef.current || restoringImages)
+      return;
     sendingRef.current = true;
     let sent = false;
     try {
@@ -1582,6 +1584,7 @@ function DefaultUI({
     bloom,
     member,
     pendingImages,
+    restoringImages,
     quotedMsg,
     activeWsIdRef,
     inputMapRef,
@@ -2220,7 +2223,12 @@ function DefaultUI({
                     onClick={() => {
                       void handleSend();
                     }}
-                    disabled={(!hasInput && pendingImages.length === 0) || !hasAgents || uploading}
+                    disabled={
+                      (!hasInput && pendingImages.length === 0) ||
+                      !hasAgents ||
+                      uploading ||
+                      restoringImages
+                    }
                     title={
                       targetBusy
                         ? `${targetAgent.name} is busy — message will run next`
