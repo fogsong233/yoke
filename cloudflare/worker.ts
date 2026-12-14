@@ -139,7 +139,18 @@ export class Center {
     );
     const hosts = new Map<string, RemoteHost>();
     for (const id of registry(env).keys()) {
-      const host = new RemoteHost(id, id, "", () => this.panel.changed(host));
+      // The node backs off up to 15 s plus a 10 s handshake. Keep the
+      // channel epoch and replay queue through a short outage only.
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      const host = new RemoteHost(id, id, "", () => {
+        if (grace) clearTimeout(grace);
+        grace = host.channel.connected
+          ? undefined
+          : setTimeout(() => {
+              grace = undefined;
+            }, 30_000);
+        this.panel.changed(host);
+      });
       hosts.set(id, host);
     }
     this.panel = new Panel(hosts, new Store(state));

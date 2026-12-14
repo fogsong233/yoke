@@ -102,7 +102,9 @@ void test(
     const received: string[] = [];
     node.on("message", (raw) => received.push((raw as Buffer).toString()));
     await wait(() => received.length === 1);
-    node.send(JSON.stringify({ epoch: randomUUID(), received: 0 }));
+    const epoch = randomUUID();
+    const center = (JSON.parse(received[0]) as { epoch: string }).epoch;
+    node.send(JSON.stringify({ epoch, received: 0 }));
     node.send(
       JSON.stringify({
         seq: 1,
@@ -123,6 +125,32 @@ void test(
     await wait(() => frames.includes("dirs"));
     assert.equal((await probe()).instance, after.instance);
     assert.equal(received.filter((x) => x.includes('"epoch"')).length, 1);
+    ui.send(JSON.stringify({ type: "list_dirs", hostId: "desktop", prefix: "/cancelled" }));
+    await wait(() => received.some((x) => x.includes("/cancelled")));
+    node.terminate();
+    await wait(() => frames.includes("error"));
+    await sleep(13000);
+    const resumed = new WebSocket(url + "/api/node", {
+      headers: { "x-agent-node": "desktop", Authorization: "Bearer " + token },
+    });
+    sockets.push(resumed);
+    const replay: string[] = [];
+    resumed.on("message", (raw) => replay.push((raw as Buffer).toString()));
+    await wait(() => replay.length === 1);
+    assert.deepEqual(JSON.parse(replay[0]), { epoch: center, peer: epoch, received: 2 });
+    resumed.send(JSON.stringify({ epoch, peer: center, received: request.seq }));
+    await wait(() => replay.length === 2);
+    assert.deepEqual(JSON.parse(replay[1]), { seq: request.seq + 1, payload: null });
+    resumed.send(JSON.stringify({ ack: request.seq + 1 }));
+    resumed.send(
+      JSON.stringify({
+        seq: 3,
+        method: "settings",
+        payload: { accounts: [], projects: {}, defaultAccount: null, quota: [] },
+      }),
+    );
+    await wait(() => replay.includes('{"ack":3}'));
+    assert.equal((await probe()).instance, after.instance);
     const closed = once(ui, "close");
     ui.send(Buffer.from("binary"));
     assert.equal((await closed)[0], 1003);
