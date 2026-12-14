@@ -100,13 +100,21 @@ export const DEFAULT_BRANCH = /^(main|master)$/;
 // The folders the Files panel offers: each live session's working directory
 // (a project's repository and its worktrees), once each.
 export function fileRoots(sessions: Workspace[]): FileRoot[] {
+  const live = sessions.filter((w) => w.archivedAt == null);
+  const multipleHosts = new Set(live.map((w) => w.hostId)).size > 1;
   const seen = new Set<string>();
   const out: FileRoot[] = [];
-  for (const w of sessions) {
-    if (w.archivedAt != null || seen.has(w.cwd)) continue;
-    seen.add(w.cwd);
-    const name = w.cwd.split("/").filter(Boolean).pop() ?? w.cwd;
-    out.push({ label: w.git?.branch ? `${name} · ${w.git.branch}` : name, path: w.cwd });
+  for (const w of live) {
+    const key = JSON.stringify([w.hostId, w.cwd]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = w.cwd.split(/[\\/]/).filter(Boolean).pop() ?? w.cwd;
+    const label = w.git?.branch ? `${name} · ${w.git.branch}` : name;
+    out.push({
+      label: multipleHosts ? `${label} · ${w.hostId}` : label,
+      path: w.cwd,
+      ...(w.hostId && { hostId: w.hostId, wsId: w.id }),
+    });
   }
   return out;
 }

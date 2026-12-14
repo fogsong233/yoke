@@ -782,8 +782,9 @@ function DefaultUI({
     fileTargets[fileScope] ?? (activeWs && { wsId: activeWs.id, ref: WORKSPACE_ROOT, seq: 0 });
   // Where the reader went in the panel, kept for the session without
   // starting the panel over.
-  const keepFile = (ref: FileRef) =>
-    files && setFileTargets((t) => ({ ...t, [fileScope]: { ...files, ref } }));
+  const keepFile = (ref: FileRef, wsId: string) =>
+    files && setFileTargets((t) => ({ ...t, [fileScope]: { ...files, wsId, ref } }));
+  const fileHost = workspaces.find((w) => w.id === files?.wsId)?.hostId;
   const roots = useMemo(() => fileRoots(scope), [scope]);
   // Opens a file named in the chat, relative to a workspace's folder: a
   // message delivered from another session names paths in that session's.
@@ -2388,6 +2389,7 @@ function DefaultUI({
             <FilesPanel
               key={`${files.wsId}:${files.seq}`}
               wsId={files.wsId}
+              hostId={fileHost}
               target={files.ref}
               roots={roots}
               onAsk={askAbout}
@@ -2413,6 +2415,7 @@ function DefaultUI({
             <FilesPanel
               key={activeWs.id}
               wsId={activeWs.id}
+              hostId={activeWs.hostId}
               target={{ path: activeWs.cwd }}
               roots={roots}
               onAsk={askAbout}

@@ -132,13 +132,17 @@ function parentOf(path: string): string {
   return cut <= 0 ? "/" : trimmed.slice(0, cut);
 }
 
+function folderPath(path: string) {
+  return DRIVE.test(path) ? path.replaceAll("\\", "/") : path;
+}
+
 // Within a root, the path from it: after the root picker, or after the
 // root's own name when there is no picker.
 function shownPath(path: string, root: FileRoot | undefined, picker: boolean): string {
   if (!root) return path;
-  const rest = path.slice(root.path.length).replace(/^\//, "");
+  const rest = folderPath(path).slice(root.path.length).replace(/^\//, "");
   if (picker) return rest || "/";
-  const name = root.path.split("/").filter(Boolean).pop() ?? root.path;
+  const name = folderPath(root.path).split("/").filter(Boolean).pop() ?? root.path;
   return rest ? `${name}/${rest}` : name;
 }
 
@@ -261,6 +265,8 @@ function DirView({
 export interface FileRoot {
   label: string;
   path: string;
+  hostId?: string;
+  wsId?: string;
 }
 
 // Read-only preview of a file or folder, in the Files panel: code with line
@@ -271,6 +277,7 @@ export interface FileRoot {
 // (a new key) for each file opened from the chat.
 export function FilesPanel({
   wsId,
+  hostId,
   target,
   roots,
   onAsk,
@@ -279,11 +286,12 @@ export function FilesPanel({
   openFile,
 }: {
   wsId: string;
+  hostId?: string;
   target: FileRef;
   roots: FileRoot[];
   onAsk?: (quote: CodeQuote) => void;
   // Each path the reader opens within the panel.
-  onOpen?: (ref: FileRef) => void;
+  onOpen?: (ref: FileRef, wsId: string) => void;
   // Only the changes of `target`'s folder, a changed file opened elsewhere.
   changesOnly?: boolean;
   openFile?: (path: string) => void;
@@ -348,10 +356,10 @@ export function FilesPanel({
   const path = view?.path ?? ("path" in load && load.path ? load.path : ref.path);
   const raw = `api/file/raw?ws=${encodeURIComponent(wsId)}&path=${encodeURIComponent(path)}`;
   const isMarkdown = view?.kind === "text" && languageFor(path) === "markdown";
-  const go = (next: FileRef) => {
+  const go = (next: FileRef, owner = wsId) => {
     setSource(!!next.line);
     setRef(next);
-    onOpen?.(next);
+    onOpen?.(next, owner);
   };
   const open = (p: string) => go({ path: p });
   // A note reads paths as the board does: notes/... in the project's notes,
@@ -369,8 +377,13 @@ export function FilesPanel({
     });
   };
   // Worktrees usually live inside the repository: the deepest folder wins.
+  const full = folderPath(path);
   const root = roots
-    .filter((r) => path === r.path || path.startsWith(r.path.endsWith("/") ? r.path : `${r.path}/`))
+    .filter((r) => {
+      if (r.hostId !== hostId) return false;
+      const folder = folderPath(r.path);
+      return full === folder || full.startsWith(folder.endsWith("/") ? folder : folder + "/");
+    })
     .reduce<FileRoot | undefined>(
       (a, r) => (a && a.path.length >= r.path.length ? a : r),
       undefined,
@@ -471,12 +484,15 @@ export function FilesPanel({
           <select
             className="fp-roots"
             aria-label="Folder"
-            value={root?.path ?? ""}
-            onChange={(e) => open(e.target.value)}
+            value={root?.wsId ?? root?.path ?? ""}
+            onChange={(e) => {
+              const selected = roots.find((r) => (r.wsId ?? r.path) === e.target.value);
+              if (selected) go({ path: selected.path }, selected.wsId);
+            }}
           >
             {!root && <option value="">Elsewhere</option>}
             {roots.map((r) => (
-              <option key={r.path} value={r.path}>
+              <option key={r.wsId ?? r.path} value={r.wsId ?? r.path}>
                 {r.label}
               </option>
             ))}

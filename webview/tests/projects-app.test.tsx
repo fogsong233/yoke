@@ -470,6 +470,60 @@ describe("the files panel in a project", () => {
   });
   beforeEach(() => vi.stubGlobal("fetch", fetchMock));
 
+  it.each([
+    ["linux", worker.cwd],
+    ["linux", lead.cwd],
+    ["windows", "D:\\repo\\clice"],
+  ])("opens files and changes on %s in %s", async (hostId, cwd) => {
+    const remote = { ...worker, hostId, cwd };
+    const file = cwd + (hostId === "windows" ? "\\" : "/") + "index.ts";
+    const request = vi.fn((url: string) => {
+      const q = new URLSearchParams(url.split("?")[1]);
+      const path = q.get("path");
+      const root = q.get("ws") === lead.id ? lead.cwd : cwd;
+      if (!path) return Promise.resolve(Response.json({ top: root, files: [] }));
+      if (path.endsWith("index.ts"))
+        return Promise.resolve(Response.json({ kind: "text", path: file, content: "x", size: 1 }));
+      return Promise.resolve(
+        Response.json({
+          kind: "dir",
+          path: root,
+          entries: [{ name: "index.ts", dir: false, size: 1 }],
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", request);
+    const { recv } = boot([lead, remote], [project()], lead.id);
+    recv({ type: "workspace_messages", workspaceId: lead.id, messages: [], hasMore: false });
+    frame();
+    fireEvent.click(document.querySelector('.side-rail [aria-label="Files"]')!);
+    await act(async () => {});
+    const picker = () => document.querySelector<HTMLSelectElement>(".fp-roots")!;
+    const choose = async (index: number) => {
+      fireEvent.change(picker(), { target: { value: picker().options[index].value } });
+      await act(async () => {});
+    };
+    expect(picker()?.options).toHaveLength(2);
+    await choose(1);
+    const dir = encodeURIComponent(cwd);
+    expect(request.mock.calls.at(-1)![0]).toBe(`api/file?ws=w1&path=${dir}`);
+    expect(picker().selectedIndex).toBe(1);
+    expect(picker().options[1].textContent).toContain(hostId);
+    await choose(0);
+    expect(request.mock.calls.at(-1)![0]).toBe("api/file?ws=lead&path=%2Frepo%2Fclice");
+    await choose(1);
+    fireEvent.click(document.querySelector(".dir-entry")!);
+    await act(async () => {});
+    expect(picker().selectedIndex).toBe(1);
+    expect(document.querySelector(".fp-path")?.textContent).toBe("index.ts");
+    expect(document.querySelector("a.fp-btn")?.getAttribute("href")).toBe(
+      `api/file/raw?ws=w1&path=${encodeURIComponent(file)}`,
+    );
+    fireEvent.click(document.querySelector(".fp-toggle")!);
+    await act(async () => {});
+    expect(request.mock.calls.at(-1)![0]).toBe(`api/diff?ws=w1&dir=${dir}`);
+  });
+
   it("shows each session its own file or folder, offering every folder of the project", async () => {
     const reply: Message = {
       id: "r1",
