@@ -28,14 +28,21 @@ function write(k: string, value: string) {
 }
 
 export class DraftText {
-  private readonly values = new Map<string, string>();
+  private readonly values = new Map<string, { text: string }>();
   constructor(private readonly onError: () => void) {}
+  snapshot(id: string) {
+    let draft = this.values.get(id);
+    if (!draft) {
+      draft = { text: read(key(id)) ?? "" };
+      this.values.set(id, draft);
+    }
+    return draft;
+  }
   get(id: string) {
-    if (!this.values.has(id)) this.values.set(id, read(key(id)) ?? "");
-    return this.values.get(id);
+    return this.snapshot(id).text;
   }
   set(id: string, text: string) {
-    this.values.set(id, text);
+    this.values.set(id, { text });
     if (!write(key(id), text)) this.onError();
   }
   delete(id: string) {

@@ -18,22 +18,23 @@ export function ReportSwitch({
   if (link?.role !== "worker") return null;
   const reports = !link.unreported;
   if (sheet) {
-    const hint = reports
-      ? "Turning off clears queued requests from the lead."
-      : "Let the lead send work and receive updates.";
+    const onHint = "Turning off clears queued requests from the lead.";
+    const offHint = "Let the lead send work and receive updates.";
     return (
       <button
         type="button"
         className="drawer-report"
         role="switch"
         aria-label="Report to lead"
-        aria-description={hint}
+        aria-description={reports ? onHint : offHint}
         aria-checked={reports}
         disabled={disabled}
         onClick={() => onSet(!reports)}
       >
-        <span>
-          Report to lead<small>{hint}</small>
+        <span className="drawer-report-label">
+          Report to lead
+          <small aria-hidden={!reports}>{onHint}</small>
+          <small aria-hidden={reports}>{offHint}</small>
         </span>
         <span className="drawer-report-track" aria-hidden="true" />
       </button>

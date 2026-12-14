@@ -213,6 +213,59 @@ describe("archiving from the chat header", () => {
   });
 });
 
+it.each([true, false])(
+  "keeps the Bloom group device through the creation dialog and disconnection (project %s)",
+  (isProject) => {
+    vi.stubGlobal("matchMedia", (query: string) =>
+      Object.assign(new EventTarget(), {
+        matches: query.includes("768px") || query.includes("reduce"),
+      }),
+    );
+    const stop = startAppearance();
+    try {
+      updateAppearance({ theme: "bloom" });
+      const hosts = [
+        { id: "local", label: "Windows", type: "local", connected: true },
+        { id: "wsl", label: "Ubuntu", type: "remote", connected: true },
+      ];
+      const remote = isProject
+        ? { ...lead, hostId: "wsl" }
+        : ws("plain", { hostId: "wsl", cwd: "/repo/clice" });
+      const { sock, recv } = boot(
+        [remote, ws("other", { cwd: "/repo/clice" })],
+        isProject ? [project({ hostId: "wsl" })] : [],
+        remote.id,
+      );
+      recv({ type: "hosts_update", hosts });
+      frame();
+      const add = document.querySelector<HTMLButtonElement>(
+        ".drawer-group-header.current .ws-group-add",
+      )!;
+      fireEvent.click(add);
+      const path = document.querySelector<HTMLInputElement>(".dialog .path-field input")!;
+      const host = document.querySelector<HTMLSelectElement>(".dialog select")!;
+      const submit = document.querySelector<HTMLButtonElement>('.dialog button[type="submit"]')!;
+      expect(path.value).toBe("/repo/clice");
+      expect(host.value).toBe("wsl");
+      recv({ type: "hosts_update", hosts: [hosts[0], { ...hosts[1], connected: false }] });
+      expect(host.value).toBe("wsl");
+      expect(submit.disabled).toBe(true);
+      fireEvent.submit(submit.closest("form")!);
+      const creates = () => sock.frames().filter((f) => f.type === "create_workspace");
+      expect(creates()).toEqual([]);
+      recv({ type: "hosts_update", hosts });
+      expect(submit.disabled).toBe(false);
+      fireEvent.click(submit);
+      expect(creates()).toEqual([
+        { type: "create_workspace", name: "clice", path: "/repo/clice", hostId: "wsl" },
+      ]);
+    } finally {
+      act(() => updateAppearance({ theme: "one-dark" }));
+      stop();
+    }
+  },
+);
+
 describe("reporting to the lead from the chat header", () => {
   const open = (name: string) =>
     fireEvent.click(
@@ -520,4 +573,92 @@ describe("files named in a delivered message", () => {
       "/olead/src/a.ts",
     );
   });
+});
+
+describe("Bloom device routing", () => {
+  it.each([false, true])("creates in the selected remote group, project=%s", (isProject) => {
+    vi.stubGlobal("matchMedia", (query: string) =>
+      Object.assign(new EventTarget(), {
+        matches: query.includes("768px") || query.includes("reduce"),
+      }),
+    );
+    const stop = startAppearance();
+    try {
+      updateAppearance({ theme: "bloom" });
+      const local = ws("local-copy", { cwd: "/repo/clice" });
+      const remote = ws("remote-copy", { cwd: "/repo/clice", hostId: "wsl" });
+      const { sock, recv } = isProject
+        ? boot([local, { ...lead, hostId: "wsl" }, worker], [project({ hostId: "wsl" })], local.id)
+        : boot([local, remote], [], local.id);
+      const hosts = (connected: boolean) =>
+        recv({
+          type: "hosts_update",
+          hosts: [
+            { id: "local", label: "Windows", type: "local", connected: true },
+            { id: "wsl", label: "Ubuntu", type: "remote", connected },
+          ],
+        });
+      hosts(true);
+      const rows = Array.from(document.querySelectorAll(".drawer-group"));
+      const group = rows.find((row) =>
+        row.textContent?.includes(isProject ? "clice · lead" : remote.name),
+      );
+      expect(group).toBeTruthy();
+      fireEvent.click(group!.querySelector(".ws-group-add")!);
+      const host = document.querySelector<HTMLSelectElement>(".dialog select")!;
+      const directory = document.querySelector<HTMLInputElement>(".path-field input")!;
+      const button = document.querySelector<HTMLButtonElement>('.dialog button[type="submit"]')!;
+      expect(host.value).toBe("wsl");
+      expect(directory.value).toBe(remote.cwd);
+      fireEvent.focus(directory);
+      act(() => {
+        vi.advanceTimersByTime(140);
+      });
+      const requests = (type: string) =>
+        sock.sent
+          .map((s) => JSON.parse(s) as Record<string, unknown>)
+          .filter((m) => m.type === type);
+      expect(requests("list_dirs").at(-1)).toMatchObject({ hostId: "wsl", prefix: remote.cwd });
+      hosts(false);
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+      expect(requests("create_workspace")).toEqual([]);
+      hosts(true);
+      expect(host.value).toBe("wsl");
+      fireEvent.click(button);
+      expect(requests("create_workspace")).toEqual([
+        { type: "create_workspace", name: "clice", path: remote.cwd, hostId: "wsl" },
+      ]);
+    } finally {
+      act(() => updateAppearance({ theme: "one-dark" }));
+      stop();
+    }
+  });
+});
+
+it("does not offer another device's accounts or quota when a workspace loses its host", () => {
+  const remote = ws("remote", { hostId: "gone" });
+  const { recv } = boot([remote], [], remote.id);
+  recv({ type: "system_status", cpuUsage: 12, memTotal: 1000, memUsed: 400, quota: [] });
+  const windows = {
+    id: "local",
+    type: "local",
+    label: "Windows",
+    connected: true,
+    accounts: ["wrong"],
+    quota: [{ label: "Codex", source: "codex", fiveHour: { utilization: 0.3, resetsAt: 0 } }],
+  };
+  const wsl = {
+    id: "gone",
+    type: "remote",
+    label: "Ubuntu",
+    connected: true,
+    accounts: ["correct"],
+    quota: [],
+  };
+  recv({ type: "hosts_update", hosts: [windows, wsl] });
+  expect(document.querySelector('[aria-label="Account"]')?.textContent).toContain("correct");
+  recv({ type: "hosts_update", hosts: [windows] });
+  expect(document.querySelector('[aria-label="Account"]')).toBeNull();
+  expect(document.querySelector(".sidebar")?.textContent).not.toContain("Codex");
 });

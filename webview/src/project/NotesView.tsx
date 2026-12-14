@@ -1,10 +1,9 @@
-import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { MdBlock, ProsePathContext } from "../chat/markdown";
 import { FileOpenContext, parseFileRef, type FileRef } from "../chat/fileRef";
 import { CodeView, languageFor, type FileView } from "../panels/FilesPanel";
 import { FileIcon, Icon } from "../panels/Icon";
 import { formatSize, utf8Length } from "../format";
-import { inVSCode } from "../vscode";
 
 // The project's notes on the board page: their folders as a tree on the
 // left, a file in full on the right. Paths are as the board writes them:
@@ -355,6 +354,7 @@ export function FilePreview({
 }
 
 export function NotesView({
+  editor,
   project,
   file,
   onOpen,
@@ -363,13 +363,13 @@ export function NotesView({
   onClose,
 }: {
   project: string;
+  editor: boolean;
   file: BoardFile | null;
   onOpen: (path: string) => void;
   onRef: (ref: string) => void;
   onResolve: (path: string) => void;
   onClose: () => void;
 }) {
-  const editor = useMemo(() => inVSCode(), []);
   return (
     <div className={`bp-body bn-page${file ? " has-file" : ""}`}>
       <nav className="bp-nav bn-nav" aria-label="Notes">

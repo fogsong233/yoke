@@ -5,7 +5,7 @@ import { isAgentActive } from "../workspace/agents";
 export const STALE_MS = 3 * 86_400_000;
 
 export interface WorkspaceGroup {
-  // Group key = the workspace cwd, so same-folder workspaces fold together;
+  // Folder groups are scoped to their device;
   // a project's workspaces fold under "project:<id>" wherever they work.
   key: string;
   label: string;
@@ -48,7 +48,12 @@ export function groupWorkspaces(
     const project = ws.projectLink && byId.get(ws.projectLink.projectId);
     // Archived ones without a project are in the flat archived section.
     if (isArchived(ws) && !project) continue;
-    const key = project ? `project:${project.id}` : ws.cwd || "(no path)";
+    const folder = ws.cwd || "(no path)";
+    const key = project
+      ? `project:${project.id}`
+      : ws.hostId && ws.hostId !== "local"
+        ? JSON.stringify([ws.hostId, folder])
+        : folder;
     let entry = byKey.get(key);
     if (!entry) byKey.set(key, (entry = { live: [], archived: [] }));
     (isArchived(ws) ? entry.archived : entry.live).push(ws);
@@ -56,13 +61,16 @@ export function groupWorkspaces(
 
   const groups: WorkspaceGroup[] = [];
   for (const [key, { live, archived }] of byKey) {
-    const project = byId.get(key.slice("project:".length));
+    const project = key.startsWith("project:") ? byId.get(key.slice("project:".length)) : undefined;
     const isLead = (w: Workspace) => (w.projectLink?.role === "lead" ? 1 : 0);
     live.sort((a, b) => isLead(b) - isLead(a) || lastActive(b) - lastActive(a));
     archived.sort((a, b) => lastActive(b) - lastActive(a));
     groups.push({
       key,
-      label: project?.name ?? key.split("/").filter(Boolean).pop() ?? key,
+      label:
+        project?.name ??
+        live[0]?.cwd.split(/[\\/]/).filter(Boolean).pop() ??
+        (live[0]?.cwd || "(no path)"),
       ...(project && { project }),
       workspaces: live,
       archived,

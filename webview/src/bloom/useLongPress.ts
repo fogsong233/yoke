@@ -52,7 +52,7 @@ export function useLongPress(onHold: () => void, enabled = true) {
     document.addEventListener("pointerdown", cancel, options);
     document.addEventListener("pointercancel", cancel, options);
     document.addEventListener("scroll", cancel, options);
-    window.addEventListener("blur", cancel, options);
+    window.addEventListener("blur", cancel, { signal: controller.signal });
     document.addEventListener("pointerup", (event) => (moved(event) ? cancel() : end()), options);
     document.addEventListener(
       "pointermove",

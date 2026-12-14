@@ -1,6 +1,6 @@
 import { Surface } from "../ui/Surface";
 import { memo, startTransition, useEffect, useRef, useState } from "react";
-import type { ModelOption } from "../state/useServer";
+import type { HostInfo, ModelOption } from "../state/useServer";
 import { effortOf } from "./EffortSelect";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
 import { Appearance } from "./Appearance";
@@ -13,8 +13,12 @@ type Change = Omit<Group, "values"> & { values: Values | null };
 const tabs = ["General", "Appearance", "Accounts", "Providers", "Browser", "Login"];
 const id = (g: { section: string; name?: string }) => JSON.stringify([g.section, g.name]);
 
-async function request(body?: { version: string; changes: Change[] }, signal?: AbortSignal) {
-  const res = await fetch("api/settings", {
+async function request(
+  host: string,
+  body?: { version: string; changes: Change[] },
+  signal?: AbortSignal,
+) {
+  const res = await fetch(host ? "api/settings?host=" + encodeURIComponent(host) : "api/settings", {
     method: body ? "PATCH" : "GET",
     signal,
     redirect: "error",
@@ -27,15 +31,31 @@ async function request(body?: { version: string; changes: Change[] }, signal?: A
 }
 
 export const SettingsDialog = memo(function SettingsDialog({
+  hosts,
+  centerSettings = true,
   models,
   onClose,
 }: {
+  hosts?: HostInfo[];
+  centerSettings?: boolean;
   models: ModelOption[];
   onClose: () => void;
 }) {
+  const firstOnline = hosts?.find((h) => h.connected)?.id;
+  const [host, setHost] = useState(() => (centerSettings ? "" : (firstOnline ?? "")));
+  const appearanceOnly = !centerSettings && (!host || !firstOnline);
+  const split =
+    !centerSettings ||
+    !!host ||
+    (hosts !== undefined && (!hosts.length || hosts.some((h) => h.type === "remote")));
+  const offline = !!host && !hosts?.some((h) => h.id === host && h.connected);
+  const pendingSave = useRef<AbortController | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const center = split && !host;
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [changes, setChanges] = useState<Change[]>([]);
-  const [tab, setTab] = useState(tabs[0]);
+  const [selection, setTab] = useState(appearanceOnly ? "Appearance" : tabs[0]);
+  const tab = appearanceOnly ? "Appearance" : selection;
   const local = tab === "Appearance";
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -51,29 +71,65 @@ export const SettingsDialog = memo(function SettingsDialog({
   useDialogKeys(title, close);
   const overlay = useOverlayDismiss(close);
   useEffect(() => {
+    if (!centerSettings && !host && firstOnline) setHost(firstOnline);
+  }, [centerSettings, host, firstOnline]);
+  useEffect(() => {
+    if (appearanceOnly || snapshot || (!centerSettings && offline)) return;
     const controller = new AbortController();
-    void request(undefined, controller.signal)
+    const timer = host ? setTimeout(() => controller.abort(), 20000) : undefined;
+    let active = true;
+    void request(host, undefined, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) startTransition(() => setSnapshot(data));
       })
       .catch(() => {
-        if (!controller.signal.aborted)
-          setError("Could not load settings. Check your connection and sign-in.");
-      });
-    return () => controller.abort();
-  }, [revision]);
+        if (active) setError("Could not load settings. Check your connection and sign-in.");
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [revision, host, appearanceOnly, snapshot, centerSettings, offline]);
+
+  useEffect(() => {
+    if (offline) pendingSave.current?.abort();
+  }, [offline]);
+  useEffect(
+    () => () => {
+      pendingSave.current?.abort();
+    },
+    [],
+  );
 
   async function save() {
-    if (!snapshot || saving || !dirty) return;
+    if (appearanceOnly || !snapshot || saving || !dirty || offline || uncertain) return;
+    const controller = new AbortController();
+    pendingSave.current = controller;
+    const timer = host ? setTimeout(() => controller.abort(), 20000) : undefined;
     setSaving(true);
     setError("");
     try {
-      setSnapshot(await request({ version: snapshot.version, changes }));
+      const data = await Promise.race([
+        request(host, { version: snapshot.version, changes }, controller.signal),
+        new Promise<never>((_, reject) =>
+          controller.signal.addEventListener("abort", () => reject(Error("Interrupted")), {
+            once: true,
+          }),
+        ),
+      ]);
+      setSnapshot(data);
       setChanges([]);
       setSaved(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Save failed. Reload and try again.");
+      if (host) {
+        setUncertain(true);
+        setError("Save result unknown. Reload device settings before retrying.");
+      } else setError(e instanceof Error ? e.message : "Save failed. Reload and try again.");
     } finally {
+      clearTimeout(timer);
+      pendingSave.current = null;
       setSaving(false);
     }
   }
@@ -85,7 +141,7 @@ export const SettingsDialog = memo(function SettingsDialog({
     const values = { ...original?.values, ...pending?.values };
     function replace(next: Values | null | undefined) {
       setSaved(false);
-      setError("");
+      if (!uncertain) setError("");
       setChanges((prev) => {
         const rest = prev.filter((g) => id(g) !== id(group));
         return next === undefined ? rest : [...rest, { ...group, values: next }];
@@ -238,61 +294,108 @@ export const SettingsDialog = memo(function SettingsDialog({
         <div ref={title} tabIndex={-1} id="settings-title" className="dialog-title">
           Settings
         </div>
+        {split && !appearanceOnly && (
+          <label className="dialog-field">
+            <span>Configuration</span>
+            <select
+              value={host}
+              disabled={saving}
+              onChange={(e) => {
+                if (!discard()) return;
+                setChanges([]);
+                setUncertain(false);
+                setSaved(false);
+                setError("");
+                setNames({});
+                setSnapshot(undefined);
+                setTab("General");
+                setHost(e.target.value);
+              }}
+            >
+              {centerSettings && <option value="">Center</option>}
+              {host && !hosts?.some((h) => h.id === host) && (
+                <option value={host} disabled>
+                  {host} · offline
+                </option>
+              )}
+              {hosts?.map((h) => (
+                <option key={h.id} disabled={!h.connected} value={h.id}>
+                  {h.label}
+                  {!h.connected ? " · offline" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="settings-tabs">
-          {tabs.map((t) => (
-            <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
-              {t}
-            </button>
-          ))}
+          {tabs
+            .filter((t) => {
+              if (appearanceOnly) return t === "Appearance";
+              if (!split || t === "General" || t === "Appearance") return true;
+              return center ? t === "Login" : t !== "Login";
+            })
+            .map((t) => (
+              <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
+                {t}
+              </button>
+            ))}
         </div>
         <fieldset key={tab} disabled={!local && saving} className="settings-content">
           {local && <Appearance />}
           {!local && !snapshot && !error && <p className="dialog-body">Loading settings…</p>}
           {snapshot && tab === "General" && (
             <>
-              <p className="dialog-body">Defaults for new project leads and workers.</p>
-              <label className="dialog-field">
-                <span>Model</span>
-                <select
-                  value={model}
-                  onChange={(e) => projects.update({ model: e.target.value || null, effort: null })}
-                >
-                  <option value="">System default</option>
-                  {model && !models.some((m) => m.id === model) && <option>{model}</option>}
-                  {models.map((m) => (
-                    <option value={m.id} key={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {(levels.length > 0 || effort) && (
-                <label className="dialog-field">
-                  <span>Reasoning effort</span>
-                  <select
-                    value={effort}
-                    onChange={(e) => projects.update({ effort: e.target.value || null })}
-                  >
-                    <option value="">Model default</option>
-                    {Array.from(new Set([...levels, effort].filter(Boolean))).map((l) => (
-                      <option key={l}>{l}</option>
-                    ))}
-                  </select>
-                </label>
+              {!center && (
+                <>
+                  <p className="dialog-body">Defaults for new project leads and workers.</p>
+                  <label className="dialog-field">
+                    <span>Model</span>
+                    <select
+                      value={model}
+                      onChange={(e) =>
+                        projects.update({ model: e.target.value || null, effort: null })
+                      }
+                    >
+                      <option value="">System default</option>
+                      {model && !models.some((m) => m.id === model) && <option>{model}</option>}
+                      {models.map((m) => (
+                        <option value={m.id} key={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {(levels.length > 0 || effort) && (
+                    <label className="dialog-field">
+                      <span>Reasoning effort</span>
+                      <select
+                        value={effort}
+                        onChange={(e) => projects.update({ effort: e.target.value || null })}
+                      >
+                        <option value="">Model default</option>
+                        {Array.from(new Set([...levels, effort].filter(Boolean))).map((l) => (
+                          <option key={l}>{l}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </>
               )}
-              <Surface className="settings-group">
-                {editor("workspace").field(
-                  "archive_after_days",
-                  "Archive idle workspaces after (days, 0 disables)",
-                  "number",
-                )}
-                {editor("server").field(
-                  "remote_uploads_url",
-                  "Remote uploads URL",
-                  "url",
-                  "Optional",
-                )}
-              </Surface>
+              {!host && (
+                <Surface className="settings-group">
+                  {editor("workspace").field(
+                    "archive_after_days",
+                    "Archive idle workspaces after (days, 0 disables)",
+                    "number",
+                  )}
+                  {editor("server").field(
+                    "remote_uploads_url",
+                    "Remote uploads URL",
+                    "url",
+                    "Optional",
+                  )}
+                </Surface>
+              )}
             </>
           )}
           {snapshot && tab === "Accounts" && (
@@ -373,6 +476,7 @@ export const SettingsDialog = memo(function SettingsDialog({
                 if (discard()) {
                   setSnapshot(undefined);
                   setChanges([]);
+                  setUncertain(false);
                   setError("");
                   setSaved(false);
                   setRevision(revision + 1);
@@ -387,7 +491,11 @@ export const SettingsDialog = memo(function SettingsDialog({
             {dirty && !local ? "Cancel" : "Close"}
           </button>
           {!local && (
-            <button className="btn-primary" disabled={!dirty || saving} onClick={() => void save()}>
+            <button
+              className="btn-primary"
+              disabled={!dirty || saving || offline || uncertain}
+              onClick={() => void save()}
+            >
               {saving ? "Saving…" : "Save changes"}
             </button>
           )}

@@ -230,6 +230,243 @@ it("keeps fold, rename, create, archive and workspace hold actions separate from
   expect(drawer).toMatch(/\.task-hover \{[^}]*position: static;[^}]*pointer-events: auto/);
 });
 
+const devices: NonNullable<SidebarProps["hosts"]> = [
+  { id: "local", label: "Windows", type: "local", connected: true },
+  { id: "wsl", label: "Ubuntu", type: "remote", connected: true },
+];
+it.each([true, false])(
+  "uses the original directory and host for identical paths across devices (Bloom %s)",
+  (bloom) => {
+    const p = props();
+    const base = { ...p.workspaces[0], projectLink: undefined };
+    p.workspaces = [
+      base,
+      { ...base, id: "other", hostId: "wsl" },
+      { ...base, id: "root", hostId: "wsl", cwd: "/" },
+    ];
+    p.projects = [];
+    p.hosts = devices;
+    if (!bloom) p.onCloseDrawer = undefined;
+    const { container, getByTitle, rerender } = render(<Sidebar {...p} />);
+    const plus = (path: string, host: string) =>
+      getByTitle("New workspace in " + path + " · " + host);
+    for (const [id, label] of [
+      ["local", "Windows"],
+      ["wsl", "Ubuntu"],
+    ]) {
+      const add = plus("/sample", label + " · online");
+      const header = add.closest(".ws-group-header")!;
+      if (bloom) {
+        expect(header.textContent).not.toContain(label);
+        const toggle = header.querySelector(".ws-group-toggle")!;
+        expect(toggle.getAttribute("aria-label")).toContain(label + " · online");
+        fireEvent.keyDown(toggle, { key: "F10", shiftKey: true });
+        const sheet = document.querySelector(".project-sheet")!;
+        expect(sheet.querySelector(".sheet-device")?.textContent).toBe(label + " · online");
+        expect(sheet.querySelector(".bloom-scroll button")).toBeNull();
+        fireEvent.keyDown(sheet, { key: "Escape" });
+      } else {
+        expect(header.querySelector(".task-meta")?.textContent).toBe(label + " · online");
+      }
+      expect(header.querySelector(".ws-group-label")?.textContent).toBe("sample");
+      fireEvent.click(add);
+      expect(p.onCreateIn).toHaveBeenLastCalledWith("/sample", id);
+    }
+    expect(
+      plus("/", "Ubuntu · online").closest(".ws-group-header")?.querySelector(".ws-group-label")
+        ?.textContent,
+    ).toBe("/");
+    expect(container.innerHTML).not.toContain('["wsl","/sample"]');
+    expect(p.onToggleGroup).not.toHaveBeenCalled();
+    expect(p.onSelect).not.toHaveBeenCalled();
+    rerender(<Sidebar {...p} hosts={[devices[1]]} />);
+    fireEvent.click(plus("/sample", "local · offline"));
+    expect(p.onCreateIn).toHaveBeenLastCalledWith("/sample", "local");
+    rerender(<Sidebar {...p} hosts={devices.map((h) => ({ ...h, label: "Desktop" }))} />);
+    expect(plus("/sample", "local · online")).toBeTruthy();
+    expect(plus("/sample", "wsl · online")).toBeTruthy();
+  },
+);
+
+it.each([true, false])(
+  "labels same-name projects and creates on the project device even with remote workers (Bloom %s)",
+  (bloom) => {
+    const p = props();
+    if (!bloom) p.onCloseDrawer = undefined;
+    p.hosts = devices;
+    const project = p.projects![0];
+    p.projects = [
+      { ...project, hostId: "wsl" },
+      { ...project, id: "other", hostId: "local", leadWorkspaceId: "otherLead" },
+    ];
+    p.workspaces = [
+      { ...p.workspaces[1], cwd: "C:/tasks/layout" },
+      { ...p.workspaces[0], id: "otherLead", projectLink: { projectId: "other", role: "lead" } },
+    ];
+    p.activeWsId = "worker";
+    const { getByTitle, getByText, rerender } = render(<Sidebar {...p} />);
+    const plus = (host: string) => getByTitle("New session in Sample · " + host);
+    const remote = plus("Ubuntu · online");
+    const header = remote.closest(".ws-group-header")!;
+    const row = getByText("Layout").closest(".task-item")!;
+    if (bloom) {
+      expect(header.textContent).not.toContain("Ubuntu");
+      expect(header.querySelector(".ws-group-branch")?.textContent).toBe("fix/layout");
+      expect(row.textContent).not.toContain("Windows");
+      expect(
+        row.querySelector(".task-name-text .clip + .drawer-device")?.getAttribute("aria-label"),
+      ).toBe("Windows · online");
+      fireEvent.contextMenu(row);
+      expect(document.querySelector(".sheet-device")?.textContent).toBe("Windows · online");
+      fireEvent.keyDown(document.querySelector(".project-sheet")!, { key: "Escape" });
+    } else {
+      expect(header.textContent).toContain("Ubuntu · online");
+      expect(row.textContent).toContain("Windows · online");
+      expect(row.querySelector(".drawer-device")).toBeNull();
+    }
+    fireEvent.click(remote);
+    expect(p.onCreateIn).toHaveBeenCalledExactlyOnceWith("/sample", "wsl");
+    fireEvent.click(plus("Windows · online"));
+    expect(p.onCreateIn).toHaveBeenLastCalledWith("/sample", "local");
+    if (bloom) {
+      fireEvent.contextMenu(header.querySelector(".ws-group-toggle")!);
+      expect(document.querySelector(".sheet-device")?.textContent).toBe("Ubuntu · online");
+    }
+    rerender(
+      <Sidebar {...p} hosts={devices.map((h) => ({ ...h, connected: h.id === "local" }))} />,
+    );
+    if (bloom) {
+      expect(document.querySelector(".sheet-device")?.textContent).toBe("Ubuntu · offline");
+      fireEvent.keyDown(document.querySelector(".project-sheet")!, { key: "Escape" });
+    }
+    fireEvent.click(plus("Ubuntu · offline"));
+    expect(p.onCreateIn).toHaveBeenLastCalledWith("/sample", "wsl");
+    expect(p.onSelect).not.toHaveBeenCalled();
+  },
+);
+
+it("hides clouds on both devices when each worker runs alongside its own project", () => {
+  const p = props();
+  const [lead, worker] = p.workspaces;
+  const project = p.projects![0];
+  const { container, getByText, rerender } = render(<Sidebar {...p} hosts={[devices[0]]} />);
+  expect(container.querySelector(".drawer-device")).toBeNull();
+  p.hosts = devices;
+  p.projects = [
+    { ...project, hostId: "local" },
+    { ...project, id: "linux", name: "Docs", hostId: "wsl", leadWorkspaceId: "linux-lead" },
+  ];
+  p.workspaces = [
+    lead,
+    worker,
+    {
+      ...lead,
+      id: "linux-lead",
+      name: "Docs lead",
+      hostId: "wsl",
+      projectLink: { projectId: "linux", role: "lead" },
+    },
+    {
+      ...worker,
+      id: "linux-worker",
+      name: "Proofread",
+      hostId: "wsl",
+      projectLink: { projectId: "linux", role: "worker" },
+    },
+  ];
+  rerender(<Sidebar {...p} groupOverrides={{ "project:linux": true }} />);
+  expect(getByText("Layout")).toBeTruthy();
+  expect(getByText("Proofread")).toBeTruthy();
+  expect(container.querySelector(".drawer-device, .task-meta")).toBeNull();
+  fireEvent.contextMenu(getByText("Proofread"));
+  expect(document.querySelector(".sheet-device")?.textContent).toBe("Ubuntu · online");
+});
+
+it("uses one cloud directly after each cross-device worker name, including archived ones", () => {
+  const p = props();
+  const [lead, worker, old] = p.workspaces;
+  p.hosts = [...devices, { ...devices[1], id: "lab", label: "Lab" }];
+  p.workspaces = [
+    { ...lead, git: null },
+    worker,
+    { ...worker, id: "remote", name: "Remote", hostId: "wsl" },
+    { ...worker, id: "lab", name: "Lab worker", hostId: "lab" },
+    { ...old, hostId: "wsl" },
+  ];
+  const { container, getByText, rerender } = render(<Sidebar {...p} />);
+  expect(container.querySelector(".drawer-details")).toBeNull();
+  expect(drawer).toMatch(/\.task-hover \.task-time \{[^}]*margin-inline-start: 7px/);
+  const mark = (name: string) => {
+    const label = getByText(name);
+    const cloud = label.closest(".task-item")!.querySelector(".drawer-device");
+    if (cloud) {
+      expect(label.matches(".task-name-text > .clip")).toBe(true);
+      expect(cloud.previousElementSibling).toBe(label);
+    }
+    return cloud;
+  };
+  expect(mark("Lead")).toBeNull();
+  expect(mark("Layout")).toBeNull();
+  expect(container.querySelectorAll(".drawer-device")).toHaveLength(2);
+  const remote = mark("Remote")!;
+  expect(remote.textContent).toBe("");
+  expect(remote.getAttribute("aria-label")).toBe("Ubuntu · online");
+  expect(remote.closest(".task-item")!.querySelector(".unread-badge")?.textContent).toBe("7");
+  expect(mark("Lab worker")?.querySelector("path")?.getAttribute("d")).toBe(
+    remote.querySelector("path")!.getAttribute("d"),
+  );
+  fireEvent.click(getByText("Archived"));
+  expect(mark("Old work")?.getAttribute("aria-label")).toBe("Ubuntu · online");
+  expect(container.querySelector(".task-meta")).toBeNull();
+  const shape = remote.querySelector("path")!.getAttribute("d");
+  rerender(<Sidebar {...p} hosts={[devices[0]]} />);
+  expect(mark("Remote")?.querySelector("path")?.getAttribute("d")).toBe(shape);
+  expect(mark("Remote")?.getAttribute("aria-label")).toBe("wsl · offline");
+  fireEvent.contextMenu(getByText("Layout"));
+  expect(document.querySelector(".sheet-device")?.textContent).toBe("Windows · online");
+});
+
+it.each([undefined, 5])(
+  "compares the cloud to the lead even if the project device differs (archived %s)",
+  (archivedAt) => {
+    const p = props();
+    const [lead, worker, old] = p.workspaces;
+    p.hosts = devices;
+    p.projects = [{ ...p.projects![0], hostId: "local" }];
+    p.workspaces = [
+      { ...lead, archivedAt, hostId: "wsl" },
+      worker,
+      { ...worker, id: "same", name: "Same as lead", hostId: "wsl" },
+      old,
+      { ...old, id: "same-old", name: "Same archived", hostId: "wsl" },
+    ];
+    const { getByText, getByTitle, container } = render(<Sidebar {...p} />);
+    fireEvent.click(container.querySelector(".ws-archive-toggle")!);
+    const cloud = (name: string) =>
+      getByText(name).closest(".task-item")!.querySelector(".drawer-device");
+    for (const name of ["Layout", "Old work"]) {
+      expect(cloud(name)?.getAttribute("aria-label")).toBe("Windows · online");
+      expect(cloud(name)?.previousElementSibling).toBe(getByText(name));
+    }
+    for (const name of ["Lead", "Same as lead", "Same archived"]) expect(cloud(name)).toBeNull();
+    fireEvent.click(getByTitle("New session in Sample · Windows · online"));
+    expect(p.onCreateIn).toHaveBeenCalledWith("/sample", "local");
+  },
+);
+
+it("uses an archived lead before falling back to local for a legacy project without a device", () => {
+  const p = props();
+  p.hosts = devices;
+  const [lead, worker] = p.workspaces;
+  p.workspaces = [{ ...lead, archivedAt: 1, hostId: "wsl" }, worker];
+  const { getByTitle, rerender } = render(<Sidebar {...p} />);
+  fireEvent.click(getByTitle("New session in Sample · Ubuntu · online"));
+  expect(p.onCreateIn).toHaveBeenCalledWith("/sample", "wsl");
+  rerender(<Sidebar {...p} workspaces={[{ ...worker, hostId: "wsl" }]} />);
+  fireEvent.click(getByTitle("New session in Sample · Windows · online"));
+  expect(p.onCreateIn).toHaveBeenLastCalledWith("/sample", "local");
+});
+
 it("shares the project group layout with ordinary folders without exposing project actions", () => {
   const p = props();
   const ws = {
@@ -388,6 +625,80 @@ it("opens reporting only on a Bloom worker and requires a separate press after t
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("aligns the device subtitle with the handle and allows long host names in all three Bloom sheets", () => {
+  const p = props();
+  const host = "lab-" + "longname".repeat(10);
+  p.hosts = [
+    { id: "local", label: host, connected: true, type: "local" },
+    { id: "wsl", label: "Ubuntu", connected: false, type: "remote" },
+  ];
+  p.workspaces.push({
+    ...p.workspaces[0],
+    projectLink: undefined,
+    id: "plain",
+    hostId: "wsl",
+    cwd: "/extra",
+    name: "Plain",
+  });
+  const { getByText, getByRole } = render(<Sidebar {...p} />);
+  for (const [label, scope, device] of [
+    ["Sample", "Project", host + " · online"],
+    ["Layout", "Workspace", host + " · online"],
+    ["extra", "Folder", "Ubuntu · offline"],
+  ]) {
+    fireEvent.contextMenu(getByText(label));
+    const dialog = getByRole("dialog", { name: scope + " actions for " + label });
+    expect(dialog.querySelector(".bloom-handle + .bloom-scroll > .sheet-device")?.textContent).toBe(
+      device,
+    );
+    fireEvent.keyDown(dialog, { key: "Escape" });
+  }
+  expect(drawer).toMatch(
+    /\.project-sheet :is\(\.bloom-handle, \.sheet-device\) \{[^}]*padding-inline: 3px;[^}]*overflow-wrap: anywhere/,
+  );
+  expect(drawer).toMatch(/&:has\(> \.sheet-device\) \{[^}]*border-radius: 0 0 22px 22px/);
+});
+
+it("keeps both wrap heights in one grid cell while the Report thumb and description follow the worker", () => {
+  const p = props();
+  p.onSetReporting = vi.fn();
+  const { getByRole, getByText, rerender } = render(<Sidebar {...p} />);
+  fireEvent.contextMenu(getByText("Layout"));
+  const toggle = getByRole("switch", { name: "Report to lead" });
+  const track = toggle.querySelector(".drawer-report-track")!;
+  const hints = toggle.querySelectorAll(".drawer-report-label small");
+  expect(hints).toHaveLength(2);
+  const check = (reports: boolean) => {
+    expect(getByRole("switch")).toBe(toggle);
+    expect(toggle.querySelector(".drawer-report-track")).toBe(track);
+    expect(toggle.getAttribute("aria-checked")).toBe(String(reports));
+    const visible = hints[reports ? 0 : 1];
+    expect(visible.textContent).toContain(reports ? "clears queued requests" : "receive updates");
+    expect(toggle.getAttribute("aria-description")).toBe(visible.textContent);
+    expect(toggle.querySelector('small[aria-hidden="false"]')).toBe(visible);
+    expect(toggle.querySelector('small[aria-hidden="true"]')).toBe(hints[reports ? 1 : 0]);
+  };
+  check(true);
+  for (const unreported of [true, false]) {
+    fireEvent.click(toggle);
+    expect(p.onSetReporting).toHaveBeenLastCalledWith("worker", !unreported);
+    check(unreported);
+    const workspaces = p.workspaces.map((w) =>
+      w.id === "worker" && w.projectLink
+        ? { ...w, projectLink: { ...w.projectLink, unreported } }
+        : w,
+    );
+    rerender(<Sidebar {...p} workspaces={workspaces} />);
+    check(!unreported);
+  }
+  expect(drawer).toMatch(/\.project-sheet \.bloom-scroll button\.drawer-report \{[^}]*scale: 1/);
+  expect(drawer).toMatch(/\.drawer-report-label \{[^}]*display: grid;[^}]*overflow-wrap: anywhere/);
+  expect(drawer).toMatch(/small \{[^}]*grid-area: 2 \/ 1;[^}]*aria-hidden="true"[^}]*opacity: 0/);
+  expect(drawer).toMatch(
+    /prefers-reduced-motion: no-preference\) \{\s*small \{[^]+?\.drawer-report-track::before \{[^}]*translate 260ms/,
+  );
 });
 
 it("offers archive or restore on workspace hold, blocks busy archives and keeps delete a separate confirmation", () => {
@@ -669,6 +980,7 @@ it("requires an intentional hold and a separate action press, never treating rel
       () => pointer("move", row, 60, 131),
       () => pointer("cancel"),
       () => fireEvent.scroll(container.querySelector(".task-list")!),
+      () => window.dispatchEvent(new Event("blur")),
       () => pointer("down", document.body),
     ]) {
       pointer("down");
@@ -685,7 +997,9 @@ it("requires an intentional hold and a separate action press, never treating rel
     hold();
     expect(queryByRole("dialog")).toBeNull();
     expect(p.onToggleGroup).toHaveBeenCalledTimes(1);
+    container.querySelector<HTMLButtonElement>('[title="Close workspaces"]')!.focus();
     pointer("down", getByText("Sample"));
+    row.focus();
     hold();
     const menu = getByRole("dialog", { name: "Project actions for Sample" });
     expect(menu.classList.contains("bloom-sheet")).toBe(true);

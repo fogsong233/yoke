@@ -1,6 +1,6 @@
 import { Surface } from "../ui/Surface";
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { Workspace, Project, SystemStatus, SearchHit } from "../state/useServer";
+import type { HostInfo, Workspace, Project, SystemStatus, SearchHit } from "../state/useServer";
 import {
   groupWorkspaces,
   isGroupExpanded,
@@ -372,7 +372,8 @@ export interface SidebarProps {
   onJump: (wsId: string, msgId: string) => void;
   onCreate: () => void;
   // Create a workspace in a group's folder (the "+" on the group header).
-  onCreateIn: (cwd: string) => void;
+  hosts?: HostInfo[];
+  onCreateIn: (cwd: string, hostId?: string) => void;
   onReplayDemo: () => void;
   onSettings?: () => void;
   onAppearance?: () => void;
@@ -472,6 +473,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     const link = ws.projectLink;
     const lead = link?.role === "lead";
     return {
+      device: device(ws.hostId),
       report:
         link?.role === "worker" && p.onSetReporting ? (
           <ReportSwitch
@@ -493,7 +495,51 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       busy: ws.agents.some(isAgentActive),
     };
   };
-  const archivedItem = (ws: Workspace, folder: string | null) => (
+  const hasRemote =
+    p.workspaces.some((w) => w.hostId && w.hostId !== "local") ||
+    p.projects?.some((project) => project.hostId && project.hostId !== "local");
+  const singleLocal =
+    !p.hosts || (p.hosts.length === 1 && p.hosts[0].id === "local" && p.hosts[0].connected);
+  const device = (id: string) => {
+    if (id === "local" && !hasRemote && (singleLocal || !p.hosts?.length)) return;
+    const host = p.hosts?.find((h) => h.id === id);
+    const duplicate = host && p.hosts?.some((h) => h.id !== id && h.label === host.label);
+    const label = host?.label && !duplicate ? host.label : id;
+    return label + (host?.connected ? " · online" : " · offline");
+  };
+  const deviceLine = (ws: Workspace) => {
+    if (bloom) return null;
+    const text = device(ws.hostId);
+    return (
+      text && (
+        <div className="task-meta" title={ws.hostId}>
+          {text}
+        </div>
+      )
+    );
+  };
+  const deviceMark = (ws: Workspace, leadHost?: string) => {
+    if (
+      !bloom ||
+      !leadHost ||
+      !ws.hostId ||
+      ws.hostId === leadHost ||
+      ws.projectLink?.role !== "worker"
+    )
+      return null;
+    return (
+      <svg
+        className="drawer-device"
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        role="img"
+        aria-label={device(ws.hostId)}
+      >
+        <path d="M4.2 13a3.9 3.9 0 0 1-.7-7.7A4.8 4.8 0 0 1 12.8 7a3 3 0 0 1-.4 6Z" />
+      </svg>
+    );
+  };
+  const archivedItem = (ws: Workspace, folder: string | null, leadHost?: string) => (
     <WorkspaceRow
       bloom={!!bloom}
       name={ws.name}
@@ -508,6 +554,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         <div className="task-name">
           <span className="task-name-text">
             <span className="clip">{ws.name}</span>
+            {deviceMark(ws, leadHost)}
           </span>
           {!bloom && (
             <span className="task-time">
@@ -515,6 +562,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
             </span>
           )}
         </div>
+        {deviceLine(ws)}
         {folder && <div className="task-meta">{folder}</div>}
       </div>
       <span className="task-hover">
@@ -525,7 +573,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   );
 
   // A group's archived sessions, folded until asked for (or one is open).
-  const archiveList = (g: WorkspaceGroup, list: Workspace[]) => {
+  const archiveList = (g: WorkspaceGroup, list: Workspace[], leadHost?: string) => {
     const open = openArchives.has(g.key) || list.some((w) => w.id === p.activeWsId);
     const root = g.project?.root;
     return (
@@ -557,6 +605,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
             archivedItem(
               w,
               w.cwd === root ? null : (w.cwd.split("/").filter(Boolean).pop() ?? w.cwd),
+              leadHost,
             ),
           )}
       </>
@@ -574,6 +623,21 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     const lead = g.project
       ? [...g.workspaces, ...g.archived].find((w) => w.projectLink?.role === "lead")
       : undefined;
+    const leadHost = lead?.hostId ?? g.project?.hostId;
+    const root = g.project?.root ?? g.workspaces[0].cwd;
+    const hostId = g.project
+      ? (g.project.hostId ?? lead?.hostId ?? "local")
+      : g.workspaces[0].hostId;
+    const source = device(hostId);
+    const add = {
+      title:
+        (g.project ? `New session in ${g.label}` : `New workspace in ${root}`) +
+        (source ? " · " + source : ""),
+      onClick: () => {
+        if (hostId === "local" && singleLocal) p.onCreateIn(root);
+        else p.onCreateIn(root, hostId);
+      },
+    };
     const workers = g.workspaces.filter((w) => w !== lead);
     const items = bloom && lead ? [lead, ...workers] : workers;
     const past = g.archived.filter((w) => w !== lead);
@@ -632,6 +696,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
                     <span className="clip" title={ws.name}>
                       {ws.name}
                     </span>
+                    {deviceMark(ws, leadHost)}
                     {isLead && ws.archivedAt != null && (
                       <span className="task-role-tag">Archived</span>
                     )}
@@ -645,6 +710,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
                     )}
                   </span>
                 </div>
+                {ws.hostId !== hostId && deviceLine(ws)}
               </div>
               <span className="task-hover">
                 <span className="task-time">
@@ -655,7 +721,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
             </WorkspaceRow>
           );
         })}
-        {past.length > 0 && archiveList(g, past)}
+        {past.length > 0 && archiveList(g, past, leadHost)}
       </div>
     );
     if (bloom) {
@@ -663,6 +729,9 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         <BloomGroup
           key={g.key}
           group={g}
+          root={root}
+          device={source}
+          add={add}
           expanded={expanded}
           current={current}
           toggle={toggle}
@@ -684,7 +753,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       <Surface key={g.key} className="ws-group">
         <div
           className={`ws-group-header${g.project ? " ws-group-project" : ""}${lead && lead.id === p.activeWsId ? " active" : ""}${current ? " current" : ""}`}
-          title={lead ? `Open the lead of ${g.label}` : (g.project?.root ?? g.key)}
+          title={lead ? `Open the lead of ${g.label}` : root}
           onClick={() => (lead ? p.onSelect(lead.id) : toggle())}
         >
           {lead && !hasContent ? (
@@ -730,16 +799,21 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
               {g.label}
             </span>
           )}
+          {source && (
+            <span className="task-meta" title={hostId}>
+              {source}
+            </span>
+          )}
           {leadUnread > 0 && lead!.id !== p.activeWsId && (
             <span className="unread-badge">{leadUnread}</span>
           )}
           {branch}
           <button
             className="ws-group-add"
-            title={g.project ? `New session in ${g.project.name}` : `New workspace in ${g.key}`}
+            title={add.title}
             onClick={(e) => {
               e.stopPropagation();
-              p.onCreateIn(g.project?.root ?? g.key);
+              add.onClick();
             }}
           >
             <Icon name="plus" />

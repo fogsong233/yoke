@@ -372,7 +372,7 @@ describe("CreateWorkspaceDialog", () => {
     const onCreate = vi.fn();
     const { getByPlaceholderText, getByText, queryByRole } = render(
       <CreateWorkspaceDialog
-        hosts={[]}
+        hosts={[{ id: "local", type: "local", label: "Local", connected: true }]}
         onClose={() => {}}
         onCreate={onCreate}
         onListDirs={() => {}}
@@ -391,7 +391,7 @@ describe("CreateWorkspaceDialog", () => {
     const onClose = vi.fn();
     const { getByPlaceholderText, container } = render(
       <CreateWorkspaceDialog
-        hosts={[]}
+        hosts={[{ id: "local", type: "local", label: "Local", connected: true }]}
         onClose={onClose}
         onCreate={() => {}}
         onListDirs={() => {}}

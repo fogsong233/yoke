@@ -11,11 +11,14 @@ import type { SidebarProps } from "./Sidebar";
 
 type Actions = Pick<
   SidebarProps,
-  "onCreateIn" | "onRenameProject" | "onArchiveProject" | "onRestoreProject" | "onDeleteProject"
+  "onRenameProject" | "onArchiveProject" | "onRestoreProject" | "onDeleteProject"
 >;
 
 export function BloomGroup({
   group,
+  root,
+  device,
+  add,
   expanded,
   current,
   toggle,
@@ -25,6 +28,9 @@ export function BloomGroup({
 }: {
   sessions: () => ReactNode;
   group: WorkspaceGroup;
+  root: string;
+  device?: string;
+  add: { title: string; onClick: () => void };
   expanded: boolean;
   current: boolean;
   toggle: () => void;
@@ -32,11 +38,12 @@ export function BloomGroup({
   children: ReactNode;
 }) {
   const { project, label } = group;
-  const root = project?.root ?? group.key;
+
   const trigger = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const hold = useLongPress(() => setMenu(true), !!project && !menu);
+  const canHold = !!(project || device);
+  const hold = useLongPress(() => setMenu(true), canHold && !menu);
   const [closing, setClosing] = useState(false);
   useEffect(() => {
     if (!closing) return;
@@ -64,13 +71,19 @@ export function BloomGroup({
             as="button"
             ref={trigger}
             className="ws-group-toggle"
-            aria-label={`${expanded ? "Fold" : "Unfold"} ${label}`}
+            aria-label={`${expanded ? "Fold" : "Unfold"} ${label}${device ? " · " + device : ""}`}
             aria-expanded={expanded}
-            aria-description={project ? "Hold or press Shift+F10 for project actions" : undefined}
+            aria-description={
+              project
+                ? "Hold or press Shift+F10 for project actions"
+                : device
+                  ? "Hold or press Shift+F10 for device details"
+                  : undefined
+            }
             title={root}
-            {...(project && hold)}
+            {...(canHold && hold)}
             onKeyDown={(e) => {
-              if (project && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+              if (canHold && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
                 e.preventDefault();
                 setMenu(true);
               }
@@ -90,11 +103,7 @@ export function BloomGroup({
             {children}
           </Surface>
         )}
-        <button
-          className="ws-group-add"
-          title={project ? `New session in ${label}` : `New workspace in ${root}`}
-          onClick={() => actions.onCreateIn(root)}
-        >
+        <button className="ws-group-add" {...add}>
           <BloomIcon name="add" />
         </button>
       </Surface>
@@ -108,22 +117,25 @@ export function BloomGroup({
       >
         {(expanded || closing) && sessions()}
       </div>
-      {project && menu && (
+      {menu && (
         <ActionSheet
-          name={project.name}
-          scope="Project"
-          rename={actions.onRenameProject && (() => setRenaming(true))}
+          name={label}
+          scope={project ? "Project" : "Folder"}
+          device={device}
+          rename={project && actions.onRenameProject && (() => setRenaming(true))}
           archive={
-            !project.archivedAt && actions.onArchiveProject
+            project && !project.archivedAt && actions.onArchiveProject
               ? () => actions.onArchiveProject?.(project.id)
               : undefined
           }
           restore={
-            project.archivedAt && actions.onRestoreProject
+            project?.archivedAt && actions.onRestoreProject
               ? () => actions.onRestoreProject?.(project.id)
               : undefined
           }
-          onDelete={actions.onDeleteProject && (() => actions.onDeleteProject?.(project.id))}
+          onDelete={
+            project && actions.onDeleteProject && (() => actions.onDeleteProject?.(project.id))
+          }
           close={() => {
             setMenu(false);
             trigger.current?.focus({ preventScroll: true });
@@ -144,6 +156,7 @@ const glyphs = {
 export function WorkspaceRow({
   bloom,
   name,
+  device,
   title,
   className,
   onSelect,
@@ -156,6 +169,7 @@ export function WorkspaceRow({
 }: {
   bloom: boolean;
   name: string;
+  device?: string;
   title?: string;
   className: string;
   onSelect: () => void;
@@ -169,7 +183,7 @@ export function WorkspaceRow({
   const trigger = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<"actions" | "confirm" | null>(null);
   const menu = mode === "actions";
-  const managed = !!(report || onDelete || onArchive || onRestore);
+  const managed = !!(device || report || onDelete || onArchive || onRestore);
   const hold = useLongPress(() => setMode("actions"), bloom && managed && !mode);
   const close = () => {
     setMode(null);
@@ -212,6 +226,7 @@ export function WorkspaceRow({
         <ActionSheet
           name={name}
           scope="Workspace"
+          device={device}
           report={report}
           archive={onArchive}
           restore={onRestore}
@@ -240,6 +255,7 @@ export function WorkspaceRow({
 function ActionSheet({
   name,
   scope,
+  device,
   report,
   archive,
   restore,
@@ -249,7 +265,8 @@ function ActionSheet({
   close,
 }: {
   name: string;
-  scope: "Project" | "Workspace";
+  scope: "Project" | "Workspace" | "Folder";
+  device?: string;
   report?: ReactNode;
   archive?: () => void;
   restore?: () => void;
@@ -328,6 +345,7 @@ function ActionSheet({
             pressed.current = null;
           }}
         >
+          {device && <div className="sheet-device">{device}</div>}
           {report}
           {action("Rename", rename)}
           {action("Archive", archive)}

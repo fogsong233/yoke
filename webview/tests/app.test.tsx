@@ -2326,3 +2326,188 @@ describe("member conversations", () => {
     },
   );
 });
+
+describe("message delivery", () => {
+  const send = async () => {
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await act(async () => {});
+  };
+  const type = (text: string) => fireEvent.change(composer(), { target: { value: text } });
+  const messages = (sock: FakeSocket) => sock.frames().filter((f) => f.type === "send_message");
+  const remote = (sock: FakeSocket) =>
+    sock.receive({
+      type: "hosts_update",
+      hosts: [{ type: "remote", id: "local", label: "Remote", connected: true }],
+    });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+  it("limits cloud settings to Appearance until a device comes online", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const fetch = vi.fn(() => Promise.resolve(Response.json({ version: "v", groups: [] })));
+    vi.stubGlobal("fetch", fetch);
+    const socket = boot([]);
+    fireEvent.click(screen.getByTitle("Settings"));
+    expect(screen.getByLabelText("Theme")).toBeTruthy();
+    expect(screen.queryByText("Login")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    remote(socket);
+    expect(screen.getByLabelText<HTMLSelectElement>("Configuration").value).toBe("local");
+    expect(screen.queryByText("Center")).toBeNull();
+    expect(fetch).toHaveBeenCalledWith("api/settings?host=local", expect.anything());
+    await act(async () => {});
+  });
+  it("retains ordinary sending and center settings in a remote-only standard build", async () => {
+    const fetch = vi.fn(() => Promise.resolve(Response.json({ version: "v", groups: [] })));
+    vi.stubGlobal("fetch", fetch);
+    const socket = boot([]);
+    remote(socket);
+    type("first");
+    await send();
+    expect(composer().value).toBe("");
+    fireEvent.click(screen.getByTitle("Settings"));
+    expect(screen.getByText("Login")).toBeTruthy();
+    expect(screen.getByText("Center")).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith("api/settings", expect.anything());
+    await act(async () => {});
+  });
+  it("keeps legacy remote text and quote after rejection, then clears only on the matching queued echo", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const socket = boot([settled(1)], { others: ["w2"] });
+    remote(socket);
+    const content = "@Nobody please review this message";
+    fireEvent.click(document.querySelector(".btn-quote")!);
+    type(content);
+    await send();
+    await send();
+    expect(messages(socket)).toHaveLength(1);
+    socket.receive({ type: "error", message: "Agent not found: Nobody" });
+    await act(async () => {});
+    expect(composer().value).toBe(content);
+    expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+    type("please review");
+    await send();
+    const echo = {
+      type: "new_message",
+      workspaceId: "w1",
+      message: {
+        kind: "user",
+        id: "ok",
+        content: "please review",
+        timestamp: 6030,
+        status: "queued",
+        queuedFor: "a1",
+        agentId: null,
+        forwardRef: { messageId: "s1", preview: "done 1", fromAgent: "Alice" },
+      },
+    };
+    socket.receive({ ...echo, workspaceId: "w2" });
+    socket.receive({ ...echo, message: { ...echo.message, id: "peer", from: { name: "Peer" } } });
+    socket.receive({
+      ...echo,
+      message: { ...echo.message, id: "unquoted", forwardRef: undefined },
+    });
+    socket.receive({ ...echo, message: { ...echo.message, id: "other", content: "different" } });
+    await act(async () => {});
+    expect(composer().value).toBe("please review");
+    expect(messages(socket)).toHaveLength(2);
+    socket.receive(echo);
+    socket.drop();
+    await act(async () => {});
+    expect(composer().value).toBe("");
+    expect(document.querySelector(".quote-bar")).toBeNull();
+  });
+  it.each(["disconnect", "timeout", "probe"])(
+    "keeps the legacy remote draft on %s without a matching echo",
+    async (failure) => {
+      vi.stubEnv("MODE", "cloudflare");
+      const socket = boot([settled(1)]);
+      remote(socket);
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type("hold me");
+      await send();
+      if (failure === "disconnect") socket.drop();
+      if (failure === "probe") setVisibility("visible");
+      await act(async () => {
+        if (failure !== "disconnect")
+          await vi.advanceTimersByTimeAsync(failure === "probe" ? 6000 : 20001);
+      });
+      expect(composer().value).toBe("hold me");
+      expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+      expect(document.querySelector(".btn-primary-slot")?.getAttribute("aria-busy")).toBe("false");
+      expect(document.querySelector(".error-toast")?.textContent).toContain("not confirmed");
+    },
+  );
+  it("keeps edits while a legacy remote echo is in flight", async () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const socket = boot([settled(1), settled(2)]);
+    remote(socket);
+    type("sent");
+    await send();
+    type("new input");
+    fireEvent.click(document.querySelector(".btn-quote")!);
+    socket.receive({
+      type: "new_message",
+      workspaceId: "w1",
+      message: {
+        kind: "user",
+        id: "new",
+        content: "sent",
+        timestamp: 8000,
+        status: "done",
+        agentId: null,
+      },
+    });
+    await act(async () => {});
+    expect(composer().value).toBe("new input");
+    expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+  });
+  it("leaves legacy frames unchanged and clears a locally accepted legacy send", async () => {
+    const socket = boot([]);
+    type("hello");
+    await send();
+    expect(messages(socket)).toEqual([
+      { type: "send_message", workspaceId: "w1", content: "hello" },
+    ]);
+    expect(composer().value).toBe("");
+  });
+  it.each(["throw", "close"])(
+    "keeps an unsent legacy draft if the socket fails during the write (%s)",
+    async (failure) => {
+      const socket = boot([settled(1)]);
+      fireEvent.click(document.querySelector(".btn-quote")!);
+      type("keep me");
+      const write = vi.spyOn(socket, "send").mockImplementationOnce(() => {
+        if (failure === "throw") throw new DOMException("closed", "InvalidStateError");
+        socket.close();
+      });
+      await send();
+      expect(write).toHaveBeenCalledOnce();
+      expect(composer().value).toBe("keep me");
+      expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
+      expect(document.querySelector(".error-toast")).toBeTruthy();
+    },
+  );
+  it("keeps retyped text even when it matches the original draft exactly", async () => {
+    const socket = boot([]);
+    setVisibility("visible");
+    type("same");
+    await send();
+    type("");
+    type("same");
+    socket.receive({ type: "pong" });
+    await act(async () => {});
+    expect(composer().value).toBe("same");
+  });
+  it("does not delete a new draft matching a held send only after trimming", async () => {
+    const socket = boot([]);
+    setVisibility("visible");
+    type("hello");
+    await send();
+    type("hello\n");
+    socket.receive({ type: "pong" });
+    await act(async () => {});
+    expect(composer().value).toBe("hello\n");
+    expect(localStorage.getItem("agent-team.draft.w1")).toBe("hello\n");
+  });
+});

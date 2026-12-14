@@ -1,3 +1,4 @@
+import { Delivery } from "./delivery";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   MOCK_WORKSPACES,
@@ -234,6 +235,7 @@ export interface BrokenIssueModule {
 export type IssueModules = Array<IssueModule | BrokenIssueModule>;
 
 export interface Project {
+  hostId?: string;
   id: string;
   name: string;
   root: string;
@@ -311,6 +313,10 @@ export interface BackgroundTask {
 }
 
 export interface HostInfo {
+  commands?: CommandInfo[];
+  accounts?: string[];
+  defaultAccount?: string | null;
+  quota?: QuotaEntry[];
   id: string;
   label: string;
   type: "local" | "remote";
@@ -421,6 +427,7 @@ function resolveWsUrl(): string {
 }
 
 export function useServer() {
+  const managedCenter = import.meta.env.MODE === "cloudflare";
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   // By project; a project with no issues has no entry.
@@ -440,10 +447,15 @@ export function useServer() {
     query: "",
     hits: [],
   });
-  const [dirSuggestions, setDirSuggestions] = useState<{ prefix: string; dirs: string[] }>({
+  const [dirSuggestions, setDirSuggestions] = useState<{
+    hostId?: string;
+    prefix: string;
+    dirs: string[];
+  }>({
     prefix: "",
     dirs: [],
   });
+  const [delivery] = useState(() => new Delivery(setLastError));
   const wsRef = useRef<WebSocket | null>(null);
   const demo = useRef<AbortController | null>(null);
   useEffect(() => () => demo.current?.abort(), []);
@@ -723,6 +735,7 @@ export function useServer() {
         case "new_message": {
           const wsId = msg.workspaceId as string;
           const message = msg.message as Message;
+          delivery.echo(wsId, message);
           setWorkspaces((prev) =>
             prev.map((w) =>
               w.id === wsId
@@ -976,7 +989,11 @@ export function useServer() {
           break;
 
         case "dirs":
-          setDirSuggestions({ prefix: msg.prefix as string, dirs: msg.dirs as string[] });
+          setDirSuggestions({
+            hostId: msg.hostId as string | undefined,
+            prefix: msg.prefix as string,
+            dirs: msg.dirs as string[],
+          });
           break;
 
         case "system_status":
@@ -999,12 +1016,13 @@ export function useServer() {
           break;
 
         case "error":
+          delivery.cancel(true);
           console.error("[server]", msg.message);
           setLastError(String(msg.message));
           break;
       }
     },
-    [flushStreamEvents, scheduleFlush],
+    [delivery, flushStreamEvents, scheduleFlush],
   );
 
   useEffect(() => {
@@ -1022,16 +1040,18 @@ export function useServer() {
       if (wsRef.current !== ws) return;
       setConnected(false);
       wsRef.current = null;
+      delivery.cancel();
       settleProbe();
       reconnectRef.current = setTimeout(connect, RECONNECT_DELAY_MS);
     };
     ws.onerror = () => ws.close();
     ws.onmessage = (e) => {
+      if (wsRef.current !== ws) return;
       settleProbe();
       handleServerMessage(JSON.parse(e.data as string) as Record<string, unknown>);
     };
     return ws;
-  }, [handleServerMessage, settleProbe]);
+  }, [delivery, handleServerMessage, settleProbe]);
 
   // Gives `ws` PROBE_TIMEOUT_MS to show it is alive: any frame, or for an
   // attempt still connecting, opening. Otherwise it is replaced by a new
@@ -1044,6 +1064,7 @@ export function useServer() {
           const dead = wsRef.current === sock && !(attempt && sock.readyState === WebSocket.OPEN);
           if (dead) {
             wsRef.current = null;
+            delivery.cancel();
             sock.close();
             setConnected(false);
           }
@@ -1053,7 +1074,7 @@ export function useServer() {
       };
       watch(ws, connecting);
     },
-    [connect, settleProbe],
+    [connect, delivery, settleProbe],
   );
 
   // Check that the socket still carries traffic; reconnect right away if it
@@ -1102,9 +1123,11 @@ export function useServer() {
       // Detached first, or its onclose would schedule a reconnect.
       const ws = wsRef.current;
       wsRef.current = null;
+      delivery.cancel(true);
+      settleProbe();
       ws?.close();
     };
-  }, [connect, useMock, useReplay, handleServerMessage]);
+  }, [connect, delivery, settleProbe, useMock, useReplay, handleServerMessage]);
 
   useEffect(() => {
     if (useMock || useReplay) return;
@@ -1135,6 +1158,7 @@ export function useServer() {
     projects,
     issues,
     connected,
+    managedCenter,
     presets,
     models,
     commands,
@@ -1211,7 +1235,10 @@ export function useServer() {
     ),
     searchServer: useCallback((query: string) => send({ type: "search", query }), [send]),
     searchResults,
-    listDirs: useCallback((prefix: string) => send({ type: "list_dirs", prefix }), [send]),
+    listDirs: useCallback(
+      (prefix: string, hostId?: string) => send({ type: "list_dirs", prefix, hostId }),
+      [send],
+    ),
     dirSuggestions,
     deleteWorkspace: useCallback(
       (id: string) => send({ type: "delete_workspace", workspaceId: id }),
@@ -1233,7 +1260,8 @@ export function useServer() {
     accounts,
     defaultAccount,
     setDefaultAccount: useCallback(
-      (account: string | null) => send({ type: "set_default_account", account }),
+      (account: string | null, hostId?: string) =>
+        send({ type: "set_default_account", account, hostId }),
       [send],
     ),
     removeAgent: useCallback(
@@ -1252,18 +1280,19 @@ export function useServer() {
         quote?: { messageId: string; agentId: string | null; content: string },
       ): Promise<boolean> => {
         if (probeRef.current) await new Promise<void>((r) => probeWaitersRef.current.push(r));
-        const sent = send({
-          type: "send_message",
-          workspaceId: wsId,
-          content,
-          target,
-          images,
-          quote,
-        });
-        if (!sent) setLastError("Not connected: the message was not sent");
-        return sent;
+        const socket = wsRef.current;
+        if (socket?.readyState !== WebSocket.OPEN) {
+          setLastError("Not connected: the message was not sent");
+          return false;
+        }
+
+        return delivery.send(
+          socket,
+          { workspaceId: wsId, content, target, images, quote },
+          managedCenter && !target,
+        );
       },
-      [send],
+      [delivery, managedCenter],
     ),
     forwardMessage: useCallback(
       (wsId: string, messageId: string, targetAgentId: string) =>
@@ -1290,7 +1319,10 @@ export function useServer() {
         send({ type: "clear_context", workspaceId: wsId, agentId }),
       [send],
     ),
-    restartServer: useCallback(() => send({ type: "restart_server" }), [send]),
+    restartServer: useCallback(
+      () => !managedCenter && send({ type: "restart_server" }),
+      [managedCenter, send],
+    ),
     archiveWorkspace: useCallback(
       (wsId: string) => send({ type: "archive_workspace", workspaceId: wsId }),
       [send],

@@ -570,7 +570,7 @@ describe("CreateWorkspaceDialog initial path", () => {
     const onCreate = vi.fn();
     const { getByPlaceholderText, getByDisplayValue, getByText } = render(
       <CreateWorkspaceDialog
-        hosts={[]}
+        hosts={[{ id: "local", type: "local", label: "Local", connected: true }]}
         onClose={() => {}}
         onCreate={onCreate}
         onListDirs={() => {}}

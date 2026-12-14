@@ -568,6 +568,19 @@ describe("sending", () => {
     vi.useRealTimers();
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+  it.each(["cloudflare", "production"])("gates server restart in %s mode", (mode) => {
+    vi.stubEnv("MODE", mode);
+    const { result, ws } = connected();
+    act(() => {
+      result.current.restartServer();
+    });
+    expect(ws.frames().some((frame) => frame.type === "restart_server")).toBe(
+      mode === "production",
+    );
+  });
   const sentMessages = () =>
     FakeSocket.instances.flatMap((s) => s.frames()).filter((f) => f.type === "send_message");
 

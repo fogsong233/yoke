@@ -95,6 +95,7 @@ export const BoardPage = memo(function BoardPage({
   issues = NO_MODULES,
   sessions,
   initialObjectiveId = null,
+  allowEditor = true,
   onClose,
   onOpenSession,
   onAskLead,
@@ -106,6 +107,7 @@ export const BoardPage = memo(function BoardPage({
   issues?: IssueModules;
   sessions: Map<string, SessionInfo>;
   initialObjectiveId?: string | null;
+  allowEditor?: boolean;
   onClose: () => void;
   onOpenSession: (workspaceId: string) => void;
   onAskLead: ((objectiveId: string) => void) | null;
@@ -226,7 +228,7 @@ export const BoardPage = memo(function BoardPage({
 
   // A file the board names: in VS Code when the panel is open in VS Code's
   // own browser, else (or when VS Code is not there) in the notes view.
-  const editor = useMemo(() => inVSCode(), []);
+  const editor = useMemo(() => allowEditor && inVSCode(), [allowEditor]);
   const showFile = useCallback((ref: string, notice?: string) => {
     const from = modeRef.current;
     if (from !== "notes") {
@@ -430,6 +432,7 @@ export const BoardPage = memo(function BoardPage({
         {showNotes ? (
           links(
             <NotesView
+              editor={editor}
               project={project.id}
               file={noteFile}
               onOpen={(path) => {

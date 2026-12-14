@@ -303,23 +303,29 @@ export function CreateWorkspaceDialog({
   dirSuggestions,
   initialPath,
   projectFolders = [],
+  initialHost,
 }: {
   hosts: HostInfo[];
   onClose: () => void;
   onCreate: (name: string, path: string, hostId?: string, projectName?: string) => void;
-  onListDirs: (prefix: string) => void;
-  dirSuggestions: { prefix: string; dirs: string[] };
+  onListDirs: (prefix: string, hostId?: string) => void;
+  dirSuggestions: { hostId?: string; prefix: string; dirs: string[] };
   initialPath?: string;
   // Where the projects work (their repositories and worktrees): a folder
   // outside them all starts a project, which can be named here.
-  projectFolders?: string[];
+  projectFolders?: (string | { hostId: string; cwd: string })[];
+  initialHost?: string;
 }) {
   const [name, setName] = useState("");
   const [projectName, setProjectName] = useState("");
   const [dirPath, setDirPath] = useState(initialPath ?? "~/");
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [suggestIdx, setSuggestIdx] = useState(0);
-  const [hostId, setHostId] = useState(hosts[0]?.id ?? "local");
+  const [selected, setHostId] = useState(
+    initialHost ?? hosts.find((h) => h.connected)?.id ?? hosts[0]?.id,
+  );
+  const hostId = selected ?? hosts.find((h) => h.connected)?.id ?? hosts[0]?.id;
+  const online = hosts.some((h) => h.id === hostId && h.connected);
   const nameRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -334,11 +340,22 @@ export function CreateWorkspaceDialog({
 
   const requestDirs = (value: string) => {
     clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => onListDirs(value), 120);
+    if (!online) return;
+    debounceRef.current = setTimeout(
+      () =>
+        hosts.length === 1 && hosts[0].type === "local"
+          ? onListDirs(value)
+          : onListDirs(value, hostId),
+      120,
+    );
   };
 
   // The server echoes the prefix, so stale replies for older input are ignored.
-  const suggestions = dirSuggestions.prefix === dirPath ? dirSuggestions.dirs : [];
+  const suggestions =
+    (!dirSuggestions.hostId || dirSuggestions.hostId === hostId) &&
+    dirSuggestions.prefix === dirPath
+      ? dirSuggestions.dirs
+      : [];
 
   const handlePathChange = (value: string) => {
     setDirPath(value);
@@ -376,13 +393,17 @@ export function CreateWorkspaceDialog({
   );
   const overlay = useOverlayDismiss(onClose);
 
-  const canSubmit = dirPath.trim().length > 0;
-  const defaultName = dirPath.split("/").filter(Boolean).pop() ?? "";
-  const folder = dirPath.trim().replace(/\/+$/, "");
+  const canSubmit = online && dirPath.trim().length > 0;
+  const defaultName = dirPath.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  const folder = dirPath.trim().replaceAll("\\", "/").replace(/\/+$/, "");
   const newProject =
     defaultName !== "" &&
     defaultName !== "~" &&
-    !projectFolders.some((f) => folder === f || folder.startsWith(`${f}/`));
+    !projectFolders.some((v) => {
+      if (typeof v !== "string" && v.hostId !== hostId) return false;
+      const f = (typeof v === "string" ? v : v.cwd).replaceAll("\\", "/");
+      return folder === f || folder.startsWith(f + "/");
+    });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -456,13 +477,29 @@ export function CreateWorkspaceDialog({
             />
           </label>
         )}
-        {hosts.length > 1 && (
+        {!online && <p role="status">{hostId ? "Device offline" : "No devices registered"}</p>}
+        {(hosts.length > 1 || (hostId && !hosts.some((h) => h.id === hostId))) && (
           <label className="dialog-field">
             <span>Host</span>
-            <select value={hostId} onChange={(e) => setHostId(e.target.value)}>
+            <select
+              value={hostId}
+              onChange={(e) => {
+                clearTimeout(debounceRef.current);
+                setHostId(e.target.value);
+                setSuggestOpen(false);
+                setDirPath("~/");
+                setProjectName("");
+              }}
+            >
+              {hostId && !hosts.some((h) => h.id === hostId) && (
+                <option value={hostId} disabled>
+                  {hostId} · offline
+                </option>
+              )}
               {hosts.map((h) => (
-                <option key={h.id} value={h.id}>
+                <option key={h.id} value={h.id} disabled={!h.connected}>
                   {h.label}
+                  {h.connected ? " · online" : " · offline"}
                 </option>
               ))}
             </select>

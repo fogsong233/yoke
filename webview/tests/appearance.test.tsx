@@ -201,3 +201,21 @@ it("keeps changes in memory if browser storage is blocked", () => {
   expect(root.dataset.theme).toBe("lagoon");
   expect(variable("--font-size")).toBe("16px");
 });
+
+it("keeps the center draft while switching themes with every device offline", async () => {
+  vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ version: "1", groups: [] })));
+  render(
+    <SettingsDialog
+      hosts={[{ type: "remote", id: "r", label: "Remote", connected: false }]}
+      models={[]}
+      onClose={() => {}}
+    />,
+  );
+  const days = await screen.findByLabelText(/Archive idle/);
+  fireEvent.change(days, { target: { value: "13" } });
+  open();
+  change("Theme", "lagoon");
+  expect(root.dataset.theme).toBe("lagoon");
+  fireEvent.click(screen.getByText("General"));
+  expect(screen.getByLabelText<HTMLInputElement>(/Archive idle/).value).toBe("13");
+});

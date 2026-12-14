@@ -161,8 +161,15 @@ function useDrafts(workspaces: Workspace[]) {
   activeWsIdRef.current = activeWsId;
   const [hasInput, setHasInput] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const sendingRef = useRef(false);
-  const [uploading, setUploading] = useState(false);
+  const sendingRef = useRef(new Map<string, string>());
+  const [sending, setSending] = useState(sendingRef.current);
+  const markSending = useCallback((id: string, label?: string) => {
+    const next = new Map(sendingRef.current);
+    if (label) next.set(id, label);
+    else next.delete(id);
+    sendingRef.current = next;
+    setSending(next);
+  }, []);
   // Streaming replaces the workspace array without changing membership.
   const ids = workspaces.map((w) => w.id).join("\0");
   const workspaceIds = useMemo(() => new Set(ids ? ids.split("\0") : []), [ids]);
@@ -177,8 +184,8 @@ function useDrafts(workspaces: Workspace[]) {
     hasInput,
     setHasInput,
     sendingRef,
-    uploading,
-    setUploading,
+    sending,
+    markSending,
   };
 }
 
@@ -245,7 +252,14 @@ export function App() {
           bloom={theme.id === "bloom"}
         />
       )}
-      {showSettings && <SettingsDialog models={server.models} onClose={closeSettings} />}
+      {showSettings && (
+        <SettingsDialog
+          centerSettings={!server.managedCenter}
+          hosts={server.hosts}
+          models={server.models}
+          onClose={closeSettings}
+        />
+      )}
     </>
   );
 }
@@ -266,8 +280,8 @@ function DefaultUI({
     hasInput,
     setHasInput,
     sendingRef,
-    uploading,
-    setUploading,
+    sending,
+    markSending,
     pendingImages,
     restoringImages,
     quotedMsg,
@@ -468,6 +482,7 @@ function DefaultUI({
   // Set when switching to a workspace whose draft should be typed on at once.
   const focusComposerRef = useRef(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [createHost, setCreateHost] = useState<string>();
   const [createInPath, setCreateInPath] = useState<string | undefined>(undefined);
   // The workspace the Add Agent dialog is open for.
   const [addAgentFor, setAddAgentFor] = useState<string | null>(null);
@@ -627,8 +642,8 @@ function DefaultUI({
   useEffect(() => installMacTextKeys(), []);
   const projectFolders = useMemo(
     () => [
-      ...projects.map((p) => p.root),
-      ...workspaces.filter((w) => w.projectLink).map((w) => w.cwd),
+      ...projects.map((p) => ({ hostId: p.hostId ?? "local", cwd: p.root })),
+      ...workspaces.filter((w) => w.projectLink).map((w) => ({ hostId: w.hostId, cwd: w.cwd })),
     ],
     [projects, workspaces],
   );
@@ -671,6 +686,22 @@ function DefaultUI({
   );
   const memberId = member?.id;
   useEdgeStretch(appRef, bloom ? (activeWs?.id ?? "empty") : undefined);
+  const device = activeWs ? hosts.find((h) => h.id === activeWs.hostId) : hosts[0];
+  const missingDevice = !!activeWs && !device && (activeWs.hostId !== "local" || hosts.length > 0);
+  const agentHost = addAgentFor ? workspaces.find((w) => w.id === addAgentFor)?.hostId : undefined;
+  const agentDevice = hosts.find((h) => h.id === agentHost);
+  const deviceQuota = device?.quota;
+  const sidebarStatus = useMemo(() => {
+    if (!systemStatus) return systemStatus;
+    if (missingDevice) return { ...systemStatus, quota: [] };
+    return deviceQuota ? { ...systemStatus, quota: deviceQuota } : systemStatus;
+  }, [systemStatus, missingDevice, deviceQuota]);
+  const selectAccount = useCallback(
+    (account: string | null) => {
+      if (!missingDevice) setDefaultAccount(account, device?.id);
+    },
+    [device?.id, missingDevice, setDefaultAccount],
+  );
   const activeProject = activeWs?.projectLink
     ? projects.find((p) => p.id === activeWs.projectLink!.projectId)
     : undefined;
@@ -893,10 +924,12 @@ function DefaultUI({
     [deleteWorkspace, setActiveWsId],
   );
   const onCreateWorkspace = useCallback(() => {
+    setCreateHost(undefined);
     setCreateInPath(undefined);
     setShowCreate(true);
   }, []);
-  const onCreateWorkspaceIn = useCallback((cwd: string) => {
+  const onCreateWorkspaceIn = useCallback((cwd: string, hostId?: string) => {
+    setCreateHost(hostId);
     setCreateInPath(cwd);
     setShowCreate(true);
   }, []);
@@ -1337,6 +1370,7 @@ function DefaultUI({
     return member ?? activeWs.agents.find((a) => a.isDefault) ?? activeWs.agents[0];
   }, [activeWs, mentionTarget, member]);
   const [editing, setEditing] = useState(false);
+  const sendingLabel = activeWsId ? sending.get(activeWsId) : undefined;
   const emptyComposer = !hasInput && !pendingImages.length && !quotedMsg;
   const floating = bloom && !editing && emptyComposer;
   const focusBloom = () => {
@@ -1414,7 +1448,7 @@ function DefaultUI({
       return a.name.toLowerCase().startsWith(mentionQuery.toLowerCase());
     }) ?? [];
 
-  const filteredCmds = commands.filter((c) => {
+  const filteredCmds = (missingDevice ? [] : (device?.commands ?? commands)).filter((c) => {
     if (cmdQuery === null) return false;
     if (cmdQuery === "") return true;
     return c.name.toLowerCase().startsWith(cmdQuery.toLowerCase());
@@ -1539,25 +1573,30 @@ function DefaultUI({
   // Set while a send is in flight (uploading, or waiting on a liveness probe)
   // so a second tap cannot send the same draft twice.
   const handleSend = useCallback(async () => {
-    const text = (textareaRef.current?.value ?? "").trim();
+    const raw = textareaRef.current?.value ?? "";
+    const text = raw.trim();
     const ws = activeWsRef.current;
-    if ((!text && pendingImages.length === 0) || !ws || sendingRef.current || restoringImages)
+    if (
+      (!text && pendingImages.length === 0) ||
+      !ws ||
+      sendingRef.current.has(ws.id) ||
+      restoringImages
+    )
       return;
-    sendingRef.current = true;
+    const draft = inputMapRef.current.snapshot(ws.id);
+    markSending(ws.id, pendingImages.length ? "Uploading..." : "Sending...");
     let sent = false;
     try {
       let images: Array<{ name: string; url: string }> | undefined;
       if (pendingImages.length > 0) {
-        setUploading(true);
         try {
           images = await Promise.all(pendingImages.map(({ file }) => uploadImage(file)));
         } catch (e) {
           console.error("Image upload failed:", e);
           alert(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`);
           return;
-        } finally {
-          setUploading(false);
         }
+        markSending(ws.id, "Sending...");
       }
       const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
       sent = await sendMessage(
@@ -1570,7 +1609,7 @@ function DefaultUI({
           : undefined,
       );
     } finally {
-      sendingRef.current = false;
+      markSending(ws.id);
     }
     // Not sent: the draft, images and quote stay for another try.
     if (!sent) return;
@@ -1595,15 +1634,15 @@ function DefaultUI({
       images: prev.images.filter((image) => !pendingImages.includes(image)),
       quote: prev.quote === quotedMsg ? null : prev.quote,
     }));
-    if (inputMapRef.current.get(ws.id)?.trim() === text) inputMapRef.current.delete(ws.id);
-    // A send held by a liveness probe can complete after the reader moved to
-    // another workspace or kept typing: that draft is not the one sent.
+    if (inputMapRef.current.snapshot(ws.id) !== draft) return;
     const el = textareaRef.current;
-    if (activeWsIdRef.current !== ws.id) return;
-    if (el && el.value.trim() !== text) {
+    const active = activeWsIdRef.current === ws.id;
+    if (active && el && el.value !== raw) {
       inputMapRef.current.set(ws.id, el.value);
       return;
     }
+    inputMapRef.current.delete(ws.id);
+    if (!active) return;
     setMentionQuery(null);
     setCmdQuery(null);
     if (el) {
@@ -1627,7 +1666,7 @@ function DefaultUI({
     inputMapRef,
     sendingRef,
     setHasInput,
-    setUploading,
+    markSending,
     textareaRef,
     updateExtras,
   ]);
@@ -1849,9 +1888,12 @@ function DefaultUI({
             finishedStatus={finishedStatus}
             searchQuery={searchQuery}
             searchHits={searchHits}
-            systemStatus={systemStatus}
-            accounts={accounts}
-            defaultAccount={defaultAccount}
+            hosts={hosts}
+            systemStatus={sidebarStatus}
+            accounts={missingDevice ? [] : (device?.accounts ?? accounts)}
+            defaultAccount={
+              device?.type === "remote" ? (device.defaultAccount ?? null) : defaultAccount
+            }
             onSelect={onSelectWorkspace}
             onDelete={onDeleteWorkspace}
             onDeleteProject={askDeleteProject}
@@ -1870,7 +1912,7 @@ function DefaultUI({
             onRestoreProject={onRestoreProject}
             onDebugSnapshot={takeSnapshot}
             onSettings={openSettings}
-            onSetDefaultAccount={setDefaultAccount}
+            onSetDefaultAccount={selectAccount}
           />
         </div>
 
@@ -2271,10 +2313,11 @@ function DefaultUI({
                     onClick={() => {
                       void handleSend();
                     }}
+                    aria-busy={!!sendingLabel}
                     disabled={
                       (!hasInput && pendingImages.length === 0) ||
                       !hasAgents ||
-                      uploading ||
+                      !!sendingLabel ||
                       restoringImages
                     }
                     title={
@@ -2286,10 +2329,10 @@ function DefaultUI({
                     }
                   >
                     <span className="btn-text">
-                      {uploading ? "Uploading..." : targetBusy ? "Queue" : "Send"}
+                      {sendingLabel ?? (targetBusy ? "Queue" : "Send")}
                     </span>
                     <span className="btn-icon" aria-hidden="true">
-                      {uploading ? (
+                      {sendingLabel ? (
                         "…"
                       ) : bloom ? (
                         <BloomIcon name={targetBusy ? "queue" : "send"} />
@@ -2385,6 +2428,7 @@ function DefaultUI({
             onListDirs={listDirs}
             dirSuggestions={dirSuggestions}
             initialPath={createInPath}
+            initialHost={createHost}
             projectFolders={projectFolders}
           />
         )}
@@ -2434,6 +2478,7 @@ function DefaultUI({
         {boardProject && (
           <BoardPage
             key={boardProject.id}
+            allowEditor={!server.managedCenter}
             project={boardProject}
             issues={issues[boardProject.id] ?? NO_ISSUES}
             sessions={boardSessions}
@@ -2486,7 +2531,7 @@ function DefaultUI({
             bloom={bloom}
             presets={presets}
             models={models}
-            accounts={accounts}
+            accounts={agentDevice?.accounts ?? (agentHost === "local" ? accounts : [])}
             onClose={() => setAddAgentFor(null)}
             onAdd={(name, model, avatar, color, account, effort) =>
               addAgent(addAgentFor, name, model, avatar, color, account, effort)

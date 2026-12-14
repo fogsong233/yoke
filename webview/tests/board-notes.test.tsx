@@ -178,7 +178,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function board(ua?: string, issues?: IssueModules) {
+function board(ua?: string, issues?: IssueModules, allowEditor?: boolean) {
   if (ua) vi.stubGlobal("navigator", { ...navigator, userAgent: ua });
   const props = {
     onClose: vi.fn(),
@@ -187,7 +187,15 @@ function board(ua?: string, issues?: IssueModules) {
     onRename: vi.fn(),
     onDelete: vi.fn(),
   };
-  return render(<BoardPage project={project} issues={issues} sessions={new Map()} {...props} />);
+  return render(
+    <BoardPage
+      project={project}
+      issues={issues}
+      sessions={new Map()}
+      {...props}
+      allowEditor={allowEditor}
+    />,
+  );
 }
 const objective = (container: HTMLElement) => {
   fireEvent.click(container.querySelector('[data-objective="release/docs"]')!);
@@ -329,6 +337,16 @@ describe("the notes view", () => {
     expect(screen.getByRole("button", { name: "Notes" }).getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".code-mark")).not.toBeNull();
     expect(opens).toEqual([]);
+  });
+
+  it("keeps notes inside the board when the center lacks editor support", async () => {
+    const { container } = board(VSCODE_UA, undefined, false);
+    const detail = objective(container);
+    fireEvent.click(within(detail).getByText("src/server/a.cpp:12"));
+    await preview();
+    expect(opens).toEqual([]);
+    expect(screen.queryByTitle("Open it in VS Code")).toBeNull();
+    expect(container.querySelector(".bn-notice")).toBeNull();
   });
 
   it("opens it in VS Code from VS Code's browser, and on the board when VS Code is not there", async () => {
