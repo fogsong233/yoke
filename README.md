@@ -178,7 +178,7 @@ changes shape, re-record rather than guess.
 
 ## Configuration
 
-[分布式执行与设备注册](docs/distributed-hosts.md) 包括纯中心、纯执行设备和本机两种角色同时启用的配置。
+[分布式执行与设备注册](docs/distributed-hosts.md) 包括纯中心、纯执行设备和本机两种角色同时启用的配置。使用 Workers 托管中心时，参见 [Cloudflare 部署、版本标签与功能范围](cloudflare/README.md)。
 
 Everything lives in `config.toml` (gitignored — `config.example.toml` is the
 template). Accounts, providers and presets reload live on change; the port and
