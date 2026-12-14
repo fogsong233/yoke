@@ -599,13 +599,28 @@ export const SubAgentItem = memo(function SubAgentItem({
     sa.status === "stopped";
   const isRunning = !isDone;
   const label = sa.agentType || "Agent";
-  const statusIcon = isRunning
-    ? "↻"
-    : sa.status === "completed"
-      ? "✓"
-      : sa.status === "stopped"
-        ? "◼"
-        : "✗";
+  const statusIcon = isRunning ? (
+    <svg
+      width="1em"
+      height="1em"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      role="img"
+      aria-label="Running"
+    >
+      <path d="M10 16.5A6.5 6.5 0 1 1 16.5 10M14 7.5l2.5 2.5L19 7.5" />
+    </svg>
+  ) : sa.status === "completed" ? (
+    "✓"
+  ) : sa.status === "stopped" ? (
+    "◼"
+  ) : (
+    "✗"
+  );
   const statusCls = isRunning ? "running" : (sa.status ?? "failed");
 
   const allInner = sa.events ?? [];
