@@ -356,6 +356,115 @@ describe("a real server saving histories", () => {
     },
   );
 
+  it.each([true, false])("completes archive after a failed write (cold: %s)", async (cold) => {
+    const timestamp = Date.now() - (cold ? 3600_000 : 1000);
+    const item = ws("retry", [msg("first", "old", 0, { timestamp })]);
+    item.state.createdAt = timestamp;
+    const { base, web } = seed([item]);
+    const { server, stop, frames } = await start(base, web);
+    const w = server["workspaces"].get("retry")!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const saver = server as unknown as { save: (workspace: typeof w, all?: boolean) => void };
+    const save = vi.spyOn(saver, "save").mockImplementationOnce(() => {
+      throw Error("Temporary write failure");
+    });
+    try {
+      expect(w.messagesLoaded).toBe(!cold);
+      if (!cold) w.messages[0].content = "edited";
+      expect(() => server["archiveWorkspace"](w.id, false)).toThrow("Temporary write failure");
+      expect(frames.some((f) => f.type === "workspace_archived")).toBe(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(save).toHaveBeenLastCalledWith(w, true);
+      expect(w.messagesLoaded).toBe(false);
+      expect(server["dormantHistories"].has(w.id)).toBe(false);
+      expect(rows(base, w.id)[0].content).toBe(cold ? "old" : "edited");
+      vi.useRealTimers();
+      await until(() => frames.some((f) => f.type === "workspace_archived"), "archive retry");
+      expect(frames.filter((f) => f.type === "workspace_archived")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      stop();
+    }
+  });
+
+  it("does not delay a newer save behind an earlier retry", async () => {
+    const { base, web } = seed([ws("retry", [msg("first", "old", 0)])]);
+    const { server, stop } = await start(base, web);
+    const w = server["workspaces"].get("retry")!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(HistoryDb.prototype, "save").mockImplementationOnce(() => {
+      throw Error("Temporary write failure");
+    });
+    try {
+      w.messages[0].content = "edited";
+      w.touch(["first"]);
+      server["persistWorkspace"](w.id);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(rows(base, w.id)[0].content).toBe("old");
+      w.messages[0].content = "latest";
+      w.touch(["first"]);
+      server["persistWorkspace"](w.id);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(rows(base, w.id)[0].content).toBe("latest");
+    } finally {
+      vi.useRealTimers();
+      stop();
+    }
+  });
+
+  it("keeps legacy tool calls searchable after releasing an old history", async () => {
+    const timestamp = Date.now() - 3600_000;
+    const item = ws("legacy", [
+      msg("first", "narwhal", 0, {
+        timestamp,
+        events: [{ kind: "tool_use", toolName: "Read" }] as Message["events"],
+      }),
+    ]);
+    item.state.createdAt = timestamp;
+    const { base, web } = seed([item]);
+    const first = await start(base, web);
+    const db = new HistoryDb(historyFile(base));
+    try {
+      expect(first.server["workspaces"].get("legacy")!.messagesLoaded).toBe(false);
+      expect(db.load("legacy")[0].events?.[0].content).toBe("");
+    } finally {
+      db.close();
+      first.stop();
+    }
+    const second = await start(base, web);
+    try {
+      expect(await second.search("narwhal")).toEqual(["legacy/first"]);
+    } finally {
+      second.stop();
+    }
+  });
+
+  it("never reattaches a worker on a later save after a failed restore", async () => {
+    const { base, web, dir } = seed([ws("shelved", [msg("first", "old", 0)], 123)]);
+    const { server, stop } = await start(base, web);
+    const w = server["workspaces"].get("shelved")!;
+    const saver = server as unknown as { save: (workspace: typeof w, all?: boolean) => void };
+    vi.spyOn(saver, "save").mockImplementationOnce(() => {
+      throw Error("Temporary write failure");
+    });
+    try {
+      expect(() => server["unarchiveWorkspace"](w)).toThrow("Temporary write failure");
+      w.projectLink = undefined;
+      server["persistWorkspaceNow"](w.id);
+      expect(w.projectLink).toBeUndefined();
+      expect(w.archivedAt).toBe(123);
+    } finally {
+      stop();
+    }
+    const stored = JSON.parse(
+      fs.readFileSync(path.join(dir, "shelved.json"), "utf8"),
+    ) as WorkspaceState;
+    expect(stored.archivedAt).toBe(123);
+    expect(stored.projectLink).toBeUndefined();
+  });
+
   it("uses the known diff base while Git status is being refreshed", async () => {
     const { base, web } = seed([ws("ws-a", [])]);
     const server = new Server(0, base, web);

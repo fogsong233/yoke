@@ -278,18 +278,22 @@ export interface WorkspaceCallbacks {
 // Persisted events from older versions may lack fields the renderer
 // indexes (content), and running tasks cannot survive a restart — at any
 // nesting depth.
-export function normalizeEvents(events: StreamEvent[]): void {
+export function normalizeEvents(events: StreamEvent[]): boolean {
+  let changed = false;
   for (const ev of events) {
-    if (typeof ev.content !== "string") ev.content = "";
+    if (typeof ev.content !== "string") {
+      ev.content = "";
+      changed = true;
+    }
     const sa = ev.subagent;
     if (!sa) continue;
-    if (ev.kind === "subagent_start" && (sa.status === "running" || sa.status == null)) {
+    if (sa.status === "running" || (ev.kind === "subagent_start" && sa.status == null)) {
       sa.status = "stopped";
-    } else if (sa.status === "running") {
-      sa.status = "stopped";
+      changed = true;
     }
-    if (sa.events) normalizeEvents(sa.events);
+    if (sa.events && normalizeEvents(sa.events)) changed = true;
   }
+  return changed;
 }
 
 // Apply an inner event to a subagent's transcript. Carriers nest: a
@@ -1963,7 +1967,7 @@ export class Workspace {
         ws.changed.add(m.id);
         cut.add(m.id);
       }
-      if (msg.events) normalizeEvents(msg.events);
+      if (msg.events && normalizeEvents(msg.events)) ws.changed.add(msg.id);
       return msg;
     });
     // Queued for an agent that no longer exists: nothing will ever run it.

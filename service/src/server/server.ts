@@ -74,6 +74,7 @@ const execFileAsync = promisify(execFile);
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const DORMANT_HISTORY_MS = 30 * 60_000;
 
+type SaveAction = "archive" | "unload";
 type Peer = WebSocket | ((reply: unknown) => void);
 type LibraryMode = {
   host: Host;
@@ -96,7 +97,10 @@ export class Server {
   private statusTimer: ReturnType<typeof setInterval> | null = null;
   private branchTimer: ReturnType<typeof setInterval> | null = null;
   private commands: CommandInfo[] = mergeLocalCommands([]);
-  private persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private persistTimers = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; delay: number; action?: SaveAction }
+  >();
   private sendOrder = new Map<string, Promise<void>>();
   private uploadsDir: string;
   private hostRegistry: HostRegistry;
@@ -1118,7 +1122,7 @@ export class Server {
     if (!ws) return;
     ws.dispose();
     const timer = this.persistTimers.get(workspaceId);
-    if (timer) clearTimeout(timer);
+    if (timer) clearTimeout(timer.timer);
     this.persistTimers.delete(workspaceId);
     this.workspaces.delete(workspaceId);
     this.dormantHistories.delete(workspaceId);
@@ -1406,39 +1410,47 @@ systemctl --user restart agent-team-server
     setTimeout(() => process.exit(0), 500);
   }
 
-  private persistWorkspace(workspaceId: string, delay = 500): void {
-    if (this.persistTimers.has(workspaceId)) return;
-    this.persistTimers.set(
-      workspaceId,
-      setTimeout(() => {
-        this.persistTimers.delete(workspaceId);
-        const ws = this.workspaces.get(workspaceId);
-        if (!ws) return;
-        try {
-          this.save(ws);
-        } catch (e) {
-          // A full disk, another process holding the database: the changes
-          // stay marked for the next try.
-          console.error(`[state] ${workspaceId}: not saved, trying again`, e);
-          this.persistWorkspace(workspaceId, 5000);
-        }
-      }, delay),
-    );
+  private persistWorkspace(workspaceId: string, delay = 500, action?: SaveAction): void {
+    const pending = this.persistTimers.get(workspaceId);
+    if (pending && pending.delay <= delay) return;
+    if (pending) clearTimeout(pending.timer);
+    const timer = setTimeout(() => {
+      try {
+        this.persistWorkspaceNow(workspaceId);
+      } catch (e) {
+        console.error(`[state] ${workspaceId}: not saved, trying again`, e);
+      }
+    }, delay);
+    this.persistTimers.set(workspaceId, { timer, delay, action: action ?? pending?.action });
   }
 
-  private persistWorkspaceNow(workspaceId: string, all = false): void {
-    const timer = this.persistTimers.get(workspaceId);
-    if (timer) {
-      clearTimeout(timer);
+  private persistWorkspaceNow(workspaceId: string, action?: SaveAction): void {
+    const pending = this.persistTimers.get(workspaceId);
+    if (pending) {
+      clearTimeout(pending.timer);
       this.persistTimers.delete(workspaceId);
+      if (action !== "archive") action = pending.action ?? action;
     }
     const ws = this.workspaces.get(workspaceId);
     if (!ws) return;
     try {
-      this.save(ws, all);
+      this.save(ws, action !== undefined);
     } catch (e) {
-      this.persistWorkspace(workspaceId, 5000);
+      this.persistWorkspace(workspaceId, 5000, action);
       throw e;
+    }
+    if (action && ws.isArchived) {
+      if (ws.isIdle) {
+        ws.unloadMessages();
+        this.dormantHistories.delete(ws.id);
+      }
+      if (action === "archive") {
+        this.broadcastUI({
+          type: "workspace_archived",
+          workspaceId: ws.id,
+          archivedAt: ws.archivedAt,
+        });
+      }
     }
   }
 
@@ -1456,19 +1468,13 @@ systemctl --user restart agent-team-server
     }
   }
 
-  private unload(ws: Workspace): void {
-    this.persistWorkspaceNow(ws.id, true);
-    ws.unloadMessages();
-    this.dormantHistories.delete(ws.id);
-  }
-
   private persistIndex(): void {
     saveIndex(this.baseDir, [...this.workspaces.keys(), ...this.excludedIds]);
   }
 
   private persistAll(): void {
     const pending = new Set(this.persistTimers.keys());
-    for (const timer of this.persistTimers.values()) clearTimeout(timer);
+    for (const { timer } of this.persistTimers.values()) clearTimeout(timer);
     this.persistTimers.clear();
     for (const ws of this.workspaces.values()) {
       if (!ws.messagesLoaded && !pending.has(ws.id)) continue;
@@ -1712,15 +1718,20 @@ systemctl --user restart agent-team-server
     ws.abortAll();
     ws.settleForArchive();
     ws.archivedAt = Date.now();
-    this.unload(ws);
-    this.broadcastUI({ type: "workspace_archived", workspaceId: ws.id, archivedAt: ws.archivedAt });
+    this.persistWorkspaceNow(ws.id, "archive");
   }
 
   private unarchiveWorkspace(ws: Workspace): boolean {
     if (!this.ensureLoaded(ws)) return false;
     if (!ws.isArchived) return true;
+    const archivedAt = ws.archivedAt;
     ws.archivedAt = null;
-    this.persistWorkspaceNow(ws.id);
+    try {
+      this.persistWorkspaceNow(ws.id);
+    } catch (e) {
+      ws.archivedAt = archivedAt;
+      throw e;
+    }
     this.broadcastUI({ type: "workspace_unarchived", workspaceId: ws.id });
     try {
       this.projects.restored(ws);
@@ -1737,7 +1748,7 @@ systemctl --user restart agent-team-server
     const cutoff = Date.now() - days * 86400_000;
     for (const ws of this.workspaces.values()) {
       if (ws.isArchived) {
-        if (ws.messagesLoaded && ws.isIdle) this.unload(ws);
+        if (ws.messagesLoaded && ws.isIdle) this.persistWorkspaceNow(ws.id, "unload");
         continue;
       }
       if (ws.lastActivityAt > cutoff || ws.projectLink?.role === "lead") continue;
