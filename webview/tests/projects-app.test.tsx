@@ -525,6 +525,7 @@ describe("the files panel in a project", () => {
     const remote = { ...worker, hostId, cwd };
     const file = cwd + (hostId === "windows" ? "\\" : "/") + "index.ts";
     const request = vi.fn((url: string) => {
+      if (url.startsWith("api/file/raw?")) return Promise.resolve(new Response("x"));
       const q = new URLSearchParams(url.split("?")[1]);
       const path = q.get("path");
       const root = q.get("ws") === lead.id ? lead.cwd : cwd;
@@ -563,9 +564,18 @@ describe("the files panel in a project", () => {
     await act(async () => {});
     expect(picker().selectedIndex).toBe(1);
     expect(document.querySelector(".fp-path")?.textContent).toBe("index.ts");
-    expect(document.querySelector("a.fp-btn")?.getAttribute("href")).toBe(
-      `api/file/raw?ws=w1&path=${encodeURIComponent(file)}`,
-    );
+    const raw = `api/file/raw?ws=w1&path=${encodeURIComponent(file)}`;
+    const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:project");
+    expect(document.querySelector('a[href*="file/raw"]')).toBeNull();
+    expect(document.querySelectorAll("button.fp-download")).toHaveLength(1);
+    fireEvent.click(document.querySelector("button.fp-download")!);
+    await act(async () => {});
+    expect(request.mock.calls.filter(([url]) => url.startsWith("api/file/raw?"))).toEqual([
+      [raw, expect.objectContaining({ mode: "same-origin" })],
+    ]);
+    expect(save).toHaveBeenCalledOnce();
+    expect(save.mock.contexts[0]).toMatchObject({ download: "index.ts", href: "blob:project" });
     fireEvent.click(document.querySelector(".fp-toggle")!);
     await act(async () => {});
     expect(request.mock.calls.at(-1)![0]).toBe(`api/diff?ws=w1&dir=${dir}`);
