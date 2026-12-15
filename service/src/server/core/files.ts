@@ -12,5 +12,8 @@ export async function requestFile(host: Pick<RemoteHost, "request">, request: Fi
       throw Error("Not a regular file");
     if (preview.size >= RAW_LIMIT) throw Error(RAW_TOO_LARGE);
   }
-  return host.request<FileResult>("file", request);
+  const result = await host.request<FileResult>("file", request);
+  if (result.raw && Buffer.byteLength(result.raw, "base64") >= RAW_LIMIT)
+    throw Error(RAW_TOO_LARGE);
+  return result;
 }

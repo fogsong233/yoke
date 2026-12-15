@@ -11,6 +11,90 @@ import { FakeHost } from "./fakes";
 import { checkFileTransfer, pooledPost, pooledProbe } from "./transfer-probe";
 import { TRANSFER_CHUNK, transferReply } from "../../src/protocol/transfer";
 import { LinkLost } from "../../src/transport/route";
+import { BrowserPeers } from "../../src/server/core/browser-peers";
+import type { TransferEndpoint } from "../../src/protocol/transfer";
+
+it("lets the device track legacy RTC activity while the center can still revoke it", async () => {
+  vi.useFakeTimers();
+  const id = randomUUID();
+  const cancelled: string[] = [];
+  const endpoint: TransferEndpoint = (q) => {
+    if (q.op === "create") return Promise.resolve({ op: "create", id, rtc: true } as const);
+    if (q.op === "commit")
+      return Promise.resolve({ op: "commit", path: "a", size: 1, sha256: "0".repeat(64) } as const);
+    if (q.op !== "cancel") throw Error("unexpected operation");
+    cancelled.push(q.id);
+    return Promise.resolve({ op: "cancel" } as const);
+  };
+  endpoint.peer = {
+    device: {},
+    ice: () => Promise.resolve([]),
+    command: (q) =>
+      Promise.resolve(
+        q.op === "offer" ? ({ op: "description", sdp: "offer" } as const) : ({ op: "ok" } as const),
+      ),
+  };
+  const peers = new BrowserPeers(() => ({ cwd: ".", hostId: "node", endpoint }));
+  const file = peers.filesAt("w", { session: { id: "s", allowed: () => true } })!;
+  async function start() {
+    await file({ op: "create", name: "a", dir: ".", size: 1 });
+    await file.peer!.command({ op: "offer", id, route: "direct", servers: [] });
+    await file.peer!.command({ op: "accept", id, route: "direct", sdp: "answer" });
+    await vi.advanceTimersByTimeAsync(122000);
+  }
+  try {
+    await start();
+    expect(cancelled).toEqual([]);
+    await expect(file({ op: "commit", id })).resolves.toMatchObject({ op: "commit" });
+    await start();
+    await peers.revoke("s");
+    expect(cancelled).toEqual([id]);
+    await expect(file({ op: "commit", id })).rejects.toThrow("expired");
+  } finally {
+    peers.close();
+    vi.useRealTimers();
+  }
+});
+
+it("drops obsolete link reservations on a device outage without disturbing other devices", async () => {
+  const dropped: string[] = [];
+  const endpoint: TransferEndpoint = () => Promise.reject(Error("unexpected operation"));
+  endpoint.peer = {
+    device: {},
+    command: () => Promise.resolve({ op: "ok" } as const),
+    ice: () => Promise.resolve([]),
+    pool: (_owner, q) => {
+      if (q.op === "drop") dropped.push(q.link);
+      return Promise.resolve(
+        q.op === "offer" ? ({ op: "description", sdp: "offer" } as const) : ({ op: "ok" } as const),
+      );
+    },
+  };
+  let offline = "";
+  const peers = new BrowserPeers(
+    (id) => ({ cwd: ".", hostId: id, endpoint }),
+    (host: string) => host !== offline,
+  );
+  const access = { page: randomUUID(), session: { id: "s", allowed: () => true } };
+  const a = randomUUID();
+  const b = randomUUID();
+  try {
+    for (const [host, link] of [
+      ["a", a],
+      ["b", b],
+    ]) {
+      const request = Buffer.from(JSON.stringify({ op: "offer", route: "direct", link }));
+      expect(
+        (await peers.handle(new URL("https://test/?ws=" + host), request, access)).status,
+      ).toBe(200);
+    }
+    offline = "a";
+    peers.revalidate();
+    expect(dropped).toEqual([a]);
+  } finally {
+    peers.close();
+  }
+});
 
 it.each(["local", "remote", "portable"])(
   "routes HTTP and WebRTC through the active %s workspace",

@@ -186,16 +186,19 @@ export class Center {
       (socket) => this.panel.disconnect(socket),
       (id) => this.peers.revoke(id),
     );
-    this.peers = new BrowserPeers((id, access) => {
-      const place = this.panel.resource(id, false);
-      if (!place) return;
-      const host = this.panel.hosts.get(place.hostId);
-      if (!host?.connected) throw new DeviceUnavailable(503);
-      return {
-        ...place,
-        endpoint: remoteEndpoint(host, place.cwd, id, browserPrincipal(access, place.hostId)),
-      };
-    });
+    this.peers = new BrowserPeers(
+      (id, access) => {
+        const place = this.panel.resource(id, false);
+        if (!place) return;
+        const host = this.panel.hosts.get(place.hostId);
+        if (!host?.connected) throw new DeviceUnavailable(503);
+        return {
+          ...place,
+          endpoint: remoteEndpoint(host, place.cwd, id, browserPrincipal(access, place.hostId)),
+        };
+      },
+      (hostId) => !!this.panel.hosts.get(hostId)?.connected,
+    );
     this.uploads = new Uploads(state);
     state.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'),

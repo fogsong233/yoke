@@ -8,6 +8,16 @@ import { requestFile } from "../../src/server/core/files";
 
 const query = { op: "/api/file/raw", project: false, cwd: ".", query: { path: "book.pdf" } };
 
+it("checks legacy Raw replies again when the file grows after preview", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ size: 1 })
+    .mockResolvedValueOnce({
+      raw: Buffer.alloc(RAW_LIMIT).toString("base64"),
+    });
+  await expect(requestFile({ request }, query)).rejects.toThrow(RAW_TOO_LARGE);
+});
+
 it("never asks a legacy node to buffer an oversized Raw reply", async () => {
   const request = vi.fn().mockResolvedValue({ size: 24 * 1024 * 1024 });
   await expect(requestFile({ request }, query)).rejects.toThrow(RAW_TOO_LARGE);

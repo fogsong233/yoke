@@ -42,6 +42,8 @@ type Connection = {
 };
 
 const fileIdle = 120_000;
+// Legacy RTC sends no keepalives to the center. The device expires idle files per block.
+const legacyGrantLifetime = 24 * 60 * 60_000;
 
 export function browserAccess(
   session: BrowserSession,
@@ -87,7 +89,10 @@ export class BrowserPeers {
   private readonly connections = new Map<string, Connection>();
   private sweep?: ReturnType<typeof peerTimer>;
 
-  constructor(private readonly resolve: Resolve) {}
+  constructor(
+    private readonly resolve: Resolve,
+    private readonly online: (hostId: string) => boolean = () => true,
+  ) {}
 
   filesAt(ws: string, access: BrowserAccess): TransferEndpoint | undefined {
     check(access);
@@ -131,9 +136,12 @@ export class BrowserPeers {
       const original = endpoint.peer;
       call.peer = {
         ...original,
-        command: (q) => {
-          guard(q.id);
-          return original.command(q);
+        command: async (q) => {
+          const file = guard(q.id);
+          const reply = await original.command(q);
+          if (file && q.op === "accept" && reply.op === "ok")
+            file.until = Date.now() + legacyGrantLifetime;
+          return reply;
         },
       };
     }
@@ -195,7 +203,7 @@ export class BrowserPeers {
   revalidate() {
     for (const file of this.files.values()) if (!this.valid(file)) void this.cancel(file);
     for (const link of this.connections.values())
-      if (!link.access.session.allowed()) void this.drop(link);
+      if (!link.access.session.allowed() || !this.online(link.place.hostId)) void this.drop(link);
   }
 
   async revoke(session: string) {

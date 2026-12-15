@@ -3,6 +3,7 @@ import {
   closePeerConnections,
   focusPeer,
   hasReadyPeer,
+  pooledTransfer,
   syncPeerWorkspaces,
 } from "../src/panels/browser-peer-pool";
 import type { PeerRequest } from "../../service/src/transport/pool-signal";
@@ -26,6 +27,13 @@ vi.mock("../../service/src/transport/multiplex", () => ({
     ready() {
       return Promise.resolve();
     }
+    open() {
+      return {
+        available: true,
+        close() {},
+        exchange: (offset: number) => Promise.resolve({ data: Uint8Array.of(offset) }),
+      };
+    }
     close() {
       if (!this.available) return;
       this.available = false;
@@ -39,6 +47,49 @@ afterEach(() => {
   paths.length = 0;
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it.each(["connection", "channel"])("replaces only the lost %s on a rejected bind", async (lost) => {
+  vi.stubGlobal(
+    "RTCPeerConnection",
+    class {
+      iceConnectionState = "connected";
+    },
+  );
+  const binds: string[] = [];
+  vi.stubGlobal("fetch", (_url: string, init: { body: string }) => {
+    const request = JSON.parse(init.body) as PeerRequest;
+    if (request.op === "offer") {
+      const sdp =
+        "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 01\r\n";
+      return Promise.resolve(Response.json({ op: "description", sdp, servers: [] }));
+    }
+    if (request.op === "bind") {
+      binds.push(request.link);
+      if (binds.length === 1 || (lost === "connection" && request.link === binds[0]))
+        return Promise.resolve(
+          Response.json({ error: "WebRTC " + lost + " lost" }, { status: 502 }),
+        );
+    }
+    return Promise.resolve(Response.json({ op: "ok" }));
+  });
+  const file = pooledTransfer(
+    "w",
+    "h",
+    "file",
+    new AbortController().signal,
+    () => {},
+    () => {
+      throw Error("legacy");
+    },
+  );
+  try {
+    expect((await file.read(42, 1)).data).toEqual(Uint8Array.of(42));
+    expect(binds).toHaveLength(2);
+    expect(binds[0] === binds[1]).toBe(lost === "channel");
+  } finally {
+    file.close();
+  }
 });
 
 it.each(["direct", "relay"])(

@@ -106,22 +106,25 @@ export class LocalCenter extends LocalWorkspaces {
         this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
     });
     this.auth = new Auth(() => this.config.auth);
-    this.peers = new BrowserPeers((id, access) => {
-      const w = this.workspaces.get(id) ?? this.libraries?.resource(id, false);
-      if (!w) return;
-      const { cwd, hostId, archivedAt } = w;
-      const host = this.hostRegistry.get(hostId);
-      if (!host?.connected) throw new DeviceUnavailable(503);
-      const principal = browserPrincipal(access, hostId);
-      const endpoint =
-        host instanceof RemoteHost
-          ? remoteEndpoint(host, cwd, id, principal)
-          : host.type === "local"
-            ? this.localFiles?.(cwd, id, principal)
-            : undefined;
-      if (!endpoint) throw new DeviceUnavailable(503);
-      return { cwd, hostId, archivedAt, endpoint };
-    });
+    this.peers = new BrowserPeers(
+      (id, access) => {
+        const w = this.workspaces.get(id) ?? this.libraries?.resource(id, false);
+        if (!w) return;
+        const { cwd, hostId, archivedAt } = w;
+        const host = this.hostRegistry.get(hostId);
+        if (!host?.connected) throw new DeviceUnavailable(503);
+        const principal = browserPrincipal(access, hostId);
+        const endpoint =
+          host instanceof RemoteHost
+            ? remoteEndpoint(host, cwd, id, principal)
+            : host.type === "local"
+              ? this.localFiles?.(cwd, id, principal)
+              : undefined;
+        if (!endpoint) throw new DeviceUnavailable(503);
+        return { cwd, hostId, archivedAt, endpoint };
+      },
+      (hostId) => !!this.hostRegistry.get(hostId)?.connected,
+    );
     this.watchConfig();
 
     this.http = new HttpHandler(

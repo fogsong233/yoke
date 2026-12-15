@@ -46,6 +46,21 @@ it("prewarms once and shares negotiation across concurrent users of a device", a
   pool.close();
 });
 
+it("protects an acquired lease while the first block is being read", async () => {
+  vi.useFakeTimers();
+  const pool = new PeerPool<string, PooledPath>();
+  const dial = (route: Route) => Promise.resolve(path(route));
+  const first = pool.acquire("a", dial);
+  const opened = await first.ready();
+  first.close();
+  await vi.advanceTimersByTimeAsync(directIdle - 1);
+  const next = pool.acquire("a", dial);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(await next.ready()).toBe(opened);
+  next.close();
+  pool.close();
+});
+
 it("retries direct after loss and releases an idle relay even while focused", async () => {
   vi.useFakeTimers();
   const pool = new PeerPool<string, PooledPath>();

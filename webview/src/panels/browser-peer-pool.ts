@@ -24,6 +24,7 @@ const focused = new Map<string, { ws: string; warm: () => void }>();
 
 class PeerUnsupported extends Error {}
 class SignalingOffline extends Error {}
+class StaleConnection extends LinkLost {}
 
 export function peerClientHeaders() {
   return { [peerClientHeader]: (page ??= peerId()) };
@@ -108,11 +109,9 @@ async function post(ws: string, request: PeerRequest, signal?: AbortSignal, keep
     )
       throw new PeerUnsupported();
     const message = /^\{"error":"([^"\\]+)"\}$/.exec(raw)?.[1];
-    if (
-      response.status === 502 &&
-      (message === "WebRTC connection lost" || message === "WebRTC channel lost")
-    )
-      throw new LinkLost();
+    if (response.status === 502 && message === "WebRTC connection lost")
+      throw new StaleConnection();
+    if (response.status === 502 && message === "WebRTC channel lost") throw new LinkLost();
     if ((response.status === 503 || response.status === 504) && message?.startsWith("Device "))
       throw new SignalingOffline(message);
     throw Error(
@@ -121,7 +120,7 @@ async function post(ws: string, request: PeerRequest, signal?: AbortSignal, keep
   }
   const reply = peerReply.parse(JSON.parse(raw));
   if (reply.op === "unsupported" && request.op === "offer") throw new PeerUnsupported();
-  if (reply.op === "lost") throw new LinkLost();
+  if (reply.op === "lost") throw new StaleConnection();
   return reply;
 }
 
@@ -247,6 +246,7 @@ export function pooledTransfer(
       try {
         if ((await post(ws, q, active)).op !== "ok") throw Error("Invalid channel binding");
       } catch (error) {
+        if (error instanceof StaleConnection) link.close();
         if (!(error instanceof SignalingOffline)) throw error;
         await waitForNetwork(active, navigator.onLine ? 1000 : 6000);
         throw new LinkLost();
@@ -260,6 +260,7 @@ export function pooledTransfer(
               keep,
               (error: unknown) => {
                 if (error instanceof SignalingOffline) keep();
+                else if (error instanceof StaleConnection) link.close();
                 else end();
               },
             );

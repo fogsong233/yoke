@@ -118,6 +118,7 @@ class Entry<P extends PooledPath> {
     if (!this.path?.available && !this.focused) return this.expire();
     this.timer = peerTimer(
       () => {
+        if (this.users) return;
         const path = this.path;
         this.path = undefined;
         path?.close();

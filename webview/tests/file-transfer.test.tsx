@@ -24,6 +24,7 @@ function panel(
   view: FileView,
   respond: (request: TransferRequest, signal?: AbortSignal | null) => unknown,
   hostId?: string,
+  root = "C:/work",
 ) {
   const requests: TransferRequest[] = [];
   const fetch = vi.fn(async (url: string, options?: RequestInit) => {
@@ -47,11 +48,28 @@ function panel(
       wsId="other"
       hostId={hostId}
       target={{ path: view.path }}
-      roots={[{ label: "work", path: "C:/work", wsId: "work#1" }]}
+      roots={[{ label: "work", path: root, wsId: "work#1" }]}
     />,
   );
   return { ...ui, requests, fetch };
 }
+
+it.each([
+  ["D:\\Project", "d:\\Project\\Book.bin", true],
+  ["\\\\nas\\share\\Project", "\\\\nas\\share\\Project\\Book.bin", true],
+  ["/Project", "/project/Book.bin", false],
+])("checks the workspace root for %s and %s", async (root, path, allowed) => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const ui = panel(
+    { ...book, path },
+    () => Response.json({ error: "stopped" }, { status: 400 }),
+    undefined,
+    root,
+  );
+  fireEvent.click(await ui.findByRole("button", { name: "Download" }));
+  await ui.findByRole("alert");
+  expect(ui.requests).toEqual(allowed ? [{ op: "open", path: "Book.bin" }] : []);
+});
 
 function connected() {
   vi.stubGlobal("RTCPeerConnection", class {});

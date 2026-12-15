@@ -135,7 +135,8 @@ function parentOf(path: string): string {
 }
 
 function folderPath(path: string) {
-  return DRIVE.test(path) ? path.replaceAll("\\", "/") : path;
+  if (DRIVE.test(path)) return path[0].toUpperCase() + path.slice(1).replaceAll("\\", "/");
+  return path.startsWith("\\\\") ? path.replaceAll("\\", "/") : path;
 }
 
 // Within a root, the path from it: after the root picker, or after the
