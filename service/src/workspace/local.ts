@@ -947,7 +947,6 @@ export abstract class LocalWorkspaces {
       Math.max(w.lastActivityAt, this.historyAccess.get(w.id) ?? 0) <= before &&
       !w.hasChanges() &&
       !this.persistTimers.has(w.id) &&
-      !w.isPreparingPrompt &&
       (w.projectLink?.role !== "worker" || w.projectLink.unreported === true) &&
       w.isQuiet &&
       ![...w.agents.values()].some(({ session }) => session.getState().pendingTaskNotes?.length)

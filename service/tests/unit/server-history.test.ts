@@ -278,6 +278,8 @@ describe("a real server saving histories", () => {
     try {
       send({ type: "send_message", workspaceId: workspace.id, content: "/context" });
       await until(() => usage.mock.calls.length > 0, "start local command");
+      server["archiveWorkspace"](workspace.id, false);
+      expect(workspace.isArchived).toBe(false);
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(Date.now() + 3600_000);
       await server["releaseIdleHistories"]();

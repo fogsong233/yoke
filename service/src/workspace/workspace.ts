@@ -403,6 +403,7 @@ export class Workspace {
   }
 
   get isIdle(): boolean {
+    if (this.preparingPrompts > 0) return false;
     for (const a of this.agents.values()) {
       if (a.session.isRunning) return false;
       if (this.agentState(a) === "waiting") return false;
@@ -420,10 +421,6 @@ export class Workspace {
       if (a.retryPending || (a.pausedUntil && now < a.pausedUntil)) return false;
     }
     return true;
-  }
-
-  get isPreparingPrompt(): boolean {
-    return this.preparingPrompts > 0;
   }
 
   // Per agent, the last message another session sent it and what came of
