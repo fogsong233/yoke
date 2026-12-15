@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { expect, it, vi } from "vitest";
 import { act, fireEvent, render } from "@testing-library/react";
 import { Sidebar, type SidebarProps } from "../src/sidebar/Sidebar";
-import { useDrawerSwipe } from "../src/bloom/gestures";
+import { useDrawerSwipe } from "../src/bloom/navigation/useDrawerSwipe";
 import { startAppearance } from "../src/appearance";
 import { Appearance } from "../src/workspace/Appearance";
 import { useLongPress } from "../src/bloom/useLongPress";

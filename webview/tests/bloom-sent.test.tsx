@@ -1,12 +1,14 @@
 import { useCallback, useRef, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { type SentPull, useDrawerSwipe } from "../src/bloom/gestures";
-import { SentMessages } from "../src/bloom/SentMessages";
-import { BloomFab, dismissSent, sentDestination, trimLanding } from "../src/bloom/sentShared";
+import { BloomFab } from "../src/bloom/BloomFab";
+import type { SentPull } from "../src/bloom/navigation/pull";
+import { useDrawerSwipe } from "../src/bloom/navigation/useDrawerSwipe";
+import { SentMessages } from "../src/bloom/navigation/SentMessages";
+import { dismissSent, sentDestination, trimLanding } from "../src/bloom/navigation/landing";
 import type { Message, Workspace } from "../src/state/useServer";
 import desktopStyles from "../src/bloom/desktop.css?raw";
-import styles from "../src/bloom/sent.css?raw";
+import styles from "../src/bloom/navigation/sent.css?raw";
 
 const mine = (id: string, content: string): Message => ({
   id,

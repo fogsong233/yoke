@@ -3,7 +3,8 @@ import { render, fireEvent, act } from "@testing-library/react";
 import { BloomMessage } from "../src/bloom/PressCopy";
 import bloomCss from "../src/bloom/styles.css?raw";
 import { EventItem, BannerItem, StepGroup, MessageItem } from "../src/chat/messages";
-import { Sidebar, SidebarProps, SystemStatusPanel } from "../src/sidebar/Sidebar";
+import { Sidebar, SidebarProps } from "../src/sidebar/Sidebar";
+import { SystemStatusPanel } from "../src/sidebar/SystemStatusPanel";
 import { ConfirmDialog } from "../src/workspace/dialogs";
 import { StreamEvent, Message, AgentInfo, Workspace, SystemStatus } from "../src/state/useServer";
 

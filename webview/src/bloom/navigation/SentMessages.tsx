@@ -1,9 +1,10 @@
-import { Surface } from "../ui/Surface";
+import { Surface } from "../../ui/Surface";
 import { memo, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { Message, Workspace } from "../state/useServer";
-import type { SentPull } from "./gestures";
-import { BloomIcon } from "./Art";
-import { BloomFab, reduced } from "./sentShared";
+import type { Message, Workspace } from "../../state/useServer";
+import type { SentPull } from "./pull";
+import { BloomIcon } from "../Art";
+import { BloomFab } from "../BloomFab";
+import { reduced } from "./landing";
 
 const clock = new Intl.DateTimeFormat("en", {
   month: "short",

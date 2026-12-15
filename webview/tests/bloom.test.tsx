@@ -7,15 +7,32 @@ import { GitBar } from "../src/workspace/GitBar";
 import { ModelMeter } from "../src/bloom/ModelMeter";
 import drawerCss from "../src/bloom/drawer.css?raw";
 import css from "../src/bloom/styles.css?raw";
+import theme from "../src/bloom/theme.css?inline";
 import { CodeBlock } from "../src/chat/markdown";
 import { useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useDrawerSwipe } from "../src/bloom/gestures";
+import { useDrawerSwipe } from "../src/bloom/navigation/useDrawerSwipe";
 import { LookSheet, SheetHandle } from "../src/bloom/Sheet";
 import { startAppearance, getAppearance, updateAppearance } from "../src/appearance";
 import { PHONE } from "../src/viewport/viewport";
 import { Appearance } from "../src/workspace/Appearance";
+
+it("loads the full Bloom theme with desktop overrides last", () => {
+  let previous = -1;
+  for (const marker of [
+    "[data-tone=",
+    "Google Sans Flex",
+    ".ap-agent-section + .ap-agent-section",
+    ".fp-btn.fp-toggle.on",
+    ".drawer-usage",
+    "--bloom-rail-turn",
+  ]) {
+    const index = theme.indexOf(marker);
+    expect(index, marker).toBeGreaterThan(previous);
+    previous = index;
+  }
+});
 
 it("shares Bloom motion and code typography while keeping the phone drawer scoped", () => {
   expect(css).toContain("@media screen");

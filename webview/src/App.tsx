@@ -51,15 +51,16 @@ import { useEdgeStretch } from "./bloom/stretch";
 import { BloomIcon, bloomPanelIcon } from "./bloom/Art";
 
 import { LookSheet } from "./bloom/Sheet";
-import { type SentPull, useDrawerSwipe } from "./bloom/gestures";
+import { BloomFab } from "./bloom/BloomFab";
+import type { SentPull } from "./bloom/navigation/pull";
+import { useDrawerSwipe } from "./bloom/navigation/useDrawerSwipe";
 import {
-  BloomFab,
   dismissSent,
   hasLandingSpace,
   sentDestination,
   trimLanding,
-} from "./bloom/sentShared";
-import "./bloom/sent.css";
+} from "./bloom/navigation/landing";
+import "./bloom/navigation/sent.css";
 import { SettingsDialog } from "./workspace/SettingsDialog";
 import { GitBar } from "./workspace/GitBar";
 import { ReportSwitch } from "./workspace/ReportSwitch";
@@ -90,7 +91,7 @@ export { EventItem, SubAgentItem, StepGroup, MessageItem, BannerItem } from "./c
 export { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
 export { Sidebar } from "./sidebar/Sidebar";
 
-const loadSentMessages = () => import("./bloom/SentMessages");
+const loadSentMessages = () => import("./bloom/navigation/SentMessages");
 const warmSentMessages = () => void loadSentMessages().catch(() => {});
 
 function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promise<Blob> {

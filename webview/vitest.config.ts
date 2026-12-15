@@ -10,7 +10,11 @@ export default defineConfig({
     include: ["tests/**/*.test.{ts,tsx}"],
     // Otherwise every stylesheet reads as empty, even with ?raw.
     css: {
-      include: [/styles\.css/, /(?:bloom|ui)\/[\w-]+\.css/, /sarasa-mono-sc\/[\w-]+\/result\.css/],
+      include: [
+        /styles\.css/,
+        /(?:bloom|ui)\/(?:[\w-]+\/)*[\w-]+\.css/,
+        /sarasa-mono-sc\/[\w-]+\/result\.css/,
+      ],
     },
   },
 });
