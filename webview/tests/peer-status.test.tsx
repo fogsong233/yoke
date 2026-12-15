@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
 import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, it, vi, expect } from "vitest";
 import { SettingsDialog } from "../src/workspace/SettingsDialog";
@@ -14,6 +16,33 @@ const peerWorkspaces = [
   { id: "cold", name: "Cache", hostId: "two" },
   { id: "live", name: "Team", hostId: "one" },
 ];
+
+it("keeps the P2P grid shrinkable even when a different workspace has a long name", () => {
+  const name = "feature/" + "x".repeat(80);
+  const ui = render(
+    <>
+      <style>{readFileSync("src/workspace/settings.css", "utf8")}</style>
+      <SettingsDialog
+        models={[]}
+        hosts={hosts}
+        peerWorkspaces={[{ ...peerWorkspaces[0], name }, peerWorkspaces[1]]}
+        activeId="live"
+        centerSettings={false}
+        selectedTab="P2P"
+        onClose={vi.fn()}
+      />
+    </>,
+  );
+  const select = ui.getByLabelText("Workspace") as HTMLSelectElement;
+  expect(select.value).toBe("live");
+  expect(getComputedStyle(select.closest(".peer-panel")!).gridTemplateColumns).toBe(
+    "minmax(0, 1fr)",
+  );
+  expect(getComputedStyle(select).textOverflow).toBe("ellipsis");
+  fireEvent.change(select, { target: { value: "cold" } });
+  expect(select.selectedOptions[0].textContent).toContain(name);
+  expect(ui.getByText("Node offline")).toBeTruthy();
+});
 
 it("distinguishes live device status from verified transfers, isolated to the chosen workspace", () => {
   vi.stubGlobal("RTCPeerConnection", class {});
