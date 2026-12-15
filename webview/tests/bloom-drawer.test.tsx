@@ -1,14 +1,16 @@
+import "./loadThemes";
 import { useRef } from "react";
 import { expect, it, vi } from "vitest";
-import { act, fireEvent, render } from "@testing-library/react";
+import { render } from "./renderExpressive";
+import { act, fireEvent } from "@testing-library/react";
 import { Sidebar, type SidebarProps } from "../src/sidebar/Sidebar";
-import { useDrawerSwipe } from "../src/bloom/gestures";
+import { useDrawerSwipe } from "../src/ui/navigation/useDrawerSwipe";
 import { startAppearance } from "../src/appearance";
 import { Appearance } from "../src/workspace/Appearance";
-import { useLongPress } from "../src/bloom/useLongPress";
-import activity from "../src/bloom/activity.css?raw";
-import drawer from "../src/bloom/drawer.css?raw";
-import bloom from "../src/bloom/styles.css?raw";
+import { useLongPress } from "../src/ui/useLongPress";
+import activity from "../src/themes/bloom/activity.css?raw";
+import drawer from "../src/themes/bloom/drawer.css?raw";
+import bloom from "../src/themes/bloom/styles.css?raw";
 import { PHONE } from "../src/viewport/viewport";
 
 it("keeps the header avatars free of individual outer rings when the agent panel is open", () => {
@@ -36,7 +38,7 @@ it("gives all four resets the same target, icon and disabled state in both appea
     }
     const resets = bloom.slice(
       bloom.indexOf(".appearance-field .appearance-reset,"),
-      bloom.indexOf(".bloom-overlay {"),
+      bloom.indexOf(".ui-overlay {"),
     );
     expect(resets).toContain(".bloom-mode button:not([aria-pressed])");
     expect(resets).toContain(".bloom-colors button:not([aria-pressed])");
@@ -263,7 +265,7 @@ it.each([true, false])(
         fireEvent.keyDown(toggle, { key: "F10", shiftKey: true });
         const sheet = document.querySelector(".project-sheet")!;
         expect(sheet.querySelector(".sheet-device")?.textContent).toBe(label + " · online");
-        expect(sheet.querySelector(".bloom-scroll button")).toBeNull();
+        expect(sheet.querySelector(".ui-scroll button")).toBeNull();
         fireEvent.keyDown(sheet, { key: "Escape" });
       } else {
         expect(header.querySelector(".task-meta")?.textContent).toBe(label + " · online");
@@ -659,13 +661,13 @@ it("aligns the device subtitle with the handle and allows long host names in all
     expect(dialog.querySelector(".sheet-directory")?.textContent).toBe(
       scope === "Workspace" ? workerDir : scope === "Folder" ? "/extra" : "/sample",
     );
-    expect(dialog.querySelector(".bloom-handle + .bloom-scroll > .sheet-device")?.textContent).toBe(
+    expect(dialog.querySelector(".ui-handle + .ui-scroll > .sheet-device")?.textContent).toBe(
       device,
     );
     fireEvent.keyDown(dialog, { key: "Escape" });
   }
   expect(drawer).toMatch(
-    /\.project-sheet :is\(\.bloom-handle, \.sheet-device, \.sheet-directory\) \{[^}]*padding-inline: 3px;[^}]*overflow-wrap: anywhere/,
+    /\.project-sheet :is\(\.ui-handle, \.sheet-device, \.sheet-directory\) \{[^}]*padding-inline: 3px;[^}]*overflow-wrap: anywhere/,
   );
   expect(drawer).toMatch(
     /&:has\(> :is\(\.sheet-device, \.sheet-directory\)\) \{[^}]*border-radius: 0 0 22px 22px/,
@@ -705,7 +707,7 @@ it("keeps both wrap heights in one grid cell while the Report thumb and descript
     rerender(<Sidebar {...p} workspaces={workspaces} />);
     check(!unreported);
   }
-  expect(drawer).toMatch(/\.project-sheet \.bloom-scroll button\.drawer-report \{[^}]*scale: 1/);
+  expect(drawer).toMatch(/\.project-sheet \.ui-scroll button\.drawer-report \{[^}]*scale: 1/);
   expect(drawer).toMatch(/\.drawer-report-label \{[^}]*display: grid;[^}]*overflow-wrap: anywhere/);
   expect(drawer).toMatch(/small \{[^}]*grid-area: 2 \/ 1;[^}]*aria-hidden="true"[^}]*opacity: 0/);
   expect(drawer).toMatch(
@@ -746,7 +748,7 @@ it("offers archive or restore on workspace hold, blocks busy archives and keeps 
     fireEvent.contextMenu(getByText("Lead"));
     const leadSheet = getByRole("dialog", { name: "Workspace actions for Lead" });
     expect(leadSheet.querySelector(".sheet-directory")?.textContent).toBe("/sample");
-    expect(leadSheet.querySelector(".bloom-scroll button")).toBeNull();
+    expect(leadSheet.querySelector(".ui-scroll button")).toBeNull();
     fireEvent.keyDown(leadSheet, { key: "Escape" });
     expect(document.querySelector(".project-sheet")).toBeNull();
     fireEvent.keyDown(worker, { key: "ContextMenu" });
@@ -1019,7 +1021,7 @@ it("requires an intentional hold and a separate action press, never treating rel
     row.focus();
     hold();
     const menu = getByRole("dialog", { name: "Project actions for Sample" });
-    expect(menu.classList.contains("bloom-sheet")).toBe(true);
+    expect(menu.classList.contains("ui-sheet")).toBe(true);
     const backdrop = menu.parentElement!;
     fireEvent.mouseDown(backdrop);
     fireEvent.click(backdrop, { detail: 1 });
@@ -1338,7 +1340,7 @@ it("resists near the edge and starts settling from the last drag frame, even on 
     useDrawerSwipe(ref, true, setOpen);
     return (
       <div ref={ref}>
-        <div className="bloom-drawer-scrim" />
+        <div className="ui-drawer-scrim" />
         <aside className="sidebar" />
         <div className="messages">Text</div>
       </div>
@@ -1346,7 +1348,7 @@ it("resists near the edge and starts settling from the last drag frame, even on 
   }
   const { container, getByText } = render(<Harness />);
   const side = container.querySelector("aside")!;
-  const scrim = container.querySelector<HTMLElement>(".bloom-drawer-scrim")!;
+  const scrim = container.querySelector<HTMLElement>(".ui-drawer-scrim")!;
   Object.defineProperty(side, "offsetWidth", { value: 320 });
   const positions: string[] = [];
   vi.spyOn(side, "getBoundingClientRect").mockImplementation(() => {

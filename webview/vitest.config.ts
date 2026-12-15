@@ -7,10 +7,15 @@ export default defineConfig({
     environment: "jsdom",
     // Required for @testing-library/react's automatic DOM cleanup between tests.
     globals: true,
+    setupFiles: ["./tests/setup.ts"],
     include: ["tests/**/*.test.{ts,tsx}"],
     // Otherwise every stylesheet reads as empty, even with ?raw.
     css: {
-      include: [/styles\.css/, /(?:bloom|ui)\/[\w-]+\.css/, /sarasa-mono-sc\/[\w-]+\/result\.css/],
+      include: [
+        /styles\.css/,
+        /(?:bloom|ui)\/(?:[\w-]+\/)*[\w-]+\.css/,
+        /sarasa-mono-sc\/[\w-]+\/result\.css/,
+      ],
     },
   },
 });

@@ -1,5 +1,5 @@
-import { liveMessage } from "../bloom/Activity";
-import { BloomSprite } from "../bloom/Sprite";
+import { liveMessage } from "./agents";
+import { ThemeSprite } from "../ui/widgets";
 import type { AgentInfo, Message, Workspace } from "../state/useServer";
 
 export function isImageAvatar(avatar: string): boolean {
@@ -52,19 +52,19 @@ export function Avatar({
 export function AgentAvatar({
   agent,
   size = 28,
-  bloom,
+  expressive,
   message,
   workspace,
 }: {
   agent: AgentInfo;
   size?: number;
-  bloom?: boolean;
+  expressive?: boolean;
   message?: Message;
   workspace?: Workspace;
 }) {
-  if (bloom) {
+  if (expressive) {
     const source = message ?? (workspace && liveMessage(workspace, agent));
-    return <BloomSprite agent={agent} message={source} size={size} />;
+    return <ThemeSprite agent={agent} message={source} size={size} />;
   }
   return (
     <Avatar

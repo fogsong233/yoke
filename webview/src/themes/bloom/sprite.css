@@ -1,0 +1,59 @@
+:root[data-theme="bloom"] {
+  .agent-avatar.bloom-sprite {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    box-shadow: none;
+    background: none;
+    vertical-align: middle;
+    pointer-events: none;
+    --mark: #5050d9;
+    --mark-night: #c8c7ff;
+  }
+  .agents-chip .bloom-sprite + .bloom-sprite {
+    margin-left: 1px;
+  }
+  .ui-presence .bloom-sprite {
+    &[data-form="Kisara"] {
+      &:is([data-current="Idle"], [data-current="Waiting"]) {
+        --session-scale: 1.11;
+      }
+    }
+    &[data-form="Alice"] {
+      &[data-current="Idle"] {
+        --session-scale: 0.88;
+      }
+      &[data-current="Reading"] {
+        --session-scale: 0.92;
+      }
+    }
+    svg {
+      transform-origin: center;
+      transform-box: border-box;
+      scale: var(--session-scale, 1);
+      @media (prefers-reduced-motion: no-preference) {
+        transition: scale 355ms ease-in-out;
+      }
+    }
+  }
+  .bloom-sprite[data-form="Isla"] {
+    --mark: #007b68;
+    --mark-night: #34e5c0;
+  }
+  .bloom-sprite[data-form="Alice"] {
+    --mark: #bb306d;
+    --mark-night: #ffb8d4;
+  }
+  .bloom-sprite svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    fill: var(--mark);
+  }
+  &[data-night="1"] .bloom-sprite svg {
+    fill: var(--mark-night);
+  }
+  .ap-tab.active .bloom-sprite svg {
+    fill: var(--on);
+  }
+}

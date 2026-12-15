@@ -1,6 +1,6 @@
 import { Surface } from "../ui/Surface";
-import { BloomIcon } from "../bloom/Art";
-import { ModelMeter } from "../bloom/ModelMeter";
+import { ThemeIcon } from "../ui/widgets";
+import { ModelMeter } from "../ui/widgets";
 import {
   startTransition,
   useEffect,
@@ -19,7 +19,7 @@ import { sessionState } from "../panels/scope";
 import { AgentTasks, hasWork, workCount, type TaskActions } from "../panels/SessionTasks";
 import { Icon } from "../panels/Icon";
 import { PHONE } from "../viewport/viewport";
-import { SheetHandle, useSheetDismiss } from "../bloom/Sheet";
+import { SheetHandle, useSheetDismiss } from "../ui/Sheet";
 
 export interface AgentPopoverActions extends TaskActions {
   onStop: (workspaceId: string) => void;
@@ -33,7 +33,7 @@ export interface AgentPopoverActions extends TaskActions {
 // Floating inspector for the open session's agents and their background work.
 // Opened from the header agents chip or by clicking an agent's avatar in chat.
 export function AgentPopover({
-  bloom,
+  expressive,
   session: w,
   connected,
   models,
@@ -41,11 +41,12 @@ export function AgentPopover({
   anchor,
   align,
   initialAgentId = null,
+  onSelectAgent,
   onFilterAgent,
   onMessageAgent,
   onClose: close,
 }: {
-  bloom?: boolean;
+  expressive?: boolean;
   session: Workspace;
   connected: boolean;
   models: ModelOption[];
@@ -53,6 +54,7 @@ export function AgentPopover({
   anchor: HTMLElement | null;
   align: "left" | "right";
   initialAgentId?: string | null;
+  onSelectAgent?: (id: string | null) => void;
   onFilterAgent?: (agentId: string | null) => void;
   onMessageAgent?: (agent: AgentInfo) => void;
   onClose: () => void;
@@ -60,11 +62,12 @@ export function AgentPopover({
   const [focusId, setFocusId] = useState<string | null>(initialAgentId);
   const chooseAgent = (id: string | null) => {
     setFocusId(id);
+    onSelectAgent?.(id);
     startTransition(() => onFilterAgent?.(id));
   };
   const [pos, setPos] = useState<CSSProperties | undefined>(undefined);
   const popRef = useRef<HTMLDivElement>(null);
-  const onClose = useSheetDismiss(popRef, close, bloom ?? false);
+  const onClose = useSheetDismiss(popRef, close, expressive ?? false);
 
   useEffect(() => {
     setFocusId(initialAgentId);
@@ -78,7 +81,7 @@ export function AgentPopover({
   const tasks = workCount([w]);
 
   useEffect(() => {
-    if (!bloom) return;
+    if (!expressive) return;
     const tabs = popRef.current?.querySelector<HTMLElement>(".ap-tabs");
     const active = tabs?.querySelector(".ap-tab.active");
     if (!tabs || !active || tabs.scrollWidth <= tabs.clientWidth) return;
@@ -87,7 +90,7 @@ export function AgentPopover({
     const offset =
       tab.left < strip.left ? tab.left - strip.left : Math.max(0, tab.right - strip.right);
     if (offset) tabs.scrollLeft += offset;
-  }, [activeFocus, bloom]);
+  }, [activeFocus, expressive]);
 
   useLayoutEffect(() => {
     const place = () => {
@@ -163,7 +166,7 @@ export function AgentPopover({
 
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
-      if (bloom) return;
+      if (expressive) return;
       const target = e.target as Node | null;
       if (!target) return;
       if (popRef.current?.contains(target)) return;
@@ -182,7 +185,7 @@ export function AgentPopover({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [anchor, bloom, onClose]);
+  }, [anchor, expressive, onClose]);
 
   return (
     <div className="agent-popover-layer">
@@ -194,7 +197,7 @@ export function AgentPopover({
         className="agent-popover"
         style={pos}
       >
-        {bloom && <SheetHandle title="Session activity" close={onClose} />}
+        {expressive && <SheetHandle title="Session activity" close={onClose} />}
         {w.agents.length > 1 && (
           <div className="ap-tabs" role="tablist" aria-label="Filter agents">
             <button
@@ -215,7 +218,7 @@ export function AgentPopover({
                 className={`ap-tab${activeFocus === a.id ? " active" : ""}`}
                 onClick={() => chooseAgent(a.id)}
               >
-                <AgentAvatar bloom={bloom} agent={a} size={15} workspace={w} />
+                <AgentAvatar expressive={expressive} agent={a} size={15} workspace={w} />
                 <span className="clip" style={{ color: a.color }}>
                   {a.name}
                 </span>
@@ -234,7 +237,7 @@ export function AgentPopover({
               return (
                 <section key={a.id} className="ap-agent-section" aria-label={a.name}>
                   <AgentRow
-                    bloom={bloom}
+                    expressive={expressive}
                     agent={a}
                     workspace={w}
                     connected={connected}
@@ -265,9 +268,9 @@ export function AgentPopover({
               className="panel-btn ap-add"
               onClick={() => actions.onAddAgent(w.id)}
             >
-              {bloom ? (
+              {expressive ? (
                 <>
-                  <BloomIcon name="add" />
+                  <ThemeIcon name="add" />
                   Add agent
                 </>
               ) : (
@@ -275,7 +278,7 @@ export function AgentPopover({
               )}
             </button>
             <span className="ap-actions">
-              {bloom && activeFocus && onMessageAgent && (
+              {expressive && activeFocus && onMessageAgent && (
                 <button
                   type="button"
                   className="panel-btn ap-compose"
@@ -284,7 +287,7 @@ export function AgentPopover({
                     onClose();
                   }}
                 >
-                  <BloomIcon name="edit" /> Message {shownAgents[0].name}
+                  <ThemeIcon name="edit" /> Message {shownAgents[0].name}
                 </button>
               )}
               {tasks > 0 && (
@@ -301,10 +304,10 @@ export function AgentPopover({
                 <button
                   type="button"
                   className="panel-btn danger"
-                  title={bloom ? "Interrupt running turns in this session" : undefined}
+                  title={expressive ? "Interrupt running turns in this session" : undefined}
                   onClick={() => actions.onStop(w.id)}
                 >
-                  {bloom ? "Stop turns" : "Stop"}
+                  {expressive ? "Stop turns" : "Stop"}
                 </button>
               )}
             </span>
@@ -338,7 +341,7 @@ function ContextChip({ ctx }: { ctx?: ContextUsage | null }) {
 }
 
 function AgentRow({
-  bloom,
+  expressive,
   agent: a,
   workspace,
   connected,
@@ -349,7 +352,7 @@ function AgentRow({
   onModel,
   onEffort,
 }: {
-  bloom?: boolean;
+  expressive?: boolean;
   agent: AgentInfo;
   workspace: Workspace;
   connected: boolean;
@@ -369,7 +372,7 @@ function AgentRow({
   const hasState = archived || state !== "idle" || !connected;
   const effort = canSwitchEffort ? (
     <label className="ap-status-chip ap-effort-chip" title={`${a.name}'s reasoning effort`}>
-      {!bloom && <span className="ap-chip-k">effort</span>}
+      {!expressive && <span className="ap-chip-k">effort</span>}
       <EffortSelect
         className="ap-effort-select ap-effort"
         levels={a.effortLevels!}
@@ -381,14 +384,17 @@ function AgentRow({
     </label>
   ) : (
     staticEffort && (
-      <span className="ap-status-chip" title={bloom ? "Reasoning effort" : undefined}>
-        {!bloom && "effort "}
+      <span className="ap-status-chip" title={expressive ? "Reasoning effort" : undefined}>
+        {!expressive && "effort "}
         {staticEffort}
       </span>
     )
   );
   const hasStatus = Boolean(
-    (!bloom && effort) || a.fast || a.account || (!bloom && contextPct(a.context) != null),
+    (!expressive && effort) ||
+    a.fast ||
+    a.account ||
+    (!expressive && contextPct(a.context) != null),
   );
   const model = (
     <>
@@ -413,16 +419,16 @@ function AgentRow({
       )}
     </>
   );
-  const hasExtra = bloom || hasState || !!a.goal || hasStatus;
+  const hasExtra = expressive || hasState || !!a.goal || hasStatus;
   return (
     <div className={`ap-agent as-${state}${hasExtra ? "" : " single"}`}>
-      <AgentAvatar bloom={bloom} agent={a} size={32} workspace={workspace} />
+      <AgentAvatar expressive={expressive} agent={a} size={32} workspace={workspace} />
       <div className="ap-agent-main">
         <div className="ap-agent-top">
           <span className="ap-agent-name" style={{ color: a.color }}>
             {a.name}
           </span>
-          {!bloom && <span className="ap-meta">{model}</span>}
+          {!expressive && <span className="ap-meta">{model}</span>}
           {!archived && (
             <div className="ap-agent-actions">
               <button
@@ -431,7 +437,7 @@ function AgentRow({
                 aria-label={`Clear ${a.name}'s context`}
                 onClick={onClear}
               >
-                {bloom ? <BloomIcon name="refresh" /> : <Icon name="clear" />}
+                {expressive ? <ThemeIcon name="refresh" /> : <Icon name="clear" />}
               </button>
               <button
                 type="button"
@@ -439,12 +445,12 @@ function AgentRow({
                 aria-label={`Remove ${a.name}`}
                 onClick={onRemove}
               >
-                {bloom ? <BloomIcon name="close" /> : <Icon name="close" />}
+                {expressive ? <ThemeIcon name="close" /> : <Icon name="close" />}
               </button>
             </div>
           )}
         </div>
-        {bloom && (
+        {expressive && (
           <ModelMeter context={a.context}>
             <span className="ap-model-config">
               {model}
@@ -458,14 +464,14 @@ function AgentRow({
         {a.goal && <div className="ap-goal">🎯 {a.goal}</div>}
         {hasStatus && (
           <div className="ap-agent-status">
-            {!bloom && effort}
+            {!expressive && effort}
             {a.fast && (
               <span className="ap-status-chip fast-chip" title="Fast mode">
                 ⚡ fast
               </span>
             )}
             {a.account && <span className="ap-status-chip">@{a.account}</span>}
-            {!bloom && <ContextChip ctx={a.context} />}
+            {!expressive && <ContextChip ctx={a.context} />}
           </div>
         )}
       </div>

@@ -1,3 +1,4 @@
+import "./loadThemes";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, act, fireEvent } from "@testing-library/react";
 import { startAppearance, updateAppearance } from "../src/appearance";

@@ -29,6 +29,7 @@ const MOCK_AGENTS = [
 export const MOCK_WORKSPACES: Workspace[] = [
   {
     id: "ws-mock-1",
+    messagesLoaded: true,
     name: "Demo Workspace",
     project: "my-project",
     hostId: "local",
@@ -151,6 +152,7 @@ export const MOCK_WORKSPACES: Workspace[] = [
   },
   {
     id: "ws-mock-2",
+    messagesLoaded: true,
     name: "Refactor Task",
     project: "api-server",
     hostId: "local",

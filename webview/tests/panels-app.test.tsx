@@ -61,7 +61,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function boot(active: string, workspaces = [lead, worker]) {
+function boot(active: string, workspaces = [lead, worker], hash = "") {
+  history.replaceState(null, "", location.pathname + hash);
   localStorage.setItem("activeWsId", active);
   const utils = render(<App />);
   const sock = FakeSocket.instances.at(-1)!;
@@ -97,6 +98,13 @@ describe("the chat header's title", () => {
     boot("x", [ws("x", { name: "clicer perf" })]);
     expect(document.querySelector(".panel-title")!.textContent).toBe("clicer perf — clice");
   });
+});
+
+it("gives a shared panel link priority over the previous device selection", () => {
+  boot("lead", [lead, worker], "#/workspace/w1/files/src/main.ts?line=7");
+  expect(document.querySelector(".panel-title")!.textContent).toBe("modules \u2014 clice");
+  expect(panel().getAttribute("aria-label")).toBe("Files");
+  expect(location.hash).toBe("#/workspace/w1/files/src/main.ts?line=7");
 });
 
 describe("panel widths", () => {

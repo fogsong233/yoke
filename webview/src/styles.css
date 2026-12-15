@@ -46,59 +46,7 @@
   --fs-tag: calc(var(--font-size) * 10 / 13);
 }
 
-:root[data-theme="lagoon"] {
-  --bg-primary: #102832;
-  --bg-secondary: #0b202a;
-  --bg-tertiary: #071922;
-  --bg-elevated: #17333f;
-  --bg-hover: rgb(147 234 219 / 6%);
-  --bg-active: rgb(74 214 192 / 12%);
-  --text-strong: #e3f4f2;
-  --text-primary: #bfdbdc;
-  --text-secondary: #9abbbf;
-  --text-muted: #76979f;
-  --border: #061720;
-  --border-strong: #305362;
-  --accent: #2da99d;
-  --accent-hover: #77e3d3;
-  --accent-soft: rgb(74 214 192 / 16%);
-  --success: #86d6ab;
-  --warning: #f9c97d;
-  --error: #ff908b;
-  --purple: #cfacf9;
-  --radius: 14px;
-  --radius-sm: 9px;
-  --shadow-lg: 0 16px 48px rgb(0 10 20 / 55%);
-}
-
 @media (max-width: 768px), (max-height: 500px) {
-  :root[data-theme="ember"] {
-    --bg-primary: #281f25;
-    --bg-secondary: #20181e;
-    --bg-tertiary: #181218;
-    --bg-elevated: #352830;
-    --bg-hover: rgb(255 187 141 / 7%);
-    --bg-active: rgb(255 154 118 / 14%);
-    --text-strong: #fff1e8;
-    --text-primary: #e6cfc8;
-    --text-secondary: #c4a9ab;
-    --text-muted: #a18790;
-    --border: #130f13;
-    --border-strong: #60434b;
-    --accent: #dc704f;
-    --accent-hover: #ffb28d;
-    --accent-soft: rgb(255 154 118 / 16%);
-    --success: #a6d2a2;
-    --warning: #ffd08a;
-    --error: #ff8fa1;
-    --purple: #e9a9d8;
-    --radius: 16px;
-    --radius-sm: 10px;
-  }
-  :root[data-theme="ember"] .dialog-field select,
-  :root[data-theme="ember"] .dialog-field input {
-    min-height: 44px;
-  }
   :root {
     --fs-name: calc(var(--font-size) * 14 / 13);
     --fs-text: var(--font-size);
@@ -1105,7 +1053,7 @@ button {
 
 /* ---- Messages ----------------------------------------------------------- */
 
-.bloom-stretch {
+.ui-stretch {
   display: contents;
 }
 .messages {

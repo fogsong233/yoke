@@ -1,12 +1,15 @@
 import { useCallback, useRef, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { type SentPull, useDrawerSwipe } from "../src/bloom/gestures";
-import { SentMessages } from "../src/bloom/SentMessages";
-import { BloomFab, dismissSent, sentDestination, trimLanding } from "../src/bloom/sentShared";
+import { render } from "./renderExpressive";
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import { FloatingButton } from "../src/ui/FloatingButton";
+import type { SentPull } from "../src/ui/navigation/pull";
+import { useDrawerSwipe } from "../src/ui/navigation/useDrawerSwipe";
+import { SentMessages } from "../src/ui/navigation/SentMessages";
+import { dismissSent, sentDestination, trimLanding } from "../src/ui/navigation/landing";
 import type { Message, Workspace } from "../src/state/useServer";
-import desktopStyles from "../src/bloom/desktop.css?raw";
-import styles from "../src/bloom/sent.css?raw";
+import desktopStyles from "../src/themes/bloom/desktop.css?raw";
+import styles from "../src/themes/bloom/sent.css?raw";
 
 const mine = (id: string, content: string): Message => ({
   id,
@@ -84,7 +87,7 @@ function Harness({
           ))}
       </div>
       <textarea defaultValue="unsent draft" />
-      <BloomFab icon="edit" className="bloom-write" aria-label="Write message" />
+      <FloatingButton icon="edit" className="ui-write" aria-label="Write message" />
       {pull && (
         <SentMessages
           workspace={ws}
@@ -155,7 +158,7 @@ it("resists pulling the transcript, anchors my bubbles and opens a chronological
   ).toEqual(["top", "middle", "last"]);
   expect(view.textContent).not.toMatch(/Delegated request|Agent reply|System message|unsent draft/);
   expect(within(view).getByText("Stop Alice").closest(".sent-search")).toBeTruthy();
-  expect(view.querySelector(".sent-heading .bloom-interrupts")).toBeNull();
+  expect(view.querySelector(".sent-heading .ui-interrupts")).toBeNull();
   expect(view.querySelector(".sent-image img")?.getAttribute("src")).toBe("/sample.png");
   const card = within(view).getByText("Original question");
   fireEvent.click(card, { detail: 1 });
@@ -282,9 +285,9 @@ it("keeps a circular search action above the scrolling list, loads earlier match
   const ws = { ...workspace, hasMore: true };
   const { answer, rerender, container } = mount(ws);
   swipe(answer);
-  expect(container.querySelectorAll(".bloom-fab")).toHaveLength(2);
+  expect(container.querySelectorAll(".ui-fab")).toHaveLength(2);
   expect(styles).toMatch(/\.sent-search \{[^}]*pointer-events: none/);
-  expect(styles).toMatch(/\.bloom-fab:is\([^)]+\) \{[^}]*border-radius: 50%/);
+  expect(styles).toMatch(/\.ui-fab:is\([^)]+\) \{[^}]*border-radius: 50%/);
   expect(styles).toContain("padding: 4px var(--sent-right) var(--fab-space)");
   fireEvent.click(screen.getByLabelText("Search my messages"));
   const field = screen.getByLabelText("Filter my messages");

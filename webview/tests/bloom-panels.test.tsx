@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BoardPage } from "../src/project/BoardPage";
 import { FilesPanel } from "../src/panels/FilesPanel";
 import { PHONE } from "../src/viewport/viewport";
-import css from "../src/bloom/panels.css?raw";
+import css from "../src/themes/bloom/panels.css?raw";
 
 afterEach(() => {
   vi.unstubAllGlobals();
