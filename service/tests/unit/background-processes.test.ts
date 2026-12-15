@@ -22,7 +22,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const hidden = expect.objectContaining({ windowsHide: true });
+const hidden: unknown = expect.objectContaining({ windowsHide: true });
 
 it("launches the background Codex transport without a console and keeps its pipes", () => {
   vi.stubEnv("AGENT_TEAM_CODEX_BIN", process.execPath);
