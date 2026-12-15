@@ -410,8 +410,8 @@ describe("fileRoots", () => {
         ws("old", "/repo/.worktrees/old", { archivedAt: 1 }),
       ]),
     ).toEqual([
-      { label: "repo · main", path: "/repo" },
-      { label: "fix · fix/crash", path: "/repo/.worktrees/fix" },
+      { label: "repo · main", path: "/repo", wsId: "lead" },
+      { label: "fix · fix/crash", path: "/repo/.worktrees/fix", wsId: "w2" },
     ]);
   });
 });

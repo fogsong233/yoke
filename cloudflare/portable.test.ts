@@ -1,9 +1,10 @@
+import { checkFileTransfer } from "../service/tests/unit/transfer-probe";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, rename, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { startLocalWorker } from "./test-worker";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
@@ -15,12 +16,6 @@ const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
   "base64",
 );
-type Wrangler = {
-  unstable_dev(
-    entry: string,
-    options: Record<string, unknown>,
-  ): Promise<{ port: number; stop(): Promise<void> }>;
-};
 type Workspace = {
   id: string;
   hostId: string;
@@ -52,13 +47,9 @@ type Frame = {
   content?: string;
 };
 async function center(t: TestContext, storage: string) {
-  const load = createRequire(__filename);
-  const wrangler = load(
-    load.resolve("wrangler", { paths: process.env.PATH?.split(delimiter) }),
-  ) as Wrangler;
   const token = key(),
     password = key();
-  const worker = await wrangler.unstable_dev("cloudflare/worker.ts", {
+  const worker = await startLocalWorker("cloudflare/worker.ts", {
     config: "cloudflare/wrangler.jsonc",
     ip: "127.0.0.1",
     port: 0,
@@ -70,6 +61,7 @@ async function center(t: TestContext, storage: string) {
     envFiles: [],
     vars: {
       PANEL_TOKEN: password,
+      AGENT_TEAM_STUN: "",
       NODE_HASHES: JSON.stringify({ desktop: createHash("sha256").update(token).digest("hex") }),
     },
     experimental: {
@@ -169,7 +161,20 @@ async function center(t: TestContext, storage: string) {
     );
     assert.equal(ack.ok, true, ack.error ?? "Missing success acknowledgement");
   };
-  return { frames, wait, send, online, configure, init, upload, image, page, submit };
+  return {
+    origin,
+    headers,
+    frames,
+    wait,
+    send,
+    online,
+    configure,
+    init,
+    upload,
+    image,
+    page,
+    submit,
+  };
 }
 
 void test("a portable node keeps its thread and attachments across A to B to A with lazy page caches", async (t) => {
@@ -211,6 +216,7 @@ void test("a portable node keeps its thread and attachments across A to B to A w
     () => a.frames.find((f) => f.workspace?.name === "Mobile")?.workspace,
   );
   const workspaceId = workspace.id;
+  await checkFileTransfer(a.origin, a.headers, workspaceId, root);
   assert.equal(workspace.hostId, "desktop");
   const projectId = workspace.projectLink.projectId;
   const model = a.init.config!.models.find((m) => m.backend === "codex")!.id;

@@ -2,6 +2,7 @@
 config.toml
 
 # Runtime data
+.wrangler/tmp/
 .agent-team/
 .cache/
 .logs/

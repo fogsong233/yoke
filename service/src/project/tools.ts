@@ -163,6 +163,30 @@ export interface PanelApi {
 
 const run = (fn: () => string | Promise<string>) => new Promise<string>((ok) => ok(fn()));
 
+export function sendFileTool(
+  send: (sessionId: string, path: string) => Promise<string>,
+): PanelTool {
+  const input = z.strictObject({
+    session_id: z
+      .string()
+      .min(1)
+      .max(4096)
+      .describe("Recipient session ID or 'lead' for your own project lead"),
+    path: z.string().min(1).max(4096).describe("Source file relative to your workspace"),
+  });
+  return {
+    name: "send_file",
+    description:
+      "Copy one file into another reporting project session's inbox, including on another device. Returns the recipient-relative path, byte size and SHA-256. The receipt does not start a turn.",
+    shape: input.shape,
+    subagentRefusal: "Only the session's own agent can send files.",
+    async handler(args) {
+      const { session_id, path } = input.parse(args);
+      return send(session_id, path);
+    },
+  };
+}
+
 // UTC unless the time says otherwise, as the history prints them.
 function time(name: string, value: string): number {
   const t = Date.parse(/T\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(value) ? `${value}Z` : value);

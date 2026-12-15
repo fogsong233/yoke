@@ -1,4 +1,6 @@
 import type { RemoteDevice } from "../protocol/device";
+import type { TransferEndpoint } from "../protocol/transfer";
+import { copyFile } from "../workspace/transfer";
 import type { HostInfo } from "../protocol/host";
 import type { notesTool } from "./notes";
 import { checkToolAccess, withToolAccess } from "./tool-access";
@@ -36,6 +38,7 @@ import { locate, type IssueModule, type ModuleEntry } from "./issues";
 import { IssueBoard } from "./issue-board";
 import {
   leadToolset,
+  sendFileTool,
   workerToolset,
   type FinishPatch,
   type ItemPatch,
@@ -90,6 +93,7 @@ function insideFolder(root: string, cwd: string) {
 
 // What the manager needs from the server that owns the workspaces.
 export interface ProjectHost {
+  transferEndpoint(workspace: Workspace): TransferEndpoint;
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
   createWorkspace(name: string, cwd: string, link: ProjectLink, hostId?: string): Workspace;
@@ -570,15 +574,15 @@ export class ProjectManager {
   installTools(w: Workspace, agentId?: string) {
     const tools = this.toolsFor(w);
     if (!tools) return;
-    const localLead = w.projectLink?.role === "lead" && !this.host.remote?.(w.hostId);
+    const local = !this.host.remote?.(w.hostId);
     for (const [id, entry] of w.agents) {
       if (agentId !== undefined && agentId !== id) continue;
       let assigned = tools;
-      if (localLead) {
-        // A local lead can wait on a remote directory lookup without passing through RemoteHost.
+      if (local) {
+        // Local calls bypass RemoteHost's per-agent authorization.
         const allowed = () => w.agents.get(id) === entry;
         const bound = tools.tools.map((tool) => {
-          if (tool.name !== "start_session") return tool;
+          if (tool.name !== "start_session" && tool.name !== "send_file") return tool;
           const handler: typeof tool.handler = (args) =>
             withToolAccess(allowed, () => tool.handler(args));
           return { ...tool, handler };
@@ -610,6 +614,11 @@ export class ProjectManager {
             link.isolated === true,
             link.unreported === true,
           );
+    if (!link.isolated && !link.unreported) {
+      tools.tools.push(
+        sendFileTool((id, file) => this.sendFile(workspace, link, project, id, file)),
+      );
+    }
     if (this.host.remote?.(workspace.hostId)) {
       if (!link.isolated || link.unreported) {
         tools.tools.push(this.store.notes(project.id, !link.unreported));
@@ -636,6 +645,75 @@ export class ProjectManager {
     return tools;
   }
 
+  private async sendFile(
+    source: Workspace,
+    link: ProjectLink,
+    project: Project,
+    id: string,
+    file: string,
+  ) {
+    const lead = this.leadOf(project.id);
+    const target = id === "lead" ? lead : this.host.workspace(id);
+    const recipient = target?.projectLink;
+    if (!lead || !target || !recipient || target === source)
+      throw Error("File transfer unavailable");
+
+    const member = (w: Workspace, expected: ProjectLink) => {
+      const { hostId, cwd } = w;
+      const remote = this.host.remote?.(hostId);
+      return () =>
+        this.host.workspace(w.id) === w &&
+        w.projectLink === expected &&
+        expected.projectId === project.id &&
+        !expected.unreported &&
+        (w === lead ? expected.role === "lead" : expected.role === "worker") &&
+        !w.isArchived &&
+        w.agents.size > 0 &&
+        w.hostId === hostId &&
+        w.cwd === cwd &&
+        this.host.remote?.(hostId) === remote &&
+        (!remote || remote.connected);
+    };
+    const senderAllowed = member(source, link);
+    const receiverAllowed = member(target, recipient);
+    const check = () => {
+      checkToolAccess();
+      if (
+        this.closed ||
+        this.store.get(project.id) !== project ||
+        project.archivedAt ||
+        this.leadOf(project.id) !== lead ||
+        lead.isArchived ||
+        lead.projectLink?.projectId !== project.id ||
+        lead.projectLink.role !== "lead" ||
+        link.isolated ||
+        recipient.isolated ||
+        !senderAllowed() ||
+        !receiverAllowed()
+      )
+        throw Error("File transfer unavailable");
+    };
+    check();
+    if (!this.host.loadWorkspace(target)) throw Error("Recipient unavailable");
+    const receipt = await copyFile(
+      this.host.transferEndpoint(source),
+      this.host.transferEndpoint(target),
+      file,
+      check,
+    );
+    check();
+    if (!this.host.loadWorkspace(target)) throw Error("Recipient unavailable");
+    const result = JSON.stringify({
+      from: source.id,
+      sender: source.name,
+      to: target.id,
+      ...receipt,
+    });
+    target.postSystemMessage("File received " + result);
+    this.host.persistWorkspace(target);
+    return result;
+  }
+
   // The user switches whether a worker session reports to the lead. One
   // that stops loses what the lead had queued for it.
   setReporting(workspaceId: string, reports: boolean): void {
@@ -654,8 +732,7 @@ export class ProjectManager {
       this.markAnswered(w);
       this.forget(w);
     }
-    const tools = this.toolsFor(w);
-    for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+    this.installTools(w);
     this.host.saveWorkspaceNow(w);
     this.host.workspaceChanged(w);
     this.changed(link.projectId);

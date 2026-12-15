@@ -2,18 +2,12 @@ import assert from "node:assert/strict";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { startLocalWorker } from "./test-worker";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import WebSocket from "ws";
-type Wrangler = {
-  unstable_dev(
-    entry: string,
-    options: Record<string, unknown>,
-  ): Promise<{ port: number; stop(): Promise<void> }>;
-};
 const key = () => randomBytes(32).toString("base64url");
 const wait = async (check: () => boolean) => {
   for (let i = 0; i < 250; i++) {
@@ -31,11 +25,7 @@ void test(
     const root = await mkdtemp(join(tmpdir(), "hibernation-"));
     const token = key(),
       password = key();
-    const load = createRequire(__filename);
-    const wrangler = load(
-      load.resolve("wrangler", { paths: process.env.PATH?.split(delimiter) }),
-    ) as Wrangler;
-    const worker = await wrangler.unstable_dev("cloudflare/hibernation.test-worker.ts", {
+    const worker = await startLocalWorker("cloudflare/hibernation.test-worker.ts", {
       config: "cloudflare/wrangler.jsonc",
       ip: "127.0.0.1",
       port: 0,

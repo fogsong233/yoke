@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .agent-team/
+**/.wrangler/tmp/
 .pixi/
 .clice/
 python-src/

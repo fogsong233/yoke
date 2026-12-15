@@ -5,6 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach } from "vitest";
 import { localProjects } from "../../src/project/local";
+import { localEndpoint } from "../../src/node/transfer";
 import type { ProjectManager, ProjectHost } from "../../src/project/manager";
 import type { Objective } from "../../src/project/objectives";
 import { Workspace, type Message, type WorkspaceCallbacks } from "../../src/workspace/workspace";
@@ -67,6 +68,7 @@ export function setupProjects() {
   };
   let n = 0;
   const host: ProjectHost = {
+    transferEndpoint: (w) => localEndpoint(base, w.cwd),
     workspaces: () => workspaces.values(),
     workspace: (id) => workspaces.get(id),
     createWorkspace: (name, cwd, link) => {
@@ -77,7 +79,7 @@ export function setupProjects() {
     },
     addAgent: (w, name, model, avatar, color, effort) => {
       const agent = w.addAgent(name, model, avatar, color, { backend: "claude", effort });
-      w.agents.get(agent.id)!.session.setPanelTools?.(manager.toolsFor(w));
+      manager.installTools(w, agent.id);
     },
     removeWorkspace: (id) => {
       workspaces.get(id)?.dispose();

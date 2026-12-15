@@ -1,3 +1,4 @@
+import { localEndpoint } from "../transfer";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -53,6 +54,7 @@ export class Library extends LocalWorkspaces {
         !!p.leadWorkspaceId &&
         index.leads.get(p.id) === p.leadWorkspaceId,
     );
+    this.localFiles = (cwd) => localEndpoint(base, cwd, this.transferScope.signal);
     this.hostRegistry.register(host);
     this.restoreState({ index });
     this.setGitPolling(pollGit);

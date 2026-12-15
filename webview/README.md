@@ -1,6 +1,6 @@
 # Webview
 
-The React client lives here. Use the repository root for npm commands. Run `npm run dev -w webview -- --host 127.0.0.1` and open the printed address with `?mock` to work against local fixtures. Install dependencies at the repository root only.
+The React client lives here. Use the repository root for npm commands. Run `npm run dev:frontend -- --host 127.0.0.1` and open the printed address with `?mock` to work against local fixtures. Install dependencies at the repository root only.
 
 ## Entry points
 

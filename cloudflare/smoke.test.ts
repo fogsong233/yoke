@@ -1,22 +1,17 @@
+import { checkFileTransfer } from "../service/tests/unit/transfer-probe";
 import assert from "node:assert/strict";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile, readdir, readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { startLocalWorker } from "./test-worker";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import WebSocket from "ws";
 import { ExecutionNode } from "../service/src/node/execution";
 import { FakeHost } from "../service/tests/unit/fakes";
 
-type Wrangler = {
-  unstable_dev(
-    entry: string,
-    options: Record<string, unknown>,
-  ): Promise<{ port: number; stop(): Promise<void> }>;
-};
 type Frame = {
   type: string;
   clientId?: string;
@@ -62,17 +57,14 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   const token = key(),
     password = key();
   const providerKey = key();
-  const load = createRequire(__filename);
-  const wrangler = load(
-    load.resolve("wrangler", { paths: process.env.PATH?.split(delimiter) }),
-  ) as Wrangler;
   const vars = {
     PANEL_TOKEN: password,
+    AGENT_TEAM_STUN: "",
     NODE_HASHES: JSON.stringify({ desktop: createHash("sha256").update(token).digest("hex") }),
   };
   const persistTo = join(root, "storage");
   const start = () =>
-    wrangler.unstable_dev("cloudflare/worker.ts", {
+    startLocalWorker("cloudflare/worker.ts", {
       config: "cloudflare/wrangler.jsonc",
       ip: "127.0.0.1",
       port: 0,
@@ -270,6 +262,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   assert.equal(raw.headers.get("x-content-type-options"), "nosniff");
   assert.equal(await raw.text(), "File on node");
   assert.equal((await fetch(file + "404", { headers })).status, 404);
+  await checkFileTransfer(origin, headers, workspaceId, root);
   const settingsUrl = origin + "/api/settings?host=desktop";
   const settingsHeaders = {
     ...headers,

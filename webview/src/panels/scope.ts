@@ -113,7 +113,8 @@ export function fileRoots(sessions: Workspace[]): FileRoot[] {
     out.push({
       label: multipleHosts ? `${label} · ${w.hostId}` : label,
       path: w.cwd,
-      ...(w.hostId && { hostId: w.hostId, wsId: w.id }),
+      wsId: w.id,
+      ...(w.hostId && { hostId: w.hostId }),
     });
   }
   return out;

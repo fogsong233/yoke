@@ -2,7 +2,7 @@
 
 设备可启用 [本机工作区与按需缓存](../docs/distributed-hosts.md#随设备切换中心)。换中心后会话仍保存在设备上。中心只存目录、看板和请求过的页面，旧中心管理的会话仍按原方式恢复。
 
-浏览器打开站点根路径，Worker 认证后提供现有静态界面，并把两个方向的 WebSocket 交给同一个 Center Durable Object。执行设备主动连入 `/api/node`。中心不安装模型 CLI。设备凭据和模型登录保存在各自设备，消息、工具输出和读取的文件会经过中心。
+浏览器打开站点根路径，Worker 认证后提供现有静态界面，并把两个方向的 WebSocket 交给同一个 Center Durable Object。执行设备主动连入 `/api/node`。中心不安装模型 CLI。设备凭据和模型登录保存在各自设备，消息、工具输出和文件预览会经过中心。Files 上传下载与跨设备 Agent 交付优先通过 WebRTC 直连。要在直连失败时自动中转，请参阅[直连与 TURN 配置](../docs/distributed-hosts.md#直连与-turn-配置)。
 
 Center 在独立的 Durable Object SQLite 中保存工作区、设备绑定、成员、会话状态和消息。不会导入单机数据。中心重启后，已取消的消息和已删除的工作区不会恢复。未发出的队列等原设备上线，发送后没有最终结果的回复标记为错误，请到设备核对结果，中心不会自动重发。流式输出按检查点保存，异常重启可能丢失末尾片段。历史按需分页，工具和子代理事件按消息读取。参见[历史与恢复](HISTORY.md)。消息和工具输出可能含敏感内容，请避免在会话中输入凭据。
 
@@ -20,7 +20,9 @@ Center 在独立的 Durable Object SQLite 中保存工作区、设备绑定、�
 
 在私有仓库的 GitHub Actions Secrets 中设置 `CLOUDFLARE_ACCOUNT_ID` 和 `CLOUDFLARE_API_TOKEN`。按 [Cloudflare 的 GitHub Actions 配置](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/) 为部署使用独立令牌，把 Workers Scripts 编辑权限限定到目标账号。面板密码和设备摘要留在 Worker Secrets，部署密钥只传给最后的 Wrangler 步骤。
 
-将修订合入 `main` 后推送新版本标签，例如 `v1.2.3` 或 `release-2026-12-14`。发布工作流会检查提交在主线历史中，依次运行 `npm ci`、`npm run check`、`npm test`、`npm run build`、`npm run cf:verify`。全部通过后才部署。正常分支推送、PR 和删除标签均不会触发部署。升级前请阅读[回滚注意事项](HISTORY.md)并在独立环境完成[稳定性验证](SOAK.md)。
+将修订推送到 `origin/main` 后，在干净且与远端主线一致的工作树中运行 `npm run deploy:cf`。命令在本机运行检查、测试、一体化构建和 CF 验证，再推送指向该提交的 UTC 时间标签 `release-YYYY-MM-DD.HHMMSS`。也可以用 `npm run deploy:cf -- v1.2.3` 指定未使用的版本标签。命令成功表示标签已推送，部署结果请查看 GitHub Actions 的 `deploy cloudflare` 工作流。
+
+发布工作流会检查提交在主线历史中，依次运行 `npm ci`、`npm run check`、`npm test`、`npm run build`、`npm run cf:verify`。全部通过后才部署。正常分支推送、PR 和删除标签均不会触发部署。升级前请阅读[回滚注意事项](HISTORY.md)并在独立环境完成[稳定性验证](SOAK.md)。
 
 ## 本地验收
 
@@ -28,10 +30,10 @@ Center 在独立的 Durable Object SQLite 中保存工作区、设备绑定、�
 
 ```sh
 npm ci
-npm run cf:verify
+npm run deploy:cf -- --dry-run
 ```
 
-脚本在 `.agent-team/cloudflare/webview` 生成静态资源，使用固定版本的 Wrangler、随机临时凭据、假执行器和本地回环连接进行测试，最后运行 `wrangler deploy --dry-run`。不需要云账号。不要把真实凭据写入测试或 Wrangler 配置。
+单独执行 `npm run build:cf` 会检查类型，在 `.agent-team/cloudflare/webview` 生成 CF 模式的静态资源，并用固定版本的 Wrangler 在 `.agent-team/cloudflare/worker` 打包 Worker。`npm run deploy:cf -- --dry-run` 等同于 `npm run cf:verify`，构建后用随机临时凭据、假执行器和本地回环连接验证。全程无需云账号，不推送标签。不要把真实凭据写入测试或 Wrangler 配置。
 
 ## 准备独立的测试站点
 
@@ -56,4 +58,4 @@ url = "wss://<测试站点域名>/api/node"
 token = "<设备令牌>"
 ```
 
-发布前确认目标账号、Worker 名称与域名，避免覆盖同名服务。只用 HTTPS 和 WSS。缺少密钥时入口返回 503。部署配置位于 `cloudflare/wrangler.jsonc`，静态资源必须先用 `npm run cf:build` 生成。
+发布前确认目标账号、Worker 名称与域名，避免覆盖同名服务。只用 HTTPS 和 WSS。缺少密钥时入口返回 503。部署配置位于 `cloudflare/wrangler.jsonc`，静态资源必须先用 `npm run build:cf` 生成。

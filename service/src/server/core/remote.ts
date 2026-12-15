@@ -1,3 +1,4 @@
+import type { IceProvider } from "../../transport/signal";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
 import type { Host, HostSessionHandle } from "../../protocol/host";
@@ -19,6 +20,7 @@ import { mergeLocalCommands } from "../../workspace/commands";
 import { Channel, DeviceUnavailable } from "../../protocol/channel";
 
 export class RemoteHost implements Host, RemoteDevice {
+  ice?: IceProvider;
   libraryId?: string;
   onLibrary?: (payload: unknown) => boolean;
   private ready = false;

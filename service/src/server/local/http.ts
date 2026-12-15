@@ -1,3 +1,5 @@
+import type { TransferEndpoint } from "../../protocol/transfer";
+import { handleTransfer, transferBodyLimit } from "../core/transfer";
 import { DeviceUnavailable } from "../../protocol/channel";
 import type { Libraries } from "../core/libraries";
 import type { FileQuery } from "../../protocol/files";
@@ -71,7 +73,33 @@ export class HttpHandler {
     private settings?: (host: string | null, body?: unknown) => Promise<unknown>,
     private libraries?: () => Libraries | undefined,
     private cachedPrBaseOf: (workspaceId: string) => string | null | undefined = () => undefined,
+    private transferFor: (id: string) => TransferEndpoint | undefined = () => undefined,
   ) {}
+
+  private async transfer(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "POST") return json(res, 405, { error: "Use POST." });
+    const { origin, host } = req.headers;
+    if (
+      !host ||
+      (origin !== undefined && !["https://", "http://"].some((s) => origin === s + host)) ||
+      (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")
+    )
+      return json(res, 403, { error: "Same-origin requests only." });
+    if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json")
+      return json(res, 415, { error: "Expected JSON." });
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const part of req) {
+      const bytes = part as Buffer;
+      total += bytes.length;
+      if (total > transferBodyLimit)
+        return json(res, 413, { error: "Transfer request too large." });
+      chunks.push(bytes);
+    }
+    if (!this.auth.isAuthenticated(req)) return json(res, 401, { error: "Sign in again." });
+    const response = await handleTransfer(url, Buffer.concat(chunks), this.transferFor);
+    json(res, response.status, response.body);
+  }
 
   handle(req: http.IncomingMessage, res: http.ServerResponse): void {
     try {
@@ -114,6 +142,13 @@ export class HttpHandler {
           .catch(() => json(res, 503, { error: "Attachment unavailable" }));
         return;
       }
+      if (pathname === "/api/transfer") {
+        void this.transfer(req, res, url).catch(() => {
+          if (!res.headersSent) json(res, 500, { error: "File transfer failed." });
+        });
+        return;
+      }
+
       if (pathname === "/api/settings") {
         void handleSettings(
           req,

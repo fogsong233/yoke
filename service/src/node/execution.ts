@@ -25,6 +25,8 @@ import { QuotaMonitor } from "./quota";
 import { SystemMonitor } from "./system";
 import { scopedSettings } from "../config/settings";
 import { deviceFile } from "./device-file";
+import { localEndpoint } from "./transfer";
+import { rtcCommand, type TransferRequest } from "../protocol/transfer";
 import { Source } from "./library/source";
 
 type Entry = { s: HostSessionHandle; account?: string; turn?: number };
@@ -43,6 +45,7 @@ export class ExecutionNode {
   private refresh?: NodeJS.Timeout;
   private ws?: WebSocket;
   private stopped = false;
+  private transferScope = new AbortController();
   private delay = 500;
   constructor(
     private base: string,
@@ -86,6 +89,10 @@ export class ExecutionNode {
     return new Channel(
       (method, data) => this.handle(method, data),
       (online, reset) => {
+        if (!online) {
+          this.transferScope.abort();
+          this.transferScope = new AbortController();
+        }
         this.subscribed = false;
         this.source?.setSubscribed(false);
         clearInterval(this.refresh);
@@ -191,6 +198,7 @@ export class ExecutionNode {
   }
   close() {
     this.stopped = true;
+    this.transferScope.abort();
     clearTimeout(this.timer);
     clearInterval(this.refresh);
     fs.unwatchFile(path.join(this.base, "config.toml"));
@@ -261,6 +269,20 @@ export class ExecutionNode {
       }
       case "file":
         return deviceFile(data as Parameters<typeof deviceFile>[0], this.base);
+      case "rtc": {
+        const command = rtcCommand.parse((data as { command: unknown }).command);
+        return localEndpoint(
+          this.base,
+          cwd,
+          this.transferScope.signal,
+          undefined,
+          id,
+        ).peer!.command(command);
+      }
+      case "transfer": {
+        const { request } = data as { request: TransferRequest };
+        return localEndpoint(this.base, cwd, this.transferScope.signal, undefined, id)(request);
+      }
       case "dirs":
         return completeDirs(cwd);
       case "resolve": {

@@ -371,7 +371,7 @@ it("replays a notification exactly once after a synchronous send error", async (
   expect(calls.filter((m) => m === "destroy")).toHaveLength(1);
 });
 
-async function rig(portable = false) {
+async function rig(portable = false, secondToken?: string) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "remote-"));
   const repo = path.join(root, "repo"),
     base = path.join(root, "device");
@@ -380,9 +380,13 @@ async function rig(portable = false) {
   const token = key();
   fs.writeFileSync(
     path.join(root, "config.toml"),
-    auth + '[node]\nenabled=false\n[nodes.r]\ntoken_sha256="' + hash(token) + '"',
+    auth +
+      '[node]\nenabled=false\n[nodes.r]\ntoken_sha256="' +
+      hash(token) +
+      '"' +
+      (secondToken ? '\n[nodes.peer]\ntoken_sha256="' + hash(secondToken) + '"' : ""),
   );
-  const server = new Server(0, root, root);
+  const server = new Server(0, root, root, { AGENT_TEAM_STUN: "" });
   const url = "127.0.0.1:" + (await server.listening);
   fs.writeFileSync(
     path.join(base, "config.toml"),
@@ -444,6 +448,87 @@ async function rig(portable = false) {
     url,
   };
 }
+it("sends files between two execution nodes without prompting the recipient", async () => {
+  const token = key();
+  const { root, repo, url, server, create, nodes, wait, projects } = await rig(false, token);
+  const peer = path.join(root, "peer");
+  const checkout = path.join(peer, "checkout");
+  fs.mkdirSync(checkout, { recursive: true });
+  fs.writeFileSync(
+    path.join(peer, "config.toml"),
+    `[server]\nenabled=false\n[node]\nid="peer"\ntoken="${token}"\nurl="ws://${url}/api/node"`,
+  );
+  const host = new FakeHost();
+  nodes.push(new ExecutionNode(peer, host));
+  await wait(() => server["remote"]("peer")!.connected);
+  for (const id of ["r", "peer"]) expect(await server["remote"](id)!.ice!("direct")).toEqual([]);
+  const { tool, w, s } = await create();
+  await tool("start_session").handler({
+    title: "Receiver",
+    host_id: "peer",
+    cwd: checkout,
+    task: "Work",
+  });
+  await wait(() => !!host.lastSession?.sent.length);
+  const worker = [...server["workspaces"].values()].find((ws) => ws.hostId === "peer")!;
+  const session = host.lastSession!;
+  const bytes = randomBytes(600_000);
+  fs.writeFileSync(path.join(repo, "data.bin"), bytes);
+  const send = () => tool("send_file").handler({ session_id: worker.id, path: "data.bin" });
+  const result = await send();
+  const receipt = JSON.parse(result) as { path: string };
+  expect(receipt).toMatchObject({
+    from: w.id,
+    to: worker.id,
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  expect(receipt.path).toMatch(/^\.agent-team\/inbox\/[a-f0-9-]+\/data\.bin$/);
+  expect(fs.readFileSync(path.join(checkout, receipt.path)).equals(bytes)).toBe(true);
+  expect(fs.existsSync(path.join(repo, receipt.path))).toBe(false);
+  expect(worker.getMessages().filter((m) => m.content.includes(receipt.path))).toMatchObject([
+    { kind: "system", content: "File received " + result },
+  ]);
+  expect(session.sent).toHaveLength(1);
+  const reply = () => session.panelTools!.tools.find((t) => t.name === "send_file");
+  const previous = reply()!;
+  projects.setReporting(worker.id, false);
+  await wait(() => !reply());
+  await expect(send()).rejects.toThrow("unavailable");
+  await expect(previous.handler({ session_id: "lead", path: "answer.txt" })).rejects.toThrow(
+    "unavailable",
+  );
+  projects.setReporting(worker.id, true);
+  await wait(
+    () => !!reply() && !(worker.resolveAgent()!.session as { grantPending?: boolean }).grantPending,
+  );
+  fs.writeFileSync(path.join(checkout, "answer.txt"), "private answer");
+  const back = await reply()!.handler({ session_id: "lead", path: "answer.txt" });
+  expect(back).not.toContain("private answer");
+  expect(
+    fs.readFileSync(path.join(repo, (JSON.parse(back) as { path: string }).path), "utf8"),
+  ).toBe("private answer");
+  expect(s.sent).toHaveLength(0);
+});
+it("refuses a pending send_file when its remote caller is removed", async () => {
+  const { create, remote, repo, server, wait } = await rig();
+  const { tool, w, id } = await create();
+  await tool("start_session").handler({ title: "Receiver", cwd: repo, task: "Work" });
+  const target = [...server["workspaces"].values()].find((ws) => ws !== w)!;
+  const other = w.addAgent("Other", "claude-opus-5-5", "", "", { backend: "claude" });
+  let release!: (value: unknown) => void;
+  const gate = new Promise<unknown>((resolve) => {
+    release = resolve;
+  });
+  const request = vi.spyOn(remote, "request").mockReturnValueOnce(gate);
+  const pending = tool("send_file").handler({ session_id: target.id, path: "report.txt" });
+  await wait(() => request.mock.calls.some(([method]) => method === "transfer"));
+  w.removeAgent(id);
+  expect(w.agents.has(other.id)).toBe(true);
+  release({ op: "open", id: randomUUID(), size: 0 });
+  await expect(pending).rejects.toThrow(/permission|unavailable/i);
+  expect(fs.existsSync(path.join(repo, ".agent-team", "inbox"))).toBe(false);
+});
 it("reports only CPU and memory counters from connected devices and tolerates older nodes", async () => {
   const { node, remote, down, up, wait } = await rig();
   const metrics = remote.getInfo().metrics!;

@@ -65,7 +65,9 @@ them.
     models and context, background tasks and wake-ups, and the buttons to
     stop them.
   - _Files_ — the workspace's tree and its uncommitted changes as diffs; a
-    file a reply names opens here.
+    file a reply names opens here. Uploads, downloads and cross-device
+    Agent deliveries prefer WebRTC. See [direct connections and TURN](docs/distributed-hosts.md#直连与-turn-配置)
+    to configure a relay.
   - _Objectives_ — the project's board.
 - **Run state per agent** — idle, working, waiting on background work, or
   sleeping until a scheduled wake-up. The context figure is the size of the
@@ -151,6 +153,31 @@ On Linux, keep the workspace on a filesystem that supports Unix permissions
 and sockets. The deployment scripts target Linux. VS Code Remote can discover
 Unix sockets automatically. On Windows, provide a live named pipe through
 `VSCODE_IPC_HOOK_CLI` and install the VS Code Remote CLI.
+
+### Build and run by role
+
+Use Node.js 26 or newer and run `npm ci` once at the repository root. Run the
+following commands there. The local processes read `config.toml` from
+`AGENT_TEAM_BASE_DIR` or the current directory.
+
+| Role                      | Build                    | Run                    | Output                                                      |
+| ------------------------- | ------------------------ | ---------------------- | ----------------------------------------------------------- |
+| Execution Node            | `npm run build:node`     | `npm run start:node`   | `dist/node/`                                                |
+| Standalone server with UI | `npm run build:server`   | `npm run start:server` | `dist/server/`                                              |
+| Frontend                  | `npm run build:frontend` | `npm run dev:frontend` | `dist/webview/`                                             |
+| Cloudflare center with UI | `npm run build:cf`       | `npm run deploy:cf`    | `.agent-team/cloudflare/`                                   |
+| Combined                  | `npm run build`          | `npm start`            | `dist/server.js`, `dist/history-worker.js`, `dist/webview/` |
+
+For separate processes, use [the two configuration examples](docs/distributed-hosts.md).
+To deploy a copied `dist/node/`, run `npm ci --omit=dev` there before `npm start`.
+A copied `dist/server/` needs only Node.js.
+Enable only the matching role in each data directory. The combined entry
+still supports both roles and existing configurations. To run the frontend
+alone, append `?mock` to the Vite URL. The dev server reads source files directly.
+
+The [Cloudflare release command](cloudflare/README.md) verifies the clean
+revision at `origin/main` and pushes a new release tag for GitHub Actions.
+Use `npm run deploy:cf -- --dry-run` to build and test locally without pushing.
 
 ### Development
 

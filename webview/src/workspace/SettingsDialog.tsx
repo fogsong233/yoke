@@ -4,6 +4,7 @@ import { memo, startTransition, useEffect, useRef, useState } from "react";
 import type { HostInfo, ModelOption } from "../state/useServer";
 import { effortOf } from "./EffortSelect";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
+import { PeerStatus, type PeerWorkspace } from "./PeerStatus";
 import { Appearance } from "./Appearance";
 import "./settings.css";
 
@@ -33,6 +34,9 @@ async function request(
 
 export const SettingsDialog = memo(function SettingsDialog({
   hosts,
+  peerWorkspaces,
+  activeId,
+  connected,
   centerSettings = true,
   selectedTab,
   onTab,
@@ -40,6 +44,9 @@ export const SettingsDialog = memo(function SettingsDialog({
   onClose,
 }: {
   hosts?: HostInfo[];
+  peerWorkspaces?: PeerWorkspace[];
+  activeId?: string;
+  connected?: boolean;
   centerSettings?: boolean;
   selectedTab?: string;
   onTab?: (tab: string) => void;
@@ -60,10 +67,15 @@ export const SettingsDialog = memo(function SettingsDialog({
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [changes, setChanges] = useState<Change[]>([]);
   const [selection, setSelection] = useState(appearanceOnly ? "Appearance" : tabs[0]);
-  const visibleTabs = tabs.filter((t) =>
-    appearanceOnly
-      ? t === "Appearance"
-      : !split || t === "General" || t === "Appearance" || (center ? t === "Login" : t !== "Login"),
+  const visibleTabs = tabs.filter(
+    (t) =>
+      t === "P2P" ||
+      (appearanceOnly
+        ? t === "Appearance"
+        : !split ||
+          t === "General" ||
+          t === "Appearance" ||
+          (center ? t === "Login" : t !== "Login")),
   );
   const requested = selectedTab ?? selection;
   const tab = visibleTabs.includes(requested) ? requested : visibleTabs[0];
@@ -75,7 +87,8 @@ export const SettingsDialog = memo(function SettingsDialog({
   useEffect(() => {
     if (selectedTab && selectedTab !== tab) onTab?.(tab);
   }, [selectedTab, tab, onTab]);
-  const local = tab === "Appearance";
+  const network = tab === "P2P";
+  const local = tab === "Appearance" || network;
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -94,7 +107,7 @@ export const SettingsDialog = memo(function SettingsDialog({
     if (!centerSettings && !host && firstOnline) setHost(firstOnline);
   }, [centerSettings, host, firstOnline]);
   useEffect(() => {
-    if (appearanceOnly || snapshot || (!centerSettings && offline)) return;
+    if (network || appearanceOnly || snapshot || (!centerSettings && offline)) return;
     const controller = new AbortController();
     const timer = host ? setTimeout(() => controller.abort(), 20000) : undefined;
     let active = true;
@@ -111,7 +124,7 @@ export const SettingsDialog = memo(function SettingsDialog({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [revision, host, appearanceOnly, snapshot, centerSettings, offline]);
+  }, [revision, host, appearanceOnly, snapshot, centerSettings, offline, network]);
 
   useEffect(() => {
     if (offline) pendingSave.current?.abort();
@@ -314,7 +327,7 @@ export const SettingsDialog = memo(function SettingsDialog({
         <div ref={title} tabIndex={-1} id="settings-title" className="dialog-title">
           Settings
         </div>
-        {split && !appearanceOnly && (
+        {split && !appearanceOnly && !network && (
           <label className="dialog-field">
             <span>Configuration</span>
             <select
@@ -355,7 +368,15 @@ export const SettingsDialog = memo(function SettingsDialog({
           ))}
         </div>
         <fieldset key={tab} disabled={!local && saving} className="settings-content">
-          {local && <Appearance />}
+          {tab === "Appearance" && <Appearance />}
+          {network && (
+            <PeerStatus
+              workspaces={peerWorkspaces ?? []}
+              activeId={activeId}
+              hosts={hosts ?? []}
+              connected={!!connected}
+            />
+          )}
           {!local && !snapshot && !error && <p className="dialog-body">Loading settings…</p>}
           {snapshot && tab === "General" && (
             <>

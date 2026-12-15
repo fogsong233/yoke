@@ -20,14 +20,49 @@ function graph(entry: string) {
   };
 }
 
+it("keeps the transport module independent of app and host runtimes", () => {
+  for (const entry of ["center", "client", "session", "ice"]) {
+    const { files, external } = graph("service/src/transport/" + entry + ".ts");
+    expect(files.filter((f) => !f.startsWith("service/src/transport/"))).toEqual([]);
+    expect(external.filter((id) => id !== "zod")).toEqual([]);
+  }
+  for (const entry of ["service/src/server/start.ts", "cloudflare/worker.ts"]) {
+    const { files, external } = graph(entry);
+    expect(files).toEqual(
+      expect.arrayContaining(["service/src/transport/center.ts", "service/src/transport/ice.ts"]),
+    );
+    expect(files).not.toContain("service/src/transport/peer.ts");
+    expect(external).not.toContain("@roamhq/wrtc");
+  }
+  const browser = graph("webview/src/panels/peer-transfer.ts");
+  expect(browser.files).toContain("service/src/transport/client.ts");
+  expect(browser.files).not.toContain("service/src/transport/ice.ts");
+  expect(browser.external).toEqual([]);
+  expect(graph("service/src/node/start.ts").external).toContain("@roamhq/wrtc");
+});
+
 it("opens the portable workspace library without importing a center or its HTTP listener", () => {
-  const { files } = graph("service/src/node/execution.ts");
+  const { files } = graph("service/src/node/start.ts");
   expect(files).toContain("service/src/node/library/library.ts");
   expect(files).toContain("service/src/workspace/local.ts");
   const library = graph("service/src/node/library/library.ts");
   for (const monitor of ["quota", "system"])
     expect(library.files).not.toContain("service/src/node/" + monitor + ".ts");
   expect(files.filter((f) => /^(cloudflare|service\/src\/server)\//.test(f))).toEqual([]);
+});
+
+it("ships the standalone server without execution adapters or their SDKs", () => {
+  const { files, external } = graph("service/src/server/start.ts");
+  expect(files).toContain("service/src/server/local/center.ts");
+  expect(files).toContain("service/src/server/core/center.ts");
+  expect(
+    files.filter((f) =>
+      /^service\/src\/node\/(session\/|browser\/|execution\.|quota\.|library\/)/.test(f),
+    ),
+  ).toEqual([]);
+  expect(external.filter((id) => /^@(anthropic-ai|cursor|qodercn-ai|openai)\//.test(id))).toEqual(
+    [],
+  );
 });
 
 it("uses one center on both servers and keeps native implementations out of the Worker", () => {

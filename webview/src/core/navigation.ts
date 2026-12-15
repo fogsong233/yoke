@@ -9,7 +9,15 @@ import {
 } from "react";
 import type { FileRef } from "../chat/fileRef";
 
-export const settingsTabs = ["General", "Appearance", "Accounts", "Providers", "Browser", "Login"];
+export const settingsTabs = [
+  "General",
+  "Appearance",
+  "P2P",
+  "Accounts",
+  "Providers",
+  "Browser",
+  "Login",
+];
 export interface Route {
   workspace?: string;
   panel?: "files" | "changes";

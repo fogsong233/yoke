@@ -15,6 +15,7 @@ import { MdBlock } from "../chat/markdown";
 import { DRIVE, FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
+import { FileTransfer } from "./FileTransfer";
 import {
   ChangeCount,
   ChangesList,
@@ -269,7 +270,7 @@ export interface FileRoot {
   wsId?: string;
 }
 
-// Read-only preview of a file or folder, in the Files panel: code with line
+// Preview of a file or folder, in the Files panel: code with line
 // numbers (jumping to the referenced line), rendered markdown, images,
 // folder listings; and the branch's changes against its base, file by
 // file. Lines selected in a file or a diff can be asked about in the chat.
@@ -298,6 +299,7 @@ export function FilesPanel({
 }) {
   const [ref, setRef] = useState(target);
   const [load, setLoad] = useState<Load>({ loading: true });
+  const [revision, refresh] = useState(0);
   // A line to show is a line of the source, not of the rendered page.
   const [source, setSource] = useState(!!target.line);
   const [copied, setCopied] = useState(false);
@@ -350,7 +352,7 @@ export function FilesPanel({
     return () => {
       cancelled = true;
     };
-  }, [wsId, ref.path, changesOnly]);
+  }, [wsId, ref.path, changesOnly, revision]);
 
   const view = "view" in load ? load.view : null;
   const path = view?.path ?? ("path" in load && load.path ? load.path : ref.path);
@@ -390,6 +392,7 @@ export function FilesPanel({
     );
 
   const dir = root?.path ?? ".";
+  const relative = full.slice(folderPath(dir).length).replace(/^\//, "");
   const repo = `ws=${encodeURIComponent(wsId)}&dir=${encodeURIComponent(dir)}`;
   useEffect(
     () => (changesOn ? fetchJson<Changes>(`api/diff?${repo}`, setChanges) : undefined),
@@ -523,6 +526,15 @@ export function FilesPanel({
           <a className="fp-btn" href={raw} target="_blank" rel="noopener noreferrer">
             Raw
           </a>
+        )}
+        {view && root && !relative.split("/").some((part) => part === ".." || part === ".") && (
+          <FileTransfer
+            key={JSON.stringify([wsId, root.wsId, path])}
+            ws={root.wsId ?? wsId}
+            path={relative || "."}
+            folder={view.kind === "dir"}
+            refresh={() => refresh((n) => n + 1)}
+          />
         )}
         <button
           className="fp-btn fp-toggle"

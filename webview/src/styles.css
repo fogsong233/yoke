@@ -4867,10 +4867,33 @@ button.action-target:hover {
 }
 .fp-bar {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
   gap: 2px;
   padding: 6px 8px 6px 10px;
   border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.fp-transfer {
+  display: flex;
+  flex: 1 1 100%;
+  order: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 6px;
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+.fp-transfer span:first-child {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-transfer progress {
+  width: 20%;
   min-width: 0;
 }
 .fp-path {
@@ -5743,6 +5766,9 @@ button.action-target:hover {
   }
   .fp-path {
     flex-basis: 0;
+  }
+  .fp-bar:has(a.fp-btn) .fp-path {
+    flex-basis: calc(100% - 56px);
   }
   .fp-roots {
     order: -1;

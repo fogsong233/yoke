@@ -4,6 +4,7 @@ import { z } from "zod";
 import { MODEL_OPTIONS, backendForModel } from "../service/src/config/presets";
 import { ProjectManager, type ProjectHost } from "../service/src/project/manager";
 import { RemoteHost } from "../service/src/server/core/remote";
+import { remoteEndpoint } from "../service/src/workspace/transfer";
 import {
   Workspace,
   type WorkspaceCallbacks,
@@ -72,6 +73,7 @@ export class Projects {
       workspaces: () => workspaces.values(),
       createWorkspace: (name, cwd, link, device) => this.create(name, cwd, link, id.parse(device)),
       remote: (device) => hosts.get(device ?? "") ?? missing,
+      transferEndpoint: (w) => remoteEndpoint(this.target(id.parse(w.hostId)), w.cwd),
       devices: () => Array.from(hosts.values(), (h) => h.getInfo()),
       projectDefaults: (device) => hosts.get(device ?? "")?.settings.projects ?? {},
       addAgent: (...args) => this.add(...args),

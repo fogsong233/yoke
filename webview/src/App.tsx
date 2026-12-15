@@ -85,6 +85,9 @@ export function App() {
         {route.settings && (server.initialized || route.settings === "Appearance") && (
           <SettingsDialog
             selectedTab={route.settings}
+            peerWorkspaces={route.settings === "P2P" ? server.workspaces : undefined}
+            activeId={route.file?.owner ?? route.workspace}
+            connected={server.connected}
             onTab={(settings) => nav.patch({ settings }, "replace")}
             centerSettings={!server.managedCenter}
             hosts={server.hosts}

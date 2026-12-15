@@ -1,3 +1,4 @@
+import { iceProvider, type IceOptions } from "../service/src/transport/ice";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type {
@@ -29,7 +30,7 @@ declare const WebSocketPair: typeof Pair;
 declare const WebSocketRequestResponsePair: typeof AutoResponse;
 declare const Response: typeof ResponseClass;
 
-interface Env {
+interface Env extends IceOptions {
   CENTER: DurableObjectNamespace;
   ASSETS: Fetcher;
   PANEL_TOKEN: string;
@@ -83,7 +84,7 @@ export default {
     const write =
       (request.method === "PATCH" && url.pathname === "/api/settings") ||
       (request.method === "POST" &&
-        ["/api/open", "/upload", "/login", "/logout"].includes(url.pathname));
+        ["/api/open", "/api/transfer", "/upload", "/login", "/logout"].includes(url.pathname));
     if (request.method !== "GET" && request.method !== "HEAD" && !write)
       return new Response("Method not allowed", { status: 405 });
     if (
@@ -182,6 +183,7 @@ export class Center {
       new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'),
     );
     const hosts = new Map<string, RemoteHost>();
+    const ice = iceProvider(env);
     for (const id of registry(env).keys()) {
       // The node backs off up to 15 s plus a 10 s handshake. Keep the
       // channel epoch and replay queue through a short outage only.
@@ -197,6 +199,7 @@ export class Center {
             }, 30_000);
         this.panel.changed(host);
       });
+      host.ice = ice;
       this.uploads.enable(host);
       hosts.set(id, host);
     }

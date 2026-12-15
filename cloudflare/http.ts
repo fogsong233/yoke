@@ -5,6 +5,8 @@ import type {
   Response as WorkerResponse,
   Response as ResponseClass,
 } from "@cloudflare/workers-types";
+import { handleTransfer, transferBodyLimit } from "../service/src/server/core/transfer";
+import { remoteEndpoint } from "../service/src/workspace/transfer";
 import { DeviceUnavailable } from "../service/src/protocol/channel";
 import type { RemoteHost } from "../service/src/server/core/remote";
 import type { FileQuery } from "../service/src/protocol/files";
@@ -147,6 +149,18 @@ export async function resources(request: WorkerRequest, panel: Resources): Promi
   const url = new URL(request.url),
     op = url.pathname;
   try {
+    if (op === "/api/transfer") {
+      if (request.method !== "POST") return json({ error: "Use POST." }, 405);
+      if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json")
+        return json({ error: "Expected JSON." }, 415);
+      const raw = await limitedBody(request, transferBodyLimit);
+      if (!raw) return json({ error: "Transfer request too large." }, 413);
+      const response = await handleTransfer(url, raw, (id) => {
+        const place = panel.resource(id, false);
+        if (place) return remoteEndpoint(device(panel, place.hostId), place.cwd, id);
+      });
+      return json(response.body, response.status);
+    }
     if (op === "/api/settings") return await settings(request, url, panel);
     if (op === "/api/open") return await openEditor(request, panel);
     if (!["/api/file", "/api/file/raw", "/api/diff", "/api/diff/file"].includes(op))

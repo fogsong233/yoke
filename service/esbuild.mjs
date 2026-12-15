@@ -1,4 +1,47 @@
 import esbuild from "esbuild";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const target = process.argv.includes("--node")
+  ? "node"
+  : process.argv.includes("--server")
+    ? "server"
+    : "combined";
+const outdir = target === "combined" ? "../dist" : "../dist/" + target;
+const sdk = [
+  "@roamhq/wrtc",
+  "@anthropic-ai/claude-agent-sdk",
+  "@cursor/sdk",
+  "@qodercn-ai/qodercn-agent-sdk",
+];
+
+function writePackage() {
+  if (target === "combined") return;
+  const dependencies = {};
+  const pkg = {
+    name: "agent-team-" + target,
+    private: true,
+    type: "commonjs",
+    engines: { node: ">=26" },
+    scripts: { start: "node " + target + ".js" },
+    dependencies,
+  };
+  if (target === "node") {
+    const { packages, lockfileVersion } = JSON.parse(readFileSync("../package-lock.json", "utf8"));
+    for (const name of [...sdk, "@openai/codex", "chrome-devtools-mcp"]) {
+      dependencies[name] = packages["node_modules/" + name].version;
+    }
+    packages[""] = pkg;
+    writeFileSync(
+      join(outdir, "package-lock.json"),
+      JSON.stringify({ name: pkg.name, lockfileVersion, requires: true, packages }),
+    );
+    cpSync("../skills/browser-control", join(outdir, "skills/browser-control"), {
+      recursive: true,
+    });
+  }
+  writeFileSync(join(outdir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+}
 
 const watch = process.argv.includes("--watch");
 
@@ -12,11 +55,12 @@ const build = {
   minify: false,
   // The search index runs in a worker thread of its own (history-service.ts).
   entryPoints: {
-    server: "src/index.ts",
+    [target === "node" ? "node" : "server"]:
+      target === "combined" ? "src/index.ts" : "src/" + target + "/start.ts",
     "history-worker": "src/workspace/history-worker.ts",
   },
-  outdir: "../dist",
-  external: ["@anthropic-ai/claude-agent-sdk", "@cursor/sdk", "@qodercn-ai/qodercn-agent-sdk"],
+  outdir,
+  external: sdk,
 };
 
 if (watch) {
@@ -25,5 +69,7 @@ if (watch) {
     console.log("Watching for changes...");
   });
 } else {
-  esbuild.build(build).then(() => console.log("Server built."));
+  await esbuild.build(build);
+  writePackage();
+  console.log(target + " built in " + outdir);
 }

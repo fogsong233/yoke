@@ -39,6 +39,8 @@ import { GitScanner } from "../node/repo/scanner";
 import { HistoryService, sidebarHits } from "./history-service";
 import { summarizeMessages } from "./summary";
 import { localProjects } from "../project/local";
+import type { TransferEndpoint } from "../protocol/transfer";
+import { remoteEndpoint } from "./transfer";
 import type { ProjectManager, ProjectHost } from "../project/manager";
 import { mergeLocalCommands } from "./commands";
 
@@ -59,6 +61,8 @@ const DORMANT_HISTORY_MS = 30 * 60_000;
 type SaveAction = "archive" | "unload";
 export type Reply = (reply: unknown) => void;
 export abstract class LocalWorkspaces {
+  protected readonly transferScope = new AbortController();
+  protected localFiles?: (cwd: string, id?: string) => TransferEndpoint;
   private readonly excludedIds: string[] = [];
   protected workspaces = new Map<string, Workspace>();
   private dormantHistories = new Set<string>();
@@ -1041,6 +1045,13 @@ export abstract class LocalWorkspaces {
       workspace: (id) => this.workspaces.get(id),
       createWorkspace: (name, cwd, link, id) => this.makeWorkspace(name, cwd, id, link),
       remote: (id) => this.remote(id ?? "local"),
+      transferEndpoint: (w) => {
+        const device = this.hostRegistry.get(w.hostId);
+        if (device?.type === "local" && this.localFiles) return this.localFiles(w.cwd);
+        const remote = this.remote(w.hostId);
+        if (!remote?.connected) throw Error("Device unavailable");
+        return remoteEndpoint(remote, w.cwd);
+      },
       devices: () => this.hostRegistry.getAllInfo(),
       addAgent: (w, name, model, avatar, color, effort) =>
         this.addAgentTo(w, name, model, avatar, color, undefined, undefined, effort),
@@ -1381,6 +1392,7 @@ export abstract class LocalWorkspaces {
   }
 
   protected closeWorkspaces(): void {
+    this.transferScope.abort();
     this.projects.close();
     if (this.branchTimer) clearInterval(this.branchTimer);
     for (const t of this.retryTimers.values()) clearTimeout(t);

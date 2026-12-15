@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
+import { startLocalWorker } from "./test-worker";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -19,12 +19,6 @@ import { RemoteHost } from "../service/src/server/core/remote";
 import { Panel } from "./panel";
 import { Store } from "./store";
 
-type Wrangler = {
-  unstable_dev(
-    entry: string,
-    options: Record<string, unknown>,
-  ): Promise<{ port: number; stop(): Promise<void> }>;
-};
 type Frame = {
   type: string;
   project?: { id: string; name: string };
@@ -72,14 +66,11 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   process.env.VITEST = "1";
   process.env.CLOUDFLARE_CF_FETCH_ENABLED = "false";
   const root = await mkdtemp(join(tmpdir(), "cf-projects-"));
-  const load = createRequire(__filename);
-  const wrangler = load(
-    load.resolve("wrangler", { paths: process.env.PATH?.split(delimiter) }),
-  ) as Wrangler;
   const tokens = { alpha: key(), beta: key() };
   const password = key();
   const vars = {
     PANEL_TOKEN: password,
+    AGENT_TEAM_STUN: "",
     NODE_HASHES: JSON.stringify(
       Object.fromEntries(
         Object.entries(tokens).map(([id, v]) => [id, createHash("sha256").update(v).digest("hex")]),
@@ -87,7 +78,7 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
     ),
   };
   const start = () =>
-    wrangler.unstable_dev("cloudflare/worker.ts", {
+    startLocalWorker("cloudflare/worker.ts", {
       config: "cloudflare/wrangler.jsonc",
       ip: "127.0.0.1",
       port: 0,
@@ -210,6 +201,17 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   assert.equal(workerSession.panelTools?.workerReporting, true);
   assert.deepEqual(workerSession.sent, ["[From the project lead]\n\nRemote job"]);
   assert.equal(tool(workerSession, "start_session"), undefined);
+  const bytes = randomBytes(265000);
+  await writeFile(join(root, "payload.bin"), bytes);
+  const receipt = JSON.parse(
+    await call(lead, "send_file", { session_id: w.id, path: "payload.bin" }),
+  ) as { path: string; size: number; sha256: string; to: string };
+  assert.equal(receipt.to, w.id);
+  assert.match(receipt.path, /^\.agent-team\/inbox\/[0-9a-f-]{36}\/payload\.bin$/);
+  assert.equal(receipt.size, bytes.length);
+  assert.equal(receipt.sha256, createHash("sha256").update(bytes).digest("hex"));
+  assert.deepEqual(await readFile(join(root, receipt.path)), bytes);
+  assert.equal(workerSession.sent.length, 1);
   assert.equal(await call(workerSession, "project_notes", { file: "sub/info.md" }), "shared");
   assert.match(await call(workerSession, "list_issues"), /Shared issue/);
   assert.match(await call(workerSession, "current_task"), /Remote job/);
