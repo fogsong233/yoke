@@ -5,6 +5,7 @@ import { peerTransfer } from "./peer-transfer";
 import type { Route } from "../../../service/src/transport/route";
 import { recordTransfer } from "../state/peerStatus";
 import { formatSize } from "../format";
+import { Icon } from "./Icon";
 
 const chunkSize = 256 * 1024;
 const blobLimit = 128 * 1024 * 1024;
@@ -178,6 +179,27 @@ async function transfer(
   }
 }
 
+export function DownloadAction(
+  props: { href: string; download: string } | { onClick: () => void; disabled: boolean },
+) {
+  const label = (
+    <>
+      <Icon name="download" />
+      <span>Download</span>
+    </>
+  );
+  const common = { className: "fp-btn fp-download", "aria-label": "Download" };
+  return "href" in props ? (
+    <a {...common} {...props} title="Download via Raw">
+      {label}
+    </a>
+  ) : (
+    <button {...common} {...props} title="Download file">
+      {label}
+    </button>
+  );
+}
+
 export function FileTransfer({
   ws,
   path,
@@ -232,14 +254,18 @@ export function FileTransfer({
           }}
         />
       )}
-      <button
-        className="fp-btn"
-        title={folder ? "Upload to this folder" : "Download file"}
-        disabled={!!progress}
-        onClick={() => (folder ? input.current?.click() : void run())}
-      >
-        {folder ? "Upload" : "Download"}
-      </button>
+      {folder ? (
+        <button
+          className="fp-btn"
+          title="Upload to this folder"
+          disabled={!!progress}
+          onClick={() => input.current?.click()}
+        >
+          Upload
+        </button>
+      ) : (
+        <DownloadAction disabled={!!progress} onClick={() => void run()} />
+      )}
       {progress && (
         <div className="fp-transfer" role="status">
           <span title={progress.name}>

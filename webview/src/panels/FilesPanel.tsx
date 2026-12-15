@@ -15,7 +15,7 @@ import { MdBlock } from "../chat/markdown";
 import { DRIVE, FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
-import { FileTransfer } from "./FileTransfer";
+import { DownloadAction, FileTransfer } from "./FileTransfer";
 import {
   ChangeCount,
   ChangesList,
@@ -527,7 +527,7 @@ export function FilesPanel({
             Raw
           </a>
         )}
-        {view && root && !relative.split("/").some((part) => part === ".." || part === ".") && (
+        {view && root && !relative.split("/").some((part) => part === ".." || part === ".") ? (
           <FileTransfer
             key={JSON.stringify([wsId, root.wsId, path])}
             ws={root.wsId ?? wsId}
@@ -535,6 +535,9 @@ export function FilesPanel({
             folder={view.kind === "dir"}
             refresh={() => refresh((n) => n + 1)}
           />
+        ) : (
+          view &&
+          view.kind !== "dir" && <DownloadAction href={raw} download={full.split("/").at(-1)!} />
         )}
         <button
           className="fp-btn fp-toggle"

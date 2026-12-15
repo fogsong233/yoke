@@ -109,12 +109,31 @@ it.each(["one-dark", "bloom"])(
   },
 );
 
+it("keeps a mobile download action for previews outside the transfer roots", async () => {
+  const path = "C:\\work-old\\照片 #1.png";
+  const ui = panel({ ...image, path }, () => {
+    throw Error("unexpected transfer");
+  });
+  const link = await ui.findByRole("link", { name: "Download" });
+  expect(link.getAttribute("download")).toBe("照片 #1.png");
+  expect(link.getAttribute("href")).toBe(ui.getByText("Raw").getAttribute("href"));
+  expect(link.getAttribute("href")).toBe("api/file/raw?ws=other&path=" + encodeURIComponent(path));
+  expect(link.matches(".fp-download")).toBe(true);
+  expect(link.querySelector("svg")).toBeTruthy();
+  expect(ui.queryByText("Upload")).toBeNull();
+  expect(ui.requests).toEqual([]);
+});
+
 it("streams and verifies inbox files while leaving Raw and image preview intact", async () => {
   const output = stream();
   const ui = panel(image, (q) =>
     q.op === "open" ? { op: "open", id, size: 3 } : { op: "read", data: "AID/", sha256: sha(data) },
   );
-  fireEvent.click(await ui.findByText("Download"));
+  const action = await ui.findByRole("button", { name: "Download" });
+  expect(action.matches(".fp-download")).toBe(true);
+  expect(action.querySelector("svg")).toBeTruthy();
+  expect(styles).toMatch(/\.fp-download \{[^}]*position: absolute;[^}]*right: 16px;[^}]*bottom:/);
+  fireEvent.click(action);
   await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
   expect(ui.requests).toEqual([
     { op: "open", path: ".agent-team/inbox/" + id + "/image.png" },

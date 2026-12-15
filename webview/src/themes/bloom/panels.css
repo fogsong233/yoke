@@ -436,7 +436,7 @@
       font-weight: 600;
       padding-inline: 10px;
     }
-    .fp-btn:has(.icon),
+    .fp-btn:has(.icon):not(.fp-download),
     .fp-roots {
       background: var(--soft);
       min-width: 44px;
