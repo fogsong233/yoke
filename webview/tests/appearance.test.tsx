@@ -1,9 +1,19 @@
 /// <reference types="node" />
+import "./loadThemes";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { getAppearance, startAppearance, themes, updateAppearance } from "../src/appearance";
+import {
+  appearanceReady,
+  getAppearance,
+  startAppearance,
+  themes,
+  updateAppearance,
+  type ThemeViews,
+} from "../src/appearance";
 import { SettingsDialog } from "../src/workspace/SettingsDialog";
+import lagoon from "../src/themes/lagoon/styles.css?raw";
+import ember from "../src/themes/ember/styles.css?raw";
 import css from "../src/styles.css?raw";
 import html from "../index.html?raw";
 
@@ -19,7 +29,7 @@ beforeEach(() => {
     setItem: (name: string, value: string) => values.set(name, value),
     clear: () => values.clear(),
   });
-  style.textContent = css;
+  style.textContent = css + lagoon + ember;
   meta.name = "theme-color";
   document.head.append(style, meta);
   stop = startAppearance();
@@ -39,6 +49,57 @@ const change = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const open = () => fireEvent.click(screen.getByText("Appearance"));
 const variable = (name: string) => root.style.getPropertyValue(name);
+
+it("loads views only on demand, ignores superseded loads and releases plugin styling", async () => {
+  let resolve!: (views: ThemeViews) => void;
+  const pending = new Promise<ThemeViews>((done) => {
+    resolve = done;
+  });
+  const load = vi.fn(() => pending);
+  const release = vi.fn();
+  themes.push({
+    id: "lazy",
+    name: "Lazy",
+    defaults: { font: { name: "Custom", family: "Custom" }, size: 17 },
+    load,
+    apply: () => release,
+  });
+  try {
+    expect(load).not.toHaveBeenCalled();
+    updateAppearance({ theme: "lazy" });
+    updateAppearance({ size: 16 });
+    expect(load).toHaveBeenCalledOnce();
+    updateAppearance({ theme: "lagoon" });
+    resolve({ Options: () => null });
+    await appearanceReady();
+    expect(root.dataset.theme).toBe("lagoon");
+    updateAppearance({ theme: "lazy" });
+    expect(variable("--font-size")).toBe("16px");
+    expect(variable("--font-ui")).toBe("Custom");
+    expect(getAppearance().theme.Options).toBeDefined();
+    updateAppearance({ theme: "one-dark" });
+    expect(release).toHaveBeenCalledOnce();
+  } finally {
+    themes.pop();
+  }
+});
+it("retains typography and the saved choice if a plugin chunk fails", async () => {
+  themes.push({
+    id: "failed",
+    name: "Failed",
+    defaults: { font: "mono", size: 12 },
+    load: () => Promise.reject(new Error("offline")),
+  });
+  try {
+    updateAppearance({ theme: "failed", font: "system", size: 17 });
+    await appearanceReady();
+    expect(root.dataset.theme).toBe("one-dark");
+    expect(variable("--font-size")).toBe("17px");
+    expect(getAppearance().prefs.theme).toBe("failed");
+  } finally {
+    themes.pop();
+  }
+});
 
 it("filters both ways and restores the saved mobile theme after a desktop fallback", () => {
   stop();

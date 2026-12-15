@@ -14,10 +14,10 @@ import { formatRelative } from "../format";
 import { ReportSwitch } from "../workspace/ReportSwitch";
 import { RoleTag } from "../workspace/RoleTag";
 import { NameInput } from "../project/NameInput";
-import { WorkspaceActivity } from "../bloom/Activity";
+import { WorkspaceActivity, ThemeIcon } from "../ui/widgets";
 import { SystemStatusPanel, type SidebarStatus } from "./SystemStatusPanel";
-import { BloomGroup, WorkspaceRow } from "./BloomGroup";
-import { BloomIcon } from "../bloom/Art";
+import { DrawerGroup, WorkspaceRow } from "./DrawerGroup";
+import { getAppearance } from "../appearance";
 
 function DrawerNotice({ unread, awaits }: { unread: number; awaits: boolean }) {
   const label = [unread && `${unread} unread`, awaits && "Waiting for your reply"]
@@ -89,9 +89,9 @@ export interface SidebarProps {
 }
 
 export const Sidebar = memo(function Sidebar(p: SidebarProps) {
-  const bloom = !!p.onCloseDrawer;
+  const expressive = !!p.onCloseDrawer;
   const arrow = (expanded: boolean) =>
-    bloom ? (
+    expressive ? (
       <svg className="drawer-arrow" aria-hidden="true" viewBox="0 0 24 24" data-open={expanded}>
         <path
           d="M9 6l6 6-6 6"
@@ -119,7 +119,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         className="task-delete"
         title={project ? "Delete project" : "Delete"}
         aria-label={
-          bloom
+          expressive
             ? project
               ? `Delete project ${known.get(project)}`
               : `Delete ${ws.name}`
@@ -131,12 +131,12 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           else p.onDelete(ws.id);
         }}
       >
-        {bloom ? <BloomIcon name="close" /> : <Icon name="close" />}
+        {expressive ? <ThemeIcon name="close" /> : <Icon name="close" />}
       </button>
     );
   };
   const sessionAction = (ws: Workspace, isLead = false) => {
-    if (bloom) {
+    if (expressive) {
       const unread = ws.unread ?? 0;
       const awaits = !!ws.awaitsUser && ws.id !== p.activeWsId && !ws.agents.some(isAgentActive);
       return unread > 0 || awaits ? <DrawerNotice unread={unread} awaits={awaits} /> : null;
@@ -166,7 +166,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     });
 
   const workspaceActions = (ws: Workspace) => {
-    if (!bloom) return {};
+    if (!expressive) return {};
     const link = ws.projectLink;
     const lead = link?.role === "lead";
     return {
@@ -206,7 +206,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     return label + (host?.connected ? " · online" : " · offline");
   };
   const deviceLine = (ws: Workspace) => {
-    if (bloom) return null;
+    if (expressive) return null;
     const text = device(ws.hostId);
     return (
       text && (
@@ -218,7 +218,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   };
   const deviceMark = (ws: Workspace, leadHost?: string) => {
     if (
-      !bloom ||
+      !expressive ||
       !leadHost ||
       !ws.hostId ||
       ws.hostId === leadHost ||
@@ -239,7 +239,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   };
   const archivedItem = (ws: Workspace, folder: string | null, leadHost?: string) => (
     <WorkspaceRow
-      bloom={!!bloom}
+      expressive={!!expressive}
       name={ws.name}
       {...workspaceActions(ws)}
       key={ws.id}
@@ -254,7 +254,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
             <span className="clip">{ws.name}</span>
             {deviceMark(ws, leadHost)}
           </span>
-          {!bloom && (
+          {!expressive && (
             <span className="task-time">
               {formatRelative(ws.lastMessageAt ?? ws.createdAt, now)}
             </span>
@@ -337,7 +337,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       },
     };
     const workers = g.workspaces.filter((w) => w !== lead);
-    const items = bloom && lead ? [lead, ...workers] : workers;
+    const items = expressive && lead ? [lead, ...workers] : workers;
     const past = g.archived.filter((w) => w !== lead);
     const leadUnread = lead?.unread ?? 0;
     const leadAwaits =
@@ -351,7 +351,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       </span>
     );
     const active =
-      bloom && g.running ? g.workspaces.find((w) => w.agents.some(isAgentActive)) : undefined;
+      expressive && g.running ? g.workspaces.find((w) => w.agents.some(isAgentActive)) : undefined;
     const indicators = (
       <>
         {!expanded && workers.length > 0 && (
@@ -375,7 +375,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           const awaits = ws.awaitsUser && !running && ws.id !== p.activeWsId;
           return (
             <WorkspaceRow
-              bloom={!!bloom}
+              expressive={!!expressive}
               name={ws.name}
               {...workspaceActions(ws)}
               key={ws.id}
@@ -385,7 +385,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
               <div
                 className={`task-status ${running ? "running" : (p.finishedStatus[ws.id] ?? "idle")}`}
               >
-                {bloom && running && <WorkspaceActivity workspace={ws} />}
+                {expressive && running && <WorkspaceActivity workspace={ws} />}
               </div>
               <div className="task-info">
                 <div className="task-name">
@@ -398,12 +398,12 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
                     {isLead && ws.archivedAt != null && (
                       <span className="task-role-tag">Archived</span>
                     )}
-                    {!bloom && awaits && (
+                    {!expressive && awaits && (
                       <span className="awaits-tag" title="Waiting for your reply">
                         your turn
                       </span>
                     )}
-                    {!bloom && unread > 0 && ws.id !== p.activeWsId && (
+                    {!expressive && unread > 0 && ws.id !== p.activeWsId && (
                       <span className="unread-badge">{unread}</span>
                     )}
                   </span>
@@ -422,9 +422,9 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         {past.length > 0 && archiveList(g, past, leadHost)}
       </div>
     );
-    if (bloom) {
+    if (expressive) {
       return (
-        <BloomGroup
+        <DrawerGroup
           key={g.key}
           group={g}
           root={root}
@@ -444,7 +444,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
             {indicators}
           </span>
           {branch && <span className="drawer-details">{branch}</span>}
-        </BloomGroup>
+        </DrawerGroup>
       );
     }
     return (
@@ -554,7 +554,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       onClick={p.onReplayDemo}
     >
       <Icon name="play" />
-      {bloom && "Replay"}
+      {expressive && "Replay"}
     </button>
   );
   const debug = (
@@ -564,10 +564,10 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       onClick={p.onDebugSnapshot}
     >
       <Icon name="snapshot" />
-      {bloom && "Layout snapshot"}
+      {expressive && "Layout snapshot"}
     </button>
   );
-  const tools = bloom && (
+  const tools = expressive && (
     <span className="drawer-tools drawer-diagnostics">
       {replay}
       {debug}
@@ -578,12 +578,12 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       <div className="sidebar-header">
         {p.onAppearance && (
           <button
-            className="bloom-brand"
+            className="ui-brand"
             title="Open appearance"
-            aria-label="Bloom appearance"
+            aria-label={getAppearance().theme.name + " appearance"}
             onClick={p.onAppearance}
           >
-            <BloomIcon name="mark" />
+            <ThemeIcon name="mark" />
           </button>
         )}
         <span className="sidebar-title">
@@ -592,29 +592,29 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         <span className="sidebar-actions">
           {p.onSettings && (
             <button title="Settings" aria-label="Settings" onClick={p.onSettings}>
-              {bloom ? <BloomIcon name="settings" /> : <Icon name="settings" />}
+              {expressive ? <ThemeIcon name="settings" /> : <Icon name="settings" />}
             </button>
           )}
-          {!bloom && replay}
+          {!expressive && replay}
           {!p.onCloseDrawer && (
             <button title="New workspace" onClick={p.onCreate}>
               <Icon name="plus" />
             </button>
           )}
-          {!bloom && debug}
+          {!expressive && debug}
           {p.onCloseDrawer && (
             <button title="Close workspaces" onClick={p.onCloseDrawer}>
-              <BloomIcon name="close" />
+              <ThemeIcon name="close" />
             </button>
           )}
         </span>
       </div>
       <div className="search-bar">
-        {p.onCloseDrawer && <BloomIcon name="search" />}
+        {p.onCloseDrawer && <ThemeIcon name="search" />}
         <input
           type="text"
           value={p.searchQuery}
-          aria-label={bloom ? "Search messages" : undefined}
+          aria-label={expressive ? "Search messages" : undefined}
           onChange={(e) => p.onSearchChange(e.target.value)}
           placeholder="Search messages…"
           autoComplete="off"
@@ -622,15 +622,15 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         {p.searchQuery && (
           <button
             className="search-clear"
-            aria-label={bloom ? "Clear search" : undefined}
+            aria-label={expressive ? "Clear search" : undefined}
             onClick={() => p.onSearchChange("")}
           >
-            {bloom ? <BloomIcon name="close" /> : "×"}
+            {expressive ? <ThemeIcon name="close" /> : "×"}
           </button>
         )}
-        {bloom && (
+        {expressive && (
           <button className="drawer-create" title="New workspace" onClick={p.onCreate}>
-            <BloomIcon name="add" />
+            <ThemeIcon name="add" />
           </button>
         )}
       </div>
@@ -662,7 +662,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           )}
         </div>
       ) : (
-        <div className="bloom-stretch">
+        <div className="ui-stretch">
           <div className="task-list">
             {groups.length === 0 && archived.length === 0 && (
               <div className="sidebar-empty">No workspaces yet</div>

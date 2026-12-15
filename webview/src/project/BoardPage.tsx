@@ -1,3 +1,4 @@
+import { expressiveLayout } from "../appearance";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type {
@@ -373,7 +374,7 @@ export const BoardPage = memo(function BoardPage({
         tabIndex={-1}
         onClick={(e) => {
           e.stopPropagation();
-          if (document.documentElement.dataset.theme === "bloom" && e.target instanceof Element) {
+          if (expressiveLayout() && e.target instanceof Element) {
             e.target
               .closest(".bp-chip, .bp-area, .bp-modes button")
               ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });

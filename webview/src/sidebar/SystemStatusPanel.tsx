@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { BloomIcon } from "../bloom/Art";
+import { ThemeIcon } from "../ui/widgets";
 import { formatBytes, formatResetTime } from "../format";
 import type { DeviceMetrics, SystemStatus } from "../state/useServer";
 
@@ -168,7 +168,7 @@ function UsageSummary({
       )}
       {!fixed && (
         <span className="usage-toggle">
-          <BloomIcon name="expand_more" />
+          <ThemeIcon name="expand_more" />
         </span>
       )}
     </Heading>

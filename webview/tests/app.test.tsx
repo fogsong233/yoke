@@ -1,3 +1,4 @@
+import "./loadThemes";
 import { mockOutbox, picture } from "./ack-store";
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
 import { render, renderHook, act, fireEvent, screen, cleanup } from "@testing-library/react";
@@ -5,7 +6,7 @@ import { useDraftStorage } from "../src/state/drafts";
 import { startAppearance, themes, updateAppearance } from "../src/appearance";
 import { App } from "../src/App";
 import css from "../src/styles.css?raw";
-import bloomCss from "../src/bloom/styles.css?raw";
+import bloomCss from "../src/themes/bloom/styles.css?raw";
 import { AUTO_RELOAD, type AgentInfo, type Message } from "../src/state/useServer";
 
 // The server end of the socket: the test opens it, feeds frames and reads
@@ -418,6 +419,98 @@ it("releases a deleted preview once even if an upload completes later", async ()
     await vi.advanceTimersByTimeAsync(0);
   });
   expect(release.mock.calls.filter(([url]) => url === "blob:preview")).toHaveLength(1);
+});
+
+it.each(["one-dark", "lagoon", "bloom"])(
+  "restores the selected workspace and its draft from browser history in %s",
+  (theme) => {
+    const stop = startAppearance();
+    try {
+      updateAppearance({ theme });
+      const sock = boot([settled(1)], { others: ["w2"] });
+      expect(location.hash).toBe("#/workspace/w1");
+      fireEvent.change(composer(), { target: { value: "draft in a" } });
+      const prior = history.state as unknown;
+      selectWorkspace("w2");
+      expect(location.hash).toBe("#/workspace/w2");
+      fireEvent.change(composer(), { target: { value: "draft in b" } });
+      const later = history.state as unknown;
+      const restore = (state: unknown, id: string) =>
+        act(() => {
+          history.replaceState(state, "", "#/workspace/" + id);
+          window.dispatchEvent(new PopStateEvent("popstate", { state }));
+        });
+      restore(prior, "w1");
+      expect(composer().value).toBe("draft in a");
+      restore(later, "w2");
+      expect(composer().value).toBe("draft in b");
+      expect(FakeSocket.instances).toEqual([sock]);
+    } finally {
+      act(() => updateAppearance({ theme: "one-dark" }));
+      stop();
+    }
+  },
+);
+
+it("opens shared settings links and keeps the current theme and tab in sync", async () => {
+  history.replaceState(null, "", "#/settings/appearance");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ version: "v", groups: [] })));
+  const stop = startAppearance();
+  try {
+    boot([settled(1)]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const select = screen.getByLabelText("Theme");
+    fireEvent.change(select, { target: { value: "bloom" } });
+    expect(location.hash).toBe("#/settings/appearance");
+    expect(screen.getByLabelText("Theme")).toBe(select);
+    fireEvent.click(screen.getByText("General"));
+    expect(location.hash).toBe("#/settings/general");
+  } finally {
+    act(() => updateAppearance({ theme: "one-dark" }));
+    stop();
+  }
+});
+
+it("allows a shared message link to land in the built-in local preview", async () => {
+  const { MOCK_WORKSPACES } = await import("../src/dev/mockData");
+  const preview = MOCK_WORKSPACES.find((w) => w.messages.length)!;
+  expect(preview.messagesLoaded).toBe(true);
+  expect(preview.messages.some((m) => m.kind === "user")).toBe(true);
+});
+
+it("lands a message link instead of scrolling the workspace to its end", () => {
+  history.replaceState(null, "", "#/workspace/w1/message/s1");
+  boot([settled(1), settled(2)]);
+  act(() => {
+    vi.advanceTimersByTime(150);
+  });
+  expect(document.querySelector("#msg-s1")!.classList).toContain("message-highlight");
+  expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: "smooth", block: "center" });
+});
+
+it("retains the connection and route when a plugin supplies just the sidebar", () => {
+  themes.push({
+    id: "alternate",
+    name: "Alternate",
+    defaults: { font: "mono", size: 14 },
+    Sidebar: ({ activeWsId, onSettings }) => (
+      <button onClick={onSettings}>Alternate {activeWsId}</button>
+    ),
+  });
+  try {
+    const sock = boot([settled(1)]);
+    fireEvent.change(composer(), { target: { value: "still here" } });
+    act(() => updateAppearance({ theme: "alternate" }));
+    expect(screen.getByText("Alternate w1")).toBeTruthy();
+    expect(location.hash).toBe("#/workspace/w1");
+    expect(composer().value).toBe("still here");
+    expect(FakeSocket.instances).toEqual([sock]);
+  } finally {
+    act(() => updateAppearance({ theme: "one-dark" }));
+    themes.pop();
+  }
 });
 
 it("lets a theme replace the entire UI without reconnecting or discarding settings", async () => {
@@ -1522,7 +1615,7 @@ it("groups the compact Bloom session below the title and moves the project actio
     expect(session().getAttribute("data-connected")).toBe("true");
     expect(session().querySelector(".agent-status-dot,.agents-chip-label")).toBeNull();
     expect(session().querySelector("[hidden]")?.textContent).toContain("online");
-    expect(session().querySelector(".bloom-project")?.textContent).toBe("p");
+    expect(session().querySelector(".ui-project")?.textContent).toBe("p");
     const project = {
       id: "p1",
       name: "Design",
@@ -1580,7 +1673,7 @@ it("groups the compact Bloom session below the title and moves the project actio
       "↓10",
     ]);
     expect(info.querySelector(".pr-card .pr-number")?.textContent).toBe("#9876");
-    expect(document.querySelector(".panel-title .bloom-project")?.textContent).toContain("Design");
+    expect(document.querySelector(".panel-title .ui-project")?.textContent).toContain("Design");
     expect(session().querySelectorAll(".agent-avatar")).toHaveLength(3);
     expect(session().querySelector(".agents-more")?.textContent).toBe("+1");
     expect(session().querySelector(".agents-chip-count")?.textContent).toBe("1");
@@ -1612,29 +1705,29 @@ it("groups the compact Bloom session below the title and moves the project actio
     expect(document.querySelector(".agent-popover")).toBeTruthy();
     sock.drop();
     expect(session().getAttribute("data-connected")).toBe("false");
-    expect(session().querySelector("#bloom-session-state")?.textContent).toContain("offline");
+    expect(session().querySelector("#ui-session-state")?.textContent).toContain("offline");
     expect(session().querySelector(".bloom-activity")).toBeNull();
     expect(bloomCss).toMatch(
-      /\.bloom-presence\[data-connected="false"\][^{]+\{[^}]*filter: grayscale\(1\)/,
+      /\.ui-presence\[data-connected="false"\][^{]+\{[^}]*filter: grayscale\(1\)/,
     );
     expect(bloomCss).toContain("--session-height: 32px");
     expect(bloomCss).toMatch(/\.header-rail \.rail-btn \{[^}]*flex: none;[^}]*width: 40px/);
     expect(bloomCss).toMatch(/\[data-short-branch\] \.ws-info-branch \{[^}]*flex: none/);
     expect(bloomCss).toMatch(/\.workspace-info-bar \{[^}]*justify-content: flex-end/);
     expect(bloomCss).toMatch(
-      /\.agents-chip\.bloom-presence \{[^}]*margin-right: auto;[^}]*padding: 0 12px;/,
+      /\.agents-chip\.ui-presence \{[^}]*margin-right: auto;[^}]*padding: 0 12px;/,
     );
     expect(css).toMatch(/\.agents-chip-avatars \{[^}]*flex-shrink: 0;/);
-    expect(bloomCss).toMatch(/\.bloom-presence \.bloom-icon \{[^}]*flex: none;/);
+    expect(bloomCss).toMatch(/\.ui-presence \.bloom-icon \{[^}]*flex: none;/);
     expect(bloomCss).toMatch(
-      /\.agents-chip\.bloom-presence \{[^}]*width: fit-content;[^}]*height: var\(--session-height\);[^}]*border-radius: 16px/,
+      /\.agents-chip\.ui-presence \{[^}]*width: fit-content;[^}]*height: var\(--session-height\);[^}]*border-radius: 16px/,
     );
     expect(bloomCss).toMatch(
       /\.header-rail \{[^}]*width: fit-content;[^}]*height: var\(--session-height\);[^}]*border-radius: 16px/,
     );
     expect(bloomCss).toMatch(/\.header-rail \.rail-btn::after \{[^}]*inset: -4px 0/);
     expect(bloomCss).toMatch(
-      /@media \(max-width: 380px\) \{\s*\.agents-chip\.bloom-presence \{\s*padding-inline: 8px;\s*gap: 2px;/,
+      /@media \(max-width: 380px\) \{\s*\.agents-chip\.ui-presence \{\s*padding-inline: 8px;\s*gap: 2px;/,
     );
   } finally {
     act(() => updateAppearance({ theme: "one-dark" }));
@@ -1655,7 +1748,7 @@ it("keeps Bloom status, sheets, viewport motion, model selection and sending on 
       agents: [{ ...AGENT, context: { tokens: 8, window: 32 } }],
     });
     const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
-    expect(find(".bloom-presence").textContent).toContain("online");
+    expect(find(".ui-presence").textContent).toContain("online");
     expect(find(".bloom-meter").style.getPropertyValue("--ctx")).toBe("25%");
     expect(find(".bloom-meter .message-model").title).toBe(AGENT.model);
     expect(find(".bloom-meter .bloom-usage").textContent).toContain("32 / 128 25%");
@@ -1684,22 +1777,22 @@ it("keeps Bloom status, sheets, viewport motion, model selection and sending on 
     expect(find(".sidebar").textContent).toContain("QA 7d");
     expect(find(".sidebar").textContent).toContain("34%");
     fireEvent.click(find(".mobile-menu-btn"));
-    expect(find(".sidebar-open .bloom-brand")).toBe(screen.getByLabelText("Bloom appearance"));
+    expect(find(".sidebar-open .ui-brand")).toBe(screen.getByLabelText("Bloom appearance"));
     expect(document.querySelector(".panel-header .bloom-tools, .sidebar .rail-btn")).toBeNull();
     fireEvent.click(screen.getByLabelText("Bloom appearance"));
-    expect(find(".bloom-sheet")).toBeTruthy();
+    expect(find(".ui-sheet")).toBeTruthy();
     fireEvent.click(screen.getByText("Done"));
     fireEvent.click(screen.getByTitle("Close workspaces"));
     expect(document.querySelector(".input-row .agent-avatar")).toBeNull();
     fireEvent.click(find(".agents-chip"));
-    expect(find(".agent-popover .bloom-handle")).toBeTruthy();
+    expect(find(".agent-popover .ui-handle")).toBeTruthy();
     expect(find(".agent-popover .bloom-meter .bloom-usage").textContent).toContain("8 / 32 25%");
     expect(document.querySelector(".agent-popover .ctx-chip")).toBeNull();
-    fireEvent.click(find(".bloom-handle button"));
+    fireEvent.click(find(".ui-handle button"));
     const animate = vi.fn();
     find(".input-row").animate = animate;
     const idle = composer();
-    expect(find(".messages > .bloom-clearance")).toBeTruthy();
+    expect(find(".messages > .ui-clearance")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Write message" }));
     expect(composer()).toBe(idle);
     expect(document.activeElement).toBe(idle);
@@ -1714,7 +1807,7 @@ it("keeps Bloom status, sheets, viewport motion, model selection and sending on 
     fireEvent.click(attach);
     expect(pick).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(idle);
-    expect(document.querySelector(".bloom-idle,.bloom-clearance")).toBeNull();
+    expect(document.querySelector(".ui-idle,.ui-clearance")).toBeNull();
     expect(screen.queryByRole("button", { name: "Write message" })).toBeNull();
     viewport.height = innerHeight - 265;
     act(() => {
@@ -1736,7 +1829,7 @@ it("keeps Bloom status, sheets, viewport motion, model selection and sending on 
     expect(animate).toHaveBeenCalledTimes(2);
     expect(composer().value).toBe("");
     expect(document.activeElement).not.toBe(composer());
-    expect(find(".bloom-idle .bloom-write")).toBeTruthy();
+    expect(find(".ui-idle .ui-write")).toBeTruthy();
   } finally {
     act(() => updateAppearance({ theme: "one-dark" }));
     stop();
@@ -1755,7 +1848,7 @@ it("floats only when empty and unfocused, following the selected agent, files, q
     const socket = boot([settled(1)], {
       agents: [AGENT, { ...AGENT, id: "b", name: "Bob", isDefault: false }],
     });
-    const idle = () => !!document.querySelector(".bloom-idle .bloom-write:enabled");
+    const idle = () => !!document.querySelector(".ui-idle .ui-write:enabled");
     const el = composer();
     expect(idle()).toBe(true);
     act(() => el.focus());
@@ -1774,7 +1867,7 @@ it("floats only when empty and unfocused, following the selected agent, files, q
       type: "commands_update",
       commands: [{ name: "help", description: "View commands" }],
     });
-    fireEvent.click(document.querySelector(".bloom-write")!);
+    fireEvent.click(document.querySelector(".ui-write")!);
     fireEvent.change(el, { target: { value: "/h" } });
     expect(screen.getByText("/help")).toBeTruthy();
     fireEvent.keyDown(el, { key: "Tab" });
@@ -1793,7 +1886,7 @@ it("floats only when empty and unfocused, following the selected agent, files, q
     fireEvent.change(el, { target: { value: "" } });
     expect(idle()).toBe(true);
     act(() => updateAppearance({ theme: "one-dark" }));
-    expect(document.querySelector(".bloom-write,.bloom-idle,.bloom-clearance")).toBeNull();
+    expect(document.querySelector(".ui-write,.ui-idle,.ui-clearance")).toBeNull();
     expect(composer().tabIndex).toBe(0);
   } finally {
     act(() => updateAppearance({ theme: "one-dark" }));
@@ -1814,7 +1907,7 @@ it("splits stop and stop all off the idle button and leaves the draft closed unt
     });
     const busy = (agentId: string, on: boolean) =>
       socket.receive({ type: on ? "agent_busy" : "agent_idle", workspaceId: "w1", agentId });
-    const buttons = () => document.querySelectorAll(".bloom-idle .btn-abort");
+    const buttons = () => document.querySelectorAll(".ui-idle .btn-abort");
     expect(buttons()).toHaveLength(0);
     busy("a1", true);
     expect(buttons()).toHaveLength(1);
@@ -1823,7 +1916,7 @@ it("splits stop and stop all off the idle button and leaves the draft closed unt
     expect(buttons()).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Write message" }));
     expect(document.querySelector(".panel-header .btn-abort")).toBeNull();
-    expect(document.querySelectorAll(".input-area > .bloom-interrupts .btn-abort")).toHaveLength(2);
+    expect(document.querySelectorAll(".input-area > .ui-interrupts .btn-abort")).toHaveLength(2);
     expect(
       fireEvent.pointerDown(screen.getByRole("button", { name: "Stop all" }), { button: 0 }),
     ).toBe(false);
@@ -1873,7 +1966,7 @@ it.each([0, 40])(
       updateAppearance({ theme: "bloom" });
       const sock = boot([settled(1), live], { agents: [{ ...AGENT, busy: true }] });
       const el = scroller();
-      const idle = () => !!el.querySelector(".bloom-clearance");
+      const idle = () => !!el.querySelector(".ui-clearance");
       let body = 1800,
         top = 1280 - gap;
       const max = () => el.scrollHeight - el.clientHeight;
@@ -1936,7 +2029,7 @@ it("uses the Bloom search shape for the composer and removes its inset above the
   expect(bloomCss).toMatch(/\.input-row:focus-within \{[^}]*inset 0 0 0 2px var\(--accent\)/);
   expect(bloomCss).not.toContain("20px 20px 28px 28px");
   expect(bloomCss).toMatch(
-    /\.app\[data-keyboard-open\] \.input-area:not\(\.bloom-idle\) \{[^}]*padding-bottom: 0/,
+    /\.app\[data-keyboard-open\] \.input-area:not\(\.ui-idle\) \{[^}]*padding-bottom: 0/,
   );
 });
 it("keeps Send and Queue inset by 6px on the same curve as the composer", () => {
@@ -1968,7 +2061,7 @@ it("preserves scroll intent across the floating inset and keyboard with reduced 
     document.querySelector<HTMLElement>(".input-row")!.animate = animate;
     const geo = { top: 110, height: 1000, client: 500 };
     fakeGeometry(scroller(), geo);
-    fireEvent.click(document.querySelector(".bloom-write")!);
+    fireEvent.click(document.querySelector(".ui-write")!);
     const resize = (height: number) => {
       viewport.height = height;
       act(() => {
@@ -1984,7 +2077,7 @@ it("preserves scroll intent across the floating inset and keyboard with reduced 
     resize(innerHeight);
     expect(geo.top).toBe(500);
     act(() => composer().blur());
-    expect(document.querySelector(".messages > .bloom-clearance")).toBeTruthy();
+    expect(document.querySelector(".messages > .ui-clearance")).toBeTruthy();
   } finally {
     act(() => updateAppearance({ theme: "one-dark" }));
     stop();
@@ -2046,7 +2139,7 @@ it("loads Bloom sent search on demand and returns to the selected message with t
       { hasMore: true },
     );
     const editor = composer();
-    fireEvent.click(document.querySelector(".bloom-write")!);
+    fireEvent.click(document.querySelector(".ui-write")!);
     fireEvent.change(editor, { target: { value: "still composing" } });
     act(() => editor.blur());
     const body = document.querySelector("#msg-mine .message-body")!;
@@ -2210,7 +2303,7 @@ it("keeps a single Bloom meter at the start of each assistant message through st
       { ...live, model, effort: "xhigh", fast: true },
     ]);
     const msg = document.querySelector("#msg-live")!;
-    const slot = msg.querySelector(".message-header .bloom-message-action")!;
+    const slot = msg.querySelector(".message-header .ui-message-action")!;
     expect(msg.querySelector('.message-gutter .bloom-sprite[data-current="Working"]')).toBeTruthy();
     expect(slot.querySelector(".bloom-activity")).toBeNull();
     const meter = msg.querySelector(".message-header .bloom-meter")!;
@@ -2327,7 +2420,7 @@ describe("member conversations", () => {
       sock.receive(delta("from Alice"));
       frame();
       expect(scroller().textContent).not.toContain("from Alice");
-      expect(document.querySelector(".bloom-auto-mention")?.textContent).toBe("@Bob");
+      expect(document.querySelector(".ui-auto-mention")?.textContent).toBe("@Bob");
       expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
       expect(composer().value).toBe("draft");
       fireEvent.click(document.querySelector(".sent-entry")!);
@@ -2341,7 +2434,7 @@ describe("member conversations", () => {
         vi.advanceTimersByTime(350);
       });
       selectWorkspace("w2");
-      expect(document.querySelector("#bloom-session-state")?.textContent).not.toContain("@Bob");
+      expect(document.querySelector("#ui-session-state")?.textContent).not.toContain("@Bob");
       selectWorkspace("w");
       expect(ids()).toEqual(["msg-s2", "msg-s6", "msg-s8"]);
       fireEvent.click(document.querySelector(".agents-chip")!);
@@ -2352,7 +2445,7 @@ describe("member conversations", () => {
       choose("All");
       expect(ids()).toContain("msg-s1");
       expect(scroller().textContent).toContain("from Alice");
-      expect(document.querySelector(".bloom-auto-mention")).toBeNull();
+      expect(document.querySelector(".ui-auto-mention")).toBeNull();
       expect(composer().value).toBe("draft");
       expect(document.querySelector(".quote-bar-preview")?.textContent).toBe("done 1");
     } finally {
@@ -2422,7 +2515,7 @@ describe("member conversations", () => {
       const first = boot([settled(1)], { agents, sendAck: true });
       await act(async () => {});
       choose("Bob");
-      fireEvent.click(document.querySelector(".bloom-write")!);
+      fireEvent.click(document.querySelector(".ui-write")!);
       fireEvent.change(composer(), { target: { value: "original" } });
       localStorage.setItem("agent-team.draft.w1", "newer");
       fireEvent.keyDown(composer(), { key: "Enter" });
@@ -2455,7 +2548,7 @@ describe("member conversations", () => {
       const first = boot([settled(1)], { agents, sendAck: true });
       await act(async () => {});
       choose("Bob");
-      fireEvent.click(document.querySelector(".bloom-write")!);
+      fireEvent.click(document.querySelector(".ui-write")!);
       fireEvent.change(composer(), { target: { value: "continue" } });
       const original = await submit(first);
       expect(original.content).toBe("@Bob continue");
@@ -2469,7 +2562,7 @@ describe("member conversations", () => {
       });
       await act(async () => {});
       choose("Alice");
-      expect(document.querySelector(".bloom-auto-mention")).toBeNull();
+      expect(document.querySelector(".ui-auto-mention")).toBeNull();
       expect(document.querySelector(".btn-primary-slot")?.getAttribute("title")).toBe(
         "Send to Bob",
       );
@@ -2488,8 +2581,8 @@ describe("member conversations", () => {
     try {
       const sock = boot([settled(1)], { agents });
       choose("Bob");
-      expect(document.querySelector(".bloom-write")?.getAttribute("aria-expanded")).toBe("false");
-      fireEvent.click(document.querySelector(".bloom-write")!);
+      expect(document.querySelector(".ui-write")?.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(document.querySelector(".ui-write")!);
       expect(composer().value).toBe("");
       const draft = (value: string) => fireEvent.change(composer(), { target: { value } });
       const send = async () => {
@@ -2500,7 +2593,7 @@ describe("member conversations", () => {
       expect(localStorage.getItem("agent-team.draft.w1")).toBe("/compact");
       await send();
       draft("@Alice ping");
-      expect(document.querySelector(".bloom-auto-mention")).toBeNull();
+      expect(document.querySelector(".ui-auto-mention")).toBeNull();
       await send();
       draft("keep me");
       sock.receive({
@@ -2525,10 +2618,10 @@ describe("member conversations", () => {
           .map((f) => f.content),
       ).toEqual(["@Bob /compact", "@Alice ping", "keep me"]);
       expect(bloomCss).toMatch(
-        /@media \(max-width: 440px\) \{\s*\.input-row:has\(\.bloom-auto-mention\) \{[^}]+grid-template-columns: auto minmax\(0, 1fr\) auto;/,
+        /@media \(max-width: 440px\) \{\s*\.input-row:has\(\.ui-auto-mention\) \{[^}]+grid-template-columns: auto minmax\(0, 1fr\) auto;/,
       );
       expect(bloomCss).toMatch(
-        /\.bloom-auto-mention \{\s*grid-area: 1 \/ 2;[^}]*\}\s*\.chat-input \{\s*grid-area: 2 \/ 2;/,
+        /\.ui-auto-mention \{\s*grid-area: 1 \/ 2;[^}]*\}\s*\.chat-input \{\s*grid-area: 2 \/ 2;/,
       );
     } finally {
       stop();
@@ -3713,7 +3806,7 @@ it("keeps desktop Bloom ready for typing with fixed usage and switches both cont
     const desktop = () => {
       expect(
         document.querySelector(
-          ".bloom-write,.bloom-idle,.bloom-clearance,.usage-toggle,details.drawer-usage",
+          ".ui-write,.ui-idle,.ui-clearance,.usage-toggle,details.drawer-usage",
         ),
       ).toBeNull();
       expect(editor.tabIndex).toBe(0);
@@ -3738,7 +3831,7 @@ it("keeps desktop Bloom ready for typing with fixed usage and switches both cont
     desktop();
     for (const agentId of ["a1", "b"])
       socket.receive({ type: "agent_busy", workspaceId: "w1", agentId });
-    expect(document.querySelectorAll(".bloom-interrupts .btn-abort")).toHaveLength(2);
+    expect(document.querySelectorAll(".ui-interrupts .btn-abort")).toHaveLength(2);
     for (const name of ["Stop Alice", "Stop all"])
       fireEvent.click(screen.getByRole("button", { name }));
     expect(
@@ -3753,7 +3846,7 @@ it("keeps desktop Bloom ready for typing with fixed usage and switches both cont
         media.dispatchEvent(new Event("change"));
       });
     phone(true);
-    expect(document.querySelector(".bloom-idle .bloom-write")).toBeTruthy();
+    expect(document.querySelector(".ui-idle .ui-write")).toBeTruthy();
     expect(document.querySelector("details.drawer-usage:not([open]) .usage-toggle")).toBeTruthy();
     fireEvent.click(screen.getByText("CPU"));
     expect(document.querySelector("details.drawer-usage[open]")).toBeTruthy();
@@ -3787,7 +3880,7 @@ it("keeps desktop Bloom's workspace drawer and right panels in place when draggi
     const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
     expect(sidebar.hidden).toBe(false);
     expect(sidebar.hasAttribute("inert")).toBe(false);
-    expect(document.querySelector(".bloom-drawer-scrim,.sidebar-overlay,.header-rail")).toBeNull();
+    expect(document.querySelector(".ui-drawer-scrim,.sidebar-overlay,.header-rail")).toBeNull();
     fireEvent.click(screen.getByTitle("Close workspaces"));
     expect(sidebar.hidden).toBe(true);
     fireEvent.click(screen.getByLabelText("Open workspaces"));

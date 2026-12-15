@@ -1,8 +1,9 @@
 // The panel's actions in a reply: a session started, a message sent (or
 // failed), a report to the lead — each a line of its own, not a step.
 import { describe, it, expect, vi } from "vitest";
-import { render, fireEvent } from "@testing-library/react";
-import bloomCss from "../src/bloom/styles.css?raw";
+import { render } from "./renderExpressive";
+import { fireEvent } from "@testing-library/react";
+import bloomCss from "../src/themes/bloom/styles.css?raw";
 import { MessageItem } from "../src/App";
 import { SessionLinkContext } from "../src/chat/messages";
 import type { Message, StreamEvent } from "../src/state/useServer";
@@ -85,7 +86,7 @@ describe("the panel's actions in a reply", () => {
       { toolResult: "Sent to the lead." },
     );
     const { container } = render(
-      <MessageItem msg={{ ...msg, events: [report] }} agents={[]} bloom />,
+      <MessageItem msg={{ ...msg, events: [report] }} agents={[]} expressive />,
     );
     const row = container.querySelector<HTMLElement>('[data-action="report_progress"]')!;
     const button = row.querySelector("button.banner-toggle")!;

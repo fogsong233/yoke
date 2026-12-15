@@ -1,4 +1,4 @@
-import type { AgentInfo, RunState } from "../state/useServer";
+import type { AgentInfo, RunState, Workspace } from "../state/useServer";
 
 // Effective run state of an agent. Servers that predate `state` only send
 // the busy flag, so derive from it.
@@ -38,4 +38,12 @@ export function stateLabel(a: AgentInfo, connected: boolean): string {
   if (s === "waiting") return a.activity ?? "waiting on background work";
   if (s === "sleeping") return a.activity ?? "sleeping";
   return connected ? "online" : "offline";
+}
+
+export function liveMessage(workspace: Workspace, agent: AgentInfo) {
+  if (!isAgentActive(agent)) return;
+  for (let i = workspace.messages.length - 1; i >= 0; i--) {
+    const message = workspace.messages[i];
+    if (message.status === "streaming" && message.agentId === agent.id) return message;
+  }
 }

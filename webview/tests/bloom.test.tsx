@@ -1,19 +1,22 @@
-import { BloomSprite, spriteFrames } from "../src/bloom/Sprite";
-import { paths, sample, transition, waitOrbit } from "../src/bloom/spritePoses";
-import spriteCss from "../src/bloom/sprite.css?raw";
-import { useEdgeStretch } from "../src/bloom/stretch";
+import "./loadThemes";
+import { BloomSprite, spriteFrames } from "../src/themes/bloom/Sprite";
+import { paths, sample, transition, waitOrbit } from "../src/themes/bloom/spritePoses";
+import spriteCss from "../src/themes/bloom/sprite.css?raw";
+import { useEdgeStretch } from "../src/ui/stretch";
 import { MessageItem, StepGroup, SubAgentItem } from "../src/chat/messages";
 import { GitBar } from "../src/workspace/GitBar";
-import { ModelMeter } from "../src/bloom/ModelMeter";
-import drawerCss from "../src/bloom/drawer.css?raw";
-import css from "../src/bloom/styles.css?raw";
-import theme from "../src/bloom/theme.css?inline";
+import { ModelMeter } from "../src/themes/bloom/ModelMeter";
+import drawerCss from "../src/themes/bloom/drawer.css?raw";
+import css from "../src/themes/bloom/styles.css?raw";
+import palettes from "../src/themes/bloom/palettes.css?raw";
+import theme from "../src/themes/bloom/theme.css?inline";
 import { CodeBlock } from "../src/chat/markdown";
 import { useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useDrawerSwipe } from "../src/bloom/navigation/useDrawerSwipe";
-import { LookSheet, SheetHandle } from "../src/bloom/Sheet";
+import { render } from "./renderExpressive";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { useDrawerSwipe } from "../src/ui/navigation/useDrawerSwipe";
+import { LookSheet, SheetHandle } from "../src/ui/Sheet";
 import { startAppearance, getAppearance, updateAppearance } from "../src/appearance";
 import { PHONE } from "../src/viewport/viewport";
 import { Appearance } from "../src/workspace/Appearance";
@@ -28,7 +31,7 @@ it("loads the full Bloom theme with desktop overrides last", () => {
     ".drawer-usage",
     "--bloom-rail-turn",
   ]) {
-    const index = theme.indexOf(marker);
+    const index = (palettes + theme).indexOf(marker);
     expect(index, marker).toBeGreaterThan(previous);
     previous = index;
   }
@@ -52,16 +55,16 @@ it("shares Bloom motion and code typography while keeping the phone drawer scope
   expect(css).toContain(".input-row:has(.chat-input:focus)");
   expect(css).toContain(".chat-input:placeholder-shown:not(:focus)");
   expect(css).toContain("width: var(--ctx, 0%)");
-  expect(css).toContain(".bloom-idle .input-row .bloom-write");
+  expect(css).toContain(".ui-idle .input-row .ui-write");
   expect(css).toContain("clip-path: inset(0 0 0 calc(100% - 56px) round 28px)");
   expect(css).toMatch(
-    /\.input-row \.bloom-write \{[^}]*width: 56px;[^}]*height: 56px;[^}]*border-radius: 50%/,
+    /\.input-row \.ui-write \{[^}]*width: 56px;[^}]*height: 56px;[^}]*border-radius: 50%/,
   );
   expect(css).toMatch(/\.input-row \.btn-abort \{[^}]*width: 44px;[^}]*height: 44px;/);
   expect(css).toMatch(/\.input-row button \{[^}]*border-radius: 50%;[^}]*align-self: center;/);
   expect(css).toContain("animation: bloom-split");
-  expect(css).toContain(".messages:has(> .bloom-clearance)");
-  const idle = css.match(/\.input-area\.bloom-idle \{[^}]*\}/)?.[0];
+  expect(css).toContain(".messages:has(> .ui-clearance)");
+  const idle = css.match(/\.input-area\.ui-idle \{[^}]*\}/)?.[0];
   expect(idle).toContain("height: var(--fab-space)");
   expect(idle).toContain("margin: 0;");
   expect(idle).toContain(
@@ -71,7 +74,7 @@ it("shares Bloom motion and code typography while keeping the phone drawer scope
   expect(css).toMatch(
     /\.step-tools \.event-chip,\s*\.event-row \.event-chip \{[^}]*overflow: visible;[^}]*white-space: normal;[^}]*border-radius: 0/,
   );
-  expect(css).toMatch(/\.bloom-idle \.input-row \.btn-abort \{[^}]*pointer-events: auto/);
+  expect(css).toMatch(/\.ui-idle \.input-row \.btn-abort \{[^}]*pointer-events: auto/);
   expect(css).toMatch(/\.btn-abort-others [^]+?\.btn-text \{\s+display: inline/);
   expect(drawerCss).toMatch(/\[data-dragging\] \.sidebar \{[^}]*will-change: transform/);
 });
@@ -84,16 +87,16 @@ afterEach(() => {
 });
 
 it("floats Bloom controls over scrollable history and reserves space only after its last message", () => {
-  const idle = css.match(/\.input-area\.bloom-idle \{[^}]*\}/)?.[0];
+  const idle = css.match(/\.input-area\.ui-idle \{[^}]*\}/)?.[0];
   expect(idle).toContain("position: absolute;");
   expect(idle).toContain("inset: auto 0 0;");
   expect(idle).toContain("background: transparent;");
   expect(idle).toContain("pointer-events: none;");
-  expect(css).toMatch(/\.messages > \.bloom-clearance \{[^}]*flex: 0 0 var\(--fab-space\);/);
+  expect(css).toMatch(/\.messages > \.ui-clearance \{[^}]*flex: 0 0 var\(--fab-space\);/);
   expect(css).toMatch(
-    /\.messages:has\(> \.bloom-clearance\) \{[^}]*scroll-padding-bottom: var\(--fab-space\)/,
+    /\.messages:has\(> \.ui-clearance\) \{[^}]*scroll-padding-bottom: var\(--fab-space\)/,
   );
-  expect(css).toMatch(/\.bloom-idle \.input-row \.bloom-write \{[^}]*pointer-events: auto;/);
+  expect(css).toMatch(/\.ui-idle \.input-row \.ui-write \{[^}]*pointer-events: auto;/);
 });
 
 it("shares Bloom colors, mode and typography between settings, the quick sheet and browser tabs", async () => {
@@ -224,7 +227,7 @@ function drawer(enabled = true) {
     return (
       <div ref={ref}>
         <aside className="sidebar">
-          <div className="bloom-stretch">
+          <div className="ui-stretch">
             <div className="task-list">
               <span className="task-item" role="button" tabIndex={0}>
                 Workspace
@@ -232,7 +235,7 @@ function drawer(enabled = true) {
             </div>
           </div>
         </aside>
-        <div className="bloom-stretch">
+        <div className="ui-stretch">
           <div className="messages" ref={messages}>
             <p>Text</p>
             <a />
@@ -492,8 +495,8 @@ it("stretches only at a chat boundary without taking over vertical scroll, selec
   frame();
   expect(factor()).toBe(1);
   selection.removeAllRanges();
-  expect(css).toMatch(/\.bloom-stretch \{[^}]*overflow: clip/);
-  expect(css).toMatch(/\.bloom-stretch > \[data-pulling\] \{[^}]*will-change: scale/);
+  expect(css).toMatch(/\.ui-stretch \{[^}]*overflow: clip/);
+  expect(css).toMatch(/\.ui-stretch > \[data-pulling\] \{[^}]*will-change: scale/);
   touch("start");
   touch("move", 100, 10);
   touch("end");
@@ -617,12 +620,12 @@ it("shows tool counts, elapsed time and results in both disclosures", () => {
 });
 
 it("reserves one header action slot and bounds suggestions without scrolling the input row", () => {
-  expect(css).toMatch(/\.bloom-message-action \{[^}]*width: 32px;[^}]*height: 32px/);
+  expect(css).toMatch(/\.ui-message-action \{[^}]*width: 32px;[^}]*height: 32px/);
   expect(css).toMatch(
     /\.input-area \{[^}]*grid-template-rows: auto minmax\(0, 1fr\) auto;[^}]*max-height/,
   );
   expect(css).toMatch(/\.input-area \{[^}]*grid-template-columns: auto minmax\(0, 1fr\) auto/);
-  expect(css).toMatch(/\.input-area > \.bloom-interrupts \{[^}]*grid-area: 3\/1;/);
+  expect(css).toMatch(/\.input-area > \.ui-interrupts \{[^}]*grid-area: 3\/1;/);
   expect(css).toMatch(/\.input-row \{[^}]*grid-area: 3\/2\/4\/-1;[^}]*min-width: 0/);
   expect(css).toMatch(
     /\.input-area:has\(\.image-preview-strip\) \.quote-bar \{\s*grid-column: 1\/3/,
@@ -636,7 +639,7 @@ it("keeps the worker origin link independent of copy", () => {
   const open = vi.fn();
   const { container } = render(
     <MessageItem
-      bloom
+      expressive
       agents={[]}
       onOpenWorkspace={open}
       msg={{
@@ -668,7 +671,7 @@ it("copies a held outgoing message and a complete Bash command with feedback, ex
       content: "my **draft**",
     };
     const { container, rerender } = render(
-      <MessageItem bloom agents={[]} msg={{ ...common, kind: "user" }} />,
+      <MessageItem expressive agents={[]} msg={{ ...common, kind: "user" }} />,
     );
     const hold = async (target: Element) => {
       fireEvent(
@@ -692,7 +695,7 @@ it("copies a held outgoing message and a complete Bash command with feedback, ex
     rerender(
       <MessageItem
         key="next"
-        bloom
+        expressive
         agents={[]}
         msg={{
           ...common,
@@ -872,7 +875,7 @@ function outlines(pose: ReturnType<typeof sample>) {
 }
 
 it("balances Session sprite sizes across a whole cycle without scaling Alice's twin stars", () => {
-  expect(spriteCss).toMatch(/\.bloom-presence \.bloom-sprite \{\s*&\[data-form="Kisara"\]/);
+  expect(spriteCss).toMatch(/\.ui-presence \.bloom-sprite \{\s*&\[data-form="Kisara"\]/);
   expect(spriteCss).toMatch(
     /svg \{\s*transform-origin: center;\s*transform-box: border-box;\s*scale: var\(--session-scale, 1\);/,
   );

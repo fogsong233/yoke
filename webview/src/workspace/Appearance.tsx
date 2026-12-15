@@ -1,7 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import {
   fonts,
-  bloomFont,
   getAppearance,
   sizes,
   subscribeAppearance,
@@ -9,7 +8,6 @@ import {
   updateAppearance,
 } from "../appearance";
 import { Icon } from "../panels/Icon";
-import { BloomOptions } from "../bloom/Controls";
 
 export function Appearance({ quick = false }: { quick?: boolean }) {
   const { theme, prefs, saved, device } = useSyncExternalStore(subscribeAppearance, getAppearance);
@@ -67,14 +65,14 @@ export function Appearance({ quick = false }: { quick?: boolean }) {
           </select>
         </label>
       )}
-      {theme.id === "bloom" && <BloomOptions />}
+      {theme.Options && <theme.Options />}
       {field(
         "font",
         "Font",
         <>
           <option value="">
-            {theme.defaults.font === "bloom"
-              ? bloomFont.name + " (default)"
+            {typeof theme.defaults.font !== "string"
+              ? theme.defaults.font.name + " (default)"
               : `Theme default (${fonts[theme.defaults.font].name})`}
           </option>
           {Object.entries(fonts).map(([id, font]) => (

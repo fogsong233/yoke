@@ -1,8 +1,9 @@
-import { fireEvent, render, within } from "@testing-library/react";
+import { render } from "./renderExpressive";
+import { fireEvent, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AgentPopover, type AgentPopoverActions } from "../src/workspace/AgentPopover";
 import { AddAgentDialog } from "../src/workspace/dialogs";
-import { LookSheet } from "../src/bloom/Sheet";
+import { LookSheet } from "../src/ui/Sheet";
 import type { ModelOption, Workspace } from "../src/state/useServer";
 
 const levels = ["medium", "xhigh"];
@@ -66,7 +67,7 @@ function show(archive = false, onClose = vi.fn()) {
   };
   const view = render(
     <AgentPopover
-      bloom
+      expressive
       connected
       anchor={null}
       align="right"
@@ -155,7 +156,7 @@ describe("Bloom sheet dismissal", () => {
       onClose = vi.fn();
     const { getByRole } = render(
       <AddAgentDialog
-        bloom
+        expressive
         models={models}
         accounts={[]}
         presets={[]}
@@ -235,7 +236,7 @@ describe("Bloom session activity", () => {
       onAdd = vi.fn();
     const view = render(
       <AddAgentDialog
-        bloom
+        expressive
         models={models}
         presets={session.agents}
         accounts={["Studio"]}

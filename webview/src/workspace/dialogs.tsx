@@ -1,5 +1,6 @@
-import { BloomSprite } from "../bloom/Sprite";
-import { SheetHandle, useSheetDismiss } from "../bloom/Sheet";
+import { useTransient } from "../core/navigation";
+import { ThemeSprite } from "../ui/widgets";
+import { SheetHandle, useSheetDismiss } from "../ui/Sheet";
 import { useState, useRef, useEffect, type RefObject } from "react";
 import { EffortSelect, effortOf } from "./EffortSelect";
 import { ModelPicker, defaultModelId } from "./ModelPicker";
@@ -40,6 +41,7 @@ export function ConfirmDialog({
   onClose: () => void;
 }) {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  useTransient(onClose);
   useDialogKeys(confirmRef, onClose);
   const overlay = useOverlayDismiss(onClose);
   return (
@@ -80,7 +82,7 @@ export function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Tab") {
         const sheet = focus.current;
-        if (!sheet?.matches(".bloom-sheet") || !sheet.contains(document.activeElement)) return;
+        if (!sheet?.matches(".ui-sheet") || !sheet.contains(document.activeElement)) return;
         const controls = Array.from(
           sheet.querySelectorAll<HTMLElement>("a[href],button,input,select,textarea,[tabindex]"),
         ).filter(
@@ -110,14 +112,14 @@ export function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () 
 }
 
 export function AddAgentDialog({
-  bloom,
+  expressive,
   presets,
   models,
   accounts,
   onClose: close,
   onAdd,
 }: {
-  bloom?: boolean;
+  expressive?: boolean;
   presets: AgentPreset[];
   models: ModelOption[];
   accounts: string[];
@@ -149,18 +151,21 @@ export function AddAgentDialog({
   const finalName = customName || preset?.name || "Agent";
   const nameRef = useRef<HTMLInputElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
-  const onClose = useSheetDismiss(sheetRef, close, bloom ?? false);
-  useDialogKeys(bloom ? sheetRef : nameRef, () => (modelOpen ? setModelOpen(false) : onClose()));
+  const onClose = useSheetDismiss(sheetRef, close, expressive ?? false);
+  useTransient(() => setModelOpen(false), modelOpen);
+  useDialogKeys(expressive ? sheetRef : nameRef, () =>
+    modelOpen ? setModelOpen(false) : onClose(),
+  );
   const overlay = useOverlayDismiss(onClose, modelOpen);
 
-  const Preset = bloom ? "button" : "div";
+  const Preset = expressive ? "button" : "div";
   const fields = (
     <>
       <div className="preset-grid">
         {presets.map((p, i) => (
           <Preset
-            aria-label={bloom ? p.name : undefined}
-            aria-pressed={bloom ? i === selectedPreset : undefined}
+            aria-label={expressive ? p.name : undefined}
+            aria-pressed={expressive ? i === selectedPreset : undefined}
             key={p.name}
             className={`preset-item ${i === selectedPreset ? "selected" : ""}`}
             onClick={() => {
@@ -168,8 +173,8 @@ export function AddAgentDialog({
               setCustomName("");
             }}
           >
-            {bloom ? (
-              <BloomSprite agent={p} size={36} />
+            {expressive ? (
+              <ThemeSprite agent={p} size={36} />
             ) : (
               <span
                 className="agent-avatar"
@@ -245,17 +250,17 @@ export function AddAgentDialog({
     <div className="dialog-overlay" {...overlay}>
       <div
         ref={sheetRef}
-        role={bloom ? "dialog" : undefined}
-        aria-modal={bloom || undefined}
-        aria-label={bloom ? "Add Agent" : undefined}
-        tabIndex={bloom ? -1 : undefined}
-        className={bloom ? "dialog bloom-sheet bloom-add-agent" : "dialog"}
+        role={expressive ? "dialog" : undefined}
+        aria-modal={expressive || undefined}
+        aria-label={expressive ? "Add Agent" : undefined}
+        tabIndex={expressive ? -1 : undefined}
+        className={expressive ? "dialog ui-sheet ui-add-agent" : "dialog"}
         onClick={(e) => e.stopPropagation()}
       >
-        {bloom ? (
+        {expressive ? (
           <>
             <SheetHandle title="Add Agent" close={onClose} />
-            <div className="bloom-scroll">{fields}</div>
+            <div className="ui-scroll">{fields}</div>
           </>
         ) : (
           <>

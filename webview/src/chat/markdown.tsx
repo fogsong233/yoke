@@ -1,4 +1,4 @@
-import { CommandBody, useHoldCopy } from "../bloom/PressCopy";
+import { CommandBody, useHoldCopy } from "../ui/PressCopy";
 import {
   Fragment,
   createContext,

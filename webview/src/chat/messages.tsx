@@ -1,8 +1,8 @@
 import { Surface } from "../ui/Surface";
-import { BloomActivity } from "../bloom/Activity";
-import { BloomIcon } from "../bloom/Art";
-import { BloomMessage, CommandBody, CommandSummary, useHoldCopy } from "../bloom/PressCopy";
-import { Reveal } from "../bloom/Reveal";
+import { ThemeActivity } from "../ui/widgets";
+import { ThemeIcon } from "../ui/widgets";
+import { ExpressiveMessage, CommandBody, CommandSummary, useHoldCopy } from "../ui/PressCopy";
+import { Reveal } from "../ui/Reveal";
 import {
   useState,
   useRef,
@@ -14,7 +14,7 @@ import {
   createContext,
   useContext,
 } from "react";
-import { ModelMeter } from "../bloom/ModelMeter";
+import { ModelMeter } from "../ui/widgets";
 import type { ReactNode } from "react";
 import type { Message, MessageOrigin, AgentInfo, StreamEvent } from "../state/useServer";
 import { splitEvents, timelineBlocks } from "./events";
@@ -73,7 +73,7 @@ const BANNER_LABEL: Record<string, string> = {
   error: "Error",
 };
 
-const noticeIcons: Record<string, Parameters<typeof BloomIcon>[0]["name"]> = {
+const noticeIcons: Record<string, Parameters<typeof ThemeIcon>[0]["name"]> = {
   compact: "compact",
   retry: "refresh",
   error: "error",
@@ -105,7 +105,7 @@ export const BannerItem = memo(function BannerItem({
   // Summary pages cap banner bodies; opening one fetches the full message.
   onLoadDetails?: () => void;
 }) {
-  const bloom = useContext(BloomMessage);
+  const expressive = useContext(ExpressiveMessage);
   const [open, setOpen] = useState(false);
   const level =
     ev.kind === "compact"
@@ -136,7 +136,7 @@ export const BannerItem = memo(function BannerItem({
       data-kind={ev.kind}
     >
       <span className="banner-icon">
-        {bloom ? <BloomIcon name={noticeIcons[level] ?? "info"} /> : icon}
+        {expressive ? <ThemeIcon name={noticeIcons[level] ?? "info"} /> : icon}
       </span>
       <div className="banner-text">
         {label && <span className="banner-label">{label}</span>}
@@ -215,7 +215,7 @@ export const PanelActionItem = memo(function PanelActionItem({
 }) {
   const [open, setOpen] = useState(false);
   const links = useContext(SessionLinkContext);
-  const bloom = useContext(BloomMessage);
+  const expressive = useContext(ExpressiveMessage);
   const { head, quote } = actionParts(ev.content);
   const failed = !!ev.toolResultIsError;
   const result = ev.toolResult ?? "";
@@ -239,8 +239,8 @@ export const PanelActionItem = memo(function PanelActionItem({
       data-action={action}
     >
       <span className="banner-icon">
-        {bloom ? (
-          <BloomIcon name={failed ? "error" : action === "finish_task" ? "checklist" : "reply"} />
+        {expressive ? (
+          <ThemeIcon name={failed ? "error" : action === "finish_task" ? "checklist" : "reply"} />
         ) : failed ? (
           "!"
         ) : (
@@ -300,18 +300,18 @@ function chipClassFor(toolName: string | null, kind: string): string {
 
 // MCP tools arrive as mcp__<server>__<tool>; the panel's own read as plain
 // names.
-export function chipLabelFor(toolName: string, bloom = false): string {
-  if (toolName === "ScheduleWakeup") return bloom ? "Wake-up" : "⏰ Wake-up";
+export function chipLabelFor(toolName: string, expressive = false): string {
+  if (toolName === "ScheduleWakeup") return expressive ? "Wake-up" : "⏰ Wake-up";
   const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
   if (mcp) return mcp[1] === "panel" ? mcp[2] : `${mcp[1]} · ${mcp[2]}`;
   return toolName;
 }
 
-function toolChip(toolName: string, bloom: boolean) {
-  const text = chipLabelFor(toolName, bloom);
-  return bloom && SCHEDULE_TOOLS.has(toolName) ? (
+function toolChip(toolName: string, expressive: boolean) {
+  const text = chipLabelFor(toolName, expressive);
+  return expressive && SCHEDULE_TOOLS.has(toolName) ? (
     <>
-      <BloomIcon name="alarm" />
+      <ThemeIcon name="alarm" />
       {text}
     </>
   ) : (
@@ -321,18 +321,18 @@ function toolChip(toolName: string, bloom: boolean) {
 
 // Effort, fast mode and context occupancy line under an agent message
 // header. Thinking time and tokens show on the blocks in the steps.
-function Effort({ msg, bloom }: { msg: Message; bloom?: boolean }) {
+function Effort({ msg, expressive }: { msg: Message; expressive?: boolean }) {
   return (
     <>
       {msg.effort && (
         <span className="status-chip" title="Reasoning effort">
-          {bloom ? <span className="effort-label">effort </span> : "effort "}
+          {expressive ? <span className="effort-label">effort </span> : "effort "}
           {msg.effort}
         </span>
       )}
       {msg.fast && (
         <span className="status-chip fast-chip" title="Fast mode">
-          {bloom ? (
+          {expressive ? (
             <>
               ⚡<span className="fast-label"> fast</span>
             </>
@@ -396,8 +396,16 @@ function formatSize(len: number): string {
   return len > 1000 ? `${(len / 1000).toFixed(len < 10000 ? 1 : 0)}k chars` : `${len} chars`;
 }
 
-function ImageToolPath({ target, text, bloom }: { target: string; text: string; bloom: boolean }) {
-  const { bind, notice } = useHoldCopy(() => text, bloom);
+function ImageToolPath({
+  target,
+  text,
+  expressive,
+}: {
+  target: string;
+  text: string;
+  expressive: boolean;
+}) {
+  const { bind, notice } = useHoldCopy(() => text, expressive);
   return (
     <>
       <FileRefCode target={target} title="Open image" hold={bind}>
@@ -417,7 +425,7 @@ export const EventItem = memo(function EventItem({
   // bodies get fetched.
   onLoadDetails?: () => void;
 }) {
-  const bloom = useContext(BloomMessage);
+  const expressive = useContext(ExpressiveMessage);
   const openFile = useContext(FileOpenContext);
   const [resultOpen, setResultOpen] = useState(false);
   const [bodyOpen, setBodyOpen] = useState(false);
@@ -438,7 +446,7 @@ export const EventItem = memo(function EventItem({
   const isToolUse = ev.kind === "tool_use";
   const toolName = isToolUse ? toolNameOf(ev) : null;
   const label = toolName
-    ? toolChip(toolName, bloom)
+    ? toolChip(toolName, expressive)
     : ev.kind === "thinking"
       ? thinkingLabel(ev)
       : (KIND_LABEL[ev.kind] ?? ev.kind);
@@ -515,10 +523,10 @@ export const EventItem = memo(function EventItem({
         )}
       </div>
       {isToolUse && summary && (
-        <CommandSummary enabled={bloom && !summaryCut} text={summary}>
+        <CommandSummary enabled={expressive && !summaryCut} text={summary}>
           {!summaryCut && <CopyButton text={() => summary} />}
           {image ? (
-            <ImageToolPath target={image} text={summary} bloom={bloom} />
+            <ImageToolPath target={image} text={summary} expressive={expressive} />
           ) : (
             <code>{summary}</code>
           )}
@@ -548,7 +556,7 @@ export const EventItem = memo(function EventItem({
         <>
           {!bodyMissing && !toolBodyMissing && (
             <Reveal open={!isToolUse || showBodyByDefault || bodyOpen} className="event-content">
-              <CommandBody.Provider value={bloom && isToolUse}>
+              <CommandBody.Provider value={expressive && isToolUse}>
                 <MdBlock>{summary ? afterFirstLine(ev.content) : ev.content}</MdBlock>
               </CommandBody.Provider>
             </Reveal>
@@ -894,9 +902,9 @@ function StepBox({
     setToggled(!open);
   };
   const tools = stepTools(events);
-  const bloom = useContext(BloomMessage);
+  const expressive = useContext(ExpressiveMessage);
   const canCollapse =
-    bloom && open && events.some((e) => e.kind === "tool_use" || e.kind === "tool_result");
+    expressive && open && events.some((e) => e.kind === "tool_use" || e.kind === "tool_result");
   const close = useCallback(() => setToggled(false), []);
   const ref = useToolCollapse(canCollapse, close);
   // The block streaming in counts as the thinking it will be: the header
@@ -919,7 +927,7 @@ function StepBox({
           <span className="step-tools">
             {tools.slice(0, 6).map((t) => (
               <span key={t} className={`event-chip chip-mini ${chipClassFor(t, "tool_use")}`}>
-                {toolChip(t, bloom)}
+                {toolChip(t, expressive)}
               </span>
             ))}
             {tools.length > 6 && <span className="step-tools-more">+{tools.length - 6}</span>}
@@ -1119,7 +1127,7 @@ function systemAvatar(content: string): [string | null, string] {
 }
 
 export const MessageItem = memo(function MessageItem({
-  bloom,
+  expressive,
   msg,
   agents,
   compact,
@@ -1132,7 +1140,7 @@ export const MessageItem = memo(function MessageItem({
   onOpenWorkspace,
   onOpenAgent,
 }: {
-  bloom?: boolean;
+  expressive?: boolean;
   msg: Message;
   agents: AgentInfo[];
   compact?: boolean;
@@ -1179,7 +1187,7 @@ export const MessageItem = memo(function MessageItem({
   const waited = useElapsed(waitingOn?.startedAt);
   const hold = useHoldCopy(
     () => msg.content,
-    !!bloom && msg.kind === "user" && !msg.from && !!msg.content,
+    !!expressive && msg.kind === "user" && !msg.from && !!msg.content,
   );
 
   if (msg.kind === "system") {
@@ -1197,9 +1205,9 @@ export const MessageItem = memo(function MessageItem({
   const agent = !isUser ? agents.find((a) => a.id === msg.agentId) : null;
   const model = msg.model ?? agent?.model;
   const showMeter = !!model || (msg.context && msg.context.window > 0);
-  const bloomStatus = !isUser && bloom && (showMeter || msg.effort || msg.fast) && (
+  const headerStatus = !isUser && expressive && (showMeter || msg.effort || msg.fast) && (
     <div className="message-status">
-      <Effort msg={msg} bloom />
+      <Effort msg={msg} expressive />
       {showMeter && (
         <ModelMeter context={msg.context}>
           <span className="message-model" title={model}>
@@ -1217,7 +1225,7 @@ export const MessageItem = memo(function MessageItem({
     ? null
     : (agent?.activity ??
       (waitingOn && waited >= CALL_SHOWN_AFTER_S
-        ? `${chipLabelFor(toolNameOf(waitingOn) ?? "tool", bloom)} · ${formatDuration(waited * 1000)}`
+        ? `${chipLabelFor(toolNameOf(waitingOn) ?? "tool", expressive)} · ${formatDuration(waited * 1000)}`
         : null));
   const detailEvents = events.filter(
     (e) => e.kind !== "text" && e.kind !== "text_delta" && e.kind !== "thinking_delta",
@@ -1293,7 +1301,7 @@ export const MessageItem = memo(function MessageItem({
   const quoteButton =
     !isUser && onQuote && segments.length > 0 ? (
       <button className="btn-quote" title="Quote this message" onClick={() => onQuote(msg)}>
-        {bloom ? <BloomIcon name="reply" /> : "↩"}
+        {expressive ? <ThemeIcon name="reply" /> : "↩"}
       </button>
     ) : null;
 
@@ -1318,10 +1326,10 @@ export const MessageItem = memo(function MessageItem({
             aria-label={`Inspect ${agent.name}`}
             onClick={(e) => onOpenAgent(agent.id, e.currentTarget)}
           >
-            <AgentAvatar agent={agent} size={32} bloom={bloom} message={msg} />
+            <AgentAvatar agent={agent} size={32} expressive={expressive} message={msg} />
           </button>
         ) : (
-          <AgentAvatar agent={agent} size={32} bloom={bloom} message={msg} />
+          <AgentAvatar agent={agent} size={32} expressive={expressive} message={msg} />
         )
       ) : (
         <div className="avatar-user">?</div>
@@ -1329,22 +1337,22 @@ export const MessageItem = memo(function MessageItem({
     </div>
   );
   const actions =
-    bloom && !isUser ? (
-      <span className="bloom-message-action">
+    expressive && !isUser ? (
+      <span className="ui-message-action">
         {streaming
-          ? (compact || !agent) && <BloomActivity agent={agent ?? undefined} message={msg} />
+          ? (compact || !agent) && <ThemeActivity agent={agent ?? undefined} message={msg} />
           : quoteButton}
       </span>
     ) : null;
   return (
     <SessionLinkContext.Provider value={sessionLinks}>
-      <BloomMessage.Provider value={!!bloom}>
+      <ExpressiveMessage.Provider value={!!expressive}>
         <TurnRunningContext.Provider value={streaming}>
           <div
             id={`msg-${msg.id}`}
-            className={`message${bloom && from ? " message-handoff" : ""}${isUser ? " message-user" : " message-agent"}${compact ? " message-compact" : ""}${highlight ? " message-highlight" : ""}${msg.status === "queued" ? " message-queued" : ""}${msg.status === "error" ? " message-error" : ""}`}
+            className={`message${expressive && from ? " message-handoff" : ""}${isUser ? " message-user" : " message-agent"}${compact ? " message-compact" : ""}${highlight ? " message-highlight" : ""}${msg.status === "queued" ? " message-queued" : ""}${msg.status === "error" ? " message-error" : ""}`}
           >
-            {!bloom && gutter}
+            {!expressive && gutter}
             <Surface className="message-body" {...hold.bind}>
               {hold.notice}
               {!compact && (
@@ -1358,7 +1366,7 @@ export const MessageItem = memo(function MessageItem({
                           title="Open that session"
                           onClick={() => onOpenWorkspace?.(from.workspaceId)}
                         >
-                          {bloom && <BloomIcon name="group" />}
+                          {expressive && <ThemeIcon name="group" />}
                           {originLabel(from)}
                         </button>
                       ) : (
@@ -1387,7 +1395,7 @@ export const MessageItem = memo(function MessageItem({
                       <span className="message-author" style={{ color: agent.color }}>
                         {agent.name}
                       </span>
-                      {!bloom && model && (
+                      {!expressive && model && (
                         <span className={`message-model mb-${backendOfModel(model)}`} title={model}>
                           {shortModel(model)}
                         </span>
@@ -1396,7 +1404,7 @@ export const MessageItem = memo(function MessageItem({
                   ) : null}
 
                   <span className="message-time">{time}</span>
-                  {bloomStatus}
+                  {headerStatus}
                   {!actions && streaming && <span className="streaming-dot" />}
                   {activity && <span className="activity-label">{activity}</span>}
                   {actions ?? (!streaming && quoteButton)}
@@ -1405,13 +1413,13 @@ export const MessageItem = memo(function MessageItem({
               {compact && (
                 <div className="compact-header">
                   <span className="message-time">{time}</span>
-                  {bloomStatus}
+                  {headerStatus}
                   {!actions && streaming && <span className="streaming-dot" />}
                   {activity && <span className="activity-label">{activity}</span>}
                   {actions ?? (!streaming && quoteButton)}
                 </div>
               )}
-              {!isUser && !bloom && <MessageStatus msg={msg} />}
+              {!isUser && !expressive && <MessageStatus msg={msg} />}
               {msg.forwardRef && (
                 <div className="forward-ref">
                   <span className="forward-ref-icon">↩</span>
@@ -1488,7 +1496,7 @@ export const MessageItem = memo(function MessageItem({
             </Surface>
           </div>
         </TurnRunningContext.Provider>
-      </BloomMessage.Provider>
+      </ExpressiveMessage.Provider>
     </SessionLinkContext.Provider>
   );
 });

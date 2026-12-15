@@ -17,7 +17,7 @@
         const prefs = JSON.parse(localStorage.getItem("agent-team.appearance"));
         const data = document.documentElement.dataset;
         if (typeof prefs?.theme === "string") data.theme = prefs.theme;
-        if (data.theme === "bloom") {
+        if (data.theme) {
           data.tone = [0, 1, 2, 3].includes(prefs.tone) ? prefs.tone : 0;
           data.night = prefs.night === true ? 1 : 0;
         }

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, fireEvent, act } from "@testing-library/react";
-import { BloomMessage } from "../src/bloom/PressCopy";
-import bloomCss from "../src/bloom/styles.css?raw";
+import { render } from "./renderExpressive";
+import { fireEvent, act } from "@testing-library/react";
+import { ExpressiveMessage } from "../src/ui/PressCopy";
+import bloomCss from "../src/themes/bloom/styles.css?raw";
 import { EventItem, BannerItem, StepGroup, MessageItem } from "../src/chat/messages";
 import { Sidebar, SidebarProps } from "../src/sidebar/Sidebar";
 import { SystemStatusPanel } from "../src/sidebar/SystemStatusPanel";
@@ -89,9 +90,9 @@ describe("Bloom timeline notices", () => {
       ev("notice", { level: "info", content: "**Before release**\n- [x] Review\n- [ ] Ship" }),
     ];
     const { container } = render(
-      <BloomMessage.Provider value>
+      <ExpressiveMessage.Provider value>
         <StepGroup group={{ step: 1, events }} />
-      </BloomMessage.Provider>,
+      </ExpressiveMessage.Provider>,
     );
     expect(container.querySelectorAll(".banner + .banner")).toHaveLength(4);
     expect(container.querySelectorAll(".banner-icon svg[aria-hidden=true]")).toHaveLength(5);
@@ -128,9 +129,9 @@ describe("Bloom timeline notices", () => {
       ev("notice", { level: "wakeup", content: "Review results\n\nCheck the report." }),
     ];
     const row = (bloom: boolean) => (
-      <BloomMessage.Provider value={bloom}>
+      <ExpressiveMessage.Provider value={bloom}>
         <StepGroup group={{ step: 2, events }} />
-      </BloomMessage.Provider>
+      </ExpressiveMessage.Provider>
     );
     const { container, rerender } = render(row(true));
     const header = container.querySelector(".step-header")!;
@@ -600,7 +601,7 @@ describe("message status row and timestamps", () => {
 
   it("uses a centered compression symbol only for Bloom compaction banners", () => {
     const msg = { ...base, events: [ev("compact", { content: "Context compacted" })] };
-    const { container, rerender } = render(<MessageItem msg={msg} agents={[agent]} bloom />);
+    const { container, rerender } = render(<MessageItem msg={msg} agents={[agent]} expressive />);
     const icon = () => container.querySelector(".banner-compact .banner-icon")!;
     expect(icon().querySelector("svg[aria-hidden=true] path")?.getAttribute("stroke-width")).toBe(
       "2.8",

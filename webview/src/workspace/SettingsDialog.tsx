@@ -1,3 +1,4 @@
+import { settingsTabs as tabs, useLeaveGuard } from "../core/navigation";
 import { Surface } from "../ui/Surface";
 import { memo, startTransition, useEffect, useRef, useState } from "react";
 import type { HostInfo, ModelOption } from "../state/useServer";
@@ -10,7 +11,7 @@ type Values = Record<string, string | number | boolean | null>;
 type Group = { section: string; name?: string; values: Values };
 type Snapshot = { version: string; groups: Group[] };
 type Change = Omit<Group, "values"> & { values: Values | null };
-const tabs = ["General", "Appearance", "Accounts", "Providers", "Browser", "Login"];
+
 const id = (g: { section: string; name?: string }) => JSON.stringify([g.section, g.name]);
 
 async function request(
@@ -33,11 +34,15 @@ async function request(
 export const SettingsDialog = memo(function SettingsDialog({
   hosts,
   centerSettings = true,
+  selectedTab,
+  onTab,
   models,
   onClose,
 }: {
   hosts?: HostInfo[];
   centerSettings?: boolean;
+  selectedTab?: string;
+  onTab?: (tab: string) => void;
   models: ModelOption[];
   onClose: () => void;
 }) {
@@ -54,8 +59,22 @@ export const SettingsDialog = memo(function SettingsDialog({
   const center = split && !host;
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [changes, setChanges] = useState<Change[]>([]);
-  const [selection, setTab] = useState(appearanceOnly ? "Appearance" : tabs[0]);
-  const tab = appearanceOnly ? "Appearance" : selection;
+  const [selection, setSelection] = useState(appearanceOnly ? "Appearance" : tabs[0]);
+  const visibleTabs = tabs.filter((t) =>
+    appearanceOnly
+      ? t === "Appearance"
+      : !split || t === "General" || t === "Appearance" || (center ? t === "Login" : t !== "Login"),
+  );
+  const requested = selectedTab ?? selection;
+  const tab = visibleTabs.includes(requested) ? requested : visibleTabs[0];
+  const setTab = (name: string) => {
+    setSelection(name);
+    onTab?.(name);
+  };
+
+  useEffect(() => {
+    if (selectedTab && selectedTab !== tab) onTab?.(tab);
+  }, [selectedTab, tab, onTab]);
   const local = tab === "Appearance";
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -65,6 +84,7 @@ export const SettingsDialog = memo(function SettingsDialog({
   const title = useRef<HTMLDivElement>(null);
   const dirty = changes.length > 0;
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved settings?"));
+  useLeaveGuard((next) => !!next.settings || discard());
   const close = () => {
     if (discard()) onClose();
   };
@@ -328,17 +348,11 @@ export const SettingsDialog = memo(function SettingsDialog({
           </label>
         )}
         <div className="settings-tabs">
-          {tabs
-            .filter((t) => {
-              if (appearanceOnly) return t === "Appearance";
-              if (!split || t === "General" || t === "Appearance") return true;
-              return center ? t === "Login" : t !== "Login";
-            })
-            .map((t) => (
-              <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
-                {t}
-              </button>
-            ))}
+          {visibleTabs.map((t) => (
+            <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
+              {t}
+            </button>
+          ))}
         </div>
         <fieldset key={tab} disabled={!local && saving} className="settings-content">
           {local && <Appearance />}

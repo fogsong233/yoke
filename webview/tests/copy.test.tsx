@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, fireEvent, act } from "@testing-library/react";
-import { BloomMessage } from "../src/bloom/PressCopy";
+import { render } from "./renderExpressive";
+import { fireEvent, act } from "@testing-library/react";
+import { ExpressiveMessage } from "../src/ui/PressCopy";
 import { EventItem, MessageItem, StepGroup } from "../src/chat/messages";
 import { MdBlock } from "../src/chat/markdown";
 import { FileOpenContext } from "../src/chat/fileRef";
@@ -344,11 +345,11 @@ describe("ViewImage tool previews", () => {
     try {
       const path = "D:\\工作\\one.png";
       const { container } = render(
-        <BloomMessage.Provider value>
+        <ExpressiveMessage.Provider value>
           <FileOpenContext.Provider value={open}>
             <EventItem ev={event(path)} />
           </FileOpenContext.Provider>
-        </BloomMessage.Provider>,
+        </ExpressiveMessage.Provider>,
       );
       const code = container.querySelector("code.file-ref")!;
       const down = () =>
@@ -581,11 +582,11 @@ describe("Bloom tool call folding", () => {
       { kind: "tool_use", toolName: "ViewImage", content: "**ViewImage** `assets/a.png`" },
     ];
     const { container } = render(
-      <BloomMessage.Provider value={bloom}>
+      <ExpressiveMessage.Provider value={bloom}>
         <FileOpenContext.Provider value={open}>
           <StepGroup group={{ step: 1, events }} />
         </FileOpenContext.Provider>
-      </BloomMessage.Provider>,
+      </ExpressiveMessage.Provider>,
     );
     const find = (selector: string) => container.querySelector(selector)!;
     const header = find(".step-header");
