@@ -13,9 +13,28 @@
       display: none;
     }
     .sidebar {
-      max-width: calc(100vw - 410px);
       border: 0;
       background: var(--bg);
+    }
+    section.drawer-usage {
+      max-height: 46%;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      .usage-scroll {
+        max-height: none;
+        overflow: visible;
+      }
+    }
+    .fp-bar {
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .fp-roots {
+      max-width: 40%;
+    }
+    .fp-bar:has(a.fp-btn):has(.fp-path + button:not([title])) .fp-path {
+      flex-basis: 4em;
     }
     .resize-handle {
       width: 6px;

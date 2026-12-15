@@ -26,7 +26,7 @@ import {
 } from "./state/useServer";
 import { groupWorkspaces } from "./sidebar/groups";
 import { agentQueues, agentState, isAgentActive, pillLabel } from "./workspace/agents";
-import { SidePanel } from "./panels/SidePanel";
+import { SidePanel, useViewportWidth } from "./panels/SidePanel";
 import { Rail, type RailItem } from "./panels/Rail";
 import { AgentPopover, type AgentPopoverActions } from "./workspace/AgentPopover";
 import { workCount } from "./panels/SessionTasks";
@@ -52,7 +52,13 @@ import { BloomIcon, bloomPanelIcon } from "./bloom/Art";
 
 import { LookSheet } from "./bloom/Sheet";
 import { type SentPull, useDrawerSwipe } from "./bloom/gestures";
-import { BloomFab, dismissSent, sentDestination, trimLanding } from "./bloom/sentShared";
+import {
+  BloomFab,
+  dismissSent,
+  hasLandingSpace,
+  sentDestination,
+  trimLanding,
+} from "./bloom/sentShared";
 import "./bloom/sent.css";
 import { SettingsDialog } from "./workspace/SettingsDialog";
 import { GitBar } from "./workspace/GitBar";
@@ -440,7 +446,10 @@ function DefaultUI({
       // Measured before the box changes: whether to stay glued to the end.
       const inBloom = el.dataset.theme === "bloom";
       const atBottom =
-        !!scroller && scroller.clientHeight > 0 && isAtBottom(scroller, inBloom ? 8 : 4);
+        !!scroller &&
+        scroller.clientHeight > 0 &&
+        !hasLandingSpace(scroller) &&
+        isAtBottom(scroller, inBloom ? 8 : 4);
       appRef.current?.toggleAttribute("data-keyboard-open", keyboard);
       const vars = viewportVars(f);
       if (vars.height) el.style.setProperty("--app-height", vars.height);
@@ -581,7 +590,13 @@ function DefaultUI({
   const [normalWidth, setNormalWidth] = useState(260);
   const [bloomWidth, setBloomWidth] = useState(304);
   const [collapsed, setCollapsed] = useState(false);
-  const sidebarWidth = desktopBloom ? (collapsed ? 0 : bloomWidth) : normalWidth;
+  const viewportWidth = useViewportWidth();
+  const drawerLimit = Math.max(260, viewportWidth - 410);
+  const sidebarWidth = desktopBloom
+    ? collapsed
+      ? 0
+      : Math.min(bloomWidth, drawerLimit)
+    : normalWidth;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showLook, setShowLook] = useState(false);
   const openLook = useCallback(() => setShowLook(true), []);
@@ -612,6 +627,10 @@ function DefaultUI({
       requests.version++;
     };
   }, [activeWsId, bloom]);
+  const revealChat = useCallback(() => {
+    sentRequest.current.version++;
+    setSent(null);
+  }, []);
   const showingSent = bloom && sent !== null && sent.wsId === activeWsId;
   // The drawer's overlay outlives it a moment: the second tap of a double
   // tap on a session lands on it, not on whatever the closing drawer uncovers.
@@ -646,7 +665,7 @@ function DefaultUI({
     () =>
       measureAppearanceChange(() => {
         const box = messagesContainerRef.current;
-        const pinned = box && isAtBottom(box, 8);
+        const pinned = box && !hasLandingSpace(box) && isAtBottom(box, 8);
         return () => {
           if (textareaRef.current) resizeComposer(textareaRef.current);
           if (pinned) box.scrollTop = box.scrollHeight;
@@ -920,11 +939,12 @@ function DefaultUI({
 
   const onSelectWorkspace = useCallback(
     (id: string) => {
+      revealChat();
       setActiveWsId(id);
       setSidebarOpen(false);
       setAgentPopover(null);
     },
-    [setActiveWsId],
+    [setActiveWsId, revealChat],
   );
   // Links to other sessions (message senders, the board, the lead) can
   // outlive the session they point at.
@@ -1140,11 +1160,12 @@ function DefaultUI({
   useDrawerSwipe(appRef, bloom, setSidebarOpen, showSent, warmSentMessages, desktopBloom);
   const jumpToMessage = useCallback(
     (wsId: string, msgId: string) => {
+      revealChat();
       setActiveWsId(wsId);
       setSearchQuery("");
       setPendingJump({ wsId, msgId, pages: 0 });
     },
-    [setActiveWsId],
+    [setActiveWsId, revealChat],
   );
 
   useEffect(() => {
@@ -1303,8 +1324,10 @@ function DefaultUI({
     if (!el) return;
     if (desktopBloom && !showingSent) trimLanding(el);
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    userScrolledUpRef.current = distFromBottom > 150;
-    if (distFromBottom <= 8) stuckToBottomRef.current = true;
+    const landing = desktopBloom && hasLandingSpace(el);
+    userScrolledUpRef.current = landing || distFromBottom > 150;
+    if (landing) stuckToBottomRef.current = false;
+    else if (distFromBottom <= 8) stuckToBottomRef.current = true;
     else if (el.scrollTop < lastScrollTopRef.current || userScrolledUpRef.current) {
       stuckToBottomRef.current = false;
     }
@@ -1330,7 +1353,12 @@ function DefaultUI({
         Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight + next - height) <= 8;
       const shrank = next < height;
       height = next;
-      if (shrank && wasAtEnd && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      if (
+        shrank &&
+        wasAtEnd &&
+        !hasLandingSpace(el) &&
+        el.scrollHeight - el.scrollTop - el.clientHeight > 1
+      ) {
         el.scrollTop = el.scrollHeight;
       }
     });
@@ -1426,7 +1454,7 @@ function DefaultUI({
   const floating = mobileBloom && !editing && emptyComposer;
   const focusBloom = () => {
     const box = messagesContainerRef.current;
-    if (box) stuckToBottomRef.current = isAtBottom(box, 8);
+    if (box) stuckToBottomRef.current = !hasLandingSpace(box) && isAtBottom(box, 8);
     setEditing(true);
   };
   useLayoutEffect(() => {
@@ -1473,7 +1501,7 @@ function DefaultUI({
       const onMove = (ev: MouseEvent) => {
         if (!draggingRef.current) return;
         const w = Math.min(500, startW + ev.clientX - startX);
-        if (desktopBloom) setBloomWidth(Math.max(260, Math.min(w, window.innerWidth - 410)));
+        if (desktopBloom) setBloomWidth(Math.max(260, Math.min(w, drawerLimit)));
         else setNormalWidth(Math.max(150, w));
       };
 
@@ -1490,7 +1518,7 @@ function DefaultUI({
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
     },
-    [sidebarWidth, desktopBloom],
+    [sidebarWidth, desktopBloom, drawerLimit],
   );
 
   const mentionAgents =
@@ -1506,20 +1534,30 @@ function DefaultUI({
     return c.name.toLowerCase().startsWith(cmdQuery.toLowerCase());
   });
 
+  const focusAfterReveal = useRef(false);
+  useLayoutEffect(() => {
+    if (!showingSent && focusAfterReveal.current) {
+      focusAfterReveal.current = false;
+      textareaRef.current?.focus();
+    }
+  }, [showingSent, textareaRef]);
+
   const setDivText = useCallback(
     (text: string) => {
+      revealChat();
       if (activeWsId) inputMapRef.current.set(activeWsId, text);
       const el = textareaRef.current;
       if (el) {
         el.value = text;
-        el.focus();
+        if (showingSent) focusAfterReveal.current = true;
+        else el.focus();
         el.selectionStart = el.selectionEnd = text.length;
         resizeComposer(el);
       }
       setHasInput(text.trim().length > 0);
       setMentionTarget(addressedTo(text));
     },
-    [activeWsId, inputMapRef, setHasInput, setMentionTarget, textareaRef],
+    [activeWsId, inputMapRef, setHasInput, setMentionTarget, textareaRef, showingSent, revealChat],
   );
 
   // Lines picked in the Files panel, quoted into the composer under their

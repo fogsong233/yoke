@@ -1119,6 +1119,68 @@ describe("files panel", () => {
   const panel = () => document.querySelector('aside[aria-label="Files"]');
   const lastFetch = () => fetchMock.mock.calls.at(-1)![0];
 
+  it.each(["search", "file quote", "workspace"])(
+    "reveals the desktop Bloom conversation for a %s action while My messages is open",
+    async (action) => {
+      vi.stubGlobal("matchMedia", (query: string) =>
+        Object.assign(new EventTarget(), { matches: query.includes("reduce") }),
+      );
+      const stop = startAppearance();
+      try {
+        updateAppearance({ theme: "bloom" });
+        const sock = boot([{ ...settled(1), id: "reply", content: "Changed `src/a.ts:3`." }]);
+        const input = composer();
+        fireEvent.change(input, { target: { value: "context first" } });
+        if (action === "file quote") {
+          fireEvent.click(document.querySelector(".message-content .file-ref")!);
+          await act(async () => {});
+        }
+        fireEvent.click(document.querySelector(".sent-entry")!);
+        await act(async () => vi.dynamicImportSettled());
+        expect(document.querySelector(".sent-view")).toBeTruthy();
+        if (action === "file quote") {
+          act(() => {
+            const range = document.createRange();
+            range.selectNodeContents(panel()!.querySelector(".code-text")!);
+            document.getSelection()!.removeAllRanges();
+            document.getSelection()!.addRange(range);
+            document.dispatchEvent(new Event("selectionchange"));
+          });
+          fireEvent.click(panel()!.querySelector(".fp-ask")!);
+        } else if (action === "search") {
+          fireEvent.change(document.querySelector(".search-bar input")!, {
+            target: { value: "Changed" },
+          });
+          sock.receive({
+            type: "search_results",
+            query: "Changed",
+            hits: [
+              {
+                workspaceId: "w1",
+                workspaceName: "w",
+                snippet: "Changed",
+                messageId: "reply",
+                timestamp: 1,
+              },
+            ],
+          });
+          fireEvent.click(document.querySelector(".search-result-item")!);
+        } else selectWorkspace("w");
+        frame();
+        expect(document.querySelector(".sent-view")).toBeNull();
+        expect(input.closest("[inert]")).toBeNull();
+        if (action === "file quote") {
+          expect(input.value).toContain("context first\n\n`src/a.ts:1`");
+          expect(document.activeElement).toBe(input);
+        } else expect(input.value).toBe("context first");
+        if (action === "search")
+          expect(document.querySelector("#msg-reply.message-highlight")).toBeTruthy();
+      } finally {
+        act(() => updateAppearance({ theme: "one-dark" }));
+        stop();
+      }
+    },
+  );
   it("loads a local image only when the reader opens it", async () => {
     fetchMock.mockClear();
     boot([{ ...settled(1), content: "![chart](plots/a%20b.png)" }]);
@@ -3506,6 +3568,46 @@ describe("message delivery", () => {
   });
 });
 
+it.each(["Files", "Changes"])(
+  "uses the visible desktop Bloom drawer width when maximising %s after resize",
+  (title) => {
+    vi.stubGlobal("matchMedia", (query: string) =>
+      Object.assign(new EventTarget(), { matches: query.includes("reduce") }),
+    );
+    const resize = (width: number) => {
+      vi.stubGlobal("innerWidth", width);
+      fireEvent(window, new Event("resize"));
+    };
+    const drag = (x: number, dx: number) => {
+      fireEvent.mouseDown(document.querySelector(".app > .resize-handle")!, { clientX: x });
+      fireEvent.mouseMove(document, { clientX: x + dx });
+      fireEvent.mouseUp(document);
+    };
+    const stop = startAppearance();
+    try {
+      updateAppearance({ theme: "bloom" });
+      resize(1200);
+      boot([]);
+      drag(304, 196);
+      fireEvent.click(screen.getByTitle(title));
+      fireEvent.click(document.querySelector(".side-panel-max")!);
+      const inset = () => document.querySelector<HTMLElement>(".side-panel.maximized")!.style.left;
+      expect(inset()).toBe("500px");
+      resize(800);
+      expect(inset()).toBe("390px");
+      resize(1200);
+      expect(inset()).toBe("500px");
+      resize(800);
+      drag(390, -20);
+      expect(inset()).toBe("370px");
+      expect(document.querySelector<HTMLElement>(".sidebar")!.style.width).toBe("370px");
+    } finally {
+      act(() => updateAppearance({ theme: "one-dark" }));
+      stop();
+    }
+  },
+);
+
 it("moves a single desktop Bloom toolbar between the header and side panel for both workspace types", () => {
   const media = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", (query: string) =>
@@ -3734,6 +3836,39 @@ it("keeps desktop Bloom's workspace drawer and right panels in place when draggi
     frame();
     expect(document.querySelector(".sent-view")).toBeNull();
     expect(older.getBoundingClientRect().top).toBe(292);
+    vi.spyOn(recent, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(510, 1740 - geo.top, 295, 76),
+    );
+    const after = () => parseFloat(chat.style.getPropertyValue("--landing-after")) || 0;
+    Object.defineProperty(chat, "scrollHeight", {
+      configurable: true,
+      get: () => geo.height + after(),
+    });
+    fireEvent.click(document.querySelector(".sent-entry")!);
+    await act(async () => vi.dynamicImportSettled());
+    const last = [...panel.querySelectorAll(".sent-card")].find((c) =>
+      c.textContent?.includes("recent"),
+    )!;
+    vi.spyOn(last, "getBoundingClientRect").mockReturnValue(new DOMRect(515, 292, 300, 90));
+    fireEvent.click(last);
+    expect(after()).toBe(148);
+    fireEvent.scroll(chat);
+    geo.height += 44;
+    socket.receive(delta("more"));
+    frame();
+    expect(recent.getBoundingClientRect().top).toBe(292);
+    geo.height += 200;
+    socket.receive(delta("more still"));
+    frame();
+    expect(after()).toBe(0);
+    expect(recent.getBoundingClientRect().top).toBe(292);
+    geo.top = geo.height - geo.client;
+    fireEvent.scroll(chat);
+    geo.height += 30;
+    socket.receive(delta("follow again"));
+    frame();
+    expect(geo.top).toBe(geo.height);
+
     expect(composer().value).toBe("draft in desktop");
     expect(document.querySelector(".side-panel")).toBe(files);
     fireEvent.click(document.querySelector('.side-rail [title="Changes"]')!);

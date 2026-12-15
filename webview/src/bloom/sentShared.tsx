@@ -21,6 +21,13 @@ export function BloomFab({
 }
 
 export const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+export function hasLandingSpace(chat: HTMLElement) {
+  return !!(
+    chat.style.getPropertyValue("--landing-after") ||
+    chat.style.getPropertyValue("--landing-before")
+  );
+}
+
 // At either end of a transcript an exact landing can need space outside its
 // natural scroll range. Discard it once it has scrolled out of sight.
 export function trimLanding(chat: HTMLElement, reset = false) {

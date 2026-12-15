@@ -1373,3 +1373,9 @@ it("resists near the edge and starts settling from the last drag frame, even on 
   expect(drawer).toContain("content-visibility var(--drawer-ease) allow-discrete");
   expect(drawer).toContain("transition: opacity var(--drawer-ease)");
 });
+
+it("restricts the current-group-only add button rule to phone layouts", () => {
+  expect(drawer).toMatch(
+    /@media \(max-width: 768px\), \(max-height: 500px\) \{\s*\.ws-group-header:not\(\.current\) \.ws-group-add \{\s*display: none/,
+  );
+});

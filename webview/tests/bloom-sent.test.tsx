@@ -666,3 +666,11 @@ it("curves the desktop toolbar around the corner while keeping the icons upright
   expect(desktopStyles).toContain("&:has(.sent-view) .side-rail");
   expect(desktopStyles).toMatch(/&:has\(> \.side-panel\) \{\s*padding-right: 44px/);
 });
+
+it("keeps workspace and file actions reachable in short or narrow desktop panes", () => {
+  expect(desktopStyles).toMatch(
+    /section\.drawer-usage \{[^}]*max-height: 46%;[^}]*overflow-y: auto/,
+  );
+  expect(desktopStyles).toMatch(/\.usage-scroll \{[^}]*max-height: none;[^}]*overflow: visible/);
+  expect(desktopStyles).toMatch(/\.fp-bar \{[^}]*flex-wrap: wrap/);
+});

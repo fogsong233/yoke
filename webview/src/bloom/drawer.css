@@ -679,8 +679,10 @@
     .ws-group-header:not(.active) .task-delete {
       display: none;
     }
-    .ws-group-header:not(.current) .ws-group-add {
-      display: none;
+    @media (max-width: 768px), (max-height: 500px) {
+      .ws-group-header:not(.current) .ws-group-add {
+        display: none;
+      }
     }
     .ws-group-header.active,
     .task-item.active {
