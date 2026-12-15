@@ -15,7 +15,7 @@ import { MdBlock } from "../chat/markdown";
 import { DRIVE, FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
-import { DownloadAction, FileTransfer } from "./FileTransfer";
+import { DownloadAction, FileTransfer, saveBlob } from "./FileTransfer";
 import {
   ChangeCount,
   ChangesList,
@@ -135,6 +135,23 @@ function parentOf(path: string): string {
 
 function folderPath(path: string) {
   return DRIVE.test(path) ? path.replaceAll("\\", "/") : path;
+}
+
+function previewDownload(view: FileView, raw: string, hostId?: string) {
+  if (view.kind === "dir") return null;
+  const full = view.path.startsWith("\\\\")
+    ? view.path.replaceAll("\\", "/")
+    : folderPath(view.path);
+  const name = full.split("/").at(-1)!;
+  if (view.kind === "text" && view.path === view.ref && !view.truncated)
+    return <DownloadAction onClick={() => saveBlob([view.content], name)} />;
+  if (hostId && hostId !== "local" && view.size > 50 * 1024 * 1024)
+    return (
+      <span className="fp-transfer">
+        Downloads outside the workspace are limited to 50 MiB on remote devices.
+      </span>
+    );
+  return <DownloadAction href={raw} download={name} />;
 }
 
 // Within a root, the path from it: after the root picker, or after the
@@ -536,8 +553,7 @@ export function FilesPanel({
             refresh={() => refresh((n) => n + 1)}
           />
         ) : (
-          view &&
-          view.kind !== "dir" && <DownloadAction href={raw} download={full.split("/").at(-1)!} />
+          view && previewDownload(view, raw, hostId)
         )}
         <button
           className="fp-btn fp-toggle"

@@ -23,7 +23,7 @@ function digest(hash: Hash) {
   return Array.from(hash.digest(), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function saveBlob(parts: BlobPart[], name: string) {
+export function saveBlob(parts: BlobPart[], name: string) {
   const link = document.createElement("a");
   link.download = name;
   link.href = URL.createObjectURL(new Blob(parts, { type: "application/octet-stream" }));
@@ -180,7 +180,7 @@ async function transfer(
 }
 
 export function DownloadAction(
-  props: { href: string; download: string } | { onClick: () => void; disabled: boolean },
+  props: { href: string; download: string } | { onClick: () => void; disabled?: boolean },
 ) {
   const label = (
     <>

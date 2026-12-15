@@ -21,6 +21,7 @@ const chunk = 256 * 1024;
 function panel(
   view: FileView,
   respond: (request: TransferRequest, signal?: AbortSignal | null) => unknown,
+  hostId?: string,
 ) {
   const requests: TransferRequest[] = [];
   const fetch = vi.fn(async (url: string, options?: RequestInit) => {
@@ -41,6 +42,7 @@ function panel(
   const ui = render(
     <FilesPanel
       wsId="other"
+      hostId={hostId}
       target={{ path: view.path }}
       roots={[{ label: "work", path: "C:/work", wsId: "work#1" }]}
     />,
@@ -109,20 +111,57 @@ it.each(["one-dark", "bloom"])(
   },
 );
 
-it("keeps a mobile download action for previews outside the transfer roots", async () => {
-  const path = "C:\\work-old\\照片 #1.png";
-  const ui = panel({ ...image, path }, () => {
-    throw Error("unexpected transfer");
-  });
-  const link = await ui.findByRole("link", { name: "Download" });
-  expect(link.getAttribute("download")).toBe("照片 #1.png");
-  expect(link.getAttribute("href")).toBe(ui.getByText("Raw").getAttribute("href"));
-  expect(link.getAttribute("href")).toBe("api/file/raw?ws=other&path=" + encodeURIComponent(path));
-  expect(link.matches(".fp-download")).toBe(true);
-  expect(link.querySelector("svg")).toBeTruthy();
-  expect(ui.queryByText("Upload")).toBeNull();
+it.each(["C:\\work-old\\照片 #1.png", "\\\\nas\\share\\照片 #1.png", "/tmp/照片 #1.png"])(
+  "keeps a mobile download action for previews outside the transfer roots %s",
+  async (path) => {
+    const ui = panel({ ...image, path }, () => {
+      throw Error("unexpected transfer");
+    });
+    const link = await ui.findByRole("link", { name: "Download" });
+    expect(link.getAttribute("download")).toBe("照片 #1.png");
+    expect(link.getAttribute("href")).toBe(ui.getByText("Raw").getAttribute("href"));
+    expect(link.getAttribute("href")).toBe(
+      "api/file/raw?ws=other&path=" + encodeURIComponent(path),
+    );
+    expect(link.matches(".fp-download")).toBe(true);
+    expect(link.querySelector("svg")).toBeTruthy();
+    expect(ui.queryByText("Upload")).toBeNull();
+    expect(ui.requests).toEqual([]);
+  },
+);
+
+it("downloads complete shared notes from the preview without a device or Raw", async () => {
+  const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const url = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:note");
+  const content = "计划 #1\n";
+  const path = "notes/plan.md";
+  const ui = panel(
+    { kind: "text", path, ref: path, content, size: 9, truncated: false },
+    () => {},
+    "offline",
+  );
+  fireEvent.click(await ui.findByRole("button", { name: "Download" }));
+  expect(saved.mock.contexts[0]).toMatchObject({ download: "plan.md" });
+  expect(await (url.mock.calls[0][0] as Blob).text()).toBe(content);
   expect(ui.requests).toEqual([]);
 });
+
+it.each([
+  ["device", false],
+  ["local", true],
+] as const)(
+  "only applies the remote Raw size cap outside transfer roots on %s",
+  async (hostId, available) => {
+    const ui = panel(
+      { kind: "binary", path: "/outside/file", size: 50 * 1024 * 1024 + 1 },
+      () => {},
+      hostId,
+    );
+    await ui.findByText("Raw");
+    expect(!!ui.queryByRole("link", { name: "Download" })).toBe(available);
+    if (!available) expect(ui.getByText(/limited to 50 MiB/)).toBeTruthy();
+  },
+);
 
 it("streams and verifies inbox files while leaving Raw and image preview intact", async () => {
   const output = stream();
