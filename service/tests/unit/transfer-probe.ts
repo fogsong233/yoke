@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { nodeRtc } from "../../src/node/rtc";
 import { connectClient } from "../../src/transport/client";
 import { MultiplexPeer } from "../../src/transport/multiplex";
-import { peerClientHeader, peerReply } from "../../src/transport/pool-signal";
+import { peerClientHeader, parsePeerReply } from "../../src/transport/peer-reply";
 import type { Negotiated } from "../../src/transport/signal";
 import type { Route } from "../../src/transport/route";
 import { TRANSFER_CHUNK, transferReply } from "../../src/protocol/transfer";
@@ -40,7 +40,7 @@ export async function pooledProbe(
   const signaling = async (workspace: string, q: object) => {
     const response = await post("peer", workspace, { link, ...q });
     assert.equal(response.status, 200, await response.clone().text());
-    return peerReply.parse(await response.json());
+    return parsePeerReply(await response.json());
   };
   const offered = await signaling(workspace, { op: "offer", route });
   assert.equal(offered.op, "description");

@@ -2,11 +2,8 @@ import { MultiplexPeer } from "../../../service/src/transport/multiplex";
 import type { RtcFactory } from "../../../service/src/transport/peer";
 import { PeerPool } from "../../../service/src/transport/pool";
 import { channelClient, peerId } from "../../../service/src/transport/pooled-client";
-import {
-  peerClientHeader,
-  peerReply,
-  type PeerRequest,
-} from "../../../service/src/transport/pool-signal";
+import { peerClientHeader, parsePeerReply } from "../../../service/src/transport/peer-reply";
+import type { PeerRequest } from "../../../service/src/transport/pool-signal";
 import { LinkLost, type Route, type StatusCallback } from "../../../service/src/transport/route";
 
 type BrowserPath = Pick<MultiplexPeer, "route" | "available" | "open" | "close"> & {
@@ -118,7 +115,7 @@ async function post(ws: string, request: PeerRequest, signal?: AbortSignal, keep
       message ?? (response.status === 401 ? "Sign in again." : "Peer negotiation failed"),
     );
   }
-  const reply = peerReply.parse(JSON.parse(raw));
+  const reply = parsePeerReply(JSON.parse(raw));
   if (reply.op === "unsupported" && request.op === "offer") throw new PeerUnsupported();
   if (reply.op === "lost") throw new StaleConnection();
   return reply;

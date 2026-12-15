@@ -1,36 +1,11 @@
 import { z } from "zod";
+import { validSdp, validServers } from "./peer-reply";
 import type { IceServer, Route } from "./route";
 
 export const route = z.enum(["direct", "relay"]);
 const id = z.uuid();
-export const sdp = z
-  .string()
-  .max(32768)
-  .refine(
-    (value) =>
-      value.startsWith("v=0") &&
-      /^m=application \d+ UDP\/DTLS\/SCTP webrtc-datachannel\s*$/m.test(value) &&
-      value.match(/^m=/gm)?.length === 1 &&
-      (value.match(/^a=candidate:/gm)?.length ?? 0) <= 64 &&
-      /^a=fingerprint:sha-256 /m.test(value),
-  );
-export const iceServers = z
-  .array(
-    z.strictObject({
-      urls: z
-        .array(
-          z
-            .string()
-            .max(512)
-            .regex(/^(stun|turn|turns):/),
-        )
-        .min(1)
-        .max(16),
-      username: z.string().max(1024).optional(),
-      credential: z.string().max(1024).optional(),
-    }),
-  )
-  .max(8);
+export const sdp = z.string().refine(validSdp);
+export const iceServers = z.custom<IceServer[]>(validServers);
 
 export const negotiation = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("offer"), id, route }),

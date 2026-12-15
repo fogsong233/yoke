@@ -11,9 +11,27 @@ import {
   type PooledPath,
 } from "../../src/transport/pool";
 import { channelClient } from "../../src/transport/pooled-client";
+import { parsePeerReply } from "../../src/transport/peer-reply";
 import { LinkLost, type Route } from "../../src/transport/route";
 
 afterEach(() => vi.useRealTimers());
+
+it("checks pooled signaling replies before sending them to the browser RTC stack", () => {
+  const sdp =
+    "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 ab\r\n";
+  const server = { urls: ["turns:relay:443"], username: "user", credential: "short" };
+  const reply = { op: "description", sdp, servers: [server] };
+  expect(parsePeerReply(reply)).toEqual(reply);
+  for (const invalid of [
+    { op: "ok", extra: true },
+    { ...reply, sdp: sdp + "m=audio 7 UDP 9\r\n" },
+    { ...reply, sdp: sdp + "a=candidate:1\r\n".repeat(65) },
+    { ...reply, servers: Array.from({ length: 9 }, () => server) },
+    { ...reply, servers: [{ ...server, urls: ["https://example.org"] }] },
+    { ...reply, servers: [{ ...server, extra: "x" }] },
+  ])
+    expect(() => parsePeerReply(invalid)).toThrow("Invalid peer reply");
+});
 
 function path(route: Route) {
   return {

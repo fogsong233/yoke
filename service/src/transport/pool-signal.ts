@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { iceServers, route, sdp } from "./signal";
 
-export const peerClientHeader = "X-Agent-Team-Peer-Client";
+export { peerClientHeader, type PeerReply } from "./peer-reply";
 export const peerClientId = z.uuid();
 const link = z.uuid();
 const channel = z.uuid();
@@ -15,12 +15,6 @@ export const peerRequest = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("bind"), link, channel, transfer }),
   z.strictObject({ op: z.literal("keep"), link, channel }),
   z.strictObject({ op: z.literal("close"), link }),
-]);
-export const peerReply = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("description"), sdp, servers: iceServers }),
-  z.strictObject({ op: z.literal("ok") }),
-  z.strictObject({ op: z.literal("lost") }),
-  z.strictObject({ op: z.literal("unsupported") }),
 ]);
 export const poolCommand = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("offer"), link, route, servers: iceServers }),
@@ -45,5 +39,4 @@ export const poolCommand = z.discriminatedUnion("op", [
 ]);
 
 export type PeerRequest = z.infer<typeof peerRequest>;
-export type PeerReply = z.infer<typeof peerReply>;
 export type PoolCommand = z.infer<typeof poolCommand>;
