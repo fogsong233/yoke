@@ -1320,7 +1320,9 @@ it("keeps credits and metrics legible in desktop and classic sidebars", () => {
     "1200 / 1651 Credits left",
   );
   expect(view.container.querySelector("[data-credits] .status-reset")).not.toBeNull();
-  expect(classic).toMatch(/\.status-value\[data-credits\] \.status-pct\s*\{[^}]*white-space: normal/);
+  expect(classic).toMatch(
+    /\.status-value\[data-credits\] \.status-pct\s*\{[^}]*white-space: normal/,
+  );
 });
 it("compares credits before rounding, preserves ties and drops a missing Qoder quota", () => {
   const p = props();
