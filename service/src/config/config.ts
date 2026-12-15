@@ -68,10 +68,28 @@ export interface BrowserConfig {
 export interface NodeConfig {
   enabled: boolean;
   portable?: boolean;
+  proxy?: string;
   id: string;
   url: string;
   token: string;
 }
+export function nodeProxy(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value === "string" && /^https?:\/\/[^\s/?#\\]+\/?$/i.test(value)) {
+    const url = URL.parse(value);
+    if (url && url.port !== "0") {
+      try {
+        decodeURIComponent(url.username);
+        decodeURIComponent(url.password);
+        return url.href;
+      } catch {
+        throw Error("Invalid node proxy URL");
+      }
+    }
+  }
+  throw Error("Invalid node proxy URL");
+}
+
 export interface AppConfig {
   serverEnabled: boolean;
   node: NodeConfig;
@@ -233,6 +251,7 @@ export function parseConfig(raw: string): AppConfig {
   const node = {
     enabled: flag(n?.enabled),
     portable: n?.portable !== undefined && flag(n.portable),
+    proxy: nodeProxy(n?.proxy),
     id: typeof n?.id === "string" ? n.id : "local",
     url: typeof n?.url === "string" ? n.url : "",
     token: typeof n?.token === "string" ? n.token : "",

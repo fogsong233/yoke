@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { it, expect, vi, onTestFinished } from "vitest";
 import { randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
+import http from "node:http";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
@@ -41,6 +42,101 @@ it("keeps local defaults and rejects ambiguous or insecure node identities", () 
     ),
   ).toThrow();
 });
+
+it("accepts only HTTP(S) proxy origins and keeps credentials out of errors", () => {
+  expect(parseConfig('[node]\nproxy="HTTPS://proxy.example:8443"').node.proxy).toBe(
+    "https://proxy.example:8443/",
+  );
+  for (const value of [
+    false,
+    "",
+    "socks5://host",
+    "http://user:secret@host:99999",
+    "http://user:%ZZ@host",
+    "https://%ff@host",
+    "https://host/path",
+  ]) {
+    expect(() => parseConfig("[node]\nproxy=" + JSON.stringify(value))).toThrow(
+      /^Invalid node proxy URL$/,
+    );
+  }
+});
+
+it.each(["explicit", "environment"])(
+  "tunnels WSS through the %s proxy without disclosing the node token",
+  async (mode) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-proxy-"));
+    const proxy = http.createServer();
+    onTestFinished(() => {
+      proxy.close();
+      vi.unstubAllEnvs();
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+    });
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening");
+    const endpoint = "http://127.0.0.1:" + (proxy.address() as { port: number }).port;
+    const explicit = mode === "explicit";
+    vi.stubEnv("https_proxy", explicit ? "http://127.0.0.1:1" : endpoint.toUpperCase());
+    vi.stubEnv("no_proxy", explicit ? "*" : "other.invalid");
+    const config =
+      '[server]\nenabled=false\n[node]\nid="device"\nurl="wss://center.invalid/api/node"\ntoken="' +
+      key() +
+      '"\n';
+    fs.writeFileSync(
+      path.join(dir, "config.toml"),
+      config + (explicit ? 'proxy="' + endpoint + '"' : ""),
+    );
+    let request: http.IncomingMessage | undefined;
+    proxy.on("connect", (req, socket) => {
+      request = req;
+      socket.destroy();
+    });
+    const node = new ExecutionNode(dir, new FakeHost());
+    onTestFinished(() => node.close());
+    await vi.waitFor(() => expect(request?.url).toBe("center.invalid:443"));
+    expect(request?.headers.authorization).toBeUndefined();
+    expect(request?.headers["x-agent-node"]).toBeUndefined();
+  },
+);
+
+it("bypasses the environment proxy with NO_PROXY and reroutes on a config change", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-reroute-"));
+  const proxy = http.createServer();
+  const target = http.createServer();
+  onTestFinished(() => {
+    proxy.close();
+    target.close();
+    vi.unstubAllEnvs();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+  });
+  const listen = async (server: http.Server) => {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return (server.address() as { port: number }).port;
+  };
+  const endpoint = "http://127.0.0.1:" + (await listen(proxy));
+  const address = "127.0.0.1:" + (await listen(target));
+  vi.stubEnv("https_proxy", endpoint);
+  vi.stubEnv("no_proxy", "127.0.0.1");
+  const file = path.join(dir, "config.toml");
+  const config = `[server]\nenabled=false\n[node]\nid="device"\nurl="wss://${address}/api/node"\ntoken="${key()}"\n`;
+  fs.writeFileSync(file, config);
+  let tunnel: string | undefined;
+  proxy.on("connect", (req, socket) => {
+    tunnel = req.url;
+    socket.destroy();
+  });
+  let direct = false;
+  target.on("connection", () => {
+    direct = true;
+  });
+  const node = new ExecutionNode(dir, new FakeHost());
+  onTestFinished(() => node.close());
+  await vi.waitFor(() => expect(direct).toBe(true));
+  expect(tunnel).toBeUndefined();
+  fs.writeFileSync(file, config + 'proxy="' + endpoint + '"');
+  await vi.waitFor(() => expect(tunnel).toBe(address), { timeout: 8000 });
+}, 12000);
 
 it("starts portable Git scans on subscription and stops them when the center disconnects", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-polling-"));

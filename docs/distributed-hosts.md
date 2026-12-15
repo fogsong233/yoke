@@ -63,11 +63,14 @@ enabled = false
 enabled = true
 id = "wsl"
 url = "wss://panel.example.org/api/node"
+# proxy = "http://127.0.0.1:7897"
 token = "REPLACE_WITH_FIRST_LINE"
 
 [projects]
 model = "claude-opus-5-5"
 ```
+
+设备连接 `wss://` 中心时优先使用 `[node].proxy` 指定的 HTTP 或 HTTPS 代理，修改后自动重连。未指定时读取节点进程的 `https_proxy` 或 `HTTPS_PROXY`，并遵守 `no_proxy` 或 `NO_PROXY`，没有代理时直连。显式配置优先于环境中的绕过列表。本机明文 `ws://` 始终直连。代理仅用于节点到中心的连接。Windows 原生进程不会继承 WSL 的环境变量，请填写从该进程可访问的地址。
 
 4. 用 HTTPS 反向代理同时提供面板和 WebSocket。中心可设置 `AGENT_TEAM_HOST=127.0.0.1`，仅允许代理访问。以 Caddy 为例，域名指向中心并满足其证书签发条件时可使用下列配置。保留请求的 Host、Upgrade、Authorization 和 X-Agent-Node，关闭敏感请求头及正文日志。设备按默认 CA 验证证书，私有 CA 可用 `NODE_EXTRA_CA_CERTS` 指定。仅本机回环允许 `ws://127.0.0.1:9800/api/node`。跨机器即使在局域网内也使用 WSS。
 

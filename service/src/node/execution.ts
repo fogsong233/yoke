@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { WebSocket } from "ws";
 import { z } from "zod";
@@ -7,7 +9,7 @@ import { events, snapshot, type DeviceSettings, type RemoteToolset } from "../pr
 import { LocalHost } from "./session/host";
 import type { Host, HostSessionHandle } from "../protocol/host";
 import type { SessionState } from "../protocol/session";
-import { loadConfig } from "../config/config";
+import { loadConfig, nodeProxy, type NodeConfig } from "../config/config";
 import { sessionEnvironment } from "./environment";
 import { loadSettings, saveSettings } from "../workspace/state";
 import { completeDirs, resolveWorkspacePath } from "./repo/dirs";
@@ -29,11 +31,24 @@ import { localEndpoint } from "./transfer";
 import { rtcCommand, type TransferRequest } from "../protocol/transfer";
 import { Source } from "./library/source";
 
+function nodeAgent(node: NodeConfig) {
+  if (new URL(node.url).protocol === "ws:") return new http.Agent();
+  const env = process.env;
+  const proxyEnv = node.proxy
+    ? { HTTPS_PROXY: node.proxy }
+    : {
+        HTTPS_PROXY: nodeProxy(env.https_proxy || env.HTTPS_PROXY || undefined),
+        NO_PROXY: env.no_proxy || env.NO_PROXY,
+      };
+  return new https.Agent({ proxyEnv });
+}
+
 type Entry = { s: HostSessionHandle; account?: string; turn?: number };
 export class ExecutionNode {
   private source?: Source;
   private subscribed = false;
   private config;
+  private agent;
   private channel: Channel;
   private sessions = new Map<string, Entry>();
   private browser: BrowserController;
@@ -52,6 +67,7 @@ export class ExecutionNode {
     private host: Host = new LocalHost("local", "Local"),
   ) {
     this.config = loadConfig(base);
+    this.agent = nodeAgent(this.config.node);
     this.account = loadSettings(base).defaultAccount ?? null;
     this.browser = new BrowserController(base, {
       skipGlobalSideEffects: Boolean(process.env.VITEST),
@@ -118,7 +134,9 @@ export class ExecutionNode {
           throw Error("Restart after changing identity");
         const move = next.node.url !== this.config.node.url || next.node.id !== this.config.node.id;
         const rotate = next.node.token !== this.config.node.token;
+        const reroute = next.node.proxy !== this.config.node.proxy;
         if (move && !rotate) throw Error("Use separate credentials for each center");
+        if (move || reroute) this.agent = nodeAgent(next.node);
         this.config = next;
         if (move) {
           clearTimeout(this.timer);
@@ -129,7 +147,7 @@ export class ExecutionNode {
           this.disposeSessions();
           this.channel = this.newChannel();
           this.connect();
-        } else if (rotate) this.ws?.terminate();
+        } else if (rotate || reroute) this.ws?.terminate();
         this.quota.invalidate();
         void this.browser
           .apply(this.config.browser)
@@ -143,6 +161,7 @@ export class ExecutionNode {
   private connect() {
     const n = this.config.node;
     const ws = (this.ws = new WebSocket(n.url, {
+      agent: this.agent,
       headers: { "x-agent-node": n.id, Authorization: "Bearer " + n.token },
       handshakeTimeout: 10000,
     }));

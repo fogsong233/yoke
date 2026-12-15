@@ -35,6 +35,7 @@ enabled = true
 # portable = true
 # id = "wsl"
 # url = "wss://panel.example.org/api/node"
+# proxy = "http://127.0.0.1:7897"
 # token = "..."
 
 # On the center, one table per remote device (requires auth):
