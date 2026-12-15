@@ -24,6 +24,7 @@ import { ClaudeSession } from "../../src/session/claude";
 import { HistoryDb } from "../../src/workspace/history-db";
 import { historyFile } from "../../src/workspace/state";
 import { GitScanner } from "../../src/repo/scanner";
+import * as git from "../../src/repo/git";
 
 const ENV_KEYS = ["HOME", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"];
 let savedEnv: Record<string, string | undefined>;
@@ -222,6 +223,138 @@ describe("a real server saving histories", () => {
       "A **A** context cleared",
     ]);
   });
+
+  it("keeps an old quiet transcript on disk until an agent action needs it", async () => {
+    vi.spyOn(git, "repositoryRoot").mockImplementation((cwd) => cwd);
+    vi.spyOn(git, "gitWorktrees").mockResolvedValue([]);
+    vi.spyOn(GitScanner.prototype, "scan").mockResolvedValue();
+    const timestamp = Date.now() - 3600_000;
+    const context = { tokens: 123, window: 100_000 };
+    const old = ws("quiet", [msg("first", "old reply", 0, { timestamp, context })]);
+    old.state.createdAt = timestamp;
+    const { base, web } = seed([old]);
+    const { server, frames, send, stop } = await start(base, web);
+    const w = server["workspaces"].get("quiet")!;
+    try {
+      expect(w.isArchived).toBe(false);
+      expect(w.messagesLoaded).toBe(false);
+      expect(w.getInfo(false).agents[0].context).toEqual(context);
+      expect(await server["projects"]["status"](w.projectLink!.projectId)).toContain(
+        "last reply: old reply",
+      );
+      expect(w.messagesLoaded).toBe(false);
+      send({ type: "load_messages", workspaceId: "quiet" });
+      await until(() => frames.some((f) => f.type === "workspace_messages"), "old page");
+      const page = frames.find((f) => f.type === "workspace_messages");
+      expect(page?.messages).toMatchObject([{ id: "first", content: "old reply" }]);
+      expect(w.messagesLoaded).toBe(false);
+
+      send({ type: "clear_context", workspaceId: "quiet", agentId: "a-1" });
+      await until(() => w.messages.length === 2, "context clear after loading the transcript");
+      expect(w.messages.map((m) => m.content)).toEqual(["old reply", "A **A** context cleared"]);
+    } finally {
+      stop();
+    }
+    expect(rows(base, "quiet").map((m) => m.id)).toContain("first");
+  });
+
+  it("keeps old queued and rate-limited sessions ready for restart recovery", async () => {
+    const timestamp = Date.now() - 3600_000;
+    const queued = ws("queued", [
+      msg("m-queued", "waiting", 0, {
+        timestamp,
+        kind: "user",
+        agentId: null,
+        status: "queued",
+        queuedFor: "a-1",
+      }),
+    ]);
+    const retry = ws("retry", [msg("m-retry", "try again", 0, { timestamp })]);
+    const due = Date.now() + 60_000;
+    retry.state.agents[0].pausedUntil = due;
+    retry.state.agents[0].lastPrompt = "try again";
+    queued.state.createdAt = retry.state.createdAt = timestamp;
+    const { base, web } = seed([queued, retry]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const server = new Server(0, base, web);
+    try {
+      await server.listening;
+      const queuedWorkspace = server["workspaces"].get("queued")!;
+      expect(queuedWorkspace.messagesLoaded).toBe(true);
+      expect(queuedWorkspace.messages[0]).toMatchObject({ status: "queued", queuedFor: "a-1" });
+      const retryWorkspace = server["workspaces"].get("retry")!;
+      expect(retryWorkspace.messagesLoaded).toBe(true);
+      expect(retryWorkspace.agents.get("a-1")).toMatchObject({
+        pausedUntil: due,
+        retryPending: true,
+      });
+    } finally {
+      server.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("can archive and restore an old unloaded transcript", async () => {
+    const timestamp = Date.now() - 3600_000;
+    const old = ws("quiet", [msg("first", "old reply", 0, { timestamp })]);
+    old.state.createdAt = timestamp;
+    const { base, web } = seed([old]);
+    const { server, send, stop } = await start(base, web);
+    const w = server["workspaces"].get("quiet")!;
+    try {
+      expect(w.messagesLoaded).toBe(false);
+      send({ type: "archive_workspace", workspaceId: w.id });
+      await until(() => w.isArchived, "archive cold workspace");
+      expect(w.messagesLoaded).toBe(false);
+      expect(rows(base, w.id).map((m) => m.id)).toEqual(["first"]);
+
+      send({ type: "unarchive_workspace", workspaceId: w.id });
+      await until(() => !w.isArchived, "restore cold workspace");
+      expect(w.messages.map((m) => m.id)).toEqual(["first"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["mark_seen", "archive"])(
+    "flushes a cold workspace's %s change at shutdown after a failed save",
+    async (action) => {
+      const timestamp = Date.now() - 3600_000;
+      const old = ws("quiet", [msg("first", "old reply", 0, { timestamp })]);
+      old.state.createdAt = timestamp;
+      old.state.unread = 1;
+      const { base, web, dir } = seed([old]);
+      const { server, stop } = await start(base, web);
+      const w = server["workspaces"].get("quiet")!;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const saver = server as unknown as { save: (workspace: typeof w, all?: boolean) => void };
+      const save = vi.spyOn(saver, "save").mockImplementationOnce(() => {
+        throw Error("Temporary write failure");
+      });
+      try {
+        expect(w.messagesLoaded).toBe(false);
+        if (action === "archive") {
+          expect(() => server["archiveWorkspace"](w.id, false)).toThrow("Temporary write failure");
+        } else {
+          w.unseen = 0;
+          server["persistWorkspace"](w.id);
+          await vi.advanceTimersByTimeAsync(500);
+        }
+        expect(save).toHaveBeenCalledTimes(1);
+      } finally {
+        stop();
+        vi.useRealTimers();
+      }
+      expect(save.mock.calls.filter(([workspace]) => workspace === w)).toHaveLength(2);
+      const stored = JSON.parse(
+        fs.readFileSync(path.join(dir, "quiet.json"), "utf8"),
+      ) as WorkspaceState;
+      if (action === "archive") expect(stored.archivedAt).toBe(w.archivedAt);
+      else expect(stored.unread).toBeUndefined();
+      expect(rows(base, w.id).map((m) => m.id)).toEqual(["first"]);
+    },
+  );
 
   it("uses the known diff base while Git status is being refreshed", async () => {
     const { base, web } = seed([ws("ws-a", [])]);

@@ -99,6 +99,15 @@ export class HistoryDb {
     return row && (JSON.parse(row.body) as Message);
   }
 
+  lastReply(session: string): Message | undefined {
+    const row = this.db
+      .prepare(
+        "select body from messages where session = ? and kind = 'agent' order by seq desc limit 1",
+      )
+      .get(session) as { body: string } | undefined;
+    return row && (JSON.parse(row.body) as Message);
+  }
+
   // Writes the messages in `changed` (every one, compared by content, for
   // "all"), the new ones, and drops the ones no longer listed. True when
   // anything was written.
@@ -160,6 +169,10 @@ export class HistoryDb {
   delete(session: string): void {
     this.db.prepare("delete from messages where session = ?").run(session);
     this.receipts?.delete(session);
+    this.release(session);
+  }
+
+  release(session: string): void {
     this.written.delete(session);
     this.nextSeq.delete(session);
   }

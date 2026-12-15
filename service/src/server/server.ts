@@ -72,6 +72,7 @@ const execFileAsync = promisify(execFile);
 
 // Protocol-level ping cadence; a client that misses one round is dropped.
 const HEARTBEAT_INTERVAL_MS = 30_000;
+const DORMANT_HISTORY_MS = 30 * 60_000;
 
 type Peer = WebSocket | ((reply: unknown) => void);
 type LibraryMode = {
@@ -88,6 +89,7 @@ export class Server {
   readonly listening: Promise<number>;
   private wss!: WebSocketServer;
   private workspaces = new Map<string, Workspace>();
+  private dormantHistories = new Set<string>();
   private uiClients = new Set<WebSocket>();
   private config: AppConfig;
   private baseDir: string;
@@ -897,11 +899,13 @@ export class Server {
         );
         return;
 
-      case "set_reporting":
-        this.projectAction(ws, () =>
-          this.projects.setReporting(msg.workspaceId as string, msg.reports === true),
-        );
+      case "set_reporting": {
+        const id = msg.workspaceId as string;
+        const workspace = this.workspaces.get(id);
+        if (workspace && this.dormantHistories.has(id) && !this.ensureLoaded(workspace)) return;
+        this.projectAction(ws, () => this.projects.setReporting(id, msg.reports === true));
         return;
+      }
 
       case "cancel_queued": {
         const workspace = this.workspaces.get(msg.workspaceId as string);
@@ -920,6 +924,8 @@ export class Server {
       case "debug_rate_limit": {
         if (process.env.AGENT_TEAM_DEBUG !== "1") return;
         const workspace = this.workspaces.get(msg.workspaceId as string);
+        if (workspace && this.dormantHistories.has(workspace.id) && !this.ensureLoaded(workspace))
+          return;
         const entry = workspace?.agents.get(msg.agentId as string);
         entry?.session.simulateRateLimit?.({
           rateLimitType: msg.rateLimitType as string | undefined,
@@ -983,7 +989,7 @@ export class Server {
     limit: number,
   ): { messages: Message[]; hasMore: boolean } | undefined {
     if (
-      w.isArchived &&
+      (w.isArchived || this.dormantHistories.has(w.id)) &&
       !w.messagesLoaded &&
       (before === Infinity || Number.isFinite(before)) &&
       Number.isInteger(limit) &&
@@ -1011,7 +1017,7 @@ export class Server {
 
   private readMessage(w: Workspace, id: unknown): Message | null | undefined {
     if (typeof id !== "string") return;
-    if (!w.isArchived || w.messagesLoaded) {
+    if (w.messagesLoaded || (!w.isArchived && !this.dormantHistories.has(w.id))) {
       if (this.ensureLoaded(w)) return w.getMessages().find((m) => m.id === id);
       return null;
     }
@@ -1115,6 +1121,7 @@ export class Server {
     if (timer) clearTimeout(timer);
     this.persistTimers.delete(workspaceId);
     this.workspaces.delete(workspaceId);
+    this.dormantHistories.delete(workspaceId);
     deleteWorkspaceState(this.baseDir, workspaceId);
     this.history.changed();
     this.persistIndex();
@@ -1399,7 +1406,7 @@ systemctl --user restart agent-team-server
     setTimeout(() => process.exit(0), 500);
   }
 
-  private persistWorkspace(workspaceId: string): void {
+  private persistWorkspace(workspaceId: string, delay = 500): void {
     if (this.persistTimers.has(workspaceId)) return;
     this.persistTimers.set(
       workspaceId,
@@ -1413,9 +1420,9 @@ systemctl --user restart agent-team-server
           // A full disk, another process holding the database: the changes
           // stay marked for the next try.
           console.error(`[state] ${workspaceId}: not saved, trying again`, e);
-          setTimeout(() => this.persistWorkspace(workspaceId), 5000);
+          this.persistWorkspace(workspaceId, 5000);
         }
-      }, 500),
+      }, delay),
     );
   }
 
@@ -1426,7 +1433,13 @@ systemctl --user restart agent-team-server
       this.persistTimers.delete(workspaceId);
     }
     const ws = this.workspaces.get(workspaceId);
-    if (ws) this.save(ws, all);
+    if (!ws) return;
+    try {
+      this.save(ws, all);
+    } catch (e) {
+      this.persistWorkspace(workspaceId, 5000);
+      throw e;
+    }
   }
 
   // Writes the messages that changed; with `all`, compares every one, which
@@ -1446,6 +1459,7 @@ systemctl --user restart agent-team-server
   private unload(ws: Workspace): void {
     this.persistWorkspaceNow(ws.id, true);
     ws.unloadMessages();
+    this.dormantHistories.delete(ws.id);
   }
 
   private persistIndex(): void {
@@ -1453,12 +1467,11 @@ systemctl --user restart agent-team-server
   }
 
   private persistAll(): void {
+    const pending = new Set(this.persistTimers.keys());
     for (const timer of this.persistTimers.values()) clearTimeout(timer);
     this.persistTimers.clear();
     for (const ws of this.workspaces.values()) {
-      // An unloaded workspace is persisted whenever it changes (archive,
-      // unarchive); rewriting it here re-read and re-wrote hundreds of MB.
-      if (!ws.messagesLoaded) continue;
+      if (!ws.messagesLoaded && !pending.has(ws.id)) continue;
       try {
         this.save(ws, true);
       } catch (e) {
@@ -1526,8 +1539,38 @@ systemctl --user restart agent-team-server
     }
     this.projects.archiveShelved();
     this.projects.recheckWorkers();
+    const dormantBefore = Date.now() - DORMANT_HISTORY_MS;
+    for (const state of states) {
+      if (
+        state.messages?.length &&
+        state.messages.every(
+          (m) => m.kind && m.status !== "streaming" && m.status !== "queued" && !m.steering,
+        )
+      ) {
+        const workspace = this.workspaces.get(state.id);
+        if (workspace) this.releaseDormantHistory(workspace, dormantBefore);
+      }
+    }
     const archived = [...this.workspaces.values()].filter((w) => w.isArchived).length;
     console.log(`Restored ${this.workspaces.size} workspace(s), ${archived} archived`);
+  }
+
+  private releaseDormantHistory(w: Workspace, before: number): void {
+    if (
+      w.isArchived ||
+      this.hostRegistry.get(w.hostId)?.type !== "local" ||
+      !w.messagesLoaded ||
+      w.lastActivityAt > before ||
+      w.hasChanges() ||
+      !w.isQuiet ||
+      (w.projectLink?.role === "worker" && !w.projectLink.unreported) ||
+      [...w.agents.values()].some(({ session }) => session.getState().pendingTaskNotes?.length)
+    )
+      return;
+    w.getInfo(false);
+    w.unloadMessages();
+    historyOf(this.baseDir).release(w.id);
+    this.dormantHistories.add(w.id);
   }
 
   // ---- Projects ---------------------------------------------------------
@@ -1601,6 +1644,15 @@ systemctl --user restart agent-team-server
       },
       restoreWorkspace: (w) => this.unarchiveWorkspace(w),
       loadWorkspace: (w) => this.ensureLoaded(w),
+      lastReply: (w) => {
+        if (this.dormantHistories.has(w.id)) {
+          try {
+            return historyOf(this.baseDir).lastReply(w.id);
+          } catch (e) {
+            this.reportHistoryReadError(w, e);
+          }
+        }
+      },
       history: this.history,
       persistWorkspace: (w) => this.persistWorkspace(w.id),
       saveWorkspaceNow: (w) => this.persistWorkspaceNow(w.id),
@@ -1621,6 +1673,7 @@ systemctl --user restart agent-team-server
     if (ws.messagesLoaded) return true;
     try {
       ws.setMessages(loadWorkspaceMessages(this.baseDir, ws.id));
+      this.dormantHistories.delete(ws.id);
       return true;
     } catch (e) {
       this.reportHistoryReadError(ws, e);

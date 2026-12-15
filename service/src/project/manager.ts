@@ -118,9 +118,8 @@ export interface ProjectHost {
   toolDescriptions?: Readonly<Record<string, string>>;
   resumeInterrupted?: boolean;
   messages?(workspace: Workspace): Iterable<Message>;
+  lastReply?(workspace: Workspace): Message | undefined;
   persistWorkspace(workspace: Workspace): void;
-  // Right away: a shutdown drops pending debounced saves of unloaded
-  // (archived) workspaces.
   saveWorkspaceNow(workspace: Workspace): void;
   // Its name or project link changed.
   workspaceChanged(workspace: Workspace): void;
@@ -1025,7 +1024,7 @@ export class ProjectManager {
     for (const w of sessions) {
       const last = w.messagesLoaded
         ? [...w.getMessages()].reverse().find((m) => m.kind === "agent")
-        : undefined;
+        : this.host.lastReply?.(w);
       const cut = last && (last.status === "error" || last.content.endsWith(INTERRUPTED));
       const state = `${sessionState(w)}${cut ? ", its last turn did not finish" : ""}`;
       const excerpt = last ? ` — last reply: ${oneLine(last.content, 160)}` : "";
