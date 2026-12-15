@@ -146,6 +146,10 @@ To use Qoder CN, install Qoder CLI CN on the session host and run
 `qoderclicn` on its PATH, set `QODERCLI_PATH` to the absolute executable path.
 Choose Qoder CN in the model picker. The drawer refreshes plan Credits every
 five minutes while a Qoder agent is present. Use `/usage` for a fresh reading.
+
+New and resumed Qoder sessions can edit files and run shell commands without
+interactive approval, with the permissions of the account running the Node.
+Use a dedicated account if you need to limit access to the machine.
 Only enable this on a private panel where all sessions are authorized
 to use the signed-in account.
 

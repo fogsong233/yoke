@@ -8,6 +8,8 @@
 
 先升级所有执行设备，再在中心为工作区选择 Qoder CN。旧版执行器可能把无法识别的后端交给 Claude。使用执行设备已有的 Qoder CN CLI 登录，客户端和中心无需另行登录。仅使用已安装的 CLI 时可在安装 npm 依赖前设置 `QODER_SKIP_DOWNLOAD=1` 跳过 SDK 额外的运行时下载。侧栏按使用比例排序，包含有余额数据的 Qoder CN 账号。
 
+新建和恢复的 Qoder 会话默认免审批，可用运行节点的系统账号权限编辑文件和执行命令。需要限制文件访问范围时，请为节点使用单独的受限账号。面板仍按会话分配工具，包含仅限主代理使用的工具时禁用 Agent 子代理。Windows 上如未设置 `MSYS2_PATH_TYPE`，Qoder 启动时会继承节点的 PATH。
+
 ## 启动角色
 
 各进程用独立的 `AGENT_TEAM_BASE_DIR` 指向含 `config.toml` 的目录。角色或 `portable` 变更需重启对应进程。使用 Node.js 26 或更新版本，在源码根目录执行一次 `npm ci`，然后按角色构建。

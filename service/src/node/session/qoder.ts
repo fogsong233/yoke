@@ -8,7 +8,12 @@ import type { PanelToolset } from "../../project/tools";
 async function startQoderDaemon() {
   if (process.env.VITEST) throw new Error("Missing Qoder replay");
   const { startDaemon, qodercliAuth } = await import("@qodercn-ai/qodercn-agent-sdk");
-  const launch = () => startDaemon({ launchMode: "process", auth: qodercliAuth() });
+  // MSYS2 login shells otherwise drop the node's PATH, including Node and npm.
+  const env =
+    process.platform === "win32" && !process.env.MSYS2_PATH_TYPE
+      ? { ...process.env, MSYS2_PATH_TYPE: "inherit" }
+      : undefined;
+  const launch = () => startDaemon({ launchMode: "process", auth: qodercliAuth(), env });
   return launchDaemon(launch);
 }
 
@@ -97,6 +102,8 @@ export class QoderSession extends EventEmitter {
           daemon,
           cwd,
           abortController,
+          permissionMode: "bypassPermissions",
+          allowDangerouslySkipPermissions: true,
           model: model?.slice("qoder/".length),
           resume: this.sessionId ?? undefined,
           includePartialMessages: true,
