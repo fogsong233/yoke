@@ -2,7 +2,7 @@
 // (service/tests/snap/<backend>/<name>.ts) and writes the raw SDK frames,
 // interleaved with step markers, to <name>.jsonl next to it.
 //
-// Usage: npm run capture -- <claude|codex|cursor|agy> <name...>
+// Usage: npm run capture -- <claude|codex|cursor|agy|qoder> <name...>
 //
 // Every run is a real session on the user's account. Bursts of sessions
 // risk an account ban: at most a few fixtures per run, one at a time, with
@@ -875,6 +875,47 @@ function materialize(backend: Backend, files: Fixture["files"]): void {
   }
 }
 
+async function qoderDriver(tape: Tape, model: string, fixture: Fixture): Promise<Driver> {
+  const { QoderSession } = await import("../service/src/node/session/qoder.ts");
+  const session = new QoderSession({ cwd: path.resolve(RECORD_CWD), backend: "qoder", model });
+  if (fixture.tools) session.setPanelTools(panelTools(fixture.tools, fixture.instructions));
+  session.on("frame", (frame: Record<string, unknown>) => {
+    if (typeof frame.qodercli_version === "string") tape.cli = frame.qodercli_version;
+    tape.frame(frame);
+  });
+  let failure: string | undefined;
+  session.on("event", (e: { kind: string; content: string }) => {
+    if (e.kind === "error") failure = e.content;
+  });
+  let running: Promise<void> | undefined;
+  return {
+    send(text) {
+      running = session.send(text).finally(() => tape.add({ close: true }));
+      return Promise.resolve();
+    },
+    async wait(until) {
+      if (typeof until === "number") return sleep(until);
+      if (typeof until === "object") throw Error("Unsupported Qoder frame wait");
+      await running;
+      if (failure) throw Error(failure);
+    },
+    async end() {
+      session.abort();
+      await running;
+    },
+    abort() {
+      session.abort();
+      return Promise.resolve();
+    },
+    async interrupt() {
+      await session.interrupt();
+    },
+    stopTask: () => Promise.reject(Error("Qoder task cancellation unavailable")),
+    compact: () => Promise.reject(Error("Qoder compact unavailable")),
+    cli: () => tape.cli,
+  };
+}
+
 async function record(backend: Backend, name: string): Promise<void> {
   const file = path.join(SNAP, backend, `${name}.ts`);
   const fixture = ((await import(file)) as { default: Fixture }).default;
@@ -900,7 +941,9 @@ async function record(backend: Backend, name: string): Promise<void> {
         ? await cursorDriver(tape, model, fixture.options)
         : backend === "agy"
           ? await agyDriver(tape, model, fixture)
-          : codexDriver(tape, model, fixture, api);
+          : backend === "qoder"
+            ? await qoderDriver(tape, model, fixture)
+            : codexDriver(tape, model, fixture, api);
   const run = async (step: Step) => {
     switch (step.op) {
       case "send":
@@ -956,8 +999,8 @@ async function record(backend: Backend, name: string): Promise<void> {
 }
 
 const [backend, ...names] = process.argv.slice(2);
-if (!["claude", "codex", "cursor", "agy"].includes(backend) || names.length === 0) {
-  console.error("usage: npm run capture -- <claude|codex|cursor|agy> <name...>");
+if (!["claude", "codex", "cursor", "agy", "qoder"].includes(backend) || names.length === 0) {
+  console.error("usage: npm run capture -- <claude|codex|cursor|agy|qoder> <name...>");
   process.exit(2);
 }
 if (names.length > MAX_PER_RUN) {

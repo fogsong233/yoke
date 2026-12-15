@@ -10,7 +10,7 @@ export const AGENT_PRESETS: AgentPreset[] = [
   { name: "Alice", avatar: "avatars/Alice.jpg", color: "#F0D264" },
 ];
 
-export type Backend = "claude" | "codex" | "cursor" | "agy";
+export type Backend = "claude" | "codex" | "cursor" | "agy" | "qoder";
 
 export interface ModelOption {
   id: string;
@@ -218,6 +218,21 @@ export const MODEL_OPTIONS: ModelOption[] = [
     effortLevels: ["none", "low", "medium", "high", "max"],
     cursorParams: { effort: "reasoning_effort" },
   },
+  { id: "qoder/auto", label: "Auto", backend: "qoder", effortLevels: [] },
+  { id: "qoder/fast", label: "Fast", backend: "qoder", effortLevels: [] },
+  { id: "qoder/qmodel_latest", label: "Qwen4-Max", backend: "qoder", effortLevels: [] },
+  { id: "qoder/qmodel_38max", label: "Qwen3.8-Max", backend: "qoder", effortLevels: [] },
+  { id: "qoder/qfmodel", label: "Qwen3.8-Flash", backend: "qoder", effortLevels: [] },
+  { id: "qoder/mmodel_latest", label: "MiniMax-M4", backend: "qoder", effortLevels: [] },
+  { id: "qoder/jmodel", label: "Step-5", backend: "qoder", effortLevels: [] },
+  { id: "qoder/dmodel", label: "DeepSeek-V4-Pro", backend: "qoder", effortLevels: [] },
+  { id: "qoder/dfmodel", label: "DeepSeek-Flash", backend: "qoder", effortLevels: [] },
+  { id: "qoder/gmodel_latest", label: "GLM-5.4", backend: "qoder", effortLevels: [] },
+  { id: "qoder/gmodel", label: "GLM-5.3", backend: "qoder", effortLevels: [] },
+  { id: "qoder/gfmodel", label: "GLM-5.3-Flash", backend: "qoder", effortLevels: [] },
+  { id: "qoder/kmodel_latest", label: "Kimi-K3.1-Pro", backend: "qoder", effortLevels: [] },
+  { id: "qoder/mmodel", label: "MiniMax-M3.1-Flash", backend: "qoder", effortLevels: [] },
+  { id: "qoder/xmodel", label: "MiMo-V2.6-Pro", backend: "qoder", effortLevels: [] },
   // Gemini through agy on the user's Google AI Ultra plan (`agy acp`
   // session/new: model and thought_level options). The session sets the
   // level for every prompt, defaultEffort when the agent names none (agy
@@ -492,6 +507,7 @@ export function backendForModel(modelId: string): Backend {
   const known = findModelOption(modelId)?.backend;
   if (known) return known;
   if (modelId.startsWith(CURSOR_PREFIX)) return "cursor";
+  if (modelId.startsWith("qoder/")) return "qoder";
   if (modelId.startsWith(AGY_PREFIX)) return "agy";
   return modelId.startsWith("gpt-") ? "codex" : "claude";
 }
@@ -567,6 +583,7 @@ export function defaultEffortForModel(modelId: string): string | null {
 // A Cursor or agy model the list lacks gets none: which levels it takes
 // only the list names.
 export function effortLevelsForModel(modelId: string): string[] {
+  if (modelId.startsWith("qoder/")) return [];
   const known = findModelOption(modelId)?.effortLevels;
   if (known) return known;
   return modelId.startsWith(CURSOR_PREFIX) || modelId.startsWith(AGY_PREFIX) ? [] : EFFORT_FIVE;

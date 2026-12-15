@@ -370,7 +370,8 @@ export interface QuotaWindow {
 export interface QuotaEntry {
   label: string;
   // Absent: a Claude login (a server from before it was sent).
-  source?: "claude" | "codex" | "agy";
+  source?: "claude" | "codex" | "agy" | "qoder";
+  credits?: { remaining: number; total: number; resetsAt?: number };
   fiveHour: QuotaWindow | null;
   sevenDay: QuotaWindow | null;
   fetchedAt: number;
@@ -401,7 +402,7 @@ export interface AgentPreset {
 export interface ModelOption {
   id: string;
   label: string;
-  backend: "claude" | "codex" | "cursor" | "agy";
+  backend: "claude" | "codex" | "cursor" | "agy" | "qoder";
   // The effort levels it takes (none: it takes none), and the one it runs at
   // when none is chosen (`effort` the panel sets, else the backend's own).
   effortLevels?: string[];

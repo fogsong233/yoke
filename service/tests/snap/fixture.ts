@@ -7,7 +7,7 @@ import type { RpcMessage } from "../../src/node/session/codex-rpc";
 import type { PanelToolset } from "../../src/project/tools";
 import { z } from "zod";
 
-export type Backend = "claude" | "codex" | "cursor" | "agy";
+export type Backend = "claude" | "codex" | "cursor" | "agy" | "qoder";
 
 export type Step =
   // Codex: turn/start when no turn runs, turn/steer into the running one.
@@ -149,6 +149,7 @@ export const DEFAULT_MODEL: Record<Backend, string> = {
   claude: "claude-sonnet-5",
   codex: "gpt-6-luna",
   cursor: "cursor/composer-2.5",
+  qoder: "qoder/auto",
   agy: "agy/gemini-4-carbon",
 };
 export const RECORD_CWD = "/tmp/sdk-capture";

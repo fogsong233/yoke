@@ -176,6 +176,9 @@ export class Source {
     );
   }
 
+  hasLocalAgents(backend: "agy" | "qoder") {
+    return this.library.hasLocalAgents(backend);
+  }
   setSubscribed(subscribed: boolean) {
     this.subscribed = subscribed;
     this.library.setGitPolling(subscribed);

@@ -106,6 +106,16 @@ export abstract class LocalWorkspaces {
     );
     this.projects = localProjects(baseDir, this.projectHost(), include);
   }
+  hasLocalAgents(backend: "agy" | "qoder"): boolean {
+    for (const ws of this.workspaces.values()) {
+      if (ws.isArchived || this.remote(ws.hostId)) continue;
+      for (const a of ws.agents.values())
+        if (backendForModel(a.info.model) === backend) return true;
+    }
+    return false;
+  }
+
+  protected refreshQuotaIfStale?(): void;
   protected abstract broadcastUI(msg: unknown): void;
   protected abstract remote(id: string): RemoteDevice | undefined;
   protected abstract refreshPr(w: Workspace): void;
@@ -648,6 +658,7 @@ export abstract class LocalWorkspaces {
       account,
     );
     this.projects.installTools(workspace, agent.id);
+    if (backend === "qoder") this.refreshQuotaIfStale?.();
     this.persistWorkspaceNow(workspace.id);
     // With its runtime state (effort, the levels it takes), as agent_updated sends it.
     const entry = workspace.agents.get(agent.id);

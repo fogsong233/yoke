@@ -6,6 +6,7 @@ import * as https from "https";
 import * as os from "os";
 import * as path from "path";
 import type { AccountConfig } from "../config/config";
+import { readQoderUsage } from "./session/qoder";
 import { readCodexRateLimits } from "./session/codex";
 import { agyBinary } from "./platform/executables";
 import type { RateLimitSnapshot } from "../protocol/session";
@@ -172,27 +173,88 @@ export function readAgyQuota(): Promise<QuotaEntry[] | null> {
   });
 }
 
-// Rate-limit utilisation of the local login and every configured account,
-// read from the headers of a minimal API request, and of the Codex login,
-// from its sessions' updates or a read of our own.
+async function readQoderQuota(): Promise<QuotaEntry[] | null> {
+  const info = await readQoderUsage();
+  const { remaining, total } = info?.userQuota ?? {};
+  if (
+    remaining == null ||
+    total == null ||
+    !Number.isFinite(remaining) ||
+    !Number.isFinite(total) ||
+    total <= 0 ||
+    remaining < 0 ||
+    remaining > total
+  )
+    return null;
+  return [
+    {
+      label: "Qoder CN",
+      source: "qoder",
+      fiveHour: null,
+      sevenDay: null,
+      credits: {
+        remaining,
+        total,
+        resetsAt: info?.expiresAt ? Math.floor(info.expiresAt / 1000) : undefined,
+      },
+      fetchedAt: Date.now(),
+    },
+  ];
+}
+
+class AgentQuota {
+  entries: QuotaEntry[] = [];
+  private readAt: number | null = null;
+  private reading = false;
+  constructor(
+    private active: () => boolean,
+    private read: () => Promise<QuotaEntry[] | null>,
+    private interval: number,
+  ) {}
+  refreshIfStale() {
+    if (!this.active()) {
+      this.entries = [];
+      this.readAt = null;
+      return;
+    }
+    if (this.reading || (this.readAt !== null && Date.now() - this.readAt < this.interval)) return;
+    this.reading = true;
+    this.readAt = Date.now();
+    void this.read()
+      .then((entries) => {
+        if (entries && this.active() && this.readAt !== null) this.entries = entries;
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.reading = false;
+      });
+  }
+}
+
 export class QuotaMonitor {
   private claude: QuotaEntry[] = [];
   private codex: QuotaEntry | null = null;
-  private agy: QuotaEntry[] = [];
+  private agy: AgentQuota;
+  private qoder: AgentQuota;
   private refreshedAt = 0;
-  private agyReadAt = 0;
-  private agyReading = false;
-
   constructor(
     private accounts: () => Record<string, AccountConfig>,
     private codexHome = process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"),
-    // Whether any agy agent exists, and how agy's quota is read.
-    private agyAgents: () => boolean = () => false,
-    private agyRead: () => Promise<QuotaEntry[] | null> = readAgyQuota,
-  ) {}
+    agyAgents: () => boolean = () => false,
+    agyRead: () => Promise<QuotaEntry[] | null> = readAgyQuota,
+    qoderAgents: () => boolean = () => false,
+  ) {
+    this.agy = new AgentQuota(agyAgents, agyRead, AGY_INTERVAL_MS);
+    this.qoder = new AgentQuota(qoderAgents, readQoderQuota, QUOTA_INTERVAL_MS);
+  }
 
   get entries(): QuotaEntry[] {
-    return [...this.claude, ...(this.codex ? [this.codex] : []), ...this.agy];
+    return [
+      ...this.claude,
+      ...(this.codex ? [this.codex] : []),
+      ...this.agy.entries,
+      ...this.qoder.entries,
+    ];
   }
 
   noteCodex(limits: RateLimitSnapshot): void {
@@ -213,30 +275,10 @@ export class QuotaMonitor {
   }
 
   refreshIfStale(): void {
-    this.refreshAgyIfStale();
+    this.agy.refreshIfStale();
+    this.qoder.refreshIfStale();
     if (Date.now() - this.refreshedAt < QUOTA_INTERVAL_MS) return;
     this.refresh();
-  }
-
-  // Never two at once; the pools go from the display with the last agent.
-  private refreshAgyIfStale(): void {
-    if (!this.agyAgents()) {
-      this.agy = [];
-      // The next agy agent gets its pools read at once.
-      this.agyReadAt = 0;
-      return;
-    }
-    if (this.agyReading || Date.now() - this.agyReadAt < AGY_INTERVAL_MS) return;
-    this.agyReading = true;
-    this.agyReadAt = Date.now();
-    void this.agyRead()
-      .then((entries) => {
-        if (entries && this.agyAgents()) this.agy = entries;
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.agyReading = false;
-      });
   }
 
   // The accounts changed: the next check refreshes.

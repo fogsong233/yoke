@@ -55,6 +55,8 @@ vi.mock("../../src/node/session/codex", () => ({
   },
 }));
 
+const qoder = vi.hoisted(() => vi.fn());
+vi.mock("../../src/node/session/qoder", () => ({ readQoderUsage: qoder }));
 import { QuotaMonitor, parseAgyQuota } from "../../src/node/quota";
 import type { QuotaEntry } from "../../src/protocol/device";
 
@@ -104,6 +106,57 @@ const window = (u: string, reset: string) => ({
 });
 
 describe("QuotaMonitor", () => {
+  it("polls Qoder only for active agents and keeps the last good credits during transient failures", async () => {
+    let active = false;
+    const monitor = new QuotaMonitor(
+      () => ({}),
+      undefined,
+      undefined,
+      undefined,
+      () => active,
+    );
+    qoder
+      .mockReset()
+      .mockResolvedValueOnce({ userQuota: { total: 0, remaining: 0 } })
+      .mockResolvedValueOnce({
+        userQuota: { total: 1651, remaining: 1200 },
+        expiresAt: 1798732800000,
+      })
+      .mockRejectedValueOnce(new Error("offline"));
+    const credits = () => monitor.entries.find((e) => e.source === "qoder");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      monitor.refreshIfStale();
+      expect(qoder).not.toHaveBeenCalled();
+      active = true;
+      monitor.refreshIfStale();
+      monitor.refreshIfStale();
+      await flush();
+      expect(qoder).toHaveBeenCalledTimes(1);
+      expect(credits()).toBeUndefined();
+      vi.setSystemTime(Date.now() + 300000);
+      monitor.refreshIfStale();
+      await flush();
+      expect(credits()).toMatchObject({
+        label: "Qoder CN",
+        fiveHour: null,
+        sevenDay: null,
+        credits: { total: 1651, remaining: 1200, resetsAt: 1798732800 },
+      });
+      monitor.refreshIfStale();
+      expect(qoder).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(Date.now() + 300000);
+      monitor.refreshIfStale();
+      await flush();
+      expect(credits()?.credits?.remaining).toBe(1200);
+      active = false;
+      monitor.refreshIfStale();
+      expect(credits()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads both windows per credential, skips failures and sorts by label", async () => {
     net.replies.set("tok-local", {
       headers: {

@@ -12,7 +12,6 @@ import { spawn } from "child_process";
 import { WebSocketServer, WebSocket } from "ws";
 import { Workspace } from "../../workspace/workspace";
 import { loadConfig } from "../../config/config";
-import { backendForModel } from "../../config/presets";
 import { LocalHost } from "../../node/session/host";
 import { completeDirs } from "../../node/repo/dirs";
 import { type SearchHit } from "../../workspace/history-service";
@@ -54,7 +53,9 @@ export class Server extends LocalWorkspaces {
     this.quota = new QuotaMonitor(
       () => this.config.accounts,
       undefined,
-      () => this.hasAgyAgents(),
+      () => this.hasLocalAgents("agy"),
+      undefined,
+      () => this.hasLocalAgents("qoder"),
     );
     this.core = new ServerCore({
       workspaces: this.workspaces,
@@ -217,15 +218,7 @@ export class Server extends LocalWorkspaces {
     if (host) this.core.requestPrRefresh(host, w.cwd);
     else this.git.requestPrRefresh(w.cwd);
   }
-  private hasAgyAgents(): boolean {
-    for (const ws of this.workspaces.values()) {
-      if (ws.isArchived || this.remote(ws.hostId)) continue;
-      for (const a of ws.agents.values()) if (backendForModel(a.info.model) === "agy") return true;
-    }
-    return false;
-  }
-
-  private refreshQuotaIfStale(): void {
+  protected refreshQuotaIfStale(): void {
     if (this.config.node.enabled && this.uiClients.size > 0) this.quota.refreshIfStale();
   }
 

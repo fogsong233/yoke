@@ -7,7 +7,7 @@ export function sessionEnvironment(
   account?: string,
 ): Record<string, string> | undefined {
   // agy runs on its own Google login.
-  if (backendForModel(model) === "agy") return undefined;
+  if (backendForModel(model) === "agy" || backendForModel(model) === "qoder") return undefined;
   if (backendForModel(model) === "cursor") {
     const key = config.cursor?.api_key;
     return key ? { CURSOR_API_KEY: key } : undefined;

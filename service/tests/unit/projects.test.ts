@@ -258,6 +258,8 @@ describe("panel tool arguments", () => {
     const worker = workerToolset(api, "ws-w", project, "/notes").instructions;
     for (const text of [set.instructions, worker]) {
       expect(text).toContain("Write to the user in 简体中文");
+      expect(text).toContain("Keep code, identifiers and commit messages in English.");
+      expect(text).toContain("in the language requested by the user, defaulting to 简体中文.");
     }
     expect(byName(set).start_session.description).toContain("a worktree, reused");
   });

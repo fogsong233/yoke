@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, vi } from "vitest";
 import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { QoderSession } from "../../src/node/session/qoder";
 import { ClaudeSession } from "../../src/node/session/claude";
 import type { StreamEvent } from "../../src/protocol/session";
 import { CodexSession } from "../../src/node/session/codex";
@@ -345,7 +346,13 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
     if (vi.isFakeTimers()) vi.setSystemTime(base + t);
   };
 
-  if (backend === "claude") {
+  if (backend === "qoder") {
+    QoderSession.replay = () => {
+      const feeder = new Feeder<unknown>();
+      live.feeder = feeder;
+      return feeder.iterable() as AsyncIterable<import("@qodercn-ai/qodercn-agent-sdk").SDKMessage>;
+    };
+  } else if (backend === "claude") {
     ClaudeSession.sdk = {
       query: () => {
         const feeder = new Feeder<unknown>();
@@ -460,6 +467,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
     // A wake-up still pending when the recording ends must not be sent once
     // its time comes: through the real SDK, or the next replay's player.
     for (const s of host.created) s.removeAllListeners("wakeDue");
+    QoderSession.replay = null;
     ClaudeSession.sdk = null;
     CodexSession.hooks = null;
     CursorSession.sdk = null;

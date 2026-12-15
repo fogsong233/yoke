@@ -12,7 +12,8 @@ export interface QuotaWindow {
 export interface QuotaEntry {
   label: string;
   // Absent: a Claude login (entries from before it was added).
-  source?: "claude" | "codex" | "agy";
+  source?: "claude" | "codex" | "agy" | "qoder";
+  credits?: { remaining: number; total: number; resetsAt?: number };
   fiveHour: QuotaWindow | null;
   sevenDay: QuotaWindow | null;
   fetchedAt: number;

@@ -13,6 +13,15 @@ import {
   supportsFastMode,
 } from "../../src/config/presets";
 
+it("routes Qoder CN models without Claude options", () => {
+  expect(MODEL_OPTIONS.find((m) => m.id === "qoder/auto")?.backend).toBe("qoder");
+  for (const id of ["qoder/auto", "qoder/future"]) {
+    expect(backendForModel(id)).toBe("qoder");
+    expect(effortLevelsForModel(id)).toEqual([]);
+    expect(supportsFastMode(id)).toBe(false);
+  }
+});
+
 describe("codex model presets", () => {
   it("lists current codex models with 1M variants and keeps retired ones in LEGACY_MODELS", () => {
     const codex = MODEL_OPTIONS.filter((m) => m.backend === "codex");

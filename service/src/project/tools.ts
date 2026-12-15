@@ -183,7 +183,7 @@ const ISSUES =
 
 // How the panel's agents talk to the user.
 const LANGUAGE =
-  "Write to the user in 简体中文: replies, questions, summaries. Code, identifiers, commit messages and the files you write stay in English.";
+  "Write to the user in 简体中文. Keep code, identifiers and commit messages in English. Write documents, reports, assignments and other deliverables in the language requested by the user, defaulting to 简体中文.";
 
 export function leadToolset(
   api: PanelApi,
@@ -699,7 +699,7 @@ const REPORT_REFUSAL =
 function projectView(notesDir: string): string[] {
   return [
     "A board task the lead started you on is doing already; one you take up, set to doing (it becomes yours). finish_task writes the context you pass it and moves your doing tasks to review; before it, delete what your work made obsolete (your own tasks stay). In between, write only when the plan changes: a task found or no longer needed, a decision the user settles with you, new work the user decides on with you, what your work showed elsewhere on the board.",
-    "When your work replaces something (a build system, a module, a test suite, an API, a workflow), it is done only when the old one is gone wherever it is described: docs, CLAUDE.md, skills, scripts, comments, tasks, issues, notes, and objectives (name those in finish_task: the lead deletes them). Search by its names; delete what applied only to the old one and keep what still holds. That is part of the task, not scope creep.",
+    "When your work replaces something (a build system, a module, a test suite, an API, a workflow), it is done only when the old one is gone wherever it is described: docs, AGENTS.md, skills, scripts, comments, tasks, issues, notes, and objectives (name those in finish_task: the lead deletes them). Search by its names; delete what applied only to the old one and keep what still holds. That is part of the task, not scope creep.",
     LIVE,
     ISSUES,
     `The project's notes are markdown files under ${notesDir}. When unsure what exactly the task is or what was decided (a long task, a compacted context), call current_task. When your work touches what another session did, read it (project_status, read_session) rather than asking the user.`,
@@ -709,7 +709,7 @@ function projectView(notesDir: string): string[] {
 
 // What an isolated worker is told instead.
 const OWN_TASK =
-  "You work on this one task alone, from what the task, the repository and the messages here say. The project's board, notes, issues, history and other sessions are not yours to look at, through tools or through the files behind them. When unsure what exactly the task is (a long task, a compacted context), call current_task. finish_task moves your tasks on the board to review. When your work replaces something (a module, an API, a workflow), it is done only when its traces are gone from the repository (docs, CLAUDE.md, skills, scripts, comments); name in finish_task what it replaced.";
+  "You work on this one task alone, from what the task, the repository and the messages here say. The project's board, notes, issues, history and other sessions are not yours to look at, through tools or through the files behind them. When unsure what exactly the task is (a long task, a compacted context), call current_task. finish_task moves your tasks on the board to review. When your work replaces something (a module, an API, a workflow), it is done only when its traces are gone from the repository (docs, AGENTS.md, skills, scripts, comments); name in finish_task what it replaced.";
 
 // A worker's tools; an isolated one, kept to its own task, gets only those
 // that report to the lead and recall the task. One that does not report

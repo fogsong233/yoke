@@ -59,7 +59,9 @@ export class ExecutionNode {
     this.quota = new QuotaMonitor(
       () => this.config.accounts,
       undefined,
-      () => [...this.sessions.values()].some((e) => e.s.getState().config.backend === "agy"),
+      () => this.hasAgents("agy"),
+      undefined,
+      () => this.hasAgents("qoder"),
     );
     this.channel = this.newChannel();
     if (this.config.node.portable) {
@@ -73,6 +75,12 @@ export class ExecutionNode {
     }
     this.watch(base);
     this.connect();
+  }
+  private hasAgents(backend: "agy" | "qoder") {
+    return (
+      this.source?.hasLocalAgents(backend) ||
+      [...this.sessions.values()].some((e) => e.s.getState().config.backend === backend)
+    );
   }
   private newChannel() {
     return new Channel(
