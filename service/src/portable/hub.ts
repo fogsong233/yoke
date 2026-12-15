@@ -199,7 +199,8 @@ export class Libraries {
     if (asProject)
       return { cwd: o.list.projects.find((p) => p.id === key)!.root, projectId: key, hostId };
     const w = o.list.workspaces.find((w) => w.id === key)!;
-    return { cwd: w.cwd, projectId: w.projectLink?.projectId, base: w.pr?.base, hostId };
+    const base = w.git ? (w.pr?.base ?? null) : w.pr?.base;
+    return { cwd: w.cwd, projectId: w.projectLink?.projectId, base, hostId };
   }
   view() {
     const listings = [...this.owners.values()].map((o) => o.list);

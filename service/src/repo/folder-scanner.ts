@@ -22,6 +22,8 @@ interface FolderState {
 export class FolderScanner<T extends GitTarget> {
   private scanning = false;
   private cache = new Map<string, FolderState>();
+  private refreshing = new Map<string, Promise<FolderState>>();
+  private generation = 0;
 
   constructor(
     private targets: () => T[],
@@ -40,29 +42,57 @@ export class FolderScanner<T extends GitTarget> {
     if (entry) entry.prFetchedAt = 0;
   }
 
+  clear(): void {
+    this.generation++;
+    this.cache.clear();
+    this.refreshing.clear();
+    this.scanning = false;
+  }
+
   async scan(): Promise<void> {
     if (this.scanning) return;
     this.scanning = true;
+    const generation = this.generation;
     try {
-      const live = this.targets();
-      const cwds = [...new Set(live.map((t) => t.cwd))];
+      const folders = new Map<string, T[]>();
+      for (const target of this.targets()) {
+        const group = folders.get(target.cwd);
+        if (group) group.push(target);
+        else folders.set(target.cwd, [target]);
+      }
       for (const cwd of this.cache.keys()) {
-        if (!cwds.includes(cwd)) this.cache.delete(cwd);
+        if (!folders.has(cwd) && !this.refreshing.has(cwd)) this.cache.delete(cwd);
       }
       await Promise.all(
-        cwds.map((cwd) =>
-          this.scanFolder(
-            cwd,
-            live.filter((t) => t.cwd === cwd),
-          ),
-        ),
+        Array.from(folders, async ([cwd, targets]) => {
+          const { git, pr } = await this.refresh(cwd);
+          if (generation !== this.generation) return;
+          for (const target of targets) {
+            if (target.git === git && target.pr === pr) continue;
+            target.git = git;
+            target.pr = pr;
+            this.onChange(target);
+          }
+        }),
       );
     } finally {
-      this.scanning = false;
+      if (generation === this.generation) this.scanning = false;
     }
   }
 
-  private async scanFolder(cwd: string, targets: T[]): Promise<void> {
+  async refresh(cwd: string): Promise<{ git: GitInfo | null; pr: PrInfo | null }> {
+    const pending = this.refreshing.get(cwd);
+    if (pending) return pending;
+    const work = this.scanFolder(cwd);
+    this.refreshing.set(cwd, work);
+    try {
+      return await work;
+    } finally {
+      if (this.refreshing.get(cwd) === work) this.refreshing.delete(cwd);
+    }
+  }
+
+  private async scanFolder(cwd: string): Promise<FolderState> {
     const first = !this.cache.has(cwd);
     const entry = this.cache.get(cwd) ?? { git: null, pr: null, prBranch: null, prFetchedAt: 0 };
     this.cache.set(cwd, entry);
@@ -84,14 +114,7 @@ export class FolderScanner<T extends GitTarget> {
       if (!samePr(entry.pr, next)) entry.pr = next;
     }
 
-    // Push to every target that is out of date: the folder changed, or the
-    // target never received this folder's info.
-    for (const t of targets) {
-      if (t.git === entry.git && t.pr === entry.pr) continue;
-      t.git = entry.git;
-      t.pr = entry.pr;
-      this.onChange(t);
-    }
+    return entry;
   }
 }
 
@@ -108,6 +131,7 @@ function samePr(a: PrInfo | null, b: PrInfo | null): boolean {
     a.url === b.url &&
     a.title === b.title &&
     a.state === b.state &&
+    a.base === b.base &&
     a.draft === b.draft &&
     a.checks === b.checks
   );

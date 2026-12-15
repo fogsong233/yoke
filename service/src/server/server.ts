@@ -13,6 +13,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import {
   Workspace,
   WorkspaceCallbacks,
+  normalizeEvents,
+  type Message,
   type ProjectLink,
   type WorkspaceInfo,
 } from "../workspace/workspace";
@@ -72,7 +74,11 @@ const execFileAsync = promisify(execFile);
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
 type Peer = WebSocket | ((reply: unknown) => void);
-type LibraryMode = { host: Host; publish: (body: Record<string, unknown>) => void };
+type LibraryMode = {
+  host: Host;
+  publish: (body: Record<string, unknown>) => void;
+  pollGit: boolean;
+};
 
 export class Server {
   private libraries?: Libraries;
@@ -158,8 +164,7 @@ export class Server {
       this.listening = Promise.resolve(0);
       this.restoreState(index);
       this.history.changed();
-      void this.git.scan();
-      this.branchTimer = setInterval(() => void this.git.scan(), 3000);
+      this.setLibraryGitPolling(library.pollGit);
       this.sweepArchives();
       this.archiveTimer = setInterval(() => this.sweepArchives(), 3600_000);
       return;
@@ -180,7 +185,7 @@ export class Server {
       this.uploadsDir,
       baseDir,
       (id) => this.workspaces.get(id)?.cwd ?? this.libraries?.resource(id, false)?.cwd,
-      (id) => this.workspaces.get(id)?.pr?.base ?? this.libraries?.resource(id, false)?.base,
+      (id) => this.diffBase(id),
       (id) => this.projects.paths(id),
       undefined,
       (id) => {
@@ -209,6 +214,7 @@ export class Server {
           : scopedSettings(baseDir, "device", body);
       },
       () => this.libraries,
+      (id) => this.cachedDiffBase(this.workspaces.get(id)),
     );
     this.httpServer = http.createServer((req, res) => this.http.handle(req, res));
     this.wss = new WebSocketServer({
@@ -243,42 +249,10 @@ export class Server {
         else this.onConnect(ws);
       });
     });
-    this.heartbeatTimer = setInterval(() => this.sweepDeadClients(), HEARTBEAT_INTERVAL_MS);
-
     this.restoreState();
     for (const id of Object.keys(this.config.nodes)) this.attachLibrary(this.remote(id)!);
     // The search index catches up with the history in the background.
     this.history.changed();
-    this.statusTimer = setInterval(() => this.broadcastSystemStatus(), 3000);
-    this.branchTimer = setInterval(() => {
-      void this.git.scan();
-      for (const h of this.hostRegistry.getAll())
-        if (h instanceof RemoteHost && h.connected) {
-          if (!this.scanners.has(h.id))
-            this.scanners.set(
-              h.id,
-              new GitScanner(
-                () =>
-                  [...this.workspaces.values()].filter((w) => !w.isArchived && w.hostId === h.id),
-                (w) =>
-                  this.broadcastUI({
-                    type: "workspace_git_update",
-                    workspaceId: w.id,
-                    git: w.git,
-                    pr: w.pr,
-                  }),
-                (cwd) => h.request("git", { cwd }),
-                (cwd, branch) => h.request("pr", { cwd, branch }),
-              ),
-            );
-          void this.scanners
-            .get(h.id)!
-            .scan()
-            .catch(() => {});
-        }
-    }, 3000);
-    void this.git.scan();
-    this.quotaTimer = setInterval(() => this.refreshQuotaIfStale(), 60_000);
     this.sweepArchives();
     this.archiveTimer = setInterval(() => this.sweepArchives(), 3600_000);
 
@@ -290,6 +264,18 @@ export class Server {
         resolve(bound);
       }),
     );
+  }
+
+  setLibraryGitPolling(enabled: boolean): void {
+    if (!this.library) throw Error("No local library");
+    if (enabled && !this.branchTimer) {
+      void this.git.scan();
+      this.branchTimer = setInterval(() => void this.git.scan(), 3000);
+    } else if (!enabled && this.branchTimer) {
+      clearInterval(this.branchTimer);
+      this.branchTimer = null;
+      this.clearGitState();
+    }
   }
 
   librarySnapshot() {
@@ -492,6 +478,79 @@ export class Server {
     this.broadcastUI(this.getSystemStatus());
   }
 
+  private scanVisibleGit(): void {
+    void this.git.scan();
+    for (const h of this.hostRegistry.getAll()) {
+      if (!(h instanceof RemoteHost) || !h.connected) continue;
+      void this.remoteScanner(h)
+        .scan()
+        .catch(() => {});
+    }
+  }
+
+  private remoteScanner(h: RemoteHost): GitScanner<Workspace> {
+    const existing = this.scanners.get(h.id);
+    if (existing) return existing;
+    const scanner = new GitScanner(
+      () => [...this.workspaces.values()].filter((w) => !w.isArchived && w.hostId === h.id),
+      (w) =>
+        this.broadcastUI({
+          type: "workspace_git_update",
+          workspaceId: w.id,
+          git: w.git,
+          pr: w.pr,
+        }),
+      (cwd) => h.request("git", { cwd }),
+      (cwd, branch) => h.request("pr", { cwd, branch }),
+    );
+    this.scanners.set(h.id, scanner);
+    return scanner;
+  }
+
+  private async diffBase(id: string): Promise<string | null | undefined> {
+    const w = this.workspaces.get(id);
+    if (!w) return;
+    const cached = this.cachedDiffBase(w);
+    if (cached !== undefined) return cached;
+    try {
+      return (await this.git.refresh(w.cwd)).pr?.base;
+    } catch {
+      return w.pr?.base;
+    }
+  }
+
+  private cachedDiffBase(w?: Workspace): string | null | undefined {
+    return w?.git ? (w.pr?.base ?? null) : w?.pr?.base;
+  }
+
+  private startClientPolling(): void {
+    this.heartbeatTimer = setInterval(() => this.sweepDeadClients(), HEARTBEAT_INTERVAL_MS);
+    this.statusTimer = setInterval(() => this.broadcastSystemStatus(), 3000);
+    this.branchTimer = setInterval(() => this.scanVisibleGit(), 3000);
+    this.quotaTimer = setInterval(() => this.refreshQuotaIfStale(), 60_000);
+    this.scanVisibleGit();
+  }
+
+  private stopClientPolling(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.statusTimer) clearInterval(this.statusTimer);
+    if (this.branchTimer) {
+      clearInterval(this.branchTimer);
+      this.clearGitState();
+    }
+    if (this.quotaTimer) clearInterval(this.quotaTimer);
+    this.heartbeatTimer = this.statusTimer = this.branchTimer = this.quotaTimer = null;
+  }
+
+  private clearGitState(): void {
+    this.git.clear();
+    for (const scanner of this.scanners.values()) scanner.clear();
+    for (const w of this.workspaces.values()) {
+      w.git = null;
+      w.pr = null;
+    }
+  }
+
   // settings.json holds several independent values; patch rather than
   // overwrite so one writer does not wipe the others.
   private updateSettings(patch: Partial<RuntimeSettings>): void {
@@ -505,6 +564,7 @@ export class Server {
 
   private broadcastUI(msg: unknown): void {
     if (this.library) return this.library.publish(msg as Record<string, unknown>);
+    if (this.uiClients.size === 0) return;
     const data = JSON.stringify(msg);
     for (const ws of this.uiClients) {
       if (ws.readyState === WebSocket.OPEN) ws.send(data);
@@ -524,6 +584,7 @@ export class Server {
 
   private onConnect(ws: WebSocket): void {
     this.uiClients.add(ws);
+    if (this.uiClients.size === 1) this.history.warm();
     this.alive.add(ws);
     ws.on("pong", () => this.alive.add(ws));
     // ws emits 'error' for frames it cannot parse (invalid UTF-8, bad
@@ -548,6 +609,7 @@ export class Server {
 
     ws.on("close", () => {
       this.uiClients.delete(ws);
+      if (this.uiClients.size === 0) this.stopClientPolling();
     });
 
     this.projects.showAllAwaiting();
@@ -577,40 +639,34 @@ export class Server {
     });
     this.sendJson(ws, this.getSystemStatus());
     this.refreshQuotaIfStale();
+    if (this.uiClients.size === 1) this.startClientPolling();
   }
 
   private handleMessage(ws: Peer, msg: Record<string, unknown>): void | Promise<void> {
     switch (msg.type) {
       case "load_messages": {
         const workspace = this.workspaces.get(msg.workspaceId as string);
-        if (workspace && this.ensureLoaded(workspace)) {
-          const before = (msg.before as number) ?? Infinity;
-          const limit = Math.min((msg.limit as number) ?? 50, 200);
-          const all = workspace.getMessages();
-          const older = before === Infinity ? all : all.filter((m) => m.timestamp < before);
-          // A prompt and its reply often share a millisecond, and the client
-          // only knows the oldest message it has, not which of its same-ms
-          // neighbours it has: send all of them on top of the page (the client
-          // drops duplicates by id).
-          const tied = before === Infinity ? [] : all.filter((m) => m.timestamp === before);
-          const page = [...older.slice(-limit), ...tied];
-          this.sendJson(ws, {
-            type: "workspace_messages",
-            workspaceId: workspace.id,
-            messages: summarizeMessages(page),
-            hasMore: older.length > limit,
-            // Echoed so the client can tell an older page from a resync of
-            // the newest one (the latter replaces, the former prepends).
-            before: before === Infinity ? null : before,
-          });
-        }
+        if (!workspace) return;
+        const before = (msg.before as number) ?? Infinity;
+        const limit = Math.min((msg.limit as number) ?? 50, 200);
+        const page = this.messagePage(workspace, before, limit);
+        if (!page) return;
+        this.sendJson(ws, {
+          type: "workspace_messages",
+          workspaceId: workspace.id,
+          messages: summarizeMessages(page.messages),
+          hasMore: page.hasMore,
+          // Echoed so the client can tell an older page from a resync of
+          // the newest one (the latter replaces, the former prepends).
+          before: before === Infinity ? null : before,
+        });
         return;
       }
 
       case "load_message_details": {
         const workspace = this.workspaces.get(msg.workspaceId as string);
-        if (!workspace || !this.ensureLoaded(workspace)) return;
-        const message = workspace.getMessages().find((m) => m.id === msg.messageId);
+        if (!workspace) return;
+        const message = this.readMessage(workspace, msg.messageId);
         if (!message) return;
         this.sendJson(ws, {
           type: "message_details",
@@ -623,8 +679,9 @@ export class Server {
 
       case "load_subagent_events": {
         const workspace = this.workspaces.get(msg.workspaceId as string);
-        if (workspace && this.ensureLoaded(workspace)) {
-          const message = workspace.getMessages().find((m) => m.id === msg.messageId);
+        if (workspace) {
+          const message = this.readMessage(workspace, msg.messageId);
+          if (message === null) return;
           const ev = message?.events?.find((e) => e.subagent?.taskId === msg.taskId);
           this.sendJson(ws, {
             type: "subagent_events",
@@ -890,7 +947,7 @@ export class Server {
 
       case "clear_context": {
         const workspace = this.workspaces.get(msg.workspaceId as string);
-        if (workspace) {
+        if (workspace && this.ensureLoaded(workspace)) {
           workspace.clearContext(msg.agentId as string);
           this.persistWorkspace(workspace.id);
         }
@@ -917,6 +974,54 @@ export class Server {
 
       default:
         this.sendJson(ws, { type: "error", message: `Unknown message type: ${String(msg.type)}` });
+    }
+  }
+
+  private messagePage(
+    w: Workspace,
+    before: number,
+    limit: number,
+  ): { messages: Message[]; hasMore: boolean } | undefined {
+    if (
+      w.isArchived &&
+      !w.messagesLoaded &&
+      (before === Infinity || Number.isFinite(before)) &&
+      Number.isInteger(limit) &&
+      limit > 0
+    ) {
+      try {
+        const page = historyOf(this.baseDir).page(w.id, before, limit);
+        for (const message of page.messages) {
+          if (message.events) normalizeEvents(message.events);
+        }
+        return page;
+      } catch (e) {
+        this.reportHistoryReadError(w, e);
+        return;
+      }
+    }
+    if (!this.ensureLoaded(w)) return;
+    const all = w.getMessages();
+    const older = before === Infinity ? all : all.filter((m) => m.timestamp < before);
+    // A prompt and its reply often share a millisecond. Include every
+    // message at the cursor so the client can deduplicate them by id.
+    const tied = before === Infinity ? [] : all.filter((m) => m.timestamp === before);
+    return { messages: [...older.slice(-limit), ...tied], hasMore: older.length > limit };
+  }
+
+  private readMessage(w: Workspace, id: unknown): Message | null | undefined {
+    if (typeof id !== "string") return;
+    if (!w.isArchived || w.messagesLoaded) {
+      if (this.ensureLoaded(w)) return w.getMessages().find((m) => m.id === id);
+      return null;
+    }
+    try {
+      const message = historyOf(this.baseDir).message(w.id, id);
+      if (message?.events) normalizeEvents(message.events);
+      return message;
+    } catch (e) {
+      this.reportHistoryReadError(w, e);
+      return null;
     }
   }
 
@@ -1066,6 +1171,8 @@ export class Server {
     account?: string,
     effort?: string,
   ): void {
+    if (!this.ensureLoaded(workspace))
+      throw Error(`History of "${workspace.name}" could not be read`);
     const preset = MODEL_OPTIONS.find((m) => m.id === model);
     const backend = backendForModel(model);
     const agent = workspace.addAgent(
@@ -1177,7 +1284,7 @@ export class Server {
 
   private removeAgent(workspaceId: string, agentId: string): void {
     const workspace = this.workspaces.get(workspaceId);
-    if (!workspace) return;
+    if (!workspace || !this.ensureLoaded(workspace)) return;
 
     const dropped = workspace.removeAgent(agentId);
     if (!dropped) return;
@@ -1506,7 +1613,7 @@ systemctl --user restart agent-team-server
   // ---- Archiving -------------------------------------------------------
   // An archived workspace stays in the list but costs nothing: its history
   // is on disk only, its idle CLI child processes are gone, and the branch
-  // scanner skips it. Any interaction that needs the history restores it.
+  // scanner skips it. Browsing reads from disk without loading the transcript.
 
   // False when the history on disk cannot be read; the workspace then stays
   // unloaded so nothing saves an empty history over it.
@@ -1516,13 +1623,17 @@ systemctl --user restart agent-team-server
       ws.setMessages(loadWorkspaceMessages(this.baseDir, ws.id));
       return true;
     } catch (e) {
-      console.error(`[state] ${ws.id}: history unreadable`, e);
-      this.broadcastUI({
-        type: "error",
-        message: `History of "${ws.name}" could not be read: ${e instanceof Error ? e.message : String(e)}`,
-      });
+      this.reportHistoryReadError(ws, e);
       return false;
     }
+  }
+
+  private reportHistoryReadError(ws: Workspace, error: unknown): void {
+    console.error(`[state] ${ws.id}: history unreadable`, error);
+    this.broadcastUI({
+      type: "error",
+      message: `History of "${ws.name}" could not be read: ${error instanceof Error ? error.message : String(error)}`,
+    });
   }
 
   private archiveWorkspace(workspaceId: string, auto: boolean): void {
@@ -1573,8 +1684,6 @@ systemctl --user restart agent-team-server
     const cutoff = Date.now() - days * 86400_000;
     for (const ws of this.workspaces.values()) {
       if (ws.isArchived) {
-        // Browsing an archived workspace loads its history; let it go again
-        // once nothing is happening there.
         if (ws.messagesLoaded && ws.isIdle) this.unload(ws);
         continue;
       }
@@ -1800,16 +1909,13 @@ systemctl --user restart agent-team-server
   }
 
   close(): void {
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.stopClientPolling();
     for (const h of this.hostRegistry.getAll()) if (h instanceof RemoteHost) h.channel.close();
     this.browser?.close();
     this.projects.close();
     if (!this.library) fs.unwatchFile(path.join(this.baseDir, "config.toml"));
     for (const t of this.retryTimers.values()) clearTimeout(t);
-    if (this.statusTimer) clearInterval(this.statusTimer);
-    if (this.branchTimer) clearInterval(this.branchTimer);
     if (this.archiveTimer) clearInterval(this.archiveTimer);
-    if (this.quotaTimer) clearInterval(this.quotaTimer);
     // Turns cut short are saved as such.
     for (const ws of this.workspaces.values()) {
       try {

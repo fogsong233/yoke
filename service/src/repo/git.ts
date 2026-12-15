@@ -163,7 +163,11 @@ export function parsePrJson(raw: unknown): PrInfo | null {
   };
 }
 
-export async function getPrInfo(cwd: string, branch: string | null): Promise<PrInfo | null> {
+export async function getPrInfo(
+  cwd: string,
+  branch: string | null,
+  timeout = 10000,
+): Promise<PrInfo | null> {
   if (!branch || branch === "main" || branch === "master" || branch === "HEAD") return null;
   const out = await run(
     "gh",
@@ -175,7 +179,7 @@ export async function getPrInfo(cwd: string, branch: string | null): Promise<PrI
       "number,url,title,state,isDraft,statusCheckRollup,baseRefName",
     ],
     cwd,
-    10000,
+    timeout,
   );
   if (!out?.trim()) return null;
   try {

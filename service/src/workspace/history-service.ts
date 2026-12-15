@@ -20,6 +20,10 @@ import {
 // A question that runs longer is abandoned: the worker restarted, an SQL
 // query's process killed.
 const TIMEOUT_MS = 20_000;
+const IDLE_MS = 60_000;
+
+export type WorkerRequest = { id: number; changed: true } | { id: number; req: IndexRequest };
+export type WorkerReply = { idle: number } | { id: number; result?: unknown; error?: string };
 
 export interface NamedSession {
   id: string;
@@ -38,24 +42,31 @@ export class HistoryService {
   >();
   private nextId = 0;
   private notifyTimer: NodeJS.Timeout | null = null;
-  private readonly workerFile = path.join(__dirname, "history-worker.js");
+  private idleTimer: NodeJS.Timeout | null = null;
+  private readonly usesWorker: boolean;
 
   constructor(
     readonly file: string,
     readonly historyFile: string,
-  ) {}
+    private readonly workerFile = path.join(__dirname, "history-worker.js"),
+  ) {
+    this.usesWorker = fs.existsSync(workerFile);
+  }
 
   // The history changed on disk.
   changed(): void {
-    if (!fs.existsSync(this.workerFile)) {
+    if (!this.usesWorker) {
       this.local?.markDirty();
       return;
     }
     if (this.notifyTimer) return;
-    this.notifyTimer = setTimeout(() => {
-      this.notifyTimer = null;
-      this.ensureWorker().postMessage({ changed: true });
-    }, 1000);
+    if (!this.worker && !fs.existsSync(this.historyFile)) return;
+    this.clearIdleTimer();
+    this.notifyTimer = setTimeout(() => this.publishChange(), 1000);
+  }
+
+  warm(): void {
+    if (this.usesWorker && !this.worker && fs.existsSync(this.historyFile)) this.publishChange();
   }
 
   search(query: SearchQuery): Promise<SearchResult> {
@@ -114,7 +125,7 @@ export class HistoryService {
   async sql(query: string, sessions: SessionRow[], maxRows: number): Promise<SqlResult> {
     // The index there and caught up first.
     await this.entries("", []);
-    if (!fs.existsSync(this.workerFile)) {
+    if (!this.usesWorker) {
       return querySql(this.file, this.historyFile, query, sessions, maxRows);
     }
     return new Promise((resolve, reject) => {
@@ -156,6 +167,7 @@ export class HistoryService {
   }
 
   async close(): Promise<void> {
+    this.clearIdleTimer();
     if (this.notifyTimer) clearTimeout(this.notifyTimer);
     this.notifyTimer = null;
     this.local?.close();
@@ -167,7 +179,7 @@ export class HistoryService {
   }
 
   private request(req: IndexRequest): Promise<unknown> {
-    if (!fs.existsSync(this.workerFile)) {
+    if (!this.usesWorker) {
       try {
         this.local ??= new HistoryIndex(this.file, this.historyFile);
         return Promise.resolve(answer(this.local, req, Infinity));
@@ -175,13 +187,10 @@ export class HistoryService {
         return Promise.reject(e instanceof Error ? e : new Error(String(e)));
       }
     }
+    this.clearIdleTimer();
     const worker = this.ensureWorker();
     // A change not passed on yet goes first, so the answer includes it.
-    if (this.notifyTimer) {
-      clearTimeout(this.notifyTimer);
-      this.notifyTimer = null;
-      worker.postMessage({ changed: true });
-    }
+    if (this.notifyTimer) this.publishChange();
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -190,8 +199,14 @@ export class HistoryService {
         this.restart();
       }, TIMEOUT_MS);
       this.waiting.set(id, { resolve, reject, timer });
-      worker.postMessage({ id, req });
+      worker.postMessage({ id, req } satisfies WorkerRequest);
     });
+  }
+
+  private publishChange(): void {
+    if (this.notifyTimer) clearTimeout(this.notifyTimer);
+    this.notifyTimer = null;
+    this.ensureWorker().postMessage({ id: ++this.nextId, changed: true } satisfies WorkerRequest);
   }
 
   private ensureWorker(): Worker {
@@ -199,7 +214,18 @@ export class HistoryService {
     const worker = new Worker(this.workerFile, {
       workerData: { file: this.file, historyFile: this.historyFile },
     });
-    worker.on("message", (msg: { id: number; result?: unknown; error?: string }) => {
+    worker.on("message", (msg: WorkerReply) => {
+      if (this.worker !== worker) return;
+      if ("idle" in msg) {
+        if (msg.idle !== this.nextId || this.notifyTimer || this.waiting.size) return;
+        this.clearIdleTimer();
+        this.idleTimer = setTimeout(() => {
+          this.idleTimer = null;
+          this.worker = null;
+          void worker.terminate();
+        }, IDLE_MS).unref();
+        return;
+      }
       const w = this.waiting.get(msg.id);
       if (!w) return;
       this.waiting.delete(msg.id);
@@ -210,6 +236,7 @@ export class HistoryService {
     worker.on("error", (e) => console.error("[history-index] worker failed:", e));
     worker.on("exit", () => {
       if (this.worker !== worker) return;
+      this.clearIdleTimer();
       this.worker = null;
       this.fail(new Error("The history index stopped; ask again"));
     });
@@ -218,7 +245,13 @@ export class HistoryService {
     return worker;
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
   private restart(): void {
+    this.clearIdleTimer();
     const worker = this.worker;
     this.worker = null;
     this.fail(new Error("The history index was restarted; ask again"));

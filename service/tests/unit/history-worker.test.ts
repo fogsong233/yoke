@@ -37,14 +37,13 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-type Internals = { workerFile: string; worker: Worker | null };
+type Internals = { worker: Worker | null };
 
 function setup() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-worker-"));
   const historyFile = path.join(base, "history.db");
   const db = new HistoryDb(historyFile);
-  const threaded = new HistoryService(path.join(base, "index-worker.db"), historyFile);
-  (threaded as unknown as Internals).workerFile = workerFile;
+  const threaded = new HistoryService(path.join(base, "index-worker.db"), historyFile, workerFile);
   const local = new HistoryService(path.join(base, "index-local.db"), historyFile);
   cleanups.push(
     () => fs.rmSync(base, { recursive: true, force: true }),
@@ -103,6 +102,27 @@ const history: Message[] = [
 ];
 
 describe("the history index in its worker thread", () => {
+  it("releases a caught-up thread and reopens it for the next search", async () => {
+    const { threaded, save, worker } = setup();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const search = (term: string) => threaded.search({ terms: [term], limit: 10 });
+    save("w1", [msg("m1", "the original transcript", 100)]);
+    expect((await search("original")).hits).toHaveLength(1);
+    const first = worker()!;
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+    const exited = new Promise<void>((resolve) => first.once("exit", () => resolve()));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await exited;
+    expect(worker()).toBeNull();
+
+    save("w1", [msg("m1", "the edited transcript", 100)]);
+    threaded.warm();
+    expect(worker()).not.toBeNull();
+    expect((await search("original")).hits).toHaveLength(0);
+    expect((await search("edited")).hits).toHaveLength(1);
+    expect(worker()).not.toBe(first);
+  });
+
   it("answers every kind of question as it does in-process, errors included", async () => {
     const { threaded, local, save, worker } = setup();
     save("w1", history);

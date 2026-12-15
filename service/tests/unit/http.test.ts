@@ -13,6 +13,7 @@ import { expectPrivate } from "./private-files";
 import { Auth } from "../../src/server/auth";
 import { HttpHandler } from "../../src/server/http";
 import type { AuthConfig } from "../../src/config/config";
+import type { RemoteHost } from "../../src/session/remote";
 
 vi.mock("fs", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
@@ -101,6 +102,39 @@ afterAll(async () => {
   await new Promise<void>((r) => server.close(() => r()));
   fs.rmSync(base, { recursive: true, force: true });
   vi.restoreAllMocks();
+});
+
+it("forwards a remote subdirectory diff without looking up the local pull request", async () => {
+  const lookup = vi.fn(() => Promise.reject(new Error("Unexpected PR lookup")));
+  const remoteRequest = vi.fn(() => Promise.resolve({ files: [] }));
+  const remote = { connected: true, request: remoteRequest } as unknown as RemoteHost;
+  const handler = new HttpHandler(
+    new Auth(() => null),
+    web,
+    uploads,
+    base,
+    () => "/workspace",
+    lookup,
+    undefined,
+    undefined,
+    undefined,
+    () => remote,
+  );
+  const remoteHttp = http.createServer((req, res) => handler.handle(req, res));
+  await new Promise<void>((resolve) => remoteHttp.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = remoteHttp.address() as net.AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}/api/diff?ws=sample&dir=child`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ files: [] });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(remoteRequest).toHaveBeenCalledExactlyOnceWith(
+      "file",
+      expect.objectContaining({ op: "/api/diff", query: { ws: "sample", dir: "child" } }),
+    );
+  } finally {
+    await new Promise<void>((resolve) => remoteHttp.close(() => resolve()));
+  }
 });
 
 describe("session cookies", () => {

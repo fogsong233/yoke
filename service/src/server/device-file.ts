@@ -2,6 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { resolveFilePath, readFileView } from "../repo/files";
 import { fileDiff, changes } from "../repo/diff";
+import { getPrInfo } from "../repo/git";
 import { openInVSCode } from "../repo/vscode";
 import { resolveProjectPath, findBySuffix, boardRef } from "../project/paths";
 
@@ -19,13 +20,17 @@ export async function deviceFile(
 ) {
   if (op.startsWith("/api/diff")) {
     const dir = resolveFilePath(cwd, q.dir || ".");
-    return op.endsWith("/file")
-      ? fileDiff(
-          dir,
-          { path: q.path ?? "", oldPath: q.old || undefined, untracked: q.untracked === "1" },
-          q.against ?? "",
-        )
-      : changes(dir, dir === cwd ? base : null);
+    if (op.endsWith("/file"))
+      return fileDiff(
+        dir,
+        { path: q.path ?? "", oldPath: q.old || undefined, untracked: q.untracked === "1" },
+        q.against ?? "",
+      );
+    if (dir !== cwd) return changes(dir);
+    return changes(
+      dir,
+      base === undefined ? async (branch) => (await getPrInfo(cwd, branch, 4000))?.base : base,
+    );
   }
   const input = q.path || ".";
   const abs = project ? resolveProjectPath(input, cwd) : resolveFilePath(cwd, input);

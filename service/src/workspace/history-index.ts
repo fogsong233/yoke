@@ -276,6 +276,7 @@ export class HistoryIndex {
   // Set when the history changed; the next sync compares the two files.
   private dirty = true;
   private todo: Array<{ session: string; message: string }> = [];
+  private next = 0;
 
   constructor(
     readonly file: string,
@@ -361,24 +362,28 @@ export class HistoryIndex {
       this.dirty = false;
       try {
         this.todo = this.changes();
+        this.next = 0;
       } catch (e) {
         this.dirty = true;
         throw e;
       }
     }
-    while (this.todo.length && Date.now() - start < budgetMs) {
-      const { session, message } = this.todo.shift()!;
+    while (this.next < this.todo.length && Date.now() - start < budgetMs) {
+      const { session, message } = this.todo[this.next++];
       try {
         this.indexMessage(session, message);
       } catch (e) {
         console.error(`[history-index] ${session} ${message}:`, e);
       }
     }
-    return this.todo.length === 0;
+    if (this.next < this.todo.length) return false;
+    this.todo = [];
+    this.next = 0;
+    return true;
   }
 
   get pending(): number {
-    return this.todo.length + (this.dirty ? 1 : 0);
+    return this.todo.length - this.next + (this.dirty ? 1 : 0);
   }
 
   // Final messages whose text is not indexed as it is now, and indexed ones
@@ -387,27 +392,27 @@ export class HistoryIndex {
     const source = this.openSource();
     if (!source) return [];
     const key = (s: string, m: string) => `${s}\n${m}`;
-    const indexed = new Map(
-      (
-        this.db.prepare("select session, message, hash from docs").all() as Array<{
-          session: string;
-          message: string;
-          hash: string;
-        }>
-      ).map((d) => [key(d.session, d.message), d.hash]),
-    );
+    const indexed = new Map<string, string>();
+    for (const row of this.db
+      .prepare("select session, message, hash from docs")
+      .iterate() as Iterable<{
+      session: string;
+      message: string;
+      hash: string;
+    }>) {
+      indexed.set(key(row.session, row.message), row.hash);
+    }
     const out: Array<{ session: string; message: string }> = [];
-    const present = new Set<string>();
     for (const r of source
       .prepare("select session, id, hash, status from messages order by session, seq")
-      .all() as Array<{ session: string; id: string; hash: string; status: string }>) {
+      .iterate() as Iterable<{ session: string; id: string; hash: string; status: string }>) {
       const k = key(r.session, r.id);
-      present.add(k);
+      const hash = indexed.get(k);
+      indexed.delete(k);
       if (r.status === "streaming" || r.status === "queued") continue;
-      if (indexed.get(k) !== r.hash) out.push({ session: r.session, message: r.id });
+      if (hash !== r.hash) out.push({ session: r.session, message: r.id });
     }
     for (const k of indexed.keys()) {
-      if (present.has(k)) continue;
       const [session, message] = k.split("\n");
       out.push({ session, message });
     }

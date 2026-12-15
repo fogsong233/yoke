@@ -158,16 +158,24 @@ export class Source {
     private base: string,
     publish: (body: Record<string, unknown>) => void,
     host?: Host,
+    private subscribed = true,
   ) {
     this.id = identity(base);
     this.rememberSecrets();
     this.library = new Library(
       base,
       (frame) => {
-        if (!this.closed) publish(this.clean(frame));
+        if (!this.closed && (this.subscribed || frame.type === "default_account"))
+          publish(this.clean(frame));
       },
       host,
+      this.subscribed,
     );
+  }
+
+  setSubscribed(subscribed: boolean) {
+    this.subscribed = subscribed;
+    this.library.setGitPolling(subscribed);
   }
   private rememberSecrets() {
     const cfg = loadConfig(this.base);

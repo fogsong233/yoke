@@ -238,7 +238,7 @@ export class Panel {
     if (w)
       return {
         cwd: w.cwd,
-        base: w.pr?.base,
+        base: w.git ? (w.pr?.base ?? null) : w.pr?.base,
         hostId: w.hostId,
         projectId: w.projectLink?.projectId,
       };

@@ -1,11 +1,6 @@
 import { parentPort, workerData } from "worker_threads";
-import {
-  answer,
-  HistoryIndex,
-  querySql,
-  type IndexRequest,
-  type SqlRequest,
-} from "./history-index";
+import { answer, HistoryIndex, querySql, type SqlRequest } from "./history-index";
+import type { WorkerReply, WorkerRequest } from "./history-service";
 
 // As a worker thread: keeps the search index up to date in the background,
 // in short slices so a question never waits long behind it, and answers the
@@ -16,6 +11,7 @@ if (parentPort) {
   const { file, historyFile } = workerData as { file: string; historyFile: string };
   const index = new HistoryIndex(file, historyFile);
   let pumping = false;
+  let lastId: number;
   const pump = () => {
     try {
       pumping = !index.sync(200);
@@ -24,26 +20,30 @@ if (parentPort) {
       pumping = false;
     }
     if (pumping) setImmediate(pump);
+    else port.postMessage({ idle: lastId } satisfies WorkerReply);
   };
   const wake = () => {
     if (pumping) return;
     pumping = true;
     setImmediate(pump);
   };
-  port.on("message", (msg: { changed: true } | { id: number; req: IndexRequest }) => {
+  port.on("message", (msg: WorkerRequest) => {
+    lastId = msg.id;
     if ("changed" in msg) {
       index.markDirty();
       wake();
       return;
     }
     try {
-      port.postMessage({ id: msg.id, result: answer(index, msg.req, 100) });
+      port.postMessage({ id: msg.id, result: answer(index, msg.req, 100) } satisfies WorkerReply);
     } catch (e) {
-      port.postMessage({ id: msg.id, error: e instanceof Error ? e.message : String(e) });
+      port.postMessage({
+        id: msg.id,
+        error: e instanceof Error ? e.message : String(e),
+      } satisfies WorkerReply);
     }
     wake();
   });
-  wake();
 } else {
   let input = "";
   process.stdin.setEncoding("utf-8");

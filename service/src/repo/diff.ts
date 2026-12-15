@@ -147,11 +147,14 @@ async function topLevel(dir: string): Promise<string> {
   return path.normalize(fromMsysPath(top));
 }
 
-export async function changes(dir: string, prBase?: string | null): Promise<Changes> {
+export async function changes(
+  dir: string,
+  prBase?: string | null | ((branch: string | null) => Promise<string | null | undefined>),
+): Promise<Changes> {
   const top = await topLevel(dir);
   // Detached: none. Named even before the first commit.
   const branch = (await git(top, ["symbolic-ref", "--quiet", "--short", "HEAD"]))?.trim() || null;
-  const base = await baseOf(top, prBase);
+  const base = await baseOf(top, typeof prBase === "function" ? await prBase(branch) : prBase);
   const fork = base ? (await git(top, ["merge-base", base, "HEAD"]))?.trim() : null;
   const against = fork || ((await verify(top, "HEAD")) ? "HEAD" : EMPTY_TREE);
   const [names, nums, others] = await Promise.all([

@@ -38,7 +38,7 @@ export class ExecutionNode {
   private metrics: DeviceSettings["metrics"];
   private account: string | null;
   private timer?: NodeJS.Timeout;
-  private refresh: NodeJS.Timeout;
+  private refresh?: NodeJS.Timeout;
   private ws?: WebSocket;
   private stopped = false;
   private delay = 500;
@@ -65,10 +65,10 @@ export class ExecutionNode {
         base,
         (frame) => this.publishFrame(frame),
         host instanceof LocalHost ? new LocalHost("local", "Local") : host,
+        false,
       );
     }
     this.watch(base);
-    this.refresh = setInterval(() => this.publish(true), 10000);
     this.connect();
   }
   private newChannel() {
@@ -76,9 +76,13 @@ export class ExecutionNode {
       (method, data) => this.handle(method, data),
       (online, reset) => {
         this.subscribed = false;
+        this.source?.setSubscribed(false);
+        clearInterval(this.refresh);
+        this.refresh = undefined;
         if (reset) this.disposeSessions();
         if (online) {
           this.delay = 500;
+          this.refresh = setInterval(() => this.publish(true), 10000);
           this.publish(true);
         }
       },
@@ -227,6 +231,7 @@ export class ExecutionNode {
       case "subscribe_library":
         if (!this.source || this.source.id !== id) throw Error("Unknown library");
         this.subscribed = true;
+        this.source.setSubscribed(true);
         this.publishFrame({ type: "library_snapshot", ...this.source.snapshot() });
         return;
       case "library":

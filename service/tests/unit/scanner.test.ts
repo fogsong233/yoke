@@ -144,4 +144,49 @@ describe("GitScanner", () => {
     await first;
     expect(git.prCalls).toHaveLength(1);
   });
+
+  it("shares one targeted refresh between a diff request and a polling pass", async () => {
+    const t = target("a", "/r");
+    let complete!: (value: GitInfo) => void;
+    const status = vi.fn(() => new Promise<GitInfo>((resolve) => (complete = resolve)));
+    const scanner = new GitScanner(
+      () => [t],
+      () => {},
+      status,
+    );
+    git.pr.set("/r@feat", { ...pr(1), base: "develop" });
+    const diff = scanner.refresh("/r");
+    const poll = scanner.scan();
+    expect(status).toHaveBeenCalledExactlyOnceWith("/r");
+    complete(info("feat"));
+    expect((await diff).pr?.base).toBe("develop");
+    await poll;
+    expect(t.pr?.base).toBe("develop");
+  });
+
+  it("discards a scan that finishes after its cache was cleared", async () => {
+    const t = target("a", "/r");
+    let complete!: (value: GitInfo) => void;
+    const status = vi
+      .fn<() => Promise<GitInfo>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<GitInfo>((resolve) => {
+            complete = resolve;
+          }),
+      )
+      .mockResolvedValue(info("new"));
+    const scanner = new GitScanner(
+      () => [t],
+      () => {},
+      status,
+    );
+    const old = scanner.scan();
+    scanner.clear();
+    await scanner.scan();
+    expect(t.git?.branch).toBe("new");
+    complete(info("old"));
+    await old;
+    expect(t.git?.branch).toBe("new");
+  });
 });

@@ -53,11 +53,50 @@ export class HistoryDb {
   load(session: string): Message[] {
     const rows = this.db
       .prepare("select body, hash, seq from messages where session = ? order by seq")
-      .all(session) as Array<{ body: string; hash: string; seq: number }>;
-    const messages = rows.map((r) => JSON.parse(r.body) as Message);
-    this.written.set(session, new Map(messages.map((m, i) => [m.id, rows[i].hash])));
-    this.nextSeq.set(session, rows.length ? rows[rows.length - 1].seq + 1 : 0);
+      .iterate(session) as Iterable<{ body: string; hash: string; seq: number }>;
+    const messages: Message[] = [];
+    const written = new Map<string, string>();
+    let nextSeq = 0;
+    for (const row of rows) {
+      const message = JSON.parse(row.body) as Message;
+      messages.push(message);
+      written.set(message.id, row.hash);
+      nextSeq = row.seq + 1;
+    }
+    this.written.set(session, written);
+    this.nextSeq.set(session, nextSeq);
     return messages;
+  }
+
+  page(session: string, before: number, limit: number): { messages: Message[]; hasMore: boolean } {
+    const older = (
+      before === Infinity
+        ? this.db
+            .prepare("select body from messages where session = ? order by seq desc limit ?")
+            .all(session, limit + 1)
+        : this.db
+            .prepare(
+              "select body from messages where session = ? and ts < ? order by seq desc limit ?",
+            )
+            .all(session, before, limit + 1)
+    ) as Array<{ body: string }>;
+    const hasMore = older.length > limit;
+    if (hasMore) older.pop();
+    older.reverse();
+    if (before !== Infinity) {
+      const tied = this.db
+        .prepare("select body from messages where session = ? and ts = ? order by seq")
+        .iterate(session, before) as Iterable<{ body: string }>;
+      for (const row of tied) older.push(row);
+    }
+    return { messages: older.map((r) => JSON.parse(r.body) as Message), hasMore };
+  }
+
+  message(session: string, id: string): Message | undefined {
+    const row = this.db
+      .prepare("select body from messages where session = ? and id = ?")
+      .get(session, id) as { body: string } | undefined;
+    return row && (JSON.parse(row.body) as Message);
   }
 
   // Writes the messages in `changed` (every one, compared by content, for

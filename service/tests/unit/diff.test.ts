@@ -1,11 +1,13 @@
 // A branch's changes against its base, in a real repository: a clone of an
 // "origin" with a feature branch, committed and uncommitted work.
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { changes, fileDiff, NotARepository } from "../../src/repo/diff";
+import * as gitInfo from "../../src/repo/git";
+import { deviceFile } from "../../src/server/device-file";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -91,6 +93,33 @@ describe("a branch's changes", () => {
     git(work, "fetch", "-q", "origin");
     expect((await changes(work, "release")).base).toBe("origin/release");
     expect((await changes(work, "no-such-branch")).base).toBe("origin/main");
+  });
+
+  it("resolves a cold device diff against its pull request branch", async () => {
+    const { origin, work, git } = repo();
+    git(origin, "branch", "release");
+    git(work, "fetch", "-q", "origin");
+    const pr = vi.spyOn(gitInfo, "getPrInfo").mockResolvedValue({
+      number: 1,
+      url: "https://example.invalid/pr/1",
+      title: "PR",
+      state: "open",
+      draft: false,
+      checks: null,
+      base: "release",
+    });
+    try {
+      const request = { op: "/api/diff", cwd: work, project: false, query: {} };
+      expect(await deviceFile(request, work)).toMatchObject({ base: "origin/release" });
+      expect(pr).toHaveBeenCalledWith(work, "feature", 4000);
+      pr.mockClear();
+      expect(await deviceFile({ ...request, base: null }, work)).toMatchObject({
+        base: "origin/main",
+      });
+      expect(pr).not.toHaveBeenCalled();
+    } finally {
+      pr.mockRestore();
+    }
   });
 
   it("with no base, shows what is not committed", async () => {

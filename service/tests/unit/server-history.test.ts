@@ -23,6 +23,7 @@ import { Server } from "../../src/server/server";
 import { ClaudeSession } from "../../src/session/claude";
 import { HistoryDb } from "../../src/workspace/history-db";
 import { historyFile } from "../../src/workspace/state";
+import { GitScanner } from "../../src/repo/scanner";
 
 const ENV_KEYS = ["HOME", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"];
 let savedEnv: Record<string, string | undefined>;
@@ -202,6 +203,203 @@ function rows(base: string, session: string): Array<Pick<Message, "id" | "status
 }
 
 describe("a real server saving histories", () => {
+  it("persists transcript changes after browsing an archive", async () => {
+    const { base, web } = seed([ws("ws-a", [msg("first", "old reply", 700)], 5)]);
+    const { frames, send, stop } = await start(base, web);
+    try {
+      send({ type: "load_messages", workspaceId: "ws-a" });
+      await until(
+        () => frames.some((frame) => frame.type === "workspace_messages"),
+        "archive page",
+      );
+      send({ type: "clear_context", workspaceId: "ws-a", agentId: "a-1" });
+      await until(() => frames.some((frame) => frame.type === "new_message"), "context clear");
+    } finally {
+      stop();
+    }
+    expect(rows(base, "ws-a").map((m) => m.content)).toEqual([
+      "old reply",
+      "A **A** context cleared",
+    ]);
+  });
+
+  it("uses the known diff base while Git status is being refreshed", async () => {
+    const { base, web } = seed([ws("ws-a", [])]);
+    const server = new Server(0, base, web);
+    try {
+      await server.listening;
+      const w = server["workspaces"].get("ws-a")!;
+      w.git = { branch: "feature", dirty: 0, ahead: 1, behind: 0 };
+      w.pr = {
+        number: 1,
+        url: "https://example.invalid/pr/1",
+        title: "PR",
+        state: "open",
+        draft: false,
+        checks: null,
+        base: "release",
+      };
+      const refresh = vi
+        .spyOn(server["git"], "refresh")
+        .mockResolvedValue({ git: w.git, pr: null });
+      expect(await server["diffBase"](w.id)).toBe("release");
+      expect(refresh).not.toHaveBeenCalled();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("rechecks the diff base after the last browser went away", async () => {
+    const { base, web } = seed([ws("ws-a", [])]);
+    const { server, stop } = await start(base, web);
+    try {
+      const w = server["workspaces"].get("ws-a")!;
+      w.git = { branch: "feature", dirty: 0, ahead: 1, behind: 0 };
+      w.pr = {
+        number: 1,
+        url: "https://example.invalid/pr/1",
+        title: "PR",
+        state: "open",
+        draft: false,
+        checks: null,
+        base: "release",
+      };
+      const nextGit = { ...w.git, branch: "other" };
+      const nextPr = { ...w.pr, base: "main" };
+      server["stopClientPolling"]();
+      vi.spyOn(server["git"], "refresh").mockResolvedValue({
+        git: nextGit,
+        pr: nextPr,
+      });
+      expect(await server["diffBase"](w.id)).toBe("main");
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["load_messages", "load_message_details", "load_subagent_events"])(
+    "reports an unreadable archived transcript for %s",
+    async (type) => {
+      const { base, web } = seed([ws("ws-a", [msg("a0", "archived", 700)], 5)]);
+      const db = new DatabaseSync(historyFile(base));
+      db.prepare("update messages set body = ? where session = ? and id = ?").run(
+        "{",
+        "ws-a",
+        "a0",
+      );
+      db.close();
+      const { frames, send, stop } = await start(base, web);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        send({ type, workspaceId: "ws-a", messageId: "a0", taskId: "task" });
+        await vi.waitFor(
+          () =>
+            expect(frames.find((frame) => frame.type === "error")?.message).toContain(
+              'History of "ws-a" could not be read',
+            ),
+          { timeout: 500 },
+        );
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it("pages and expands an archive without loading the whole transcript", async () => {
+    const { base, web } = seed([
+      ws(
+        "ws-a",
+        [
+          msg("a0", "earliest", 700),
+          msg("a1", "older", 800),
+          msg("a2", "tied before the page", 900),
+          msg("a3", "tied on the page", 900, {
+            events: [
+              {
+                kind: "subagent_start",
+                content: "",
+                subagent: {
+                  taskId: "task",
+                  description: "Read the file",
+                  status: "running",
+                  events: [{ kind: "text", content: "File was read." }],
+                },
+              },
+            ],
+          }),
+          msg("a4", "newest", 1000),
+        ],
+        5,
+      ),
+    ]);
+    const { frames, send, live, stop } = await start(base, web);
+    const request = async (type: string, reply: string, fields: Record<string, unknown>) => {
+      const start = frames.length;
+      send({ type, workspaceId: "ws-a", ...fields });
+      await until(() => frames.slice(start).some((f) => f.type === reply), reply);
+      return frames.slice(start).find((f) => f.type === reply);
+    };
+    try {
+      const latest = await request("load_messages", "workspace_messages", { limit: 2 });
+      expect((latest?.messages as Message[]).map((m) => m.id)).toEqual(["a3", "a4"]);
+      const older = await request("load_messages", "workspace_messages", {
+        before: T0 + 900,
+        limit: 1,
+      });
+      expect((older?.messages as Message[]).map((m) => m.id)).toEqual(["a1", "a2", "a3"]);
+      expect(older?.hasMore).toBe(true);
+      const details = await request("load_message_details", "message_details", { messageId: "a3" });
+      expect(details?.events).toMatchObject([{ subagent: { status: "stopped", eventCount: 1 } }]);
+      const task = await request("load_subagent_events", "subagent_events", {
+        messageId: "a3",
+        taskId: "task",
+      });
+      expect(task?.events).toEqual([{ kind: "text", content: "File was read." }]);
+      expect(live("ws-a").messages).toHaveLength(0);
+      expect(rows(base, "ws-a")).toHaveLength(5);
+    } finally {
+      stop();
+    }
+  });
+
+  it("polls Git while a browser is connected and refreshes immediately on reconnect", async () => {
+    const { base, web } = seed([]);
+    const scan = vi.spyOn(GitScanner.prototype, "scan").mockResolvedValue();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const server = new Server(0, base, web);
+    let socket: WebSocket | undefined;
+    try {
+      const port = await server.listening;
+      const connect = async () => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+        socket = ws;
+        await new Promise<void>((resolve, reject) => {
+          ws.once("open", resolve);
+          ws.once("error", reject);
+        });
+        return ws;
+      };
+      vi.advanceTimersByTime(3000);
+      expect(scan).not.toHaveBeenCalled();
+      const first = await connect();
+      expect(scan).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(3000);
+      expect(scan).toHaveBeenCalledTimes(2);
+      await new Promise<void>((resolve) => {
+        first.once("close", () => resolve());
+        first.close();
+      });
+      vi.advanceTimersByTime(3000);
+      expect(scan).toHaveBeenCalledTimes(2);
+      await connect();
+      expect(scan).toHaveBeenCalledTimes(3);
+    } finally {
+      socket?.terminate();
+      server.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("saves a finished message an event changes later (a background task's end)", async () => {
     const { base, web } = seed([ws("ws-a", [msg("a1", "started a task", 1000)])]);
     vi.spyOn(console, "log").mockImplementation(() => {});

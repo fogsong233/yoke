@@ -35,14 +35,20 @@ export class Library {
     base: string,
     publish: (frame: Record<string, unknown>) => void,
     host: Host = new LocalHost("local", "Local"),
+    pollGit = true,
   ) {
     if (host.type !== "local" || host.id !== "local") throw Error("Local host required");
     this.server = new Server(0, base, "", {
       host,
+      pollGit,
       publish: (frame) => {
         if (!this.closed) publish(frame);
       },
     });
+  }
+
+  setGitPolling(enabled: boolean) {
+    if (!this.closed) this.server.setLibraryGitPolling(enabled);
   }
 
   snapshot() {

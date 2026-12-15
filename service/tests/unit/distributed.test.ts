@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { Server } from "../../src/server/server";
 import { ExecutionNode } from "../../src/session/node";
 import { FakeHost } from "./fakes";
+import { GitScanner } from "../../src/repo/scanner";
 import { parseConfig } from "../../src/config/config";
 import type { HostInfo } from "../../src/session/host";
 import type { WorkspaceInfo, Message } from "../../src/workspace/workspace";
@@ -40,6 +41,52 @@ it("keeps local defaults and rejects ambiguous or insecure node identities", () 
     ),
   ).toThrow();
 });
+
+it("starts portable Git scans on subscription and stops them when the center disconnects", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-polling-"));
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  let library: string | undefined;
+  const hub = new Channel(
+    (method, payload) => {
+      if (method === "settings") library = (payload as { library?: string }).library;
+    },
+    () => {},
+  );
+  wss.on("connection", (ws) => hub.attach(ws));
+  const scan = vi.spyOn(GitScanner.prototype, "scan").mockResolvedValue();
+  onTestFinished(() => {
+    hub.close();
+    wss.close();
+    vi.useRealTimers();
+    scan.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+  });
+  await once(wss, "listening");
+  const address = wss.address() as { port: number };
+  fs.writeFileSync(
+    path.join(dir, "config.toml"),
+    `[server]\nenabled=false\n[node]\nportable=true\nid="node"\nurl="ws://127.0.0.1:${address.port}/api/node"\ntoken="${key()}"\n`,
+  );
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const node = new ExecutionNode(dir, new FakeHost());
+  try {
+    await vi.waitFor(() => expect(library).toBeDefined());
+    vi.advanceTimersByTime(3000);
+    expect(scan).not.toHaveBeenCalled();
+    hub.notify("subscribe_library", { id: library });
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
+    vi.advanceTimersByTime(3000);
+    expect(scan).toHaveBeenCalledTimes(2);
+
+    hub.disconnect();
+    await vi.waitFor(() => expect(node["channel"].connected).toBe(false));
+    vi.advanceTimersByTime(3000);
+    expect(scan).toHaveBeenCalledTimes(2);
+  } finally {
+    node.close();
+  }
+});
+
 it("routes two outbound nodes, replays a broken stream and keeps the center usable offline", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "distributed-"));
   const a = key(),

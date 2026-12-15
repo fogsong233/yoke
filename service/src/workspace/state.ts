@@ -163,7 +163,7 @@ export function loadAll(
       throw new Error(`${file} still holds its messages, from before history.db`);
     }
     if (stripProviderEnv(ws)) writeJson(file, ws);
-    // Archived histories stay on disk until opened.
+    // Leave archived histories unloaded at startup.
     if (!ws.archivedAt) {
       try {
         ws.messages = loadWorkspaceMessages(baseDir, id);

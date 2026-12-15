@@ -60,7 +60,9 @@ export class HttpHandler {
     // A workspace's folder, for file paths relative to it.
     private cwdOf: (workspaceId: string) => string | undefined = () => undefined,
     // The base branch of the workspace's pull request, if it has one.
-    private prBaseOf: (workspaceId: string) => string | null | undefined = () => undefined,
+    private prBaseOf: (
+      workspaceId: string,
+    ) => string | null | undefined | Promise<string | null | undefined> = () => undefined,
     private projectOf: (projectId: string) => ProjectPaths | undefined = () => undefined,
     private openFile: (file: string, line: number | undefined) => Promise<void> = openInVSCode,
     // The notes of the project a workspace belongs to.
@@ -68,6 +70,7 @@ export class HttpHandler {
     private device?: (id: string, project: boolean) => RemoteHost | undefined,
     private settings?: (host: string | null, body?: unknown) => Promise<unknown>,
     private libraries?: () => Libraries | undefined,
+    private cachedPrBaseOf: (workspaceId: string) => string | null | undefined = () => undefined,
   ) {}
 
   handle(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -144,8 +147,10 @@ export class HttpHandler {
             cwd,
             project,
             op: pathname,
-            base: this.prBaseOf(id),
             query: Object.fromEntries(url.searchParams),
+            ...(pathname === "/api/diff" && {
+              base: source ? source.base : this.cachedPrBaseOf(id),
+            }),
           };
           const ref = input.trim().replaceAll("\\", "/");
           const projectId = source?.projectId;
@@ -509,7 +514,7 @@ export class HttpHandler {
           },
           q("against"),
         )
-      : changes(dir, dir === cwd ? this.prBaseOf(ws) : null);
+      : Promise.resolve(dir === cwd ? this.prBaseOf(ws) : null).then((base) => changes(dir, base));
     work.then(
       (body) => reply(200, body),
       (e: unknown) =>
