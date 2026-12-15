@@ -2908,6 +2908,13 @@ button.action-target:hover {
   overflow: hidden;
   white-space: nowrap;
 }
+.status-value[data-credits] {
+  flex-wrap: wrap;
+}
+.status-value[data-credits] .status-pct {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .status-bar {
   width: 60px;
   height: 5px;

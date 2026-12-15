@@ -24,6 +24,7 @@ export function useDrafts(workspaces: Workspace[], nav: Navigation) {
         {
           ...route,
           workspace: id ?? undefined,
+          add: undefined,
           file: undefined,
           agents: undefined,
           drawer: undefined,
@@ -81,7 +82,7 @@ export function App() {
     <NavigationContext.Provider value={nav}>
       <WidgetsContext.Provider value={theme.widgets ?? {}}>
         {theme.Root ? <theme.Root {...props}>{workspace}</theme.Root> : workspace}
-        {route.settings && (
+        {route.settings && (server.initialized || route.settings === "Appearance") && (
           <SettingsDialog
             selectedTab={route.settings}
             onTab={(settings) => nav.patch({ settings }, "replace")}

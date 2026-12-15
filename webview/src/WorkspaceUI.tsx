@@ -724,6 +724,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     ? projects.find((p) => p.id === activeWs.projectLink!.projectId)
     : undefined;
   const boardProject = projects.find((p) => p.id === boardProjectId);
+  useEffect(() => {
+    if (server.initialized && boardProjectId && !boardProject)
+      nav.patch({ board: undefined }, "replace");
+  }, [server.initialized, boardProjectId, boardProject, nav]);
   const onRenameProject = useCallback(
     (name: string) => {
       if (boardProjectId) renameProject(boardProjectId, name);
@@ -1208,10 +1212,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
 
   useEffect(() => {
     if (!activeWsId && sortedWorkspaces.length > 0) setActiveWsId(sortedWorkspaces[0].id);
-    if (activeWsId && workspaces.length > 0 && !workspaces.find((w) => w.id === activeWsId)) {
+    if (activeWsId && server.initialized && !workspaces.find((w) => w.id === activeWsId)) {
       setActiveWsId(sortedWorkspaces[0]?.id ?? null);
     }
-  }, [sortedWorkspaces, activeWsId, workspaces, setActiveWsId]);
+  }, [sortedWorkspaces, activeWsId, workspaces, setActiveWsId, server.initialized]);
 
   useLayoutEffect(() => {
     if (!hasActive) return;
@@ -2712,7 +2716,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
             );
           })()}
 
-        {addAgentFor && (
+        {addAgentFor && addAgentFor === activeWs?.id && (
           <AddAgentDialog
             expressive={expressive}
             presets={presets}

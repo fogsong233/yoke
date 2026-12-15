@@ -452,6 +452,52 @@ it.each(["one-dark", "lagoon", "bloom"])(
   },
 );
 
+describe("cold links", () => {
+  function init(hash: string) {
+    history.replaceState(null, "", hash);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ version: "v", groups: [] })));
+    render(<App />);
+    const sock = FakeSocket.instances.at(-1)!;
+    act(() => sock.open());
+    sock.receive({
+      type: "init",
+      hosts: [{ id: "local", type: "local", connected: true, label: "Local" }],
+      workspaces: [{ ...portableWorkspace, hostId: "local", portable: false }],
+      projects: [],
+      config: {
+        presets: [],
+        models: [{ id: "gpt-6.3-astra", label: "GPT", backend: "codex" }],
+        commands: [],
+        hosts: {},
+      },
+    });
+    return sock;
+  }
+  it("waits for actual models before adding a member", () => {
+    const sock = init("#/workspace/w1/add-agent");
+    fireEvent.click(screen.getByText("Add"));
+    expect(sock.frames().find((f) => f.type === "add_agent")).toMatchObject({
+      workspaceId: "w1",
+      model: "gpt-6.3-astra",
+    });
+  });
+  it.each(["#/workspace/deleted/add-agent", "#/project/deleted/board"])(
+    "removes stale targets for %s",
+    (hash) => {
+      init(hash);
+      expect(location.hash).toBe("#/workspace/w1");
+      expect(screen.queryByText("Add Agent")).toBeNull();
+    },
+  );
+  it("keeps the requested settings page until host discovery", async () => {
+    init("#/settings/accounts");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(location.hash).toBe("#/settings/accounts");
+    expect(screen.getByText("Accounts").getAttribute("aria-pressed")).toBe("true");
+  });
+});
 it("opens shared settings links and keeps the current theme and tab in sync", async () => {
   history.replaceState(null, "", "#/settings/appearance");
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ version: "v", groups: [] })));
@@ -3814,8 +3860,8 @@ it("keeps desktop Bloom ready for typing with fixed usage and switches both cont
       expect(document.querySelector(".input-row .btn-attach:enabled")).toBeTruthy();
       const usage = screen.getByRole("region", { name: "Usage and accounts" });
       expect(usage.textContent).toContain("34%");
-      expect(usage.textContent).toContain("Studio 5h");
-      expect(usage.querySelector(".usage-scroll")?.textContent).toContain("Studio 7d");
+      expect(usage.querySelector(".usage-peak")?.textContent).toContain("Studio 7d");
+      expect(usage.querySelector(".usage-scroll")?.textContent).toContain("Studio 5h");
       expect(usage.querySelectorAll(".drawer-diagnostics button")).toHaveLength(2);
     };
     desktop();

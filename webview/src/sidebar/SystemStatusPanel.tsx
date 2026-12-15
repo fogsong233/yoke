@@ -171,17 +171,19 @@ function StatusBar({
   label,
   pct,
   extra,
+  credits,
   resetAt,
 }: {
   label: string;
   pct: number;
   extra?: string;
+  credits?: boolean;
   resetAt?: number;
 }) {
   return (
     <div className="status-item" data-long={label.length > 12 || undefined}>
       <span className="status-label">{label}</span>
-      <span className="status-value">
+      <span className="status-value" data-credits={credits}>
         <span className="status-bar">
           <span
             className="status-bar-fill"
@@ -312,6 +314,7 @@ export function SystemStatusPanel({
               <StatusBar
                 key={q.label + "-credits"}
                 label={tag}
+                credits
                 pct={Math.round((100 * (total - remaining)) / total)}
                 extra={remaining + " / " + total + " Credits left"}
                 resetAt={resetsAt}

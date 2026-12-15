@@ -443,6 +443,7 @@ export function useServer() {
   const [projects, setProjects] = useState<Project[]>([]);
   // By project; a project with no issues has no entry.
   const [issues, setIssues] = useState<Record<string, IssueModules>>({});
+  const [initialized, setInitialized] = useState(false);
   const [connected, setConnected] = useState(false);
   const [presets, setPresets] = useState<AgentPreset[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
@@ -536,6 +537,7 @@ export function useServer() {
     (msg: Record<string, unknown>) => {
       switch (msg.type) {
         case "init": {
+          setInitialized(true);
           const buildId = msg.buildId as string | undefined;
           if (buildId && buildIdRef.current && buildIdRef.current !== buildId) {
             // The server was redeployed while we were connected; pick up the
@@ -1157,6 +1159,7 @@ export function useServer() {
       setProjects(MOCK_PROJECTS);
       setPresets(MOCK_PRESETS);
       setModels(MOCK_MODELS);
+      setInitialized(true);
       setSystemStatus(MOCK_SYSTEM_STATUS);
       setConnected(true);
       return;
@@ -1210,6 +1213,7 @@ export function useServer() {
     projects,
     issues,
     connected,
+    initialized,
     managedCenter,
     presets,
     models,

@@ -9,6 +9,8 @@ import { startAppearance } from "../src/appearance";
 import { Appearance } from "../src/workspace/Appearance";
 import { useLongPress } from "../src/ui/useLongPress";
 import activity from "../src/themes/bloom/activity.css?raw";
+import { SystemStatusPanel } from "../src/sidebar/SystemStatusPanel";
+import classic from "../src/styles.css?raw";
 import drawer from "../src/themes/bloom/drawer.css?raw";
 import bloom from "../src/themes/bloom/styles.css?raw";
 import { PHONE } from "../src/viewport/viewport";
@@ -1288,6 +1290,38 @@ it("ranks all windows by unrounded usage above the pinned diagnostics", () => {
   expect(details.hasAttribute("open")).toBe(false);
 });
 
+it("keeps credits and metrics legible in desktop and classic sidebars", () => {
+  const panel = {
+    accounts: [],
+    defaultAccount: null,
+    onSetDefault: vi.fn(),
+    status: {
+      metrics: { cpuUsage: 31, memTotal: 34567, memUsed: 16000 },
+      quota: [
+        {
+          label: "Qoder CN",
+          source: "qoder" as const,
+          fiveHour: null,
+          sevenDay: null,
+          fetchedAt: 0,
+          credits: { remaining: 1200, total: 1651, resetsAt: Date.now() + 445500000 },
+        },
+      ],
+    },
+  };
+  const view = render(<SystemStatusPanel {...panel} tools={<span />} fixedUsage />);
+  expect(
+    view.container.querySelector("section.drawer-usage .usage-peak .credits-unit")?.textContent,
+  ).toContain("Credits");
+  expect(view.container.textContent).toContain("31%");
+  expect(drawer).toContain("details.drawer-usage:not([open]) .usage-peak .credits-unit");
+  view.rerender(<SystemStatusPanel {...panel} />);
+  expect(view.container.querySelector("[data-credits] .status-pct")?.textContent).toContain(
+    "1200 / 1651 Credits left",
+  );
+  expect(view.container.querySelector("[data-credits] .status-reset")).not.toBeNull();
+  expect(classic).toMatch(/\.status-value\[data-credits\] \.status-pct\s*\{[^}]*white-space: normal/);
+});
 it("compares credits before rounding, preserves ties and drops a missing Qoder quota", () => {
   const p = props();
   const codex = {

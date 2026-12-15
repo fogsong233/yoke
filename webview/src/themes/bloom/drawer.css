@@ -965,7 +965,7 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .drawer-usage:not([open]) .usage-peak .credits-unit {
+    details.drawer-usage:not([open]) .usage-peak .credits-unit {
       display: none;
     }
     .credits-left {
