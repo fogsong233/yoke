@@ -204,6 +204,144 @@ function rows(base: string, session: string): Array<Pick<Message, "id" | "status
 }
 
 describe("a real server saving histories", () => {
+  it("retries a failed maintenance save before releasing history on a later sweep", async () => {
+    const { base, web } = seed([ws("quiet", [msg("first", "old reply", 700)])]);
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const server = new Server(0, base, web);
+    try {
+      await server.listening;
+      const w = server["workspaces"].get("quiet")!;
+      w.messages[0].content = "updated";
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(HistoryDb.prototype, "save").mockImplementationOnce(() => {
+        throw Error("Temporary write failure");
+      });
+      await vi.advanceTimersByTimeAsync(3600_000);
+      expect(w.messagesLoaded).toBe(true);
+      expect(rows(base, w.id)[0].content).toBe("old reply");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(w.messagesLoaded).toBe(true);
+      expect(rows(base, w.id)[0].content).toBe("updated");
+      await vi.advanceTimersByTimeAsync(3600_000 - 5000);
+      expect(w.messagesLoaded).toBe(false);
+      expect(w.isArchived).toBe(false);
+    } finally {
+      server.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases a reopened local transcript during maintenance without a restart", async () => {
+    const old = Date.now() - 3600_000;
+    const state = ws("quiet", [msg("first", "old reply", 0, { timestamp: old })]);
+    state.state.createdAt = old;
+    const { base, web } = seed([state]);
+    const { server, send, stop } = await start(base, web);
+    const workspace = server["workspaces"].get("quiet")!;
+    try {
+      expect(workspace.messagesLoaded).toBe(false);
+      send({ type: "clear_context", workspaceId: workspace.id, agentId: "a-1" });
+      await until(() => workspace.messages.length === 2, "reopen on a workspace action");
+      server["persistWorkspaceNow"](workspace.id);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const now = Date.now();
+      vi.setSystemTime(now + 29 * 60_000);
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(true);
+      vi.setSystemTime(now + 31 * 60_000);
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(false);
+      expect(workspace.isArchived).toBe(false);
+      expect(rows(base, workspace.id).map((m) => m.content)).toEqual([
+        "old reply",
+        "A **A** context cleared",
+      ]);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a transcript during an asynchronous local command and releases it after completion", async () => {
+    const { base, web } = seed([ws("quiet", [msg("first", "existing reply", 700)])]);
+    const { server, send, stop } = await start(base, web);
+    const workspace = server["workspaces"].get("quiet")!;
+    const session = workspace.agents.get("a-1")!.session as ClaudeSession;
+    let finish!: (value: null) => void;
+    const usage = vi.spyOn(session, "getContextUsage").mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    try {
+      send({ type: "send_message", workspaceId: workspace.id, content: "/context" });
+      await until(() => usage.mock.calls.length > 0, "start local command");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 3600_000);
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(true);
+      finish(null);
+      await until(() => workspace.messages.some((m) => m.content === "/context"), "local command");
+      server["persistWorkspaceNow"](workspace.id);
+      vi.setSystemTime(Date.now() + 3600_000);
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(false);
+      const contents = rows(base, workspace.id).map((m) => m.content);
+      expect(contents.slice(0, 2)).toEqual(["existing reply", "/context"]);
+      expect(contents[2]).toContain("No active session");
+    } finally {
+      finish(null);
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves history for a late backend event even without a running turn", async () => {
+    const { base, web } = seed([
+      ws("quiet", [
+        msg("first", "previous reply", 700, {
+          events: [{ kind: "tool_use", content: "started", toolUseId: "late" }],
+        }),
+      ]),
+    ]);
+    const { server, stop } = await start(base, web);
+    const workspace = server["workspaces"].get("quiet")!;
+    const session = workspace.agents.get("a-1")!.session as ClaudeSession;
+    const transport = vi.spyOn(session, "canReleaseHistory", "get").mockReturnValue(false);
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 3600_000);
+      expect(workspace.isQuiet).toBe(true);
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(true);
+      session.emit("event", { kind: "tool_result", toolUseId: "late", content: "finished later" });
+      server["persistWorkspaceNow"](workspace.id);
+      expect(workspace.messages[0].events?.[0].toolResult).toBe("finished later");
+      transport.mockRestore();
+      vi.setSystemTime(Date.now() + 3600_000);
+      const wake = vi.spyOn(session, "wake", "get").mockReturnValue({
+        at: Date.now() + 2000,
+        reason: "scheduled",
+      });
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(true);
+      wake.mockRestore();
+
+      const link = workspace.projectLink!;
+      workspace.projectLink = { ...link, unreported: false };
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(true);
+      workspace.projectLink = link;
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(false);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("persists transcript changes after browsing an archive", async () => {
     const { base, web } = seed([ws("ws-a", [msg("first", "old reply", 700)], 5)]);
     const { frames, send, stop } = await start(base, web);

@@ -362,7 +362,7 @@ export class Workspace {
   projectLink?: ProjectLink;
   // Messages since a client last showed it (WorkspaceInfo.unread).
   unseen = 0;
-  // False once the history has been unloaded (archived workspace). Every
+  // False once the history has been unloaded. Every
   // path that touches `messages` must call ensureLoaded via the server first.
   messagesLoaded = true;
   // Filled by the server's background git scanner; getInfo must never run
@@ -373,6 +373,7 @@ export class Workspace {
   private cb?: WorkspaceCallbacks;
   private hostRegistry: Pick<HostRegistry, "get">;
   private disposed = false;
+  private preparingPrompts = 0;
   // Messages changed since the history was last saved; new and dropped
   // ones are found without it (HistoryDb.save).
   private changed = new Set<string>();
@@ -419,6 +420,10 @@ export class Workspace {
       if (a.retryPending || (a.pausedUntil && now < a.pausedUntil)) return false;
     }
     return true;
+  }
+
+  get isPreparingPrompt(): boolean {
+    return this.preparingPrompts > 0;
   }
 
   // Per agent, the last message another session sent it and what came of
@@ -1298,7 +1303,13 @@ export class Workspace {
     if (!agent)
       throw new Error(resolvedTarget ? `Agent not found: ${resolvedTarget}` : "No default agent");
 
-    let cmdResult = await this.tryHandleCommand(cleanContent.trim(), agent);
+    let cmdResult: CommandOutcome;
+    this.preparingPrompts++;
+    try {
+      cmdResult = await this.tryHandleCommand(cleanContent.trim(), agent);
+    } finally {
+      this.preparingPrompts--;
+    }
     if (this.disposed || this.agents.get(agent.info.id) !== agent)
       throw Error("Workspace or recipient no longer available");
     if (cmdResult !== null && typeof cmdResult !== "string") {

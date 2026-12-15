@@ -132,6 +132,10 @@ export class CodexSession extends EventEmitter {
     return this.busy;
   }
 
+  get canReleaseHistory(): boolean {
+    return !this.client && !this.connecting;
+  }
+
   get runState(): RunState {
     return this.busy ? "working" : "idle";
   }

@@ -341,6 +341,14 @@ export class AgySession extends EventEmitter {
     return this.busy;
   }
 
+  get canReleaseHistory(): boolean {
+    if (this.client || this.connecting || this.loading || this.waiting.size) return false;
+    for (const task of this.tasks.values()) {
+      if (!task.end) return false;
+    }
+    return true;
+  }
+
   get runState(): RunState {
     return this.state;
   }

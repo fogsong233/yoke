@@ -5,6 +5,8 @@ export interface HostSessionHandle extends EventEmitter {
   sessionId: string | null;
   usage: UsageStats;
   readonly isRunning: boolean;
+  // An idle session can still receive unsolicited events from a live transport.
+  readonly canReleaseHistory?: boolean;
   // Richer than isRunning; sessions that don't track it fall back to it.
   readonly runState?: RunState;
   // Effort in force when none was set explicitly (backend default).

@@ -237,6 +237,10 @@ export class ClaudeSession extends EventEmitter {
     return this.processing || this.starting !== null;
   }
 
+  get canReleaseHistory(): boolean {
+    return !this.queryInstance && !this.starting && !this.iterating;
+  }
+
   get backgroundTaskList(): BackgroundTask[] {
     return [...this.backgroundTasks].map(([id, description]) => {
       const meta = this.bgTaskMeta.get(id);

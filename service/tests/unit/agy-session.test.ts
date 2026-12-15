@@ -225,6 +225,29 @@ function session(model = "agy/gemini-3.8-flash", effort: string | undefined = "l
 }
 
 describe("AgySession", () => {
+  it("lets history be released once a retained background task has ended", () => {
+    const { s } = session();
+    s["tasks"].set("task", {
+      command: "job",
+      callId: null,
+      startedAt: 1,
+      log: "",
+      shell: null,
+      end: null,
+    });
+    expect(s.canReleaseHistory).toBe(false);
+    s.taskEnded("task", {
+      exitCode: 0,
+      signal: null,
+      output: "done",
+      log: "",
+      durationMs: 1,
+      stopped: false,
+    });
+    expect(s.canReleaseHistory).toBe(true);
+    expect(s["tasks"].has("task")).toBe(true);
+  });
+
   it("starts agy's session, sets the model and thought level, and maps a turn", async () => {
     const { s, events } = session();
     void s.send("hi");

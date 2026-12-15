@@ -3,6 +3,7 @@ import type { RemoteDevice } from "../protocol/device";
 import * as fs from "fs";
 import * as path from "path";
 import { execFile } from "child_process";
+import { setImmediate } from "node:timers/promises";
 import { promisify } from "util";
 import {
   Workspace,
@@ -61,6 +62,7 @@ export abstract class LocalWorkspaces {
   private readonly excludedIds: string[] = [];
   protected workspaces = new Map<string, Workspace>();
   private dormantHistories = new Set<string>();
+  private historyAccess = new Map<string, number>();
   protected config: AppConfig;
   protected baseDir: string;
   protected branchTimer: ReturnType<typeof setInterval> | null = null;
@@ -122,7 +124,10 @@ export abstract class LocalWorkspaces {
   protected startMaintenance() {
     this.history.changed();
     this.sweepArchives();
-    this.archiveTimer = setInterval(() => this.sweepArchives(), 3600_000);
+    this.archiveTimer = setInterval(() => {
+      this.sweepArchives();
+      void this.releaseIdleHistories();
+    }, 3600_000);
   }
   protected target(id?: string) {
     const h = id ? this.hostRegistry.get(id) : this.hostRegistry.getDefault();
@@ -584,6 +589,7 @@ export abstract class LocalWorkspaces {
     this.persistTimers.delete(workspaceId);
     this.workspaces.delete(workspaceId);
     this.dormantHistories.delete(workspaceId);
+    this.historyAccess.delete(workspaceId);
     deleteWorkspaceState(this.baseDir, workspaceId);
     this.history.changed();
     this.persistIndex();
@@ -807,6 +813,7 @@ export abstract class LocalWorkspaces {
       if (ws.isIdle) {
         ws.unloadMessages();
         this.dormantHistories.delete(ws.id);
+        this.historyAccess.delete(ws.id);
       }
       if (action === "archive") {
         this.broadcastUI({
@@ -924,29 +931,63 @@ export abstract class LocalWorkspaces {
         )
       ) {
         const workspace = this.workspaces.get(state.id);
-        if (workspace) this.releaseDormantHistory(workspace, dormantBefore);
+        if (workspace && this.canReleaseHistory(workspace, dormantBefore))
+          this.releaseHistory(workspace);
       }
     }
     const archived = [...this.workspaces.values()].filter((w) => w.isArchived).length;
     console.log(`Restored ${this.workspaces.size} workspace(s), ${archived} archived`);
   }
 
-  private releaseDormantHistory(w: Workspace, before: number): void {
-    if (
-      w.isArchived ||
-      this.hostRegistry.get(w.hostId)?.type !== "local" ||
-      !w.messagesLoaded ||
-      w.lastActivityAt > before ||
-      w.hasChanges() ||
-      !w.isQuiet ||
-      (w.projectLink?.role === "worker" && !w.projectLink.unreported) ||
-      [...w.agents.values()].some(({ session }) => session.getState().pendingTaskNotes?.length)
-    )
-      return;
+  private canReleaseHistory(w: Workspace, before: number): boolean {
+    return (
+      !w.isArchived &&
+      w.messagesLoaded &&
+      this.hostRegistry.get(w.hostId)?.type === "local" &&
+      Math.max(w.lastActivityAt, this.historyAccess.get(w.id) ?? 0) <= before &&
+      !w.hasChanges() &&
+      !this.persistTimers.has(w.id) &&
+      !w.isPreparingPrompt &&
+      (w.projectLink?.role !== "worker" || w.projectLink.unreported === true) &&
+      w.isQuiet &&
+      ![...w.agents.values()].some(({ session }) => session.getState().pendingTaskNotes?.length)
+    );
+  }
+
+  private releaseHistory(w: Workspace): void {
     w.getInfo(false);
     w.unloadMessages();
     historyOf(this.baseDir).release(w.id);
     this.dormantHistories.add(w.id);
+    this.historyAccess.delete(w.id);
+  }
+
+  private async releaseIdleHistories(): Promise<void> {
+    const before = Date.now() - DORMANT_HISTORY_MS;
+    for (const w of this.workspaces.values()) {
+      if (!this.archiveTimer) return;
+      if (
+        !w.messages.length ||
+        [...w.agents.values()].some(
+          ({ currentMsg, resumeTimer, session }) =>
+            currentMsg?.status === "streaming" ||
+            resumeTimer ||
+            session.canReleaseHistory !== true ||
+            session.wake ||
+            session.wakeDue ||
+            session.backgroundTaskList?.length,
+        ) ||
+        !this.canReleaseHistory(w, before)
+      )
+        continue;
+      try {
+        this.persistWorkspaceNow(w.id, "unload");
+        this.releaseHistory(w);
+      } catch (e) {
+        console.error(`[state] ${w.id}: history stays loaded`, e);
+      }
+      await setImmediate();
+    }
   }
 
   // ---- Projects ---------------------------------------------------------
@@ -1040,10 +1081,14 @@ export abstract class LocalWorkspaces {
   // False when the history on disk cannot be read; the workspace then stays
   // unloaded so nothing saves an empty history over it.
   private ensureLoaded(ws: Workspace): boolean {
-    if (ws.messagesLoaded) return true;
+    if (ws.messagesLoaded) {
+      this.historyAccess.set(ws.id, Date.now());
+      return true;
+    }
     try {
       ws.setMessages(loadWorkspaceMessages(this.baseDir, ws.id));
       this.dormantHistories.delete(ws.id);
+      this.historyAccess.set(ws.id, Date.now());
       return true;
     } catch (e) {
       this.reportHistoryReadError(ws, e);
@@ -1268,6 +1313,7 @@ export abstract class LocalWorkspaces {
         if (agentMsg.status !== "streaming") this.persistWorkspace(wsId);
       },
       onMessageDone: (wsId, msgId, status, content, events, patch) => {
+        this.historyAccess.set(wsId, Date.now());
         this.broadcastUI({
           type: "message_done",
           workspaceId: wsId,
@@ -1340,6 +1386,7 @@ export abstract class LocalWorkspaces {
     if (this.branchTimer) clearInterval(this.branchTimer);
     for (const t of this.retryTimers.values()) clearTimeout(t);
     if (this.archiveTimer) clearInterval(this.archiveTimer);
+    this.archiveTimer = null;
     // Turns cut short are saved as such.
     for (const ws of this.workspaces.values()) {
       try {

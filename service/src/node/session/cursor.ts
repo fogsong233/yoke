@@ -150,6 +150,10 @@ export class CursorSession extends EventEmitter {
     return this.busy;
   }
 
+  get canReleaseHistory(): boolean {
+    return !this.agent && !this.turn;
+  }
+
   get runState(): RunState {
     return this.busy ? "working" : "idle";
   }
