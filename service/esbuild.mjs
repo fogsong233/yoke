@@ -16,7 +16,7 @@ const build = {
     "history-worker": "src/workspace/history-worker.ts",
   },
   outdir: "../dist",
-  external: ["@anthropic-ai/claude-agent-sdk", "@cursor/sdk"],
+  external: ["@anthropic-ai/claude-agent-sdk", "@cursor/sdk", "@qodercn-ai/qodercn-agent-sdk"],
 };
 
 if (watch) {

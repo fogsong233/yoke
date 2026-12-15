@@ -1,0 +1,20 @@
+import { expect } from "vitest";
+import { fixture, send, wait, agentMessages } from "../fixture";
+export default fixture({
+  description: "streams one answer and pairs the panel tool with its result",
+  steps: [send("Call the panel tool ping once, then reply with just its answer."), wait("result")],
+  tools: [
+    {
+      name: "ping",
+      description: "Return a greeting",
+      inputSchema: { type: "object", properties: {} },
+      reply: "PONG",
+    },
+  ],
+  verify(r) {
+    expect(agentMessages(r)[0].content.trim()).toBe("PONG");
+    expect(r.events.some((e) => e.toolName === "mcp__panel__ping")).toBe(true);
+    expect(r.events.some((e) => e.kind === "tool_result" && e.content === "PONG")).toBe(true);
+    expect(r.sessions[0].sessionId).toBeTruthy();
+  },
+});

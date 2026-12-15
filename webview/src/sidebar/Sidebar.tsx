@@ -17,6 +17,7 @@ import {
 import { isAgentActive } from "../workspace/agents";
 import { Icon } from "../panels/Icon";
 import { DEFAULT_BRANCH } from "../panels/scope";
+import { orderedLimits, type Limit } from "./quota";
 import { formatBytes, formatRelative, formatResetTime } from "../format";
 import { ReportSwitch } from "../workspace/ReportSwitch";
 import { RoleTag } from "../workspace/RoleTag";
@@ -114,46 +115,21 @@ function UsageRing({ value }: { value: number }) {
   );
 }
 
-function orderedLimits(quota: SystemStatus["quota"]) {
-  return quota
-    .map((q) => {
-      const account =
-        q.label || (q.source === "codex" ? "Codex" : q.source === "agy" ? "agy" : "Claude");
-      return (
-        [
-          ["5h", q.fiveHour],
-          ["7d", q.sevenDay],
-        ] as const
-      ).flatMap(([period, limit]) =>
-        limit
-          ? [
-              {
-                key: `${q.source}-${account}-${period}`,
-                account,
-                period,
-                utilization: limit.utilization,
-                resetAt: limit.resetsAt,
-              },
-            ]
-          : [],
-      );
-    })
-    .filter((group) => group.length > 0)
-    .sort(([a], [b]) =>
-      a.period === b.period ? b.utilization - a.utilization : a.period === "5h" ? -1 : 1,
-    )
-    .flat();
-}
-
-type Limit = ReturnType<typeof orderedLimits>[number];
-
 function LimitLabel({ limit }: { limit: Limit }) {
   return (
     <>
       <span className="usage-label status-label" title={`${limit.account} ${limit.period}`}>
-        <span>{limit.account}</span> {limit.period}
+        <span>{limit.account}</span>{" "}
+        {limit.credits ? <span className="credits-unit">{limit.period}</span> : limit.period}
       </span>
-      <span className="status-reset">Resets {formatResetTime(limit.resetAt)}</span>
+      <span className="status-reset">
+        {limit.credits && (
+          <span className="credits-left">
+            {limit.credits.remaining} / {limit.credits.total} left
+          </span>
+        )}
+        {limit.resetAt !== undefined && <>Resets {formatResetTime(limit.resetAt)}</>}
+      </span>
     </>
   );
 }
@@ -367,6 +343,18 @@ export function SystemStatusPanel({
                 label={`${tag} 7d`}
                 pct={pct}
                 resetAt={q.sevenDay.resetsAt}
+              />,
+            );
+          }
+          if (q.credits) {
+            const { remaining, total, resetsAt } = q.credits;
+            items.push(
+              <StatusBar
+                key={q.label + "-credits"}
+                label={tag}
+                pct={Math.round((100 * (total - remaining)) / total)}
+                extra={remaining + " / " + total + " Credits left"}
+                resetAt={resetsAt}
               />,
             );
           }

@@ -58,6 +58,8 @@ export class ExecutionNode {
       () => this.config.accounts,
       undefined,
       () => [...this.sessions.values()].some((e) => e.s.getState().config.backend === "agy"),
+      undefined,
+      () => [...this.sessions.values()].some((e) => e.s.getState().config.backend === "qoder"),
     );
     this.channel = this.newChannel();
     if (this.config.node.portable) {

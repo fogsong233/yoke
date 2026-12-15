@@ -1202,6 +1202,7 @@ export class Workspace {
         codex: ["Codex thread", "Codex"],
         cursor: ["Cursor agent", "Cursor"],
         agy: ["agy conversation", "agy"],
+        qoder: ["Qoder CN session", "Qoder CN"],
       }[backend];
       return `**${name}** cannot move to \`${next}\`: a ${kind} continues only on a ${of} model.`;
     }
@@ -2047,6 +2048,9 @@ function formatUsageInfo(data: Record<string, unknown>): string {
 
   const sub = data.subscription_type as string | undefined;
   if (sub) lines.push(`**Plan:** ${sub}`);
+
+  if (typeof data.credits_remaining === "number" && typeof data.credits_total === "number")
+    lines.push(`**Credits remaining:** ${data.credits_remaining} / ${data.credits_total}`);
 
   const rl = data.rate_limits as Record<string, unknown> | undefined;
   if (rl) {

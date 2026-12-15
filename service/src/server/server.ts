@@ -142,7 +142,9 @@ export class Server {
     this.quota = new QuotaMonitor(
       () => this.config.accounts,
       undefined,
-      () => this.hasAgyAgents(),
+      () => this.hasAgents("agy"),
+      undefined,
+      () => this.hasAgents("qoder"),
     );
     this.git = new GitScanner(
       () => [...this.workspaces.values()].filter((w) => !w.isArchived && !this.remote(w.hostId)),
@@ -457,10 +459,11 @@ export class Server {
       });
     }
   }
-  private hasAgyAgents(): boolean {
+  private hasAgents(backend: "agy" | "qoder"): boolean {
     for (const ws of this.workspaces.values()) {
       if (ws.isArchived || this.remote(ws.hostId)) continue;
-      for (const a of ws.agents.values()) if (backendForModel(a.info.model) === "agy") return true;
+      for (const a of ws.agents.values())
+        if (backendForModel(a.info.model) === backend) return true;
     }
     return false;
   }
@@ -1189,6 +1192,7 @@ export class Server {
       account,
     );
     this.projects.installTools(workspace, agent.id);
+    if (backend === "qoder") this.refreshQuotaIfStale();
     this.persistWorkspaceNow(workspace.id);
     // With its runtime state (effort, the levels it takes), as agent_updated sends it.
     const entry = workspace.agents.get(agent.id);

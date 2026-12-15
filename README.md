@@ -139,6 +139,14 @@ VS Code Remote CLI use MSYS2 Bash. Put MSYS2's `bash`, `kill`, `ps` and `cat`
 on `PATH`. Stopping agy commands also uses PowerShell CIM. File permissions
 use Windows ACLs via Node's experimental `node:ffi` API.
 
+To use Qoder CN, install Qoder CLI CN on the session host and run
+`qodercn login` under the account running the panel. If the service cannot find
+`qoderclicn` on its PATH, set `QODERCLI_PATH` to the absolute executable path.
+Choose Qoder CN in the model picker. The drawer refreshes plan Credits every
+five minutes while a Qoder agent is present. Use `/usage` for a fresh reading.
+Only enable this on a private panel where all sessions are authorized
+to use the signed-in account.
+
 On Linux, keep the workspace on a filesystem that supports Unix permissions
 and sockets. The deployment scripts target Linux. VS Code Remote can discover
 Unix sockets automatically. On Windows, provide a live named pipe through

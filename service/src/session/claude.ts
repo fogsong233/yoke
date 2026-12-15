@@ -2074,7 +2074,7 @@ export function formatClock(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function extractToolInput(block: Record<string, unknown>): ToolInput | undefined {
+export function extractToolInput(block: Record<string, unknown>): ToolInput | undefined {
   const name = block.name as string;
   const input = block.input as Record<string, unknown> | undefined;
   if (!input) return undefined;
@@ -2092,7 +2092,7 @@ function extractToolInput(block: Record<string, unknown>): ToolInput | undefined
 
 // tool_result content is a string or a list of blocks; text is shown, other
 // blocks (an image the Read tool returned) as a placeholder, never inline.
-function toolResultText(content: unknown): string {
+export function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return (content as Array<Record<string, unknown>>)

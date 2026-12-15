@@ -1165,14 +1165,14 @@ it("unrolls the same value paths, reverses in flight, and follows live readings 
         expect(path.getAttribute("d")).toBe(el.firstElementChild!.getAttribute("d"));
         return path.getAttribute("d");
       });
-    expect(values()).toEqual(["0 100", "50 100", "14 100"]);
+    expect(values()).toEqual(["0 100", "50 100", "91 100"]);
     expect(rings[0].lastElementChild!.getAttribute("opacity")).toBe("0");
-    expect(rings[2].lastElementChild!.getAttribute("stroke")).toBe("var(--accent)");
+    expect(rings[2].lastElementChild!.getAttribute("stroke")).toBe("var(--error)");
     const closed = renderWidth(26);
     fireEvent.click(summary);
     const half = renderWidth(87);
     expect(half[0]).toBe("M3 19 A10 10 0 0 1 13 9 H74 A10 10 0 0 1 84 19");
-    expect(values()).toEqual(["0 100", "50 100", "14 100"]);
+    expect(values()).toEqual(["0 100", "50 100", "91 100"]);
     renderWidth(116);
     fireEvent.click(summary);
     expect(renderWidth(87)).toEqual(half);
@@ -1185,7 +1185,7 @@ it("unrolls the same value paths, reverses in flight, and follows live readings 
     expect(scroller.scrollTop).toBe(47);
     expect(summary.querySelector(".usage-ring")).toBe(rings[0]);
     expect(rings[0].lastElementChild!.getAttribute("d")).toBe("M3 14H145");
-    expect(values()).toEqual(["100 100", "30 100", "14 100"]);
+    expect(values()).toEqual(["100 100", "30 100", "91 100"]);
     expect(renderWidth(111.75, 112)).toEqual(Array<string>(3).fill("M3 14H108.75"));
     fireEvent.click(getByText("Replay"));
     fireEvent.click(getByText("Layout snapshot"));
@@ -1198,7 +1198,7 @@ it("unrolls the same value paths, reverses in flight, and follows live readings 
   }
 });
 
-it("uses the highest recent window and keeps each provider together above the pinned diagnostics", () => {
+it("ranks all windows by unrounded usage above the pinned diagnostics", () => {
   const p = props();
   const period = (utilization: number) => ({ utilization, resetsAt: 0 });
   const status = {
@@ -1234,18 +1234,18 @@ it("uses the highest recent window and keeps each provider together above the pi
   expect(drawer).toMatch(/\.usage-plot \{[^}]*padding-block: 52px 0/);
   expect(drawer).not.toMatch(/\.drawer-usage\[open\] \.usage-toggle \{[^}]*bottom:/);
   const labels = () => Array.from(details.querySelectorAll(".usage-label"), (el) => el.textContent);
-  expect(details.querySelector("summary .usage-peak .usage-label")?.textContent).toBe("Codex 5h");
+  expect(details.querySelector("summary .usage-peak .usage-label")?.textContent).toBe("Studio 7d");
   expect(details.querySelector(".usage-memory")?.textContent).toBe("800 MB / 32.0 GB");
   fireEvent.click(toggle);
   expect(details.hasAttribute("open")).toBe(true);
   expect(labels()).toEqual([
     "CPU",
     "Mem",
-    "Codex 5h",
-    "Codex 7d",
-    "Studio 5h",
     "Studio 7d",
     "Weekly only 7d",
+    "Codex 5h",
+    "Studio 5h",
+    "Codex 7d",
   ]);
   expect(details.querySelectorAll(".status-reset")).toHaveLength(5);
   expect(details.querySelectorAll(".status-bar")).toHaveLength(4);
@@ -1267,6 +1267,57 @@ it("uses the highest recent window and keeps each provider together above the pi
   expect(details.querySelector(".usage-toggle")).toBe(toggle);
   fireEvent.click(toggle);
   expect(details.hasAttribute("open")).toBe(false);
+});
+
+it("compares credits before rounding, preserves ties and drops a missing Qoder quota", () => {
+  const p = props();
+  const codex = {
+    label: "Codex",
+    source: "codex" as const,
+    fiveHour: { utilization: 0.651, resetsAt: 0 },
+    sevenDay: null,
+    fetchedAt: 0,
+  };
+  const qoder = {
+    label: "Qoder CN",
+    source: "qoder" as const,
+    fiveHour: null,
+    sevenDay: null,
+    fetchedAt: 0,
+  };
+  const view = (remaining?: number) => (
+    <Sidebar
+      {...p}
+      systemStatus={{
+        quota: [
+          codex,
+          {
+            ...qoder,
+            credits: remaining === undefined ? undefined : { remaining, total: 1000, resetsAt: 0 },
+          },
+        ],
+      }}
+    />
+  );
+  const { container, rerender } = render(view(346));
+  const details = container.querySelector("details.drawer-usage")!;
+  const summary = details.querySelector("summary")!;
+  const peak = () => summary.querySelector(".usage-peak .usage-label")?.textContent;
+  expect(peak()).toBe("Qoder CN Credits");
+  expect(summary.querySelectorAll(".usage-peak")).toHaveLength(1);
+  fireEvent.click(summary);
+  expect(details.querySelector(".credits-left")?.textContent).toBe("346 / 1000 left");
+  expect(details.querySelectorAll(".status-reset")).toHaveLength(2);
+  expect(details.querySelectorAll(".usage-label")).toHaveLength(2);
+  rerender(view(349));
+  expect(peak()).toBe("Codex 5h");
+  expect(details.querySelector(".system-status-grid .credits-left")?.textContent).toBe(
+    "349 / 1000 left",
+  );
+  rerender(view());
+  expect(peak()).toBe("Codex 5h");
+  expect(details.querySelectorAll(".usage-label")).toHaveLength(1);
+  expect(details.querySelector(".credits-left")).toBeNull();
 });
 
 it("handles missing quota, empty pools, and reduced-motion disclosure without losing diagnostics", () => {

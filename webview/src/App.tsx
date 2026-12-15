@@ -710,7 +710,7 @@ function DefaultUI({
     activeWs && remoteDevice && connected && device.connected ? device.metrics : undefined;
   const hasDeviceUsage =
     (remoteDevice || server.managedCenter) &&
-    !!(device?.accounts?.length || deviceQuota?.some((q) => q.fiveHour || q.sevenDay));
+    !!(device?.accounts?.length || deviceQuota?.some((q) => q.fiveHour || q.sevenDay || q.credits));
   const sidebarStatus = useMemo(() => {
     if (missingDevice) return null;
     if (remoteDevice || !systemStatus)

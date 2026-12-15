@@ -1,0 +1,231 @@
+import { tracingChannel } from "node:diagnostics_channel";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { EventEmitter } from "node:events";
+import type { SDKMessage } from "@qodercn-ai/qodercn-agent-sdk";
+import {
+  formatToolUse,
+  extractToolInput,
+  toolResultText,
+  type SessionConfig,
+  type SessionState,
+  type StreamEvent,
+} from "./claude";
+import type { PanelToolset } from "../project/tools";
+
+async function startQoderDaemon() {
+  if (process.env.VITEST) throw new Error("Missing Qoder replay");
+  const { startDaemon, qodercliAuth } = await import("@qodercn-ai/qodercn-agent-sdk");
+  const launch = () => startDaemon({ launchMode: "process", auth: qodercliAuth() });
+  if (process.platform !== "win32") return launch();
+  // SDK 1.0.62 ignores spawnQoderCLIProcess for daemon launches. Node 26
+  // publishes the spawn options before reading windowsHide.
+  const scope = new AsyncLocalStorage<boolean>();
+  const channel = tracingChannel("child_process.spawn").start;
+  const hide = (event: unknown) => {
+    if (!scope.getStore()) return;
+    const { options } = event as { options: { windowsHide?: boolean } };
+    options.windowsHide = true;
+  };
+  channel.subscribe(hide);
+  try {
+    return await scope.run(true, launch);
+  } finally {
+    channel.unsubscribe(hide);
+    scope.disable();
+  }
+}
+
+export async function readQoderUsage() {
+  const daemon = await startQoderDaemon();
+  try {
+    return await daemon.getUsageInfo();
+  } finally {
+    await daemon.stop();
+  }
+}
+
+export class QoderSession extends EventEmitter {
+  static replay: (() => AsyncIterable<SDKMessage>) | null = null;
+  sessionId: string | null = null;
+  usage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    cache_creation_tokens: 0,
+    turns: 0,
+    duration_ms: 0,
+  };
+  private active: AbortController | null = null;
+  private panel: PanelToolset | null = null;
+  constructor(private config: SessionConfig) {
+    super();
+  }
+  get isRunning() {
+    return !!this.active;
+  }
+  setPanelTools(panel: PanelToolset | null) {
+    this.panel = panel;
+  }
+  setModel(model: string) {
+    this.config = { ...this.config, model };
+  }
+  getState(): SessionState {
+    return { sessionId: this.sessionId, config: { ...this.config }, usage: { ...this.usage } };
+  }
+  static fromState(state: SessionState) {
+    const s = new QoderSession({ ...state.config });
+    s.sessionId = state.sessionId;
+    s.usage = { ...state.usage };
+    return s;
+  }
+  abort() {
+    this.active?.abort();
+  }
+  interrupt() {
+    const running = this.isRunning;
+    this.abort();
+    return Promise.resolve(running);
+  }
+  async getUsageInfo() {
+    const info = await readQoderUsage();
+    if (!info) return null;
+    return {
+      subscription_type: ["Qoder CN", info.userType].filter(Boolean).join(" "),
+      credits_remaining: info.userQuota?.remaining,
+      credits_total: info.userQuota?.total,
+    };
+  }
+
+  private async *run(prompt: string, abortController: AbortController) {
+    const { query, tool, createSdkMcpServer } = await import("@qodercn-ai/qodercn-agent-sdk");
+    const { cwd, systemPrompt, model } = this.config;
+    const panel = this.panel;
+    const tools = panel?.tools.map((t) =>
+      tool(t.name, t.description, t.shape, async (args: Record<string, unknown>) => {
+        try {
+          return { content: [{ type: "text" as const, text: await t.handler(args) }] };
+        } catch (e) {
+          return { content: [{ type: "text" as const, text: String(e) }], isError: true };
+        }
+      }),
+    );
+
+    if (abortController.signal.aborted) return;
+    const daemon = await startQoderDaemon();
+    try {
+      if (abortController.signal.aborted) return;
+      const q = query({
+        prompt,
+        options: {
+          daemon,
+          cwd,
+          abortController,
+          model: model?.slice("qoder/".length),
+          resume: this.sessionId ?? undefined,
+          includePartialMessages: true,
+          systemPrompt: {
+            type: "preset",
+            preset: "qodercli",
+            append: [systemPrompt, panel?.instructions].filter(Boolean).join("\n\n"),
+          },
+          mcpServers: tools ? { panel: createSdkMcpServer({ name: "panel", tools }) } : undefined,
+          allowedTools: panel?.tools.map((t) => "mcp__panel__" + t.name),
+          disallowedTools: panel?.tools.some((t) => t.subagentRefusal) ? ["Agent"] : undefined,
+        },
+      });
+      try {
+        yield* q;
+      } finally {
+        await q.close();
+      }
+    } finally {
+      await daemon.stop();
+    }
+  }
+  async send(message: string) {
+    if (this.active) throw new Error("Session is busy");
+    const controller = new AbortController();
+    this.active = controller;
+    const start = Date.now();
+    this.emit("runState", "working");
+    const send = (event: StreamEvent) => this.emit("event", event);
+    let terminal: StreamEvent = { kind: "error", content: "Qoder CN closed without a result" };
+    let streamed = false;
+    let step = 0;
+    try {
+      for await (const f of QoderSession.replay?.() ?? this.run(message, controller)) {
+        if (controller.signal.aborted) break;
+        this.emit("frame", f);
+        if (f.type === "system" && f.subtype === "init") this.sessionId = f.session_id;
+        if ("parent_tool_use_id" in f && f.parent_tool_use_id) continue;
+        if (f.type === "stream_event" && f.event.type === "content_block_delta") {
+          const d = f.event.delta as
+            { type?: string; text?: string; thinking?: string } | undefined;
+          if (d?.type === "text_delta" && d.text) {
+            streamed = true;
+            send({ kind: "text_delta", content: d.text });
+          }
+          if (d?.type === "thinking_delta" && d.thinking)
+            send({ kind: "thinking_delta", content: d.thinking });
+        }
+        if (f.type === "assistant" || f.type === "user") {
+          const blocks = f.message.content;
+          if (!Array.isArray(blocks)) continue;
+          for (const b of blocks) {
+            if (b.type === "thinking" && typeof b.thinking === "string")
+              send({ kind: "thinking", content: b.thinking });
+            if (b.type === "text" && f.type === "assistant") {
+              if (!streamed) send({ kind: "text_delta", content: b.text ?? "" });
+              streamed = false;
+            }
+            if (b.type === "tool_use") {
+              const input = b.input as Record<string, unknown>;
+              const call =
+                b.name === "mcp_call" && typeof input?.toolName === "string"
+                  ? { name: input.toolName, input: input.arguments }
+                  : b;
+              send({
+                kind: "tool_use",
+                toolUseId: b.id,
+                toolName: call.name,
+                content: formatToolUse(call),
+                toolInput: extractToolInput(call),
+                startedAt: Date.now(),
+                step: ++step,
+              });
+            }
+            if (b.type === "tool_result")
+              send({
+                kind: "tool_result",
+                toolUseId: b.tool_use_id,
+                content: toolResultText(b.content),
+                isError: b.is_error,
+              });
+          }
+        }
+        if (f.type === "result") {
+          this.sessionId = f.session_id;
+          this.usage.input_tokens += f.usage.input_tokens;
+          this.usage.output_tokens += f.usage.output_tokens;
+          this.usage.cache_read_tokens += f.usage.cache_read_input_tokens ?? 0;
+          this.usage.cache_creation_tokens += f.usage.cache_creation_input_tokens ?? 0;
+          terminal =
+            f.is_error || f.subtype !== "success"
+              ? { kind: "error", content: "result" in f ? f.result : f.errors.join("\n") }
+              : { kind: "result", content: "" };
+          break;
+        }
+      }
+    } catch (e) {
+      terminal = { kind: "error", content: "[Qoder CN] " + String(e) };
+    } finally {
+      this.active = null;
+      this.usage.turns++;
+      this.usage.duration_ms += Date.now() - start;
+      send(
+        controller.signal.aborted ? { kind: "result", content: "", interrupted: true } : terminal,
+      );
+      this.emit("runState", "idle");
+    }
+  }
+}

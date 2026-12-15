@@ -83,6 +83,15 @@ const dialog = (list = models) => {
 };
 
 describe("adding an agent", () => {
+  it("offers Qoder CN without Claude effort controls", () => {
+    const d = dialog([
+      ...models,
+      { id: "qoder/auto", label: "Auto", backend: "qoder", effortLevels: [] },
+    ]);
+    d.pickModel("qoder/auto");
+    expect(d.trigger().textContent).toContain("Auto");
+    expect(d.effort()).toBeNull();
+  });
   it("defaults to agy first, orders agy → codex → claude → cursor, and folds claude and cursor", () => {
     const d = dialog();
     expect(d.trigger().textContent).toContain("Gemini 4 Carbon");

@@ -952,6 +952,12 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .drawer-usage:not([open]) .usage-peak .credits-unit {
+      display: none;
+    }
+    .credits-left {
+      display: block;
+    }
     .usage-peak .status-reset {
       visibility: hidden;
       opacity: 0;

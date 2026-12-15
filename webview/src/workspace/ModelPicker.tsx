@@ -9,6 +9,7 @@ export const BACKEND_GROUPS: Array<{
   { backend: "agy", label: "Antigravity" },
   { backend: "codex", label: "Codex" },
   { backend: "claude", label: "Claude", defaultFolded: true },
+  { backend: "qoder", label: "Qoder CN", defaultFolded: true },
   { backend: "cursor", label: "Cursor", defaultFolded: true },
 ];
 
@@ -23,6 +24,7 @@ export function defaultModelId(models: ModelOption[]): string {
 export function backendOfModel(model: string, models: ModelOption[] = []): ModelOption["backend"] {
   const known = models.find((m) => m.id === model)?.backend;
   if (known) return known;
+  if (model.startsWith("qoder/")) return "qoder";
   if (model.startsWith("agy/")) return "agy";
   if (model.startsWith("cursor/")) return "cursor";
   if (model.startsWith("gpt-")) return "codex";
@@ -32,6 +34,7 @@ export function backendOfModel(model: string, models: ModelOption[] = []): Model
 function initialFolded(): Record<ModelOption["backend"], boolean> {
   return {
     agy: false,
+    qoder: true,
     codex: false,
     claude: true,
     cursor: true,
