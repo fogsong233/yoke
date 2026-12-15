@@ -88,84 +88,12 @@ import {
   isTextInput,
   settleScroller,
 } from "./viewport/viewportHeal";
+import { uploadImage } from "./state/uploadImage";
 import { uploadSnapshot } from "./dev/debugSnapshot";
 
 // Re-exported for tests and for anyone importing the old single-file layout.
 const loadSentMessages = () => import("./ui/navigation/SentMessages");
 const warmSentMessages = () => void loadSentMessages().catch(() => {});
-
-function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const src = URL.createObjectURL(file);
-    img.onload = () => {
-      try {
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height);
-          width = Math.round(width * scale);
-          height = Math.round(height * scale);
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext("2d")!.drawImage(img, 0, 0, width, height);
-        canvas.toBlob(
-          (blob) => {
-            URL.revokeObjectURL(src);
-            if (blob) resolve(blob);
-            else reject(new Error("toBlob returned null"));
-          },
-          "image/jpeg",
-          quality,
-        );
-      } catch (e) {
-        URL.revokeObjectURL(src);
-        reject(e instanceof Error ? e : new Error(String(e)));
-      }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(src);
-      reject(new Error(`Failed to load image: ${file.name}`));
-    };
-    img.src = src;
-  });
-}
-
-async function prepareImage(file: File): Promise<Blob> {
-  // Hosted retries compare the exact uploaded bytes, including across browsers.
-  if (import.meta.env.MODE === "cloudflare" && file.size <= 5 * 1024 * 1024) return file;
-  try {
-    return await Promise.race([
-      compressToBlob(file),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Compression timeout")), 10000),
-      ),
-    ]);
-  } catch {
-    return file;
-  }
-}
-
-async function uploadImage(file: File): Promise<{ name: string; url: string }> {
-  const blob = await prepareImage(file);
-  const contentType = blob instanceof File ? blob.type || "image/jpeg" : "image/jpeg";
-  const res = await fetch("upload", {
-    method: "POST",
-    headers: {
-      "Content-Type": contentType,
-      "X-Filename":
-        import.meta.env.MODE === "cloudflare" ? encodeURIComponent(file.name) : file.name,
-    },
-    credentials: "include",
-    body: blob,
-  });
-  if (!res.ok) {
-    const detail = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(detail?.error || `Upload failed: ${res.status}`);
-  }
-  return res.json() as Promise<{ name: string; url: string }>;
-}
 
 // Paging back to a search hit: the server's maximum page, and how far back
 // to go before giving up.
