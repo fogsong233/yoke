@@ -3505,3 +3505,257 @@ describe("message delivery", () => {
     expect(localStorage.getItem("agent-team.draft.w1")).toBe("hello\n");
   });
 });
+
+it("moves a single desktop Bloom toolbar between the header and side panel for both workspace types", () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query.includes("768px")
+      ? media
+      : Object.assign(new EventTarget(), { matches: query.includes("reduce") }),
+  );
+  const stop = startAppearance();
+  try {
+    updateAppearance({ theme: "bloom" });
+
+    const sock = boot([]);
+    const rail = document.querySelector(".app > .side-rail")!;
+    const files = rail.querySelector('[title="Files"]')!;
+    const changes = rail.querySelector('[title="Changes"]')!;
+    const position = (side: boolean, count: number) => {
+      expect(document.querySelectorAll(".app > .side-rail,.header-rail")).toHaveLength(1);
+      expect(document.querySelector(".app > .side-rail")).toBe(rail);
+      expect(rail.querySelectorAll(".rail-btn")).toHaveLength(count);
+      expect(rail.matches(".side-panel ~ .side-rail")).toBe(side);
+      expect(rail.querySelector('[title="Files"]')).toBe(files);
+      expect(rail.querySelector('[title="Changes"]')).toBe(changes);
+    };
+    position(false, 2);
+    fireEvent.click(files);
+    position(true, 2);
+    fireEvent.click(changes);
+    position(true, 2);
+    fireEvent.click(changes);
+    position(false, 2);
+    sock.receive({
+      type: "init",
+      workspaces: [
+        {
+          id: "w1",
+          name: "Lead",
+          cwd: "/test",
+          project: "Demo",
+          hostId: "local",
+          agents: [AGENT],
+          messages: [],
+          createdAt: 0,
+          projectLink: { projectId: "p1", role: "lead" },
+        },
+      ],
+      projects: [
+        {
+          id: "p1",
+          name: "Demo",
+          root: "/test",
+          leadWorkspaceId: "w1",
+          createdAt: 1,
+          objectives: [],
+        },
+      ],
+      config: { presets: [], models: [], commands: [], hosts: {} },
+      hosts: [],
+    });
+    position(false, 3);
+    expect(rail.querySelector(".rail-page")?.getAttribute("title")).toBe("Objectives of Demo");
+    fireEvent.click(files);
+    position(true, 3);
+    fireEvent.click(screen.getByLabelText("Close Files"));
+    position(false, 3);
+    fireEvent.click(changes);
+    position(true, 3);
+    fireEvent.keyDown(document.querySelector(".side-panel")!, { key: "Escape" });
+    position(false, 3);
+  } finally {
+    act(() => updateAppearance({ theme: "one-dark" }));
+    stop();
+  }
+});
+
+it("keeps desktop Bloom ready for typing with fixed usage and switches both controls back on phones", async () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query.includes("768px")
+      ? media
+      : Object.assign(new EventTarget(), { matches: query.includes("reduce") }),
+  );
+  const stop = startAppearance();
+  try {
+    updateAppearance({ theme: "bloom" });
+
+    const socket = boot([settled(1)], {
+      agents: [AGENT, { ...AGENT, id: "b", name: "Bob", isDefault: false }],
+    });
+    socket.receive({
+      type: "system_status",
+      cpuUsage: 34,
+      memTotal: 8192,
+      memUsed: 4096,
+      quota: [
+        {
+          label: "Studio",
+          fiveHour: { utilization: 0.25, resetsAt: 1800000000 },
+          sevenDay: { utilization: 0.37, resetsAt: 1800000000 },
+        },
+      ],
+    });
+    const editor = composer();
+    const desktop = () => {
+      expect(
+        document.querySelector(
+          ".bloom-write,.bloom-idle,.bloom-clearance,.usage-toggle,details.drawer-usage",
+        ),
+      ).toBeNull();
+      expect(editor.tabIndex).toBe(0);
+      expect(editor.hasAttribute("aria-hidden")).toBe(false);
+      expect(document.querySelector(".input-row .btn-attach:enabled")).toBeTruthy();
+      const usage = screen.getByRole("region", { name: "Usage and accounts" });
+      expect(usage.textContent).toContain("34%");
+      expect(usage.textContent).toContain("Studio 5h");
+      expect(usage.querySelector(".usage-scroll")?.textContent).toContain("Studio 7d");
+      expect(usage.querySelectorAll(".drawer-diagnostics button")).toHaveLength(2);
+    };
+    desktop();
+    act(() => editor.focus());
+    fireEvent.change(editor, { target: { value: "first" } });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await act(async () => {});
+    expect(socket.frames().find((f) => f.type === "send_message")?.content).toBe("first");
+    expect(editor.value).toBe("");
+    expect(document.activeElement).toBe(editor);
+    act(() => editor.blur());
+    fireEvent.click(screen.getByText("CPU"));
+    desktop();
+    for (const agentId of ["a1", "b"])
+      socket.receive({ type: "agent_busy", workspaceId: "w1", agentId });
+    expect(document.querySelectorAll(".bloom-interrupts .btn-abort")).toHaveLength(2);
+    for (const name of ["Stop Alice", "Stop all"])
+      fireEvent.click(screen.getByRole("button", { name }));
+    expect(
+      socket
+        .frames()
+        .filter((f) => f.type === "interrupt")
+        .map((f) => f.agentId),
+    ).toEqual(["a1", undefined]);
+    const phone = (matches: boolean) =>
+      act(() => {
+        media.matches = matches;
+        media.dispatchEvent(new Event("change"));
+      });
+    phone(true);
+    expect(document.querySelector(".bloom-idle .bloom-write")).toBeTruthy();
+    expect(document.querySelector("details.drawer-usage:not([open]) .usage-toggle")).toBeTruthy();
+    fireEvent.click(screen.getByText("CPU"));
+    expect(document.querySelector("details.drawer-usage[open]")).toBeTruthy();
+    phone(false);
+    desktop();
+  } finally {
+    act(() => updateAppearance({ theme: "one-dark" }));
+    stop();
+  }
+});
+
+it("keeps desktop Bloom's workspace drawer and right panels in place when dragging, searching, and returning to the chosen message", async () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query.includes("768px")
+      ? media
+      : Object.assign(new EventTarget(), { matches: query.includes("reduce") }),
+  );
+  const stop = startAppearance();
+  try {
+    updateAppearance({ theme: "bloom" });
+    const mine = (id: string): Message => ({
+      id,
+      kind: "user",
+      agentId: null,
+      content: "Question " + id,
+      timestamp: 1,
+      status: "done",
+    });
+    const socket = boot([mine("older"), settled(1), mine("recent"), live]);
+    const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
+    expect(sidebar.hidden).toBe(false);
+    expect(sidebar.hasAttribute("inert")).toBe(false);
+    expect(document.querySelector(".bloom-drawer-scrim,.sidebar-overlay,.header-rail")).toBeNull();
+    fireEvent.click(screen.getByTitle("Close workspaces"));
+    expect(sidebar.hidden).toBe(true);
+    fireEvent.click(screen.getByLabelText("Open workspaces"));
+    expect(sidebar.hidden).toBe(false);
+    expect(document.querySelector(".side-rail .bloom-icon")).toBeTruthy();
+    fireEvent.click(document.querySelector('.side-rail [title="Files"]')!);
+    const files = document.querySelector(".side-panel")!;
+    expect(files).toBeTruthy();
+    const editor = composer();
+    act(() => editor.focus());
+    fireEvent.change(editor, { target: { value: "draft in desktop" } });
+    act(() => editor.blur());
+    const older = document.querySelector("#msg-older .message-body")!;
+    const recent = document.querySelector("#msg-recent .message-body")!;
+    const chat = scroller();
+    const geo = { top: 1300, height: 1900, client: 600 };
+    fakeGeometry(chat, geo);
+    vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(new DOMRect(304, 100, 620, 600));
+    vi.spyOn(older, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(510, 890 - geo.top, 295, 76),
+    );
+    const pointer = {
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      clientX: 780,
+      clientY: 400,
+      button: 0,
+      buttons: 1,
+    };
+    fireEvent.pointerDown(recent, pointer);
+    fireEvent.pointerMove(recent, { ...pointer, clientX: 600 });
+    fireEvent.pointerUp(recent, { ...pointer, clientX: 600, buttons: 0 });
+    await act(async () => vi.dynamicImportSettled());
+    const panel = chat.closest(".main-panel")!;
+    expect(panel.querySelectorAll(".sent-card")).toHaveLength(2);
+    expect(document.querySelector(".side-panel")).toBe(files);
+    expect(sidebar.hasAttribute("inert")).toBe(false);
+    fireEvent.click(screen.getByLabelText("Search my messages"));
+    fireEvent.change(screen.getByLabelText("Filter my messages"), { target: { value: "older" } });
+    expect(panel.querySelectorAll(".sent-card")).toHaveLength(1);
+    const card = panel.querySelector(".sent-card")!;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(515, 292, 300, 90));
+    fireEvent.click(card);
+    socket.receive(delta("continued response"));
+    frame();
+    expect(document.querySelector(".sent-view")).toBeNull();
+    expect(older.getBoundingClientRect().top).toBe(292);
+    expect(composer().value).toBe("draft in desktop");
+    expect(document.querySelector(".side-panel")).toBe(files);
+    fireEvent.click(document.querySelector('.side-rail [title="Changes"]')!);
+    expect(
+      document.querySelector('.side-rail [title="Changes"]')?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    act(() => {
+      media.matches = true;
+      media.dispatchEvent(new Event("change"));
+    });
+    expect(sidebar.hasAttribute("inert")).toBe(true);
+    expect(document.querySelector(".header-rail")).toBeTruthy();
+    expect(composer().value).toBe("draft in desktop");
+    act(() => {
+      media.matches = false;
+      media.dispatchEvent(new Event("change"));
+    });
+    expect(sidebar.hasAttribute("inert")).toBe(false);
+    expect(document.querySelector(".header-rail")).toBeNull();
+    expect(composer().value).toBe("draft in desktop");
+  } finally {
+    act(() => updateAppearance({ theme: "one-dark" }));
+    stop();
+  }
+});

@@ -10,8 +10,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("only styles the phone board and panel chrome, keeping reading and reduced motion settings", () => {
+it("shares Bloom panel chrome and scopes full-screen board sizing to phones", () => {
   expect(css.trimStart()).toMatch(/^@media [^{]+\{\s*:root\[data-theme="bloom"\]/);
+  expect(css).toContain("@media screen");
   expect(css).toContain("@media " + PHONE);
   expect(css).not.toMatch(/\.(code-view|code-text|diff-inner|diff-row|code-gutter)/);
   expect(css).toMatch(/prefers-reduced-motion: reduce[^]+?\.bn-caret\s*\{\s*transition: none/);

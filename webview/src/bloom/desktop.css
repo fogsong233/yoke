@@ -1,0 +1,257 @@
+@property --bloom-rail-turn {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: true;
+}
+
+@media (width > 768px) and (height > 500px) {
+  :root[data-theme="bloom"] {
+    .app {
+      background: var(--bg);
+    }
+    .sidebar[hidden] {
+      display: none;
+    }
+    .sidebar {
+      max-width: calc(100vw - 410px);
+      border: 0;
+      background: var(--bg);
+    }
+    .resize-handle {
+      width: 6px;
+      margin: 10px 0 10px -4px;
+      border-radius: 4px;
+    }
+    .main-panel {
+      position: relative;
+      min-height: 0;
+      overflow: hidden;
+      container-type: inline-size;
+    }
+    .panel-header {
+      flex: none;
+      padding: 12px 16px 0;
+      --session-height: 36px;
+    }
+    .panel-header::after {
+      margin: 10px -16px 0;
+    }
+    .panel-header-top {
+      grid-template-columns: minmax(0, 1fr);
+      min-height: 36px;
+    }
+    .panel-header-top:has(.mobile-menu-btn) {
+      grid-template-columns: 40px minmax(0, 1fr);
+    }
+    .empty-header.bloom-reopen {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .workspace-info-bar {
+      margin-top: 6px;
+      gap: 5px;
+    }
+    .messages {
+      min-height: 0;
+      touch-action: auto;
+      &[style*="--landing-"] {
+        overflow-anchor: none;
+      }
+      &::before,
+      &::after {
+        content: "";
+        pointer-events: none;
+        flex: 0 0 var(--landing-before, 0px);
+      }
+      &::after {
+        flex-basis: var(--landing-after, 0px);
+      }
+    }
+    .messages,
+    .sent-list {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--dim) 35%, transparent) transparent;
+    }
+    .message-user:not(.message-handoff) {
+      max-width: min(88%, 52rem);
+      .message-body {
+        cursor: grab;
+        touch-action: pan-y pinch-zoom;
+      }
+      .message-content {
+        cursor: text;
+      }
+    }
+    .app[data-sent-drag] .message-user :is(.message-body, .message-content) {
+      cursor: grabbing;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .input-row button {
+      min-width: 0;
+      padding: 0;
+      line-height: 1;
+    }
+    .input-row .btn-primary-slot .btn-text {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    .sent-view {
+      overflow: hidden;
+    }
+    .sent-search {
+      max-width: 720px;
+      margin-left: auto;
+    }
+    .sent-heading {
+      min-height: 82px;
+    }
+    .sent-list .sent-card {
+      width: fit-content;
+      max-width: min(100%, 52rem);
+      min-width: min(100%, 16rem);
+      align-self: flex-end;
+    }
+    .app:has(> .side-rail) {
+      --rail-arm: 22px;
+      &:has(> .side-rail > .rail-page) {
+        --rail-arm: 44px;
+      }
+      &:has(> .side-panel) {
+        padding-right: 44px;
+      }
+      &:not(:has(> .side-panel)) {
+        .panel-header-top {
+          padding-right: calc(54px + 2 * var(--rail-arm));
+        }
+        &:has(.sent-view) .side-rail {
+          visibility: hidden;
+        }
+      }
+    }
+    .side-rail {
+      position: absolute;
+      z-index: 41;
+      top: 10px;
+      right: 0;
+      flex-direction: row;
+      gap: 6px;
+      width: calc(44px + 2 * var(--rail-arm));
+      height: 40px;
+      padding: 0 3px;
+      border: none;
+      border-radius: 18px;
+      background: var(--pane);
+      /* Keep the outermost button inside the viewport throughout the quarter turn. */
+      transform: translate(
+          calc(var(--rail-arm) - (var(--rail-arm) + 16px) * cos(var(--bloom-rail-turn))),
+          calc(
+            (var(--rail-arm) + 4px) * sin(var(--bloom-rail-turn)) - 6px *
+              sin(2 * var(--bloom-rail-turn))
+          )
+        )
+        rotate(var(--bloom-rail-turn));
+      @media (prefers-reduced-motion: no-preference) {
+        transition: --bloom-rail-turn 480ms cubic-bezier(0.22, 0.76, 0.18, 1);
+      }
+    }
+    .side-panel ~ .side-rail {
+      --bloom-rail-turn: 90deg;
+    }
+    .side-rail .rail-page {
+      margin: 0;
+      &::after {
+        content: none;
+      }
+    }
+    .side-rail .rail-btn {
+      width: 38px;
+      height: 38px;
+      flex: none;
+      rotate: calc(-1 * var(--bloom-rail-turn));
+      color: var(--dim);
+      border-radius: 16px;
+      &:hover {
+        background: var(--soft);
+      }
+      &[aria-pressed="true"] {
+        background: var(--sel);
+        color: var(--selink);
+      }
+      .bloom-icon {
+        width: 22px;
+        height: 22px;
+      }
+    }
+    .side-panel {
+      border: none;
+      border-radius: 22px;
+      margin-block: 8px;
+      box-shadow: 0 2px 14px #12133414;
+    }
+    .side-panel-head {
+      border-radius: 22px 22px 0 0;
+    }
+    .side-panel-body {
+      border-radius: 0 0 22px 22px;
+    }
+    .side-panel:has(.files-panel) .side-panel-btn {
+      flex: none;
+      width: 32px;
+      height: 32px;
+    }
+    .dialog-overlay {
+      align-items: center;
+    }
+    .dialog {
+      width: min(560px, 94vw);
+      border-radius: 28px;
+    }
+    .dialog:has(.settings-content) {
+      width: min(820px, 94vw);
+    }
+    .dialog:is(.dialog-confirm, .project-sheet) {
+      width: min(416px, 94vw);
+    }
+    .agent-popover {
+      border-radius: 24px;
+      overflow: hidden;
+    }
+    .agent-popover-scrim {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 97;
+      backdrop-filter: none;
+      background: transparent;
+    }
+    .board-page {
+      border-radius: 26px;
+      height: min(94dvh, 1100px);
+    }
+    .bp-head {
+      display: flex;
+      flex-wrap: wrap;
+    }
+    .bp-head .bp-close {
+      margin-left: auto;
+    }
+    @container (width > 780px) {
+      .message {
+        padding-inline: clamp(24px, calc(50cqi - 490px), 20cqi);
+      }
+      .message-user:not(.message-handoff) {
+        margin-inline-end: clamp(0px, calc(50cqi - 490px), 20cqi);
+        padding-inline: 24px;
+      }
+      .sent-view {
+        --sent-right: clamp(24px, calc(50cqi - 490px), 20cqi);
+        --sent-left: var(--sent-right);
+      }
+      .input-area:not(.bloom-idle) {
+        padding-inline: clamp(24px, calc(50cqi - 490px), 20cqi);
+      }
+    }
+  }
+}

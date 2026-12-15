@@ -1,4 +1,4 @@
-@media (max-width: 768px), (max-height: 500px) {
+@media screen {
   :root[data-theme="bloom"][data-tone="0"][data-night="0"] {
     --bg: #f0f1fc;
     --pane: #fff;

@@ -1,4 +1,4 @@
-﻿@media (max-width: 768px), (max-height: 500px) {
+﻿@media screen {
   :root[data-theme="bloom"] {
     .board-page,
     .side-panel:has(.files-panel) .side-panel-head,
@@ -9,12 +9,14 @@
       background: var(--bg);
       border: 0;
     }
-    .board-overlay {
-      top: var(--app-offset, 0px);
-    }
-    .board-page {
-      height: var(--app-height, 100dvh);
-      padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+    @media (max-width: 768px), (max-height: 500px) {
+      .board-overlay {
+        top: var(--app-offset, 0px);
+      }
+      .board-page {
+        height: var(--app-height, 100dvh);
+        padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+      }
     }
     .bp-head {
       display: grid;

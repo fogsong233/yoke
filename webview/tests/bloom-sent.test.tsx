@@ -3,8 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { type SentPull, useDrawerSwipe } from "../src/bloom/gestures";
 import { SentMessages } from "../src/bloom/SentMessages";
-import { BloomFab, dismissSent, sentDestination } from "../src/bloom/sentShared";
+import { BloomFab, dismissSent, sentDestination, trimLanding } from "../src/bloom/sentShared";
 import type { Message, Workspace } from "../src/state/useServer";
+import desktopStyles from "../src/bloom/desktop.css?raw";
 import styles from "../src/bloom/sent.css?raw";
 
 const mine = (id: string, content: string): Message => ({
@@ -42,10 +43,12 @@ const drawer = vi.fn(),
   jump = vi.fn(),
   earlier = vi.fn();
 function Harness({
+  desktop = false,
   ws = workspace,
   enabled = true,
   connected = true,
 }: {
+  desktop?: boolean;
   ws?: Workspace;
   enabled?: boolean;
   connected?: boolean;
@@ -57,7 +60,7 @@ function Harness({
     (open: boolean, point?: SentPull) => setPull(open ? point : undefined),
     [],
   );
-  useDrawerSwipe(app, enabled, drawer, handleSwipe);
+  useDrawerSwipe(app, enabled, drawer, handleSwipe, undefined, desktop);
   return (
     <div ref={app}>
       <aside className="sidebar" />
@@ -512,4 +515,154 @@ it("keeps the chosen card level during exit and corrects late layout movement be
   closing.onfinish?.();
   expect(bubble.getBoundingClientRect().top).toBe(325);
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("opens only from a desktop user's bubble and gathers cards vertically around the exact row", () => {
+  const frames = new Map<string, Keyframe[]>();
+  Object.defineProperty(Element.prototype, "animate", {
+    configurable: true,
+    value: function (this: HTMLElement, keys: Keyframe[]) {
+      if (this.dataset.sentId) frames.set(this.dataset.sentId, keys);
+    },
+  });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.matches(".messages,.sent-list")) return new DOMRect(304, 70, 640, 620);
+    if (this.matches(".message-body")) {
+      const y =
+        this.parentElement!.id === "msg-top"
+          ? -120
+          : this.parentElement!.id === "msg-middle"
+            ? 270
+            : 900;
+      return new DOMRect(480, y, 320, 74);
+    }
+    return new DOMRect(504, 302, 300, 87);
+  });
+  const { container } = render(<Harness desktop />);
+  const bubble = screen.getByText("bubble middle");
+  const root = container.firstElementChild!;
+  const pointer = {
+    pointerId: 1,
+    pointerType: "mouse",
+    isPrimary: true,
+    clientX: 750,
+    clientY: 287,
+    button: 0,
+    buttons: 1,
+  };
+  const drag = (target: Element, x = 560, y = 287) => {
+    fireEvent.pointerDown(target, pointer);
+    fireEvent.pointerMove(target, { ...pointer, clientX: x, clientY: y });
+    fireEvent.pointerUp(target, { ...pointer, clientX: x, clientY: y, buttons: 0 });
+    expect(root.hasAttribute("data-sent-drag")).toBe(false);
+  };
+  for (const tag of ["a", "button", "input", "summary", "pre", "code", "img", "table"]) {
+    const el = document.createElement(tag);
+    bubble.append(el);
+    drag(el);
+    el.remove();
+  }
+  bubble.parentElement!.classList.add("message-handoff");
+  drag(bubble);
+  bubble.parentElement!.classList.remove("message-handoff");
+  drag(screen.getByText("Answer"));
+  drag(bubble, 920);
+  drag(bubble, 731, 459);
+  drag(bubble, 732);
+  const overlay = document.createElement("div");
+  overlay.className = "dialog-overlay";
+  root.append(overlay);
+  drag(bubble);
+  overlay.remove();
+  const selection = window.getSelection()!;
+  selection.selectAllChildren(bubble);
+  drag(bubble);
+  selection.removeAllRanges();
+  for (const cancel of [
+    () => fireEvent.pointerCancel(bubble, pointer),
+    () => fireEvent.contextMenu(bubble),
+    () => fireEvent.scroll(root.querySelector(".messages")!),
+    () => fireEvent.keyDown(bubble, { key: "Escape" }),
+    () => fireEvent.blur(window),
+    () => fireEvent.pointerDown(bubble, { ...pointer, pointerId: 2, isPrimary: false }),
+  ]) {
+    fireEvent.pointerDown(bubble, pointer);
+    fireEvent.pointerMove(bubble, { ...pointer, clientX: 590 });
+    expect(root.getAttribute("data-sent-drag")).toBe("open");
+    cancel();
+    fireEvent.pointerUp(bubble, { ...pointer, buttons: 0 });
+    expect(root.hasAttribute("data-sent-drag")).toBe(false);
+  }
+  expect(screen.queryByRole("region")).toBeNull();
+  expect(drawer).not.toHaveBeenCalled();
+  drag(bubble);
+  const list = screen.getByRole("region").querySelector(".sent-list")!;
+  expect(list.scrollTop).toBe(32);
+  expect(frames.get("middle")?.[0].transform).toContain("translate(-24px,-32px)");
+  expect(frames.get("top")?.[0].transform).toMatch(/translate\(0px,-/);
+  expect(frames.get("last")?.[0].transform).toMatch(/translate\(0px,\d/);
+});
+
+it.each([
+  ["first", 100, 305, 205, 0],
+  ["last", 1980, 177, 0, 403],
+] as const)(
+  "keeps the %s desktop message aligned until the temporary space scrolls away",
+  (_, offset, y, before, after) => {
+    const { container } = render(<Harness desktop />);
+    const chat = container.querySelector<HTMLElement>(".messages")!;
+    const bubble = container.querySelector("#msg-middle .message-body")!;
+    const card = document.createElement("button");
+    const gap = (side: string) => parseFloat(chat.style.getPropertyValue("--landing-" + side)) || 0;
+    Object.defineProperties(chat, {
+      clientHeight: { value: 600 },
+      scrollHeight: { get: () => 2000 + gap("before") + gap("after") },
+    });
+    chat.scrollTop = 1111;
+    vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(new DOMRect(310, 70, 700, 600));
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(530, y, 430, 76));
+    vi.spyOn(bubble, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(600, offset - chat.scrollTop + gap("before"), 360, 70),
+    );
+    const landing = sentDestination(chat, "middle", card, true)!;
+    expect(gap("before")).toBe(before);
+    expect(gap("after")).toBe(after);
+    landing.align();
+    expect(bubble.getBoundingClientRect().top).toBe(y);
+    trimLanding(chat);
+    expect(bubble.getBoundingClientRect().top).toBe(y);
+    chat.scrollTop = 920;
+    const top = bubble.getBoundingClientRect().top;
+    trimLanding(chat);
+    expect(gap("before") + gap("after")).toBe(0);
+    expect(bubble.getBoundingClientRect().top).toBe(top);
+  },
+);
+
+it("contains desktop search, animation and composer inside the middle column", () => {
+  expect(desktopStyles).toContain("@media (width > 768px) and (height > 500px)");
+  expect(desktopStyles).toContain(':root[data-theme="bloom"]');
+  expect(desktopStyles).toMatch(/\.main-panel \{[^}]*position: relative;[^}]*overflow: hidden;/);
+  expect(desktopStyles).toMatch(/\.sidebar\[hidden\] \{[^}]*display: none/);
+  expect(desktopStyles).toMatch(/\.side-rail \.rail-btn \{[^}]*width: 38px/);
+  expect(desktopStyles).toMatch(/\.sent-search \{[^}]*max-width: 720px/);
+  expect(desktopStyles).toContain("flex-basis: var(--landing-after, 0px)");
+});
+
+it("curves the desktop toolbar around the corner while keeping the icons upright and respecting reduced motion", () => {
+  expect(desktopStyles).toMatch(
+    /@property --bloom-rail-turn \{[^}]*initial-value: 0deg;[^}]*inherits: true/,
+  );
+  expect(desktopStyles).toMatch(/\.side-panel ~ \.side-rail \{\s*--bloom-rail-turn: 90deg/);
+  expect(desktopStyles).toMatch(
+    /\.side-rail \{[^}]*position: absolute;[^}]*flex-direction: row;[^}]*cos\(var\(--bloom-rail-turn\)\)[^}]*sin\(var\(--bloom-rail-turn\)\)[^}]*rotate\(var\(--bloom-rail-turn\)\)/,
+  );
+  expect(desktopStyles).toMatch(
+    /\.side-rail \.rail-btn \{[^}]*rotate: calc\(-1 \* var\(--bloom-rail-turn\)\)/,
+  );
+  expect(desktopStyles).toMatch(
+    /@media \(prefers-reduced-motion: no-preference\) \{\s*transition: --bloom-rail-turn/,
+  );
+  expect(desktopStyles).toContain("&:has(.sent-view) .side-rail");
+  expect(desktopStyles).toMatch(/&:has\(> \.side-panel\) \{\s*padding-right: 44px/);
 });

@@ -4,7 +4,7 @@
   font-display: swap;
   src: url("../fonts/google-sans-flex/latin.woff2") format("woff2");
 }
-@media (max-width: 768px), (max-height: 500px) {
+@media screen {
   :root[data-theme="bloom"] {
     color-scheme: light;
     body {
@@ -1629,15 +1629,17 @@
       border-radius: 14px;
     }
 
-    .sidebar {
-      border: 0;
-      background: var(--bg);
-      border-radius: 0 28px 28px 0;
-      box-shadow: none;
-      overscroll-behavior: contain;
-    }
-    .sidebar.sidebar-open {
-      box-shadow: none;
+    @media (max-width: 768px), (max-height: 500px) {
+      .sidebar {
+        border: 0;
+        background: var(--bg);
+        border-radius: 0 28px 28px 0;
+        box-shadow: none;
+        overscroll-behavior: contain;
+      }
+      .sidebar.sidebar-open {
+        box-shadow: none;
+      }
     }
     .agent-popover-scrim,
     .dialog-overlay::before,
@@ -2079,7 +2081,7 @@
     transform: translateY(9px) scale(0.985);
   }
 }
-@media (max-width: 768px), (max-height: 500px) {
+@media screen {
   :root[data-theme="bloom"] {
     @media (prefers-reduced-motion: no-preference) {
       .dialog-overlay::before {

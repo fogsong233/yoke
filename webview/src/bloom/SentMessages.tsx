@@ -109,6 +109,7 @@ function drawCards(
     let best = Infinity;
     let anchor: { start: DOMRect; target: DOMRect } | undefined;
     for (const card of cards) {
+      if (pull?.anchor && card.dataset.sentId !== pull.anchor) continue;
       const start = origin(card);
       if (!start) continue;
       const distance = Math.max(0, start.top - y, y - start.bottom);
@@ -141,7 +142,13 @@ function drawCards(
       start !== undefined &&
       (previous !== undefined || (start.bottom > view.top && start.top < view.bottom));
     if (!pinned && (rect.bottom < box.top || rect.top > box.bottom)) continue;
-    const x = pinned ? start.left - rect.left : previous ? -18 : -box.width * 0.62;
+    const x = pinned
+      ? start.left - rect.left
+      : previous
+        ? -18
+        : pull?.anchor
+          ? 0
+          : -box.width * 0.62;
     const y = pinned
       ? start.top - rect.top
       : previous

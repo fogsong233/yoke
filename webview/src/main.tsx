@@ -11,6 +11,7 @@ import "./bloom/styles.css";
 import "./bloom/agents.css";
 import "./bloom/panels.css";
 import "./bloom/drawer.css";
+import "./bloom/desktop.css";
 import { startAppearance } from "./appearance";
 
 startAppearance();

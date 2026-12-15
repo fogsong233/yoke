@@ -17,7 +17,8 @@ import { startAppearance, getAppearance, updateAppearance } from "../src/appeara
 import { PHONE } from "../src/viewport/viewport";
 import { Appearance } from "../src/workspace/Appearance";
 
-it("scopes Bloom motion and code typography to the phone theme", () => {
+it("shares Bloom motion and code typography while keeping the phone drawer scoped", () => {
+  expect(css).toContain("@media screen");
   expect(css).toContain("@media " + PHONE);
   expect(css).toContain(':root[data-theme="bloom"]');
   const reading = css.match(/pre,\s+\.message-content\.file-markdown[^{]+\{[^}]+\}/)?.[0];

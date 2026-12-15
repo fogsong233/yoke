@@ -63,7 +63,13 @@ it("filters both ways and restores the saved mobile theme after a desktop fallba
     open();
     const select = screen.getByLabelText<HTMLSelectElement>("Theme");
     const options = () => Array.from(select.options, (option) => option.value);
-    expect(options()).toEqual(["one-dark", "lagoon", "wide"]);
+    expect(options()).toEqual(["one-dark", "lagoon", "bloom", "wide"]);
+    change("Theme", "bloom");
+    expect(root.dataset.theme).toBe("bloom");
+    resize(true);
+    expect(select.value).toBe("bloom");
+    resize(false);
+    expect(select.value).toBe("bloom");
     change("Theme", "wide");
     resize(true);
     expect(options()).toEqual(["one-dark", "lagoon", "ember", "bloom"]);

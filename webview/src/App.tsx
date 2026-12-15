@@ -52,7 +52,7 @@ import { BloomIcon, bloomPanelIcon } from "./bloom/Art";
 
 import { LookSheet } from "./bloom/Sheet";
 import { type SentPull, useDrawerSwipe } from "./bloom/gestures";
-import { BloomFab, dismissSent, sentDestination } from "./bloom/sentShared";
+import { BloomFab, dismissSent, sentDestination, trimLanding } from "./bloom/sentShared";
 import "./bloom/sent.css";
 import { SettingsDialog } from "./workspace/SettingsDialog";
 import { GitBar } from "./workspace/GitBar";
@@ -248,7 +248,7 @@ function resizeComposer(el: HTMLTextAreaElement) {
 export function App() {
   const server = useServer();
   const drafts = useDrafts(server.workspaces);
-  const { theme } = useSyncExternalStore(subscribeAppearance, getAppearance);
+  const { theme, device } = useSyncExternalStore(subscribeAppearance, getAppearance);
   const [showSettings, setShowSettings] = useState(false);
   const openSettings = useCallback(() => setShowSettings(true), []);
   const closeSettings = useCallback(() => setShowSettings(false), []);
@@ -262,6 +262,7 @@ export function App() {
           openSettings={openSettings}
           drafts={drafts}
           bloom={theme.id === "bloom"}
+          desktopBloom={theme.id === "bloom" && device === "desktop"}
         />
       )}
       {showSettings && (
@@ -281,7 +282,8 @@ function DefaultUI({
   openSettings,
   drafts,
   bloom,
-}: ThemeProps & { drafts: ReturnType<typeof useDrafts>; bloom: boolean }) {
+  desktopBloom,
+}: ThemeProps & { drafts: ReturnType<typeof useDrafts>; bloom: boolean; desktopBloom: boolean }) {
   const {
     workspaceIds,
     activeWsId,
@@ -576,11 +578,24 @@ function DefaultUI({
   const [mentionIdx, setMentionIdx] = useState(0);
   const [cmdQuery, setCmdQuery] = useState<string | null>(null);
   const [cmdIdx, setCmdIdx] = useState(0);
-  const [sidebarWidth, setSidebarWidth] = useState(260);
+  const [normalWidth, setNormalWidth] = useState(260);
+  const [bloomWidth, setBloomWidth] = useState(304);
+  const [collapsed, setCollapsed] = useState(false);
+  const sidebarWidth = desktopBloom ? (collapsed ? 0 : bloomWidth) : normalWidth;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showLook, setShowLook] = useState(false);
   const openLook = useCallback(() => setShowLook(true), []);
-  const closeDrawer = useCallback(() => setSidebarOpen(false), []);
+  const closeDrawer = useCallback(() => {
+    if (desktopBloom) setCollapsed(true);
+    else setSidebarOpen(false);
+  }, [desktopBloom]);
+  const openDrawer = () => {
+    if (desktopBloom) setCollapsed(false);
+    else setSidebarOpen(true);
+  };
+  useLayoutEffect(() => {
+    if (desktopBloom) setSidebarOpen(false);
+  }, [desktopBloom]);
   useEffect(() => {
     if (!bloom) setShowLook(false);
   }, [bloom]);
@@ -698,7 +713,7 @@ function DefaultUI({
     [activeWs, member],
   );
   const memberId = member?.id;
-  useEdgeStretch(appRef, bloom ? (activeWs?.id ?? "empty") : undefined);
+  useEdgeStretch(appRef, bloom && !desktopBloom ? (activeWs?.id ?? "empty") : undefined);
   const device = activeWs ? hosts.find((h) => h.id === activeWs.hostId) : hosts[0];
   const portableOffline = activeWs?.portable && !device?.connected;
   const missingDevice = !!activeWs && !device && (activeWs.hostId !== "local" || hosts.length > 0);
@@ -1081,7 +1096,7 @@ function DefaultUI({
       const view = appRef.current?.querySelector<HTMLElement>(".sent-view");
       if (view?.dataset.leaving) return;
       const chat = messagesContainerRef.current;
-      const target = id && card && chat ? sentDestination(chat, id, card) : undefined;
+      const target = id && card && chat ? sentDestination(chat, id, card, desktopBloom) : undefined;
       dismissSent(
         view,
         () => {
@@ -1100,7 +1115,7 @@ function DefaultUI({
         target,
       );
     },
-    [activeWsId],
+    [activeWsId, desktopBloom],
   );
   const showSent = useCallback(
     (open: boolean, pull?: SentPull) => {
@@ -1122,7 +1137,7 @@ function DefaultUI({
     },
     [activeWsId, closeSent],
   );
-  useDrawerSwipe(appRef, bloom, setSidebarOpen, showSent, warmSentMessages);
+  useDrawerSwipe(appRef, bloom, setSidebarOpen, showSent, warmSentMessages, desktopBloom);
   const jumpToMessage = useCallback(
     (wsId: string, msgId: string) => {
       setActiveWsId(wsId);
@@ -1238,6 +1253,10 @@ function DefaultUI({
   const lastScrollTopRef = useRef(0);
   const wasStreamingRef = useRef(false);
 
+  useLayoutEffect(() => {
+    const chat = messagesContainerRef.current;
+    if (desktopBloom && chat) return () => trimLanding(chat, true);
+  }, [desktopBloom, activeWsId, memberId]);
   const fillMemberPage = useRef(false);
   useLayoutEffect(() => {
     anchorRef.current = null;
@@ -1282,6 +1301,7 @@ function DefaultUI({
   const onMessagesScrollTrack = useCallback(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
+    if (desktopBloom && !showingSent) trimLanding(el);
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     userScrolledUpRef.current = distFromBottom > 150;
     if (distFromBottom <= 8) stuckToBottomRef.current = true;
@@ -1291,7 +1311,7 @@ function DefaultUI({
     const readingBack = el.scrollTop < lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
     if (el.scrollTop < 80 && !showingSent && (!memberId || readingBack)) loadEarlier();
-  }, [loadEarlier, showingSent, memberId]);
+  }, [loadEarlier, showingSent, memberId, desktopBloom]);
 
   // The composer growing (a long draft, the command list) takes the
   // transcript's room from below: a reader at the end stays there. Keyed on
@@ -1324,6 +1344,7 @@ function DefaultUI({
   // reader opened a box must stay where they tapped.
   useLayoutEffect(() => {
     if (showingSent) return;
+    if (desktopBloom && messagesContainerRef.current) trimLanding(messagesContainerRef.current);
     const msgs = thread?.messages ?? [];
     const prevCount = prevMsgCountRef.current;
     prevMsgCountRef.current = msgs.length;
@@ -1340,7 +1361,7 @@ function DefaultUI({
       const el = messagesContainerRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     }
-  }, [thread?.messages, showingSent]);
+  }, [thread?.messages, showingSent, desktopBloom]);
 
   useEffect(() => {
     const jump = pendingJump;
@@ -1401,7 +1422,8 @@ function DefaultUI({
   const [editing, setEditing] = useState(false);
   const sendingLabel = activeWsId ? sending.get(activeWsId) : undefined;
   const emptyComposer = !hasInput && !pendingImages.length && !quotedMsg;
-  const floating = bloom && !editing && emptyComposer;
+  const mobileBloom = bloom && !desktopBloom;
+  const floating = mobileBloom && !editing && emptyComposer;
   const focusBloom = () => {
     const box = messagesContainerRef.current;
     if (box) stuckToBottomRef.current = isAtBottom(box, 8);
@@ -1411,10 +1433,10 @@ function DefaultUI({
     // Opening swaps the floating clearance for an in-flow composer before
     // visualViewport sees the first keyboard frame.
     const box = messagesContainerRef.current;
-    if (bloom && editing && box && stuckToBottomRef.current) box.scrollTop = box.scrollHeight;
-  }, [bloom, editing]);
+    if (mobileBloom && editing && box && stuckToBottomRef.current) box.scrollTop = box.scrollHeight;
+  }, [mobileBloom, editing]);
   useEffect(() => {
-    if (!bloom || !editing || !emptyComposer) return;
+    if (!mobileBloom || !editing || !emptyComposer) return;
     const collapse = () => {
       textareaRef.current?.blur();
       setEditing(false);
@@ -1437,7 +1459,7 @@ function DefaultUI({
       document.removeEventListener("visibilitychange", onPage);
       document.removeEventListener("pointerdown", outside, true);
     };
-  }, [bloom, editing, emptyComposer, textareaRef]);
+  }, [mobileBloom, editing, emptyComposer, textareaRef]);
   const targetBusy = !!targetAgent && agentQueues(targetAgent);
   const othersRunning = activeWs?.agents.some((a) => a.busy && a.id !== targetAgent?.id) ?? false;
 
@@ -1450,8 +1472,9 @@ function DefaultUI({
 
       const onMove = (ev: MouseEvent) => {
         if (!draggingRef.current) return;
-        const w = Math.max(150, Math.min(500, startW + ev.clientX - startX));
-        setSidebarWidth(w);
+        const w = Math.min(500, startW + ev.clientX - startX);
+        if (desktopBloom) setBloomWidth(Math.max(260, Math.min(w, window.innerWidth - 410)));
+        else setNormalWidth(Math.max(150, w));
       };
 
       const onUp = () => {
@@ -1467,7 +1490,7 @@ function DefaultUI({
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
     },
-    [sidebarWidth],
+    [sidebarWidth, desktopBloom],
   );
 
   const mentionAgents =
@@ -1680,8 +1703,8 @@ function DefaultUI({
       el.value = "";
       el.style.height = "36px";
     }
-    if (bloom) {
-      setMentionTarget(null);
+    if (bloom) setMentionTarget(null);
+    if (mobileBloom) {
       setEditing(false);
       el?.blur();
     }
@@ -1690,6 +1713,7 @@ function DefaultUI({
     sendMessage,
     server.managedCenter,
     bloom,
+    mobileBloom,
     member,
     pendingImages,
     restoringImages,
@@ -1897,8 +1921,8 @@ function DefaultUI({
             ⚠ {lastError}
           </div>
         )}
-        {bloom && <div className="bloom-drawer-scrim" aria-hidden="true" />}
-        {(sidebarOpen || sidebarShield) && (
+        {bloom && !desktopBloom && <div className="bloom-drawer-scrim" aria-hidden="true" />}
+        {!desktopBloom && (sidebarOpen || sidebarShield) && (
           <div
             className={`sidebar-overlay${sidebarOpen ? "" : " closing"}`}
             onClick={() => setSidebarOpen(false)}
@@ -1906,10 +1930,12 @@ function DefaultUI({
         )}
         <div
           className={`sidebar${sidebarOpen ? " sidebar-open" : ""}`}
-          inert={bloom && !sidebarOpen}
+          hidden={desktopBloom && collapsed}
+          inert={bloom && (desktopBloom ? collapsed : !sidebarOpen)}
           style={{ width: sidebarWidth }}
         >
           <Sidebar
+            fixedUsage={desktopBloom}
             onAppearance={bloom ? openLook : undefined}
             onCloseDrawer={bloom ? closeDrawer : undefined}
             workspaces={workspaces}
@@ -1948,20 +1974,24 @@ function DefaultUI({
           />
         </div>
 
-        <div className="resize-handle" onMouseDown={onResizeStart} />
+        {(!desktopBloom || !collapsed) && (
+          <div className="resize-handle" onMouseDown={onResizeStart} />
+        )}
 
         <div className="main-panel">
           {activeWs ? (
             <>
               <div className="panel-header" ref={headerRef} inert={showingSent}>
                 <div className="panel-header-top">
-                  <button
-                    className="mobile-menu-btn"
-                    aria-label="Open workspaces"
-                    onClick={() => setSidebarOpen(true)}
-                  >
-                    {bloom ? <BloomIcon name="menu" /> : "☰"}
-                  </button>
+                  {(!desktopBloom || collapsed) && (
+                    <button
+                      className="mobile-menu-btn"
+                      aria-label="Open workspaces"
+                      onClick={openDrawer}
+                    >
+                      {bloom ? <BloomIcon name="menu" /> : "☰"}
+                    </button>
+                  )}
                   {bloom ? (
                     <span key={activeWs.id} className="panel-title" title={headerTitle(activeWs)}>
                       {activeWs.name}
@@ -1974,7 +2004,7 @@ function DefaultUI({
                       {headerTitle(activeWs)}
                     </span>
                   )}
-                  {bloom ? headerRail : sessionButton}
+                  {bloom ? !desktopBloom && headerRail : sessionButton}
                 </div>
                 <div
                   className="workspace-info-bar"
@@ -2253,7 +2283,7 @@ function DefaultUI({
                   </div>
                 )}
                 <Surface className="input-row">
-                  {bloom && (
+                  {mobileBloom && (
                     <BloomFab
                       icon="edit"
                       className="bloom-write"
@@ -2341,6 +2371,14 @@ function DefaultUI({
                   {(!bloom || floating) && stopActions}
                   <button
                     className="btn-primary-slot"
+                    onPointerDown={
+                      desktopBloom
+                        ? (e) => {
+                            if (e.button === 0 && document.activeElement === textareaRef.current)
+                              e.preventDefault();
+                          }
+                        : undefined
+                    }
                     aria-hidden={floating || undefined}
                     onClick={() => {
                       void handleSend();
@@ -2380,11 +2418,17 @@ function DefaultUI({
             </>
           ) : (
             <>
-              <div className="empty-header mobile-only">
+              <div
+                className={
+                  desktopBloom && collapsed
+                    ? "empty-header bloom-reopen"
+                    : "empty-header mobile-only"
+                }
+              >
                 <button
                   className="mobile-menu-btn"
                   aria-label="Open workspaces"
-                  onClick={() => setSidebarOpen(true)}
+                  onClick={openDrawer}
                 >
                   {bloom ? <BloomIcon name="menu" /> : "☰"}
                 </button>
@@ -2452,7 +2496,13 @@ function DefaultUI({
             />
           </SidePanel>
         )}
-        {activeWs && <Rail className="side-rail" items={railItems} />}
+        {activeWs && (
+          <Rail
+            className="side-rail"
+            items={railItems}
+            renderIcon={desktopBloom ? bloomPanelIcon : undefined}
+          />
+        )}
 
         {showCreate && (
           <CreateWorkspaceDialog

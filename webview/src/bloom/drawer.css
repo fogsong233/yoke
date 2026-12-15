@@ -1,48 +1,49 @@
-@media (max-width: 768px), (max-height: 500px) {
+@media screen {
   :root[data-theme="bloom"] {
-    .app {
-      --drawer-ease: 0.4s cubic-bezier(0.23, 0.58, 0.24, 1.065);
-    }
-    .bloom-drawer-scrim {
-      position: absolute;
-      inset: 0;
-      background: #1114275c;
-      z-index: 99;
-      pointer-events: none;
-      opacity: 0;
-      transition: opacity var(--drawer-ease);
-    }
-    .app:has(> .sidebar-open) > .bloom-drawer-scrim {
-      opacity: 1;
-    }
-    .app .sidebar-overlay {
-      background: transparent;
-    }
-    .app .sidebar {
-      transition: transform var(--drawer-ease);
-      width: min(91vw, 412px) !important;
-    }
-    @supports (transition-behavior: allow-discrete) {
+    @media (max-width: 768px), (max-height: 500px) {
+      .app {
+        --drawer-ease: 0.4s cubic-bezier(0.23, 0.58, 0.24, 1.065);
+      }
+      .bloom-drawer-scrim {
+        position: absolute;
+        inset: 0;
+        background: #1114275c;
+        z-index: 99;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity var(--drawer-ease);
+      }
+      .app:has(> .sidebar-open) > .bloom-drawer-scrim {
+        opacity: 1;
+      }
+      .app .sidebar-overlay {
+        background: transparent;
+      }
       .app .sidebar {
-        content-visibility: hidden;
-        transition:
-          transform var(--drawer-ease),
-          content-visibility var(--drawer-ease) allow-discrete;
+        transition: transform var(--drawer-ease);
+        width: min(91vw, 412px) !important;
       }
-      .app .sidebar-open,
+      @supports (transition-behavior: allow-discrete) {
+        .app .sidebar {
+          content-visibility: hidden;
+          transition:
+            transform var(--drawer-ease),
+            content-visibility var(--drawer-ease) allow-discrete;
+        }
+        .app .sidebar-open,
+        .app[data-dragging] .sidebar {
+          content-visibility: visible;
+        }
+      }
       .app[data-dragging] .sidebar {
-        content-visibility: visible;
+        will-change: transform;
+        transition: none;
+      }
+      .app[data-dragging] > .bloom-drawer-scrim {
+        will-change: opacity;
+        transition: none;
       }
     }
-    .app[data-dragging] .sidebar {
-      will-change: transform;
-      transition: none;
-    }
-    .app[data-dragging] > .bloom-drawer-scrim {
-      will-change: opacity;
-      transition: none;
-    }
-
     .sidebar-header {
       display: flex;
       align-items: center;
@@ -451,13 +452,13 @@
       width: 15px;
       height: 15px;
     }
-    .project-sheet :is(.bloom-handle, .sheet-device) {
+    .project-sheet :is(.bloom-handle, .sheet-device, .sheet-directory) {
       padding-inline: 3px;
       overflow-wrap: anywhere;
     }
     .project-sheet .bloom-handle {
       line-height: 1.2;
-      &:has(+ .bloom-scroll > .sheet-device) {
+      &:has(+ .bloom-scroll > :is(.sheet-device, .sheet-directory)) {
         padding-bottom: 0;
       }
     }
@@ -466,7 +467,7 @@
       flex-direction: column;
       gap: 3px;
       border-radius: 22px;
-      &:has(> .sheet-device) {
+      &:has(> :is(.sheet-device, .sheet-directory)) {
         border-radius: 0 0 22px 22px;
         button:first-of-type {
           border-start-start-radius: 22px;
@@ -474,13 +475,21 @@
         }
       }
     }
-    .project-sheet .sheet-device {
+    .project-sheet :is(.sheet-device, .sheet-directory) {
       flex: none;
       min-width: 0;
       padding-bottom: 10px;
       color: var(--dim);
       font-size: var(--fs-tag);
       line-height: 1.4;
+    }
+    .project-sheet .sheet-device:has(+ .sheet-directory) {
+      padding-bottom: 0;
+    }
+    .project-sheet .sheet-directory {
+      -webkit-user-select: text;
+      user-select: text;
+      white-space: pre-wrap;
     }
     .project-sheet .bloom-scroll button {
       flex: none;
@@ -763,19 +772,21 @@
       padding-bottom: var(--usage-inset);
       border-top: 1px solid color-mix(in srgb, var(--dim) 15%, transparent);
     }
-    .drawer-usage summary {
+    .drawer-usage .usage-heading {
       position: static;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 4px;
-      cursor: pointer;
       list-style: none;
       min-height: 52px;
       padding-inline: 6px;
       border-radius: 24px;
       color: var(--dim);
       -webkit-tap-highlight-color: transparent;
+    }
+    .drawer-usage summary {
+      cursor: pointer;
     }
     .drawer-usage summary::-webkit-details-marker {
       display: none;
@@ -822,17 +833,17 @@
     .usage-plot[data-pair] {
       --step: calc(50cqi - 28px);
     }
-    .drawer-usage[open] .usage-plot {
+    .drawer-usage:is([open], section) .usage-plot {
       grid-template-rows: 1fr;
       padding-block: 66px 26px;
     }
-    .drawer-usage[open] .usage-plot[data-pair] {
+    .drawer-usage:is([open], section) .usage-plot[data-pair] {
       padding-block: 66px 0;
     }
     .usage-plot[data-device] {
       --step: 0px;
     }
-    .drawer-usage[open] .usage-plot[data-device] {
+    .drawer-usage:is([open], section) .usage-plot[data-device] {
       padding-block: 8px 26px;
     }
     .usage-stat {
@@ -853,7 +864,7 @@
       --start: var(--step);
       --row: 34px;
     }
-    .drawer-usage[open] .usage-stat {
+    .drawer-usage:is([open], section) .usage-stat {
       top: var(--row);
     }
     .usage-track {
@@ -876,10 +887,10 @@
       --rail: color-mix(in srgb, var(--accent) 16%, transparent);
       stroke: var(--rail);
     }
-    .drawer-usage[open] .usage-track {
+    .drawer-usage:is([open], section) .usage-track {
       left: var(--label);
     }
-    .drawer-usage[open] .usage-ring {
+    .drawer-usage:is([open], section) .usage-ring {
       width: 100%;
       stroke-width: 6px;
     }
@@ -901,11 +912,11 @@
       font-weight: 660;
       translate: 0 0;
     }
-    .drawer-usage[open] .usage-stat .usage-label {
+    .drawer-usage:is([open], section) .usage-stat .usage-label {
       left: 0;
       translate: 0 -50%;
     }
-    .drawer-usage[open] .usage-stat strong {
+    .drawer-usage:is([open], section) .usage-stat strong {
       left: 100%;
       translate: -100% -50%;
     }
@@ -918,7 +929,7 @@
       visibility: hidden;
       translate: 6px 0;
     }
-    .drawer-usage[open] .usage-memory {
+    .drawer-usage:is([open], section) .usage-memory {
       opacity: 1;
       visibility: visible;
       translate: 0 0;
@@ -939,7 +950,7 @@
       width: calc(100% - var(--value));
       margin: 0;
     }
-    .drawer-usage[open] .usage-peak .usage-track {
+    .drawer-usage:is([open], section) .usage-peak .usage-track {
       left: 0;
       bottom: 0;
     }
@@ -956,11 +967,11 @@
       visibility: hidden;
       opacity: 0;
     }
-    .drawer-usage[open] .usage-peak .status-reset {
+    .drawer-usage:is([open], section) .usage-peak .status-reset {
       visibility: visible;
       opacity: 1;
     }
-    .drawer-usage[open] .usage-peak .usage-label {
+    .drawer-usage:is([open], section) .usage-peak .usage-label {
       position: static;
       translate: none;
       display: block;
@@ -971,7 +982,7 @@
       bottom: 26px;
       translate: 0 100%;
     }
-    .drawer-usage[open] .usage-peak strong {
+    .drawer-usage:is([open], section) .usage-peak strong {
       bottom: 14px;
       translate: -100% 50%;
     }
@@ -997,6 +1008,9 @@
       flex: none;
       margin: 2px 48px 4px 4px;
       padding: 2px 0;
+    }
+    section.drawer-usage .drawer-diagnostics {
+      margin-inline: 4px;
     }
     .sidebar .drawer-usage .drawer-diagnostics button {
       font-size: clamp(11px, 4.4cqi, 14px);
@@ -1056,8 +1070,8 @@
           translate 0.25s,
           visibility 0.12s;
       }
-      .drawer-usage[open] .usage-peak .status-reset,
-      .drawer-usage[open] .usage-memory {
+      .drawer-usage:is([open], section) .usage-peak .status-reset,
+      .drawer-usage:is([open], section) .usage-memory {
         transition:
           opacity 0.22s 0.13s,
           translate 0.36s 0.1s,
@@ -1140,7 +1154,7 @@
       .usage-plot {
         --offset: 28px;
       }
-      .drawer-usage summary {
+      .drawer-usage .usage-heading {
         padding-inline: 0;
       }
     }

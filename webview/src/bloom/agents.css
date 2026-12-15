@@ -1,4 +1,4 @@
-@media (max-width: 768px), (max-height: 500px) {
+@media screen {
   :root[data-theme="bloom"] {
     .ap-tabs {
       flex: none;

@@ -120,6 +120,7 @@ export function BloomGroup({
       {menu && (
         <ActionSheet
           name={label}
+          directory={root}
           scope={project ? "Project" : "Folder"}
           device={device}
           rename={project && actions.onRenameProject && (() => setRenaming(true))}
@@ -157,6 +158,7 @@ export function WorkspaceRow({
   bloom,
   name,
   device,
+  directory,
   title,
   className,
   onSelect,
@@ -170,6 +172,7 @@ export function WorkspaceRow({
   bloom: boolean;
   name: string;
   device?: string;
+  directory?: string;
   title?: string;
   className: string;
   onSelect: () => void;
@@ -183,7 +186,7 @@ export function WorkspaceRow({
   const trigger = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<"actions" | "confirm" | null>(null);
   const menu = mode === "actions";
-  const managed = !!(device || report || onDelete || onArchive || onRestore);
+  const managed = !!(directory || device || report || onDelete || onArchive || onRestore);
   const hold = useLongPress(() => setMode("actions"), bloom && managed && !mode);
   const close = () => {
     setMode(null);
@@ -226,6 +229,7 @@ export function WorkspaceRow({
         <ActionSheet
           name={name}
           scope="Workspace"
+          directory={directory}
           device={device}
           report={report}
           archive={onArchive}
@@ -255,6 +259,7 @@ export function WorkspaceRow({
 function ActionSheet({
   name,
   scope,
+  directory,
   device,
   report,
   archive,
@@ -266,6 +271,7 @@ function ActionSheet({
 }: {
   name: string;
   scope: "Project" | "Workspace" | "Folder";
+  directory?: string;
   device?: string;
   report?: ReactNode;
   archive?: () => void;
@@ -346,6 +352,11 @@ function ActionSheet({
           }}
         >
           {device && <div className="sheet-device">{device}</div>}
+          {directory && (
+            <div className="sheet-directory" dir="auto">
+              {directory}
+            </div>
+          )}
           {report}
           {action("Rename", rename)}
           {action("Archive", archive)}
