@@ -161,6 +161,7 @@ function LimitLabel({ limit }: { limit: Limit }) {
 type SidebarStatus = SystemStatus | { metrics?: DeviceMetrics; quota: SystemStatus["quota"] };
 
 function UsageSummary({
+  fixed,
   status,
   memPct,
   peak,
@@ -168,12 +169,14 @@ function UsageSummary({
   status: DeviceMetrics | null;
   memPct: number;
   peak?: Limit;
+  fixed: boolean;
 }) {
   const used = status ? formatBytes(status.memUsed) : "";
   const total = status ? formatBytes(status.memTotal) : "";
   const shared = used.slice(-3) === total.slice(-3);
+  const Heading = fixed ? "div" : "summary";
   return (
-    <summary title="Usage and accounts">
+    <Heading className="usage-heading" title={fixed ? undefined : "Usage and accounts"}>
       {!status && !peak ? (
         <span>Accounts</span>
       ) : (
@@ -211,10 +214,12 @@ function UsageSummary({
           )}
         </span>
       )}
-      <span className="usage-toggle">
-        <BloomIcon name="expand_more" />
-      </span>
-    </summary>
+      {!fixed && (
+        <span className="usage-toggle">
+          <BloomIcon name="expand_more" />
+        </span>
+      )}
+    </Heading>
   );
 }
 
@@ -275,7 +280,9 @@ export function SystemStatusPanel({
   defaultAccount,
   onSetDefault,
   tools,
+  fixedUsage = false,
 }: {
+  fixedUsage?: boolean;
   tools?: ReactNode;
   status: SidebarStatus;
   accounts: string[];
@@ -307,9 +314,10 @@ export function SystemStatusPanel({
   );
   if (tools) {
     const [peak, ...remaining] = orderedLimits(quota);
+    const Panel = fixedUsage ? "section" : "details";
     return (
-      <details className="drawer-usage">
-        <UsageSummary status={status} memPct={memPct} peak={peak} />
+      <Panel className="drawer-usage" aria-label={fixedUsage ? "Usage and accounts" : undefined}>
+        <UsageSummary fixed={fixedUsage} status={status} memPct={memPct} peak={peak} />
         <div className="usage-details">
           <div className="usage-scroll">
             {remaining.length > 0 && (
@@ -323,7 +331,7 @@ export function SystemStatusPanel({
           </div>
           {tools}
         </div>
-      </details>
+      </Panel>
     );
   }
   return (
@@ -378,6 +386,7 @@ export function SystemStatusPanel({
 }
 
 export interface SidebarProps {
+  fixedUsage?: boolean;
   workspaces: Workspace[];
   projects?: Project[];
   activeWsId: string | null;
@@ -500,6 +509,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     const link = ws.projectLink;
     const lead = link?.role === "lead";
     return {
+      directory: ws.cwd,
       device: device(ws.hostId),
       report:
         link?.role === "worker" && p.onSetReporting ? (
@@ -1046,6 +1056,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       )}
       {p.systemStatus ? (
         <SystemStatusPanel
+          fixedUsage={p.fixedUsage}
           status={p.systemStatus}
           accounts={p.accounts}
           defaultAccount={p.defaultAccount}

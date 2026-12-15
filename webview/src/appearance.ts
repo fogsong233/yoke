@@ -41,8 +41,7 @@ export const themes: Theme[] = [
   },
   {
     id: "bloom",
-    name: "Bloom (Mobile)",
-    devices: ["mobile"],
+    name: "Bloom",
     defaults: { font: "bloom", size: 15 },
   },
 ];

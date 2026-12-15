@@ -8,7 +8,7 @@ const RAIL_WIDTH = 44;
 // Less than this beside a pinned panel, and the composer's Send is covered.
 const MIN_DOCKED_CHAT = 280;
 
-function useViewportWidth(): number {
+export function useViewportWidth(): number {
   const [width, setWidth] = useState(window.innerWidth);
   useEffect(() => {
     const onResize = () => setWidth(window.innerWidth);

@@ -582,6 +582,7 @@ it("opens reporting only on a Bloom worker and requires a separate press after t
     act(() => {
       vi.advanceTimersByTime(520);
     });
+    expect(getByRole("dialog").querySelector(".sheet-directory")?.textContent).toBe("/sample");
     const report = getByRole("switch", { name: "Report to lead" }) as HTMLButtonElement;
     expect(report.getAttribute("aria-checked")).toBe("true");
     expect(report.textContent).toContain("clears queued requests");
@@ -606,6 +607,9 @@ it("opens reporting only on a Bloom worker and requires a separate press after t
     expect(document.activeElement).toBe(row);
     fireEvent.contextMenu(getByText("Lead"));
     expect(queryByRole("switch")).toBeNull();
+    fireEvent.keyDown(getByRole("dialog", { name: "Workspace actions for Lead" }), {
+      key: "Escape",
+    });
     fireEvent.contextMenu(getByText("Sample"));
     expect(getByRole("dialog", { name: "Project actions for Sample" })).toBeTruthy();
     expect(queryByRole("switch")).toBeNull();
@@ -629,6 +633,8 @@ it("opens reporting only on a Bloom worker and requires a separate press after t
 
 it("aligns the device subtitle with the handle and allows long host names in all three Bloom sheets", () => {
   const p = props();
+  const workerDir = "D:\\Work trees\\布局-" + "long".repeat(40);
+  p.workspaces[1].cwd = workerDir;
   const host = "lab-" + "longname".repeat(10);
   p.hosts = [
     { id: "local", label: host, connected: true, type: "local" },
@@ -650,15 +656,21 @@ it("aligns the device subtitle with the handle and allows long host names in all
   ]) {
     fireEvent.contextMenu(getByText(label));
     const dialog = getByRole("dialog", { name: scope + " actions for " + label });
+    expect(dialog.querySelector(".sheet-directory")?.textContent).toBe(
+      scope === "Workspace" ? workerDir : scope === "Folder" ? "/extra" : "/sample",
+    );
     expect(dialog.querySelector(".bloom-handle + .bloom-scroll > .sheet-device")?.textContent).toBe(
       device,
     );
     fireEvent.keyDown(dialog, { key: "Escape" });
   }
   expect(drawer).toMatch(
-    /\.project-sheet :is\(\.bloom-handle, \.sheet-device\) \{[^}]*padding-inline: 3px;[^}]*overflow-wrap: anywhere/,
+    /\.project-sheet :is\(\.bloom-handle, \.sheet-device, \.sheet-directory\) \{[^}]*padding-inline: 3px;[^}]*overflow-wrap: anywhere/,
   );
-  expect(drawer).toMatch(/&:has\(> \.sheet-device\) \{[^}]*border-radius: 0 0 22px 22px/);
+  expect(drawer).toMatch(
+    /&:has\(> :is\(\.sheet-device, \.sheet-directory\)\) \{[^}]*border-radius: 0 0 22px 22px/,
+  );
+  expect(drawer).toMatch(/\.project-sheet \.sheet-directory \{[^}]*user-select: text/);
 });
 
 it("keeps both wrap heights in one grid cell while the Report thumb and description follow the worker", () => {
@@ -727,10 +739,15 @@ it("offers archive or restore on workspace hold, blocks busy archives and keeps 
     expect(p.onArchiveWorkspace).toHaveBeenCalledExactlyOnceWith("worker");
     fireEvent.click(getByText("Archived"));
     fireEvent.contextMenu(getByText("Old work"));
+    expect(getByRole("dialog").querySelector(".sheet-directory")?.textContent).toBe("/sample");
     expect(queryByText("Archive")).toBeNull();
     fireEvent.click(getByText("Restore"));
     expect(p.onRestoreWorkspace).toHaveBeenCalledExactlyOnceWith("old");
     fireEvent.contextMenu(getByText("Lead"));
+    const leadSheet = getByRole("dialog", { name: "Workspace actions for Lead" });
+    expect(leadSheet.querySelector(".sheet-directory")?.textContent).toBe("/sample");
+    expect(leadSheet.querySelector(".bloom-scroll button")).toBeNull();
+    fireEvent.keyDown(leadSheet, { key: "Escape" });
     expect(document.querySelector(".project-sheet")).toBeNull();
     fireEvent.keyDown(worker, { key: "ContextMenu" });
     fireEvent.click(getByText("Delete"));
@@ -1249,8 +1266,8 @@ it("uses the highest recent window and keeps each provider together above the pi
   ]);
   expect(details.querySelectorAll(".status-reset")).toHaveLength(5);
   expect(details.querySelectorAll(".status-bar")).toHaveLength(4);
-  expect(drawer).toContain(".drawer-usage[open] .usage-stat .usage-label {");
-  expect(drawer).not.toContain(".drawer-usage[open] .usage-label {");
+  expect(drawer).toContain(".drawer-usage:is([open], section) .usage-stat .usage-label {");
+  expect(drawer).not.toContain(".drawer-usage:is([open], section) .usage-label {");
   expect(drawer).toMatch(/\.system-status-grid \.status-bar \{[^}]*width: calc\(100% - 44px\)/);
   expect(details.querySelector(".system-status-grid + .default-account-row")).toBeTruthy();
   expect(details.querySelector(".usage-scroll + .drawer-diagnostics")).toBeTruthy();
@@ -1355,4 +1372,10 @@ it("resists near the edge and starts settling from the last drag frame, even on 
   expect(drawer).toMatch(/transition:\s+transform var\(--drawer-ease\),/);
   expect(drawer).toContain("content-visibility var(--drawer-ease) allow-discrete");
   expect(drawer).toContain("transition: opacity var(--drawer-ease)");
+});
+
+it("restricts the current-group-only add button rule to phone layouts", () => {
+  expect(drawer).toMatch(
+    /@media \(max-width: 768px\), \(max-height: 500px\) \{\s*\.ws-group-header:not\(\.current\) \.ws-group-add \{\s*display: none/,
+  );
 });

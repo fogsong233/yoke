@@ -1,4 +1,4 @@
-@media (max-width: 768px), (max-height: 500px) {
+@media screen {
   :root[data-theme="bloom"] .sent-entry {
     position: absolute;
     z-index: 1;
