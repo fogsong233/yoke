@@ -73,7 +73,15 @@ export class Projects {
       workspaces: () => workspaces.values(),
       createWorkspace: (name, cwd, link, device) => this.create(name, cwd, link, id.parse(device)),
       remote: (device) => hosts.get(device ?? "") ?? missing,
-      transferEndpoint: (w) => remoteEndpoint(this.target(id.parse(w.hostId)), w.cwd),
+      transferEndpoint: (w, principal) => {
+        const node = this.target(id.parse(w.hostId));
+        return remoteEndpoint(
+          node,
+          w.cwd,
+          node.settings.peerPool === 1 ? w.id : undefined,
+          principal,
+        );
+      },
       devices: () => Array.from(hosts.values(), (h) => h.getInfo()),
       projectDefaults: (device) => hosts.get(device ?? "")?.settings.projects ?? {},
       addAgent: (...args) => this.add(...args),

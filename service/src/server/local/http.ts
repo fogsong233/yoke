@@ -1,8 +1,10 @@
-import type { TransferEndpoint } from "../../protocol/transfer";
 import { handleTransfer, transferBodyLimit } from "../core/transfer";
+import { browserAccess, type BrowserPeers } from "../core/browser-peers";
+import { peerClientHeader } from "../../transport/pool-signal";
 import { DeviceUnavailable } from "../../protocol/channel";
 import type { Libraries } from "../core/libraries";
-import type { FileQuery } from "../../protocol/files";
+import { requestFile } from "../core/files";
+import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "../../protocol/files";
 import type { RemoteHost } from "../core/remote";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -73,7 +75,7 @@ export class HttpHandler {
     private settings?: (host: string | null, body?: unknown) => Promise<unknown>,
     private libraries?: () => Libraries | undefined,
     private cachedPrBaseOf: (workspaceId: string) => string | null | undefined = () => undefined,
-    private transferFor: (id: string) => TransferEndpoint | undefined = () => undefined,
+    private peers?: BrowserPeers,
   ) {}
 
   private async transfer(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
@@ -96,8 +98,19 @@ export class HttpHandler {
         return json(res, 413, { error: "Transfer request too large." });
       chunks.push(bytes);
     }
-    if (!this.auth.isAuthenticated(req)) return json(res, 401, { error: "Sign in again." });
-    const response = await handleTransfer(url, Buffer.concat(chunks), this.transferFor);
+    const session = this.auth.transferSession(req);
+    if (!session) return json(res, 401, { error: "Sign in again." });
+    let access;
+    try {
+      access = browserAccess(session, req.headers[peerClientHeader.toLowerCase()]);
+    } catch {
+      return json(res, 400, { error: "Invalid peer page identifier" });
+    }
+    const raw = Buffer.concat(chunks);
+    const response =
+      url.pathname === "/api/peer" && this.peers
+        ? await this.peers.handle(url, raw, access)
+        : await handleTransfer(url, raw, (id) => this.peers?.filesAt(id, access));
     json(res, response.status, response.body);
   }
 
@@ -142,7 +155,7 @@ export class HttpHandler {
           .catch(() => json(res, 503, { error: "Attachment unavailable" }));
         return;
       }
-      if (pathname === "/api/transfer") {
+      if (pathname === "/api/transfer" || pathname === "/api/peer") {
         void this.transfer(req, res, url).catch(() => {
           if (!res.headersSent) json(res, 500, { error: "File transfer failed." });
         });
@@ -228,6 +241,8 @@ export class HttpHandler {
             })
             .catch((e: unknown) => {
               if (e instanceof DeviceUnavailable) return json(res, e.status, { error: e.message });
+              if (e instanceof Error && e.message === RAW_TOO_LARGE)
+                return json(res, 413, { error: e.message });
               return json(res, remote.connected ? 404 : 503, {
                 error: remote.connected ? "File unavailable" : "Device offline",
               });
@@ -349,8 +364,7 @@ export class HttpHandler {
       return { note: abs, ref };
     };
     if (project && shared) return note(notes);
-    type Result = { raw?: string; missing?: boolean; candidates?: string[] };
-    const body = await remote.request<Result>("file", request);
+    const body = await requestFile(remote, request);
     if (!body.missing) return { body };
     if (shared && !project) return note(notes);
     const local = project && notes ? await findBySuffix(input, undefined, notes) : [];
@@ -359,7 +373,7 @@ export class HttpHandler {
     );
     if (candidates.length === 1) {
       if (local.length) return { note: local[0].abs, ref: local[0].ref };
-      const exact = await remote.request<Result>("file", {
+      const exact = await requestFile(remote, {
         ...request,
         query: { ...query, path: candidates[0] },
       });
@@ -564,7 +578,8 @@ export class HttpHandler {
   private sendRaw(abs: string, res: http.ServerResponse, fail: (e: unknown) => void): void {
     fs.promises.stat(abs).then((stat) => {
       if (!stat.isFile()) return fail(new NotRegularFile());
-      const stream = fs.createReadStream(abs);
+      if (stat.size >= RAW_LIMIT) return json(res, 413, { error: RAW_TOO_LARGE });
+      const stream = fs.createReadStream(abs, { end: Math.max(0, stat.size - 1) });
       stream.once("error", (e) => {
         if (!res.headersSent) fail(e);
       });

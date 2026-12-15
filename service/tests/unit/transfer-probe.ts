@@ -4,8 +4,70 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { nodeRtc } from "../../src/node/rtc";
 import { connectClient } from "../../src/transport/client";
+import { MultiplexPeer } from "../../src/transport/multiplex";
+import { peerClientHeader, peerReply } from "../../src/transport/pool-signal";
 import type { Negotiated } from "../../src/transport/signal";
+import type { Route } from "../../src/transport/route";
 import { TRANSFER_CHUNK, transferReply } from "../../src/protocol/transfer";
+
+export function pooledPost(origin: string, headers: Record<string, string>, page = randomUUID()) {
+  return (
+    scope: "peer" | "transfer",
+    workspace: string,
+    body: unknown,
+    extra: Record<string, string> = {},
+  ) =>
+    fetch(origin + `/api/${scope}?ws=${encodeURIComponent(workspace)}`, {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        "Content-Type": "application/json",
+        [peerClientHeader]: page,
+        ...headers,
+        ...extra,
+      },
+      body: JSON.stringify(body),
+      redirect: "manual",
+    });
+}
+
+export async function pooledProbe(
+  post: ReturnType<typeof pooledPost>,
+  workspace: string,
+  route: Route = "direct",
+) {
+  const link = randomUUID();
+  const signaling = async (workspace: string, q: object) => {
+    const response = await post("peer", workspace, { link, ...q });
+    assert.equal(response.status, 200, await response.clone().text());
+    return peerReply.parse(await response.json());
+  };
+  const offered = await signaling(workspace, { op: "offer", route });
+  assert.equal(offered.op, "description");
+  const peer = new MultiplexPeer(await nodeRtc(), route, offered.servers, () => {});
+  try {
+    const sdp = await peer.describe(offered.sdp);
+    assert.equal((await signaling(workspace, { op: "accept", sdp })).op, "ok");
+    await peer.ready();
+  } catch (error) {
+    peer.close();
+    throw error;
+  }
+  return {
+    peer,
+    link,
+    async bind(ws: string, transfer: string, channel = randomUUID()) {
+      const blocks = peer.open(channel);
+      try {
+        assert.equal((await signaling(ws, { op: "bind", channel, transfer })).op, "ok");
+        return { blocks, channel };
+      } catch (error) {
+        blocks.close();
+        throw error;
+      }
+    },
+  };
+}
 
 export async function checkFileTransfer(
   origin: string,

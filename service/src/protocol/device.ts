@@ -73,6 +73,7 @@ export const metrics = z
   })
   .refine((m) => m.memUsed <= m.memTotal);
 export type DeviceSettings = {
+  peerPool?: 1;
   metrics?: z.infer<typeof metrics>;
   accounts: string[];
   defaultAccount: string | null;

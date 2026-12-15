@@ -5,6 +5,7 @@ import type { HostInfo } from "../protocol/host";
 import type { notesTool } from "./notes";
 import { checkToolAccess, withToolAccess } from "./tool-access";
 import * as path from "path";
+import { randomBytes } from "node:crypto";
 
 import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "../config/presets";
 import type { GitInfo } from "../protocol/git";
@@ -93,7 +94,7 @@ function insideFolder(root: string, cwd: string) {
 
 // What the manager needs from the server that owns the workspaces.
 export interface ProjectHost {
-  transferEndpoint(workspace: Workspace): TransferEndpoint;
+  transferEndpoint(workspace: Workspace, principal?: string): TransferEndpoint;
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
   createWorkspace(name: string, cwd: string, link: ProjectLink, hostId?: string): Workspace;
@@ -695,9 +696,10 @@ export class ProjectManager {
     };
     check();
     if (!this.host.loadWorkspace(target)) throw Error("Recipient unavailable");
+    const principal = randomBytes(32).toString("hex");
     const receipt = await copyFile(
-      this.host.transferEndpoint(source),
-      this.host.transferEndpoint(target),
+      this.host.transferEndpoint(source, principal),
+      this.host.transferEndpoint(target, principal),
       file,
       check,
     );

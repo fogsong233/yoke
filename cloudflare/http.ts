@@ -6,10 +6,16 @@ import type {
   Response as ResponseClass,
 } from "@cloudflare/workers-types";
 import { handleTransfer, transferBodyLimit } from "../service/src/server/core/transfer";
-import { remoteEndpoint } from "../service/src/workspace/transfer";
+import {
+  browserAccess,
+  type BrowserPeers,
+  type BrowserSession,
+} from "../service/src/server/core/browser-peers";
+import { peerClientHeader } from "../service/src/transport/pool-signal";
 import { DeviceUnavailable } from "../service/src/protocol/channel";
 import type { RemoteHost } from "../service/src/server/core/remote";
-import type { FileQuery } from "../service/src/protocol/files";
+import { requestFile } from "../service/src/server/core/files";
+import { RAW_TOO_LARGE, type FileQuery } from "../service/src/protocol/files";
 
 declare const Response: typeof ResponseClass;
 
@@ -145,20 +151,33 @@ async function openEditor(request: WorkerRequest, panel: Resources) {
   return json({ opened: result.opened });
 }
 
-export async function resources(request: WorkerRequest, panel: Resources): Promise<WorkerResponse> {
+export async function resources(
+  request: WorkerRequest,
+  panel: Resources,
+  peers?: BrowserPeers,
+  session?: BrowserSession,
+): Promise<WorkerResponse> {
   const url = new URL(request.url),
     op = url.pathname;
   try {
-    if (op === "/api/transfer") {
+    if (op === "/api/transfer" || op === "/api/peer") {
+      if (!session) return json({ error: "Sign in again." }, 401);
+      if (!peers) return json({ error: "Unknown endpoint" }, 404);
       if (request.method !== "POST") return json({ error: "Use POST." }, 405);
       if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json")
         return json({ error: "Expected JSON." }, 415);
       const raw = await limitedBody(request, transferBodyLimit);
       if (!raw) return json({ error: "Transfer request too large." }, 413);
-      const response = await handleTransfer(url, raw, (id) => {
-        const place = panel.resource(id, false);
-        if (place) return remoteEndpoint(device(panel, place.hostId), place.cwd, id);
-      });
+      let access;
+      try {
+        access = browserAccess(session, request.headers.get(peerClientHeader));
+      } catch {
+        return json({ error: "Invalid peer page identifier" }, 400);
+      }
+      const response =
+        op === "/api/peer"
+          ? await peers.handle(url, raw, access)
+          : await handleTransfer(url, raw, (id) => peers.filesAt(id, access));
       return json(response.body, response.status);
     }
     if (op === "/api/settings") return await settings(request, url, panel);
@@ -179,14 +198,13 @@ export async function resources(request: WorkerRequest, panel: Resources): Promi
     }
     const host = device(panel, location.hostId);
     const payload: FileQuery = { op, project, cwd: location.cwd, base: location.base, query };
-    type Result = { missing?: boolean; candidates?: string[]; raw?: string };
-    let result = await host.request<Result>("file", payload);
+    let result = await requestFile(host, payload);
     if (result.missing && shared && !project) {
       const data = await note();
       if (data) return json({ ...data, ref });
     }
     if (result.missing && project && result.candidates?.length === 1) {
-      result = await host.request<Result>("file", {
+      result = await requestFile(host, {
         ...payload,
         query: { ...query, path: result.candidates[0] },
       });
@@ -200,6 +218,7 @@ export async function resources(request: WorkerRequest, panel: Resources): Promi
     return json(result);
   } catch (e) {
     if (e instanceof DeviceUnavailable) return json({ error: e.message }, e.status);
+    if (e instanceof Error && e.message === RAW_TOO_LARGE) return json({ error: e.message }, 413);
     return json({ error: "Device request failed" }, 502);
   }
 }

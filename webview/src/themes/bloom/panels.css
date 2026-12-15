@@ -458,10 +458,10 @@
     .fp-bar:has(.fp-path + .change-count) {
       min-height: 48px;
     }
-    .fp-bar:has(a.fp-btn):has(.fp-path + button:not([title])) .fp-path {
+    .fp-bar:has(.fp-download):has(.fp-path + button:not([title])) .fp-path {
       flex-basis: calc(100% - 52px);
     }
-    .fp-bar:has(a.fp-btn) .fp-toggle {
+    .fp-bar:has(.fp-download) .fp-toggle {
       margin-left: auto;
     }
     .dir-view {
@@ -516,10 +516,10 @@
       text-align: right;
     }
     @media (max-width: 360px) {
-      .fp-bar:has(a.fp-btn, .change-count + .fp-btn) .fp-path {
+      .fp-bar:has(.fp-download, .change-count + .fp-btn) .fp-path {
         flex-basis: calc(100% - 52px);
       }
-      .fp-bar:has(a.fp-btn) .fp-btn:not(:has(.icon)) {
+      .fp-bar:has(.fp-download) .fp-btn:not(:has(.icon)) {
         padding-inline: 8px;
       }
       .fp-bar .change-count {

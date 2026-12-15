@@ -1,4 +1,4 @@
-import type { FileQuery } from "../protocol/files";
+import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "../protocol/files";
 import path from "node:path";
 import fs from "node:fs";
 import { resolveFilePath, readFileView } from "./repo/files";
@@ -47,8 +47,24 @@ export async function deviceFile(
     return { opened: abs };
   }
   if (op.endsWith("/raw")) {
-    if (!file.isFile() || file.size > 50 * 1024 * 1024) throw Error("Expected file up to 50 MiB");
-    return { raw: (await fs.promises.readFile(abs)).toString("base64") };
+    if (!file.isFile()) throw Error("Not a regular file");
+    if (file.size >= RAW_LIMIT) throw Error(RAW_TOO_LARGE);
+    const handle = await fs.promises.open(abs, "r");
+    try {
+      const current = await handle.stat();
+      if (current.dev !== file.dev || current.ino !== file.ino || current.size !== file.size)
+        throw Error("Source changed");
+      const bytes = Buffer.alloc(file.size);
+      for (let offset = 0; offset < bytes.length;) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) throw Error("Source changed");
+        offset += bytesRead;
+      }
+      if ((await handle.stat()).size !== file.size) throw Error("Source changed");
+      return { raw: bytes.toString("base64") };
+    } finally {
+      await handle.close();
+    }
   }
   return { ...(await readFileView(abs)), ...(project && { ref }) };
 }

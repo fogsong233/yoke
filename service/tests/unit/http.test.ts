@@ -434,9 +434,20 @@ describe("file previews", () => {
     }
   });
 
+  it("refuses large Raw links at the boundary and allows smaller files", async () => {
+    const file = path.join(dir, "raw.bin");
+    fs.writeFileSync(file, "");
+    fs.truncateSync(file, 16 * 1024 * 1024);
+    expect((await get("file/raw", file)).status).toBe(413);
+    fs.truncateSync(file, 10 * 1024 * 1024);
+    expect((await get("file/raw", file)).status).toBe(413);
+    fs.truncateSync(file, 10 * 1024 * 1024 - 1);
+    expect((await get("file/raw", file)).body.length).toBe(10 * 1024 * 1024 - 1);
+  });
+
   it("close the file when a download is cancelled", async () => {
     const big = path.join(dir, "big.bin");
-    fs.writeFileSync(big, Buffer.alloc(16 * 1024 * 1024));
+    fs.writeFileSync(big, Buffer.alloc(10 * 1024 * 1024 - 1));
     const actual = await vi.importActual<typeof fs>("fs");
     const opened: number[] = [];
     for (let i = 0; i < 3; i++) {

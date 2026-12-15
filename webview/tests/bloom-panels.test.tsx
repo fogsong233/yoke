@@ -152,5 +152,5 @@ it("keeps file sizes, totals, folding, per-file changes and diff navigation alon
   fireEvent.click(screen.getByTitle("All changes"));
   expect(screen.getByText(name)).toBeTruthy();
   expect(css).toMatch(/\.changes \.dir-entry\s*\{[^}]*min\(14vw, var\(--depth/);
-  expect(css).toContain(".fp-bar:has(a.fp-btn, .change-count + .fp-btn)");
+  expect(css).toContain(".fp-bar:has(.fp-download, .change-count + .fp-btn)");
 });

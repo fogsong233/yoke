@@ -1,4 +1,5 @@
 import { route, signalCommand, signalReply, type IceProvider } from "../transport/signal";
+import type { PoolCommand } from "../transport/pool-signal";
 import { z } from "zod";
 
 export const TRANSFER_CHUNK = 256 * 1024;
@@ -45,4 +46,5 @@ export type RtcEndpoint = {
   device: object;
   command: (op: RtcCommand) => Promise<RtcResponse>;
   ice: IceProvider;
+  pool?: (owner: string, command: PoolCommand) => Promise<RtcResponse>;
 };

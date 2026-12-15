@@ -1,8 +1,10 @@
-import { checkFileTransfer } from "../service/tests/unit/transfer-probe";
+import { checkFileTransfer, pooledPost, pooledProbe } from "../service/tests/unit/transfer-probe";
+import { transferReply } from "../service/src/protocol/transfer";
+import { LinkLost } from "../service/src/transport/route";
 import assert from "node:assert/strict";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile, readdir, readFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, readdir, readFile, truncate } from "node:fs/promises";
 import { startLocalWorker } from "./test-worker";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -261,8 +263,66 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   assert.equal(raw.status, 200);
   assert.equal(raw.headers.get("x-content-type-options"), "nosniff");
   assert.equal(await raw.text(), "File on node");
+  const book = join(root, "book.pdf");
+  await writeFile(book, "");
+  const rawBook = origin + "/api/file/raw?ws=" + workspaceId + "&path=book.pdf";
+  for (const size of [10, 24, 51]) {
+    await truncate(book, size * 1024 * 1024);
+    assert.equal((await fetch(rawBook, { headers })).status, 413);
+    assert.equal(connected(), true);
+  }
+  assert.equal(await (await fetch(rawFile, { headers })).text(), "File on node");
+  await rm(book);
   assert.equal((await fetch(file + "404", { headers })).status, 404);
   await checkFileTransfer(origin, headers, workspaceId, root);
+  const peerLogin = await fetch(origin + "/login", {
+    method: "POST",
+    redirect: "manual",
+    headers: { Origin: origin },
+    body: new URLSearchParams({ password }),
+  });
+  assert.equal(peerLogin.status, 303);
+  const peerCookie = peerLogin.headers.get("set-cookie")!.split(";")[0];
+  const peerPage = randomUUID();
+  const peerPost = pooledPost(origin, { Cookie: peerCookie }, peerPage);
+  const basicPost = pooledPost(origin, headers, peerPage);
+  const browser = await pooledProbe(peerPost, workspaceId);
+  const basic = await pooledProbe(basicPost, workspaceId);
+  try {
+    const created = transferReply.parse(
+      await (
+        await peerPost("transfer", workspaceId, {
+          op: "create",
+          dir: ".",
+          name: "revoked.bin",
+          size: 3,
+        })
+      ).json(),
+    );
+    assert.equal(created.op, "create");
+    const bound = await browser.bind(workspaceId, created.id);
+    const keep = { op: "keep", link: browser.link, channel: bound.channel };
+    assert.equal((await peerPost("peer", workspaceId, keep)).status, 200);
+    assert.equal((await basicPost("peer", workspaceId, keep)).status, 502);
+    const signedOut = await fetch(origin + "/logout", {
+      method: "POST",
+      redirect: "manual",
+      headers: { Cookie: peerCookie, Origin: origin },
+    });
+    assert.equal(signedOut.status, 303);
+    await assert.rejects(bound.blocks.exchange(0, Uint8Array.of(1, 2, 3)), LinkLost);
+    assert.equal((await peerPost("peer", workspaceId, keep)).status, 401);
+    assert.equal(basic.peer.available, true);
+    assert.equal(
+      (await basicPost("peer", workspaceId, { op: "close", link: basic.link })).status,
+      200,
+    );
+    assert.ok(!(await readdir(root)).includes("revoked.bin"));
+    assert.ok(!(await readdir(root)).some((name) => name.startsWith(".transfer-")));
+  } finally {
+    browser.peer.close();
+    basic.peer.close();
+  }
   const settingsUrl = origin + "/api/settings?host=desktop";
   const settingsHeaders = {
     ...headers,

@@ -62,7 +62,7 @@ type SaveAction = "archive" | "unload";
 export type Reply = (reply: unknown) => void;
 export abstract class LocalWorkspaces {
   protected readonly transferScope = new AbortController();
-  protected localFiles?: (cwd: string, id?: string) => TransferEndpoint;
+  protected localFiles?: (cwd: string, id?: string, principal?: string) => TransferEndpoint;
   private readonly excludedIds: string[] = [];
   protected workspaces = new Map<string, Workspace>();
   private dormantHistories = new Set<string>();
@@ -1045,12 +1045,18 @@ export abstract class LocalWorkspaces {
       workspace: (id) => this.workspaces.get(id),
       createWorkspace: (name, cwd, link, id) => this.makeWorkspace(name, cwd, id, link),
       remote: (id) => this.remote(id ?? "local"),
-      transferEndpoint: (w) => {
+      transferEndpoint: (w, principal) => {
         const device = this.hostRegistry.get(w.hostId);
-        if (device?.type === "local" && this.localFiles) return this.localFiles(w.cwd);
+        if (device?.type === "local" && this.localFiles)
+          return this.localFiles(w.cwd, w.id, principal);
         const remote = this.remote(w.hostId);
         if (!remote?.connected) throw Error("Device unavailable");
-        return remoteEndpoint(remote, w.cwd);
+        return remoteEndpoint(
+          remote,
+          w.cwd,
+          remote.settings.peerPool === 1 ? w.id : undefined,
+          principal,
+        );
       },
       devices: () => this.hostRegistry.getAllInfo(),
       addAgent: (w, name, model, avatar, color, effort) =>

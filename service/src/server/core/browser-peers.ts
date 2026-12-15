@@ -1,0 +1,351 @@
+import { createHash } from "node:crypto";
+import type { RtcEndpoint, TransferEndpoint } from "../../protocol/transfer";
+import {
+  peerClientId,
+  peerRequest,
+  type PoolCommand,
+  type PeerReply,
+  type PeerRequest,
+} from "../../transport/pool-signal";
+import { directIdle, peerTimer, relayIdle } from "../../transport/pool";
+import { LinkLost } from "../../transport/route";
+import type { Route } from "../../transport/route";
+import { transferError, transferWorkspace } from "./transfer";
+
+export type BrowserSession = { id: string; allowed: () => boolean; shared?: true };
+export type BrowserAccess = { session: BrowserSession; page?: string };
+export type TransferPlace = {
+  cwd: string;
+  hostId: string;
+  archivedAt?: number | null;
+  endpoint: TransferEndpoint;
+};
+type Resolve = (ws: string, access: BrowserAccess) => TransferPlace | undefined;
+type FileGrant = {
+  id: string;
+  ws: string;
+  place: TransferPlace;
+  access: BrowserAccess;
+  until: number;
+  bound?: { link: Connection; channel: string };
+};
+type Connection = {
+  id: string;
+  owner: string;
+  place: TransferPlace;
+  pool: NonNullable<RtcEndpoint["pool"]>;
+  access: BrowserAccess;
+  route: Route;
+  channels: Map<string, FileGrant>;
+  timer?: ReturnType<typeof peerTimer>;
+  phase: "offer" | "accept" | "connecting" | "ready";
+};
+
+const fileIdle = 120_000;
+
+export function browserAccess(
+  session: BrowserSession,
+  raw: string | string[] | null | undefined,
+): BrowserAccess {
+  if (raw == null) return { session };
+  const page = peerClientId.safeParse(raw);
+  if (!page.success) throw Error("Invalid peer page identifier");
+  return { session, page: page.data };
+}
+
+function scoped(access: BrowserAccess) {
+  return !!access.page || !access.session.shared;
+}
+
+export function browserPrincipal(access: BrowserAccess, device: string) {
+  if (!scoped(access)) return;
+  return createHash("sha256")
+    .update(JSON.stringify(["browser-transfer-v1", access.session.id, access.page, device]))
+    .digest("hex");
+}
+
+export function peerResourcesChanged(message: unknown) {
+  if (!message || typeof message !== "object" || !("type" in message)) return false;
+  return (
+    message.type === "workspace_deleted" ||
+    message.type === "workspace_archived" ||
+    message.type === "workspace_updated" ||
+    message.type === "hosts_update"
+  );
+}
+
+function check(access: BrowserAccess) {
+  if (!access.session.allowed()) throw Error("Transfer access revoked");
+}
+
+function sameDevice(one: TransferPlace, other: TransferPlace) {
+  return one.hostId === other.hostId && one.endpoint.peer?.device === other.endpoint.peer?.device;
+}
+
+export class BrowserPeers {
+  private readonly files = new Map<string, FileGrant>();
+  private readonly connections = new Map<string, Connection>();
+  private sweep?: ReturnType<typeof peerTimer>;
+
+  constructor(private readonly resolve: Resolve) {}
+
+  filesAt(ws: string, access: BrowserAccess): TransferEndpoint | undefined {
+    check(access);
+    const place = this.resolve(ws, access);
+    if (!place) return;
+    const endpoint = place.endpoint;
+    const guard = (id: string) => {
+      check(access);
+      const file = this.files.get(id);
+      if (file && this.matches(file, ws, place, access)) return file;
+      if (file || scoped(access)) throw Error("Unknown or expired transfer");
+    };
+    const call: TransferEndpoint = async (q) => {
+      if (q.op === "cancel") {
+        check(access);
+        const existing = this.files.get(q.id);
+        if (existing ? !this.matches(existing, ws, place, access) : scoped(access))
+          return { op: "cancel" };
+      }
+      const file = "id" in q ? guard(q.id) : undefined;
+      const reply = await endpoint(q);
+      if (reply.op === "open" || reply.op === "create") {
+        if (scoped(access)) {
+          const granted = { id: reply.id, ws, place, access, until: Date.now() + fileIdle };
+          if (!this.valid(granted)) {
+            await this.cancel(granted);
+            throw Error("Transfer access revoked");
+          }
+          this.files.set(reply.id, granted);
+          this.schedule();
+        }
+      } else if (file) {
+        if (reply.op === "cancel" || reply.op === "commit" || (reply.op === "read" && reply.sha256))
+          this.forget(file);
+        else file.until = Date.now() + fileIdle;
+        check(access);
+      }
+      return reply;
+    };
+    if (endpoint.peer) {
+      const original = endpoint.peer;
+      call.peer = {
+        ...original,
+        command: (q) => {
+          guard(q.id);
+          return original.command(q);
+        },
+      };
+    }
+    return call;
+  }
+
+  private matches(file: FileGrant, ws: string, place: TransferPlace, access: BrowserAccess) {
+    return (
+      file.ws === ws &&
+      file.access.session.id === access.session.id &&
+      file.access.page === access.page &&
+      place.cwd === file.place.cwd &&
+      sameDevice(place, file.place)
+    );
+  }
+
+  private valid(file: FileGrant) {
+    if (!file.access.session.allowed() || file.until <= Date.now()) return false;
+    try {
+      const current = this.resolve(file.ws, file.access);
+      return (
+        !!current &&
+        this.matches(file, file.ws, current, file.access) &&
+        (!current.archivedAt || !!file.place.archivedAt)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private forget(file: FileGrant) {
+    if (this.files.get(file.id) === file) this.files.delete(file.id);
+    if (file.bound) {
+      const { link, channel } = file.bound;
+      file.bound = undefined;
+      link.channels.delete(channel);
+      this.idle(link);
+    }
+    if (!this.files.size && !this.connections.size) {
+      clearTimeout(this.sweep);
+      this.sweep = undefined;
+    }
+  }
+
+  private async cancel(file: FileGrant) {
+    this.forget(file);
+    await file.place.endpoint({ op: "cancel", id: file.id }).catch(() => undefined);
+  }
+
+  private schedule() {
+    if (this.sweep || (!this.files.size && !this.connections.size)) return;
+    this.sweep = peerTimer(() => {
+      this.sweep = undefined;
+      this.revalidate();
+      this.schedule();
+    }, 2000);
+  }
+
+  revalidate() {
+    for (const file of this.files.values()) if (!this.valid(file)) void this.cancel(file);
+    for (const link of this.connections.values())
+      if (!link.access.session.allowed()) void this.drop(link);
+  }
+
+  async revoke(session: string) {
+    await Promise.allSettled([
+      ...[...this.files.values()]
+        .filter((file) => file.access.session.id === session)
+        .map((file) => this.cancel(file)),
+      ...[...this.connections.values()]
+        .filter((link) => link.access.session.id === session)
+        .map((link) => this.drop(link)),
+    ]);
+  }
+
+  close() {
+    for (const file of this.files.values()) void this.cancel(file);
+    for (const link of this.connections.values()) void this.drop(link);
+  }
+
+  private async drop(link: Connection) {
+    if (this.connections.get(link.id) !== link) return;
+    this.connections.delete(link.id);
+    clearTimeout(link.timer);
+    for (const file of link.channels.values())
+      if (file.bound?.link === link) file.bound = undefined;
+    link.channels.clear();
+    await link.pool(link.owner, { op: "drop", link: link.id }).catch(() => undefined);
+  }
+
+  private idle(link: Connection) {
+    clearTimeout(link.timer);
+    if (this.connections.get(link.id) !== link || link.channels.size) return;
+    const idle =
+      link.phase === "ready" ? (link.route === "direct" ? directIdle : relayIdle) : 18000;
+    link.timer = peerTimer(() => void this.drop(link), idle);
+  }
+
+  private async command(link: Connection, q: PoolCommand) {
+    check(link.access);
+    if (this.connections.get(link.id) !== link) throw new LinkLost();
+    const reply = await link.pool(link.owner, q);
+    check(link.access);
+    if (this.connections.get(link.id) !== link) throw new LinkLost();
+    if (reply.op === "lost") throw new LinkLost();
+    return reply;
+  }
+
+  async handle(url: URL, raw: Buffer, access: BrowserAccess) {
+    const ws = transferWorkspace(url);
+    if (!ws) return { status: 400, body: { error: "Select one workspace." } };
+    if (!access.page) return { status: 400, body: { error: "Peer page identifier required." } };
+    try {
+      const parsed = peerRequest.safeParse(JSON.parse(raw.toString("utf8")));
+      if (!parsed.success) return { status: 400, body: { error: "Invalid peer request." } };
+      const body: PeerReply = await this.signal(ws, access, parsed.data);
+      return { status: 200, body };
+    } catch (error) {
+      return transferError(error);
+    }
+  }
+
+  private async signal(ws: string, access: BrowserAccess, q: PeerRequest): Promise<PeerReply> {
+    check(access);
+    const place = this.resolve(ws, access);
+    if (!place) throw Error("Unknown workspace.");
+    const owner = "browser:" + browserPrincipal(access, place.hostId);
+    if (q.op === "offer") {
+      const peer = place.endpoint.peer;
+      if (!peer?.pool || place.archivedAt) return { op: "unsupported" };
+      if (this.connections.has(q.link)) throw Error("Peer connection already exists");
+      if (
+        this.connections.size >= 128 ||
+        [...this.connections.values()].filter((v) => v.owner === owner).length >= 12
+      )
+        throw Error("Too many peer connections");
+      const link: Connection = {
+        id: q.link,
+        owner,
+        access,
+        place,
+        pool: peer.pool,
+        route: q.route,
+        channels: new Map(),
+        phase: "offer",
+      };
+      this.connections.set(link.id, link);
+      this.schedule();
+      this.idle(link);
+      try {
+        const servers = await peer.ice(q.route);
+        const current = this.resolve(ws, access);
+        if (
+          !current ||
+          current.archivedAt ||
+          current.cwd !== place.cwd ||
+          !sameDevice(place, current)
+        )
+          throw Error("Transfer access revoked");
+        const reply = await this.command(link, { ...q, servers });
+        if (reply.op !== "description") throw new LinkLost();
+        link.phase = "accept";
+        this.idle(link);
+        return { op: "description", sdp: reply.sdp, servers };
+      } catch (error) {
+        await this.drop(link);
+        throw error;
+      }
+    }
+    const link = this.connections.get(q.link);
+    if (!link || link.owner !== owner || !sameDevice(place, link.place)) throw new LinkLost();
+    if (q.op === "close") {
+      await this.drop(link);
+      return { op: "ok" };
+    }
+    if (place.archivedAt) throw Error("Transfer access revoked");
+    if (q.op === "accept") {
+      if (link.phase !== "accept") throw new LinkLost();
+      link.phase = "connecting";
+      try {
+        if ((await this.command(link, q)).op !== "ok") throw new LinkLost();
+        link.phase = "ready";
+        this.idle(link);
+        return { op: "ok" };
+      } catch (error) {
+        await this.drop(link);
+        throw error;
+      }
+    }
+    if (link.phase !== "ready") throw new LinkLost();
+    const file = q.op === "bind" ? this.files.get(q.transfer) : link.channels.get(q.channel);
+    if (!file || !this.matches(file, ws, place, access) || !this.valid(file))
+      throw Error("Unknown or expired transfer");
+    const current = place.endpoint.peer?.pool;
+    if (!current) throw new LinkLost();
+    if ((await current(owner, { ...q, transfer: file.id })).op !== "ok") throw new LinkLost();
+    if (
+      this.files.get(file.id) !== file ||
+      !this.valid(file) ||
+      this.connections.get(link.id) !== link
+    )
+      throw Error("Transfer access revoked");
+    if (q.op === "bind") {
+      if (file.bound) {
+        file.bound.link.channels.delete(file.bound.channel);
+        this.idle(file.bound.link);
+      }
+      file.bound = { link, channel: q.channel };
+      link.channels.set(q.channel, file);
+      this.idle(link);
+    }
+    file.until = Date.now() + fileIdle;
+    return { op: "ok" };
+  }
+}

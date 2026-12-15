@@ -14,7 +14,7 @@ export const sdp = z
       (value.match(/^a=candidate:/gm)?.length ?? 0) <= 64 &&
       /^a=fingerprint:sha-256 /m.test(value),
   );
-const servers = z
+export const iceServers = z
   .array(
     z.strictObject({
       urls: z
@@ -39,9 +39,9 @@ export const negotiation = z.discriminatedUnion("op", [
 export type Negotiation = z.infer<typeof negotiation>;
 export const signalCommand = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("authorizeRelay"), id }),
-  z.strictObject({ op: z.literal("offer"), id, route, servers }),
+  z.strictObject({ op: z.literal("offer"), id, route, servers: iceServers }),
   z.strictObject({ op: z.literal("accept"), id, route, sdp }),
-  z.strictObject({ op: z.literal("answer"), id, route, sdp, servers }),
+  z.strictObject({ op: z.literal("answer"), id, route, sdp, servers: iceServers }),
   z.strictObject({ op: z.literal("probe"), id, route }),
   z.strictObject({ op: z.literal("drop"), id, route }),
 ]);

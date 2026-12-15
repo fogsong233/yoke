@@ -54,7 +54,8 @@ export class Library extends LocalWorkspaces {
         !!p.leadWorkspaceId &&
         index.leads.get(p.id) === p.leadWorkspaceId,
     );
-    this.localFiles = (cwd) => localEndpoint(base, cwd, this.transferScope.signal);
+    this.localFiles = (cwd, id, principal) =>
+      localEndpoint(base, cwd, this.transferScope.signal, undefined, id, principal, true);
     this.hostRegistry.register(host);
     this.restoreState({ index });
     this.setGitPolling(pollGit);

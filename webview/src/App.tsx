@@ -1,4 +1,4 @@
-import { useMemo, useRef, useCallback, useSyncExternalStore, useState } from "react";
+import { useEffect, useMemo, useRef, useCallback, useSyncExternalStore, useState } from "react";
 import { useServer, type Workspace } from "./state/useServer";
 import { NavigationContext, useNavigation, type Navigation } from "./core/navigation";
 import { useDraftStorage } from "./state/drafts";
@@ -7,6 +7,7 @@ import { SettingsDialog } from "./workspace/SettingsDialog";
 import { readSetting } from "./core/settings";
 import { WidgetsContext } from "./ui/widgets";
 import { WorkspaceUI } from "./WorkspaceUI";
+import { closePeerConnections, focusPeer, syncPeerWorkspaces } from "./panels/browser-peer-pool";
 export { GitBar } from "./workspace/GitBar";
 export { EventItem, SubAgentItem, StepGroup, MessageItem, BannerItem } from "./chat/messages";
 export { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
@@ -73,6 +74,26 @@ export function App() {
   const server = useServer();
   const { nav, route } = useNavigation(readSetting("activeWsId"));
   const drafts = useDrafts(server.workspaces, nav);
+  const activeId = route.file?.owner ?? route.workspace;
+  const active = server.workspaces.find((ws) => ws.id === activeId && !ws.archivedAt);
+  const activeHost = active?.hostId;
+  const peerOnline =
+    !!activeHost &&
+    server.connected &&
+    server.hosts.some((host) => host.id === activeHost && host.connected);
+  useEffect(() => {
+    syncPeerWorkspaces(server.workspaces, server.hosts, server.connected);
+  }, [server.workspaces, server.hosts, server.connected]);
+  useEffect(() => {
+    if (activeId && activeHost && peerOnline) return focusPeer(activeId, activeHost);
+  }, [activeId, activeHost, peerOnline]);
+  useEffect(() => {
+    window.addEventListener("pagehide", closePeerConnections);
+    return () => {
+      window.removeEventListener("pagehide", closePeerConnections);
+      closePeerConnections();
+    };
+  }, []);
   const { theme } = useSyncExternalStore(subscribeAppearance, getAppearance);
   const openSettings = useCallback(() => nav.patch({ settings: "General" }), [nav]);
   const closeSettings = useCallback(() => nav.patch({ settings: undefined }, "close"), [nav]);

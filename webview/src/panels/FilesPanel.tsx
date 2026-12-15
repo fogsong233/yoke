@@ -15,6 +15,7 @@ import { MdBlock } from "../chat/markdown";
 import { DRIVE, FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
+import { RAW_LIMIT } from "../../../service/src/protocol/files";
 import { DownloadAction, FileTransfer, saveBlob } from "./FileTransfer";
 import {
   ChangeCount,
@@ -137,23 +138,6 @@ function folderPath(path: string) {
   return DRIVE.test(path) ? path.replaceAll("\\", "/") : path;
 }
 
-function previewDownload(view: FileView, raw: string, hostId?: string) {
-  if (view.kind === "dir") return null;
-  const full = view.path.startsWith("\\\\")
-    ? view.path.replaceAll("\\", "/")
-    : folderPath(view.path);
-  const name = full.split("/").at(-1)!;
-  if (view.kind === "text" && view.path === view.ref && !view.truncated)
-    return <DownloadAction onClick={() => saveBlob([view.content], name)} />;
-  if (hostId && hostId !== "local" && view.size > 50 * 1024 * 1024)
-    return (
-      <span className="fp-transfer">
-        Downloads outside the workspace are limited to 50 MiB on remote devices.
-      </span>
-    );
-  return <DownloadAction href={raw} download={name} />;
-}
-
 // Within a root, the path from it: after the root picker, or after the
 // root's own name when there is no picker.
 function shownPath(path: string, root: FileRoot | undefined, picker: boolean): string {
@@ -179,7 +163,7 @@ function resolveFrom(dir: string, ref: string): string {
 function ImagePreview({ src, path }: { src: string; path: string }) {
   const [failed, setFailed] = useState(false);
   return failed ? (
-    <div className="file-note file-error">Image unavailable. Try opening the raw file.</div>
+    <div className="file-note file-error">Image unavailable. Try downloading the file.</div>
   ) : (
     <div className="file-image">
       <img src={src} alt={path} onError={() => setFailed(true)} />
@@ -410,6 +394,8 @@ export function FilesPanel({
 
   const dir = root?.path ?? ".";
   const relative = full.slice(folderPath(dir).length).replace(/^\//, "");
+  const inWorkspace = !!root && !relative.split("/").some((part) => part === ".." || part === ".");
+  const name = path.replaceAll("\\", "/").split("/").at(-1)!;
   const repo = `ws=${encodeURIComponent(wsId)}&dir=${encodeURIComponent(dir)}`;
   useEffect(
     () => (changesOn ? fetchJson<Changes>(`api/diff?${repo}`, setChanges) : undefined),
@@ -539,22 +525,18 @@ export function FilesPanel({
         >
           {copied ? "Copied" : "Copy"}
         </button>
-        {view && view.kind !== "dir" && (
-          <a className="fp-btn" href={raw} target="_blank" rel="noopener noreferrer">
-            Raw
-          </a>
-        )}
-        {view && root && !relative.split("/").some((part) => part === ".." || part === ".") ? (
+        {view && view.kind === "text" && view.path === view.ref && !view.truncated ? (
+          <DownloadAction onClick={() => saveBlob([view.content], name)} />
+        ) : view && (inWorkspace || view.kind !== "dir") ? (
           <FileTransfer
-            key={JSON.stringify([wsId, root.wsId, path])}
-            ws={root.wsId ?? wsId}
-            path={relative || "."}
-            folder={view.kind === "dir"}
+            key={JSON.stringify([wsId, root?.wsId, path])}
+            ws={root?.wsId ?? wsId}
+            hostId={hostId}
+            path={inWorkspace ? relative || "." : name}
+            download={view.kind === "dir" ? undefined : { size: view.size, raw, inWorkspace }}
             refresh={() => refresh((n) => n + 1)}
           />
-        ) : (
-          view && previewDownload(view, raw, hostId)
-        )}
+        ) : null}
         <button
           className="fp-btn fp-toggle"
           title="Changes against the base branch"
@@ -583,14 +565,14 @@ export function FilesPanel({
             Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
           </div>
         )}
-        {view?.kind === "image" && <ImagePreview key={raw} src={raw} path={path} />}
+        {view?.kind === "image" &&
+          (view.size < RAW_LIMIT ? (
+            <ImagePreview key={raw} src={raw} path={path} />
+          ) : (
+            <div className="file-note">Image · {formatSize(view.size)} · Download to view</div>
+          ))}
         {view?.kind === "binary" && (
-          <div className="file-note">
-            Binary file · {formatSize(view.size)} ·{" "}
-            <a href={raw} target="_blank" rel="noopener noreferrer">
-              open raw
-            </a>
-          </div>
+          <div className="file-note">Binary file · {formatSize(view.size)}</div>
         )}
       </div>
       {view?.kind === "text" && askButton(path, languageFor(path))}

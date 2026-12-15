@@ -29,6 +29,7 @@ import { scopedSettings } from "../config/settings";
 import { deviceFile } from "./device-file";
 import { localEndpoint } from "./transfer";
 import { rtcCommand, type TransferRequest } from "../protocol/transfer";
+import { peerOwner, poolCommand, principalId } from "../transport/pool-signal";
 import { Source } from "./library/source";
 
 function nodeAgent(node: NodeConfig) {
@@ -186,6 +187,7 @@ export class ExecutionNode {
     this.channel.notify(
       "settings",
       {
+        peerPool: 1,
         library: this.source?.id,
         metrics: this.metrics,
         accounts: Object.keys(this.config.accounts),
@@ -289,18 +291,42 @@ export class ExecutionNode {
       case "file":
         return deviceFile(data as Parameters<typeof deviceFile>[0], this.base);
       case "rtc": {
-        const command = rtcCommand.parse((data as { command: unknown }).command);
+        const { command, principal } = data as { command: unknown; principal?: unknown };
         return localEndpoint(
           this.base,
           cwd,
           this.transferScope.signal,
           undefined,
           id,
-        ).peer!.command(command);
+          principalId.optional().parse(principal),
+        ).peer!.command(rtcCommand.parse(command));
+      }
+      case "peer_pool": {
+        const { command, principal, owner } = data as {
+          command: unknown;
+          principal?: unknown;
+          owner: unknown;
+        };
+        return localEndpoint(
+          this.base,
+          cwd,
+          this.transferScope.signal,
+          undefined,
+          id,
+          principalId.optional().parse(principal),
+          true,
+        ).peer!.pool!(peerOwner.parse(owner), poolCommand.parse(command));
       }
       case "transfer": {
-        const { request } = data as { request: TransferRequest };
-        return localEndpoint(this.base, cwd, this.transferScope.signal, undefined, id)(request);
+        const { request, principal } = data as { request: TransferRequest; principal?: unknown };
+        return localEndpoint(
+          this.base,
+          cwd,
+          this.transferScope.signal,
+          undefined,
+          id,
+          principalId.optional().parse(principal),
+        )(request);
       }
       case "dirs":
         return completeDirs(cwd);

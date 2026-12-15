@@ -340,6 +340,12 @@ it("routes two outbound nodes, replays a broken stream and keeps the center usab
     const api = http + "/api/file?ws=" + workspaceId + "&path=plan.txt";
     fs.writeFileSync(path.join(dir, "plan.txt"), "on device");
     expect(await (await fetch(api, { headers })).text()).toContain("on device");
+    const raw = http + "/api/file/raw?ws=" + workspaceId + "&path=";
+    const book = path.join(dir, "book.pdf");
+    fs.writeFileSync(book, "");
+    fs.truncateSync(book, 24 * 1024 * 1024);
+    expect((await fetch(raw + "book.pdf", { headers })).status).toBe(413);
+    expect(await (await fetch(raw + "plan.txt", { headers })).text()).toBe("on device");
     expect(
       (await fetch(http + "/api/file?ws=" + workspaceId + "&path=b/config.toml", { headers }))
         .status,
@@ -544,68 +550,96 @@ async function rig(portable = false, secondToken?: string) {
     url,
   };
 }
-it("sends files between two execution nodes without prompting the recipient", async () => {
-  const token = key();
-  const { root, repo, url, server, create, nodes, wait, projects } = await rig(false, token);
-  const peer = path.join(root, "peer");
-  const checkout = path.join(peer, "checkout");
-  fs.mkdirSync(checkout, { recursive: true });
-  fs.writeFileSync(
-    path.join(peer, "config.toml"),
-    `[server]\nenabled=false\n[node]\nid="peer"\ntoken="${token}"\nurl="ws://${url}/api/node"`,
-  );
-  const host = new FakeHost();
-  nodes.push(new ExecutionNode(peer, host));
-  await wait(() => server["remote"]("peer")!.connected);
-  for (const id of ["r", "peer"]) expect(await server["remote"](id)!.ice!("direct")).toEqual([]);
-  const { tool, w, s } = await create();
-  await tool("start_session").handler({
-    title: "Receiver",
-    host_id: "peer",
-    cwd: checkout,
-    task: "Work",
-  });
-  await wait(() => !!host.lastSession?.sent.length);
-  const worker = [...server["workspaces"].values()].find((ws) => ws.hostId === "peer")!;
-  const session = host.lastSession!;
-  const bytes = randomBytes(600_000);
-  fs.writeFileSync(path.join(repo, "data.bin"), bytes);
-  const send = () => tool("send_file").handler({ session_id: worker.id, path: "data.bin" });
-  const result = await send();
-  const receipt = JSON.parse(result) as { path: string };
-  expect(receipt).toMatchObject({
-    from: w.id,
-    to: worker.id,
-    size: bytes.length,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  });
-  expect(receipt.path).toMatch(/^\.agent-team\/inbox\/[a-f0-9-]+\/data\.bin$/);
-  expect(fs.readFileSync(path.join(checkout, receipt.path)).equals(bytes)).toBe(true);
-  expect(fs.existsSync(path.join(repo, receipt.path))).toBe(false);
-  expect(worker.getMessages().filter((m) => m.content.includes(receipt.path))).toMatchObject([
-    { kind: "system", content: "File received " + result },
-  ]);
-  expect(session.sent).toHaveLength(1);
-  const reply = () => session.panelTools!.tools.find((t) => t.name === "send_file");
-  const previous = reply()!;
-  projects.setReporting(worker.id, false);
-  await wait(() => !reply());
-  await expect(send()).rejects.toThrow("unavailable");
-  await expect(previous.handler({ session_id: "lead", path: "answer.txt" })).rejects.toThrow(
-    "unavailable",
-  );
-  projects.setReporting(worker.id, true);
-  await wait(
-    () => !!reply() && !(worker.resolveAgent()!.session as { grantPending?: boolean }).grantPending,
-  );
-  fs.writeFileSync(path.join(checkout, "answer.txt"), "private answer");
-  const back = await reply()!.handler({ session_id: "lead", path: "answer.txt" });
-  expect(back).not.toContain("private answer");
-  expect(
-    fs.readFileSync(path.join(repo, (JSON.parse(back) as { path: string }).path), "utf8"),
-  ).toBe("private answer");
-  expect(s.sent).toHaveLength(0);
-});
+it.each(["pooled", "legacy"])(
+  "sends files between two execution nodes with a %s receiver without prompting the recipient",
+  async (version) => {
+    const token = key();
+    const { root, repo, url, server, create, nodes, wait, projects } = await rig(false, token);
+    const peer = path.join(root, "peer");
+    const checkout = path.join(peer, "checkout");
+    fs.mkdirSync(checkout, { recursive: true });
+    fs.writeFileSync(
+      path.join(peer, "config.toml"),
+      `[server]\nenabled=false\n[node]\nid="peer"\ntoken="${token}"\nurl="ws://${url}/api/node"`,
+    );
+    const host = new FakeHost();
+    nodes.push(new ExecutionNode(peer, host));
+    await wait(() => server["remote"]("peer")!.connected);
+    if (version === "legacy") server["remote"]("peer")!.settings.peerPool = undefined;
+    for (const id of ["r", "peer"]) expect(await server["remote"](id)!.ice!("direct")).toEqual([]);
+    const { tool, w, s } = await create();
+    await tool("start_session").handler({
+      title: "Receiver",
+      host_id: "peer",
+      cwd: checkout,
+      task: "Work",
+    });
+    await wait(() => !!host.lastSession?.sent.length);
+    const worker = [...server["workspaces"].values()].find((ws) => ws.hostId === "peer")!;
+    const session = host.lastSession!;
+    const bytes = randomBytes(600_000);
+    fs.writeFileSync(path.join(repo, "data.bin"), bytes);
+    const calls = ["r", "peer"].map((id) => vi.spyOn(server["remote"](id)!, "request"));
+    const send = () => tool("send_file").handler({ session_id: worker.id, path: "data.bin" });
+    const result = await send();
+    const receipt = JSON.parse(result) as { path: string };
+    expect(receipt).toMatchObject({
+      from: w.id,
+      to: worker.id,
+      size: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    expect(receipt.path).toMatch(/^\.agent-team\/inbox\/[a-f0-9-]+\/data\.bin$/);
+    expect(fs.readFileSync(path.join(checkout, receipt.path)).equals(bytes)).toBe(true);
+    expect(fs.existsSync(path.join(repo, receipt.path))).toBe(false);
+    expect(worker.getMessages().filter((m) => m.content.includes(receipt.path))).toMatchObject([
+      { kind: "system", content: "File received " + result },
+    ]);
+    expect(session.sent).toHaveLength(1);
+    const reply = () => session.panelTools!.tools.find((t) => t.name === "send_file");
+    const previous = reply()!;
+    projects.setReporting(worker.id, false);
+    await wait(() => !reply());
+    await expect(send()).rejects.toThrow("unavailable");
+    await expect(previous.handler({ session_id: "lead", path: "answer.txt" })).rejects.toThrow(
+      "unavailable",
+    );
+    projects.setReporting(worker.id, true);
+    await wait(
+      () =>
+        !!reply() && !(worker.resolveAgent()!.session as { grantPending?: boolean }).grantPending,
+    );
+    fs.writeFileSync(path.join(checkout, "answer.txt"), "private answer");
+    const back = await reply()!.handler({ session_id: "lead", path: "answer.txt" });
+    expect(back).not.toContain("private answer");
+    expect(
+      fs.readFileSync(path.join(repo, (JSON.parse(back) as { path: string }).path), "utf8"),
+    ).toBe("private answer");
+    expect(s.sent).toHaveLength(0);
+    const negotiations = calls
+      .flatMap((call) => call.mock.calls)
+      .filter(([method]) => method === "peer_pool")
+      .map(
+        ([, payload]) => payload as { principal?: string; command: { op: string; link: string } },
+      );
+    if (version === "legacy") {
+      expect(negotiations).toEqual([]);
+      expect(
+        calls.flatMap((call) => call.mock.calls).filter(([method]) => method === "rtc").length,
+      ).toBeGreaterThan(0);
+      return;
+    }
+    expect(negotiations.filter((item) => item.command.op === "offer")).toHaveLength(1);
+    expect(negotiations.filter((item) => item.command.op === "answer")).toHaveLength(1);
+    expect(negotiations.filter((item) => item.command.op === "accept")).toHaveLength(1);
+    expect(new Set(negotiations.map((item) => item.command.link)).size).toBe(1);
+    expect(
+      new Set(
+        negotiations.filter((item) => item.command.op === "bind").map((item) => item.principal),
+      ).size,
+    ).toBe(2);
+  },
+);
 it("refuses a pending send_file when its remote caller is removed", async () => {
   const { create, remote, repo, server, wait } = await rig();
   const { tool, w, id } = await create();

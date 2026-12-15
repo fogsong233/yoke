@@ -1,4 +1,6 @@
 export type Route = "direct" | "relay";
+export type ConnectionStatus = "connecting" | "relaying" | Route;
+export type StatusCallback = (status: ConnectionStatus) => void;
 export type IceServer = { urls: string[]; username?: string; credential?: string };
 export type Quality = { rtt: number; bytesPerSecond: number };
 export interface Path {

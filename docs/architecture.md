@@ -17,7 +17,9 @@ Both server adapters create `ServerCore` from `service/src/server/core/center.ts
 
 ## Shared WebRTC transport
 
-`service/src/transport/` has three entry points. It depends on Web APIs and Zod. The host supplies authentication, a way to send signaling messages and the WebRTC implementation on each endpoint.
+`service/src/transport/` depends on Web APIs and Zod. The host supplies authentication, a way to send signaling messages and the WebRTC implementation on each endpoint.
+
+The following entry points serve clients that use a separate connection for each transfer.
 
 | Entry        | Used by                              | Responsibility                                                                                                                                               |
 | ------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -25,9 +27,15 @@ Both server adapters create `ServerCore` from `service/src/server/core/center.ts
 | `client.ts`  | Browser or another initiating client | `connectClient` takes an RTC factory, session ID, cancellation signal and request callback. It exchanges binary blocks and reports route changes.            |
 | `session.ts` | Execution Node                       | One `PeerSession` per authorized handle serves incoming requests or initiates exchanges. The Node loads its native RTC implementation through `node/rtc.ts`. |
 
+`pool.ts`, `multiplex.ts` and `device-pool.ts` support long-lived device connections. Each file uses its own authorized, ordered DataChannel with the existing binary block format. The receiver installs its handler before acknowledging the channel binding. File cancellation closes that channel. Either device can initiate a channel over an established Node-to-Node connection.
+
+The browser preconnects when a workspace's device is online. It can use that connection from other workspaces on the same device. The centers share `server/core/browser-peers.ts` for the same-origin `/api/peer` endpoint. It checks the authenticated session and current workspace and device before authorizing a file channel. `X-Agent-Team-Peer-Client` identifies the page within the authenticated scope. Basic authentication and an open panel retain their existing shared access policies. Nodes advertise `peerPool: 1` and accept `peer_pool` signaling from their center. Older centers, Nodes and clients use the single-transfer entry points in the table.
+
+Devices prefer direct connections and use TURN on failure. After 25 seconds without an active channel, relay connections are released. Direct connections are released on the device after ten minutes without a transfer. An initiator with an idle relay can try direct again between transfers. When a connection fails, a fresh channel can resume an authorized file from its last acknowledged block. The Node also expires a browser channel if its 20-second authorization lease is no longer renewed.
+
 Each center creates an `iceProvider` from its own configuration. Only the center needs the long-lived TURN secret. The browser and device receive short-lived credentials after relay authorization. The standalone server and Worker coordinate connections without loading the native RTC library.
 
-To add a consumer, resolve the authorized handle in the host adapter, validate browser signaling with `negotiation` from `signal.ts` and route device commands to the matching session. Supply a permission check to `connectPeers` and recheck before sending application commands. Serialize calls per channel. A lost reply can trigger a retry on TURN, so the consumer must handle duplicate requests. Close the path and sessions when the handle expires.
+Consumers bind a channel to an authorized handle in the host adapter and recheck permission before sending application commands. Serialize requests within each channel and handle duplicate blocks when a path loses its reply. Close the channel when the handle expires. Consumers of the single-transfer entry points validate browser signaling with `negotiation` and supply their permission check to `connectPeers`.
 
 File transfer uses this module through `server/core/transfer.ts`, `workspace/peer-copy.ts`, `node/file-peer.ts` and the browser's `panels/peer-transfer.ts`. File permissions, offsets, duplicate receipts, checksum verification and disk writes stay in the adapters. See [distributed hosts](distributed-hosts.md) for TURN configuration.
 

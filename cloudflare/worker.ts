@@ -14,6 +14,9 @@ import type {
 } from "@cloudflare/workers-types";
 import { z } from "zod";
 import { RemoteHost } from "../service/src/server/core/remote";
+import { BrowserPeers, browserPrincipal } from "../service/src/server/core/browser-peers";
+import { DeviceUnavailable } from "../service/src/protocol/channel";
+import { remoteEndpoint } from "../service/src/workspace/transfer";
 import { binary, resources } from "./http";
 import { Panel } from "./panel";
 import { Store } from "./store";
@@ -81,10 +84,11 @@ export default {
       return new Response("HTTPS required", { status: 403 });
     if (url.pathname === SESSION_PATH || credentialQuery(url))
       return new Response("Bad request", { status: 400 });
+    const transfer = url.pathname === "/api/transfer" || url.pathname === "/api/peer";
     const write =
       (request.method === "PATCH" && url.pathname === "/api/settings") ||
       (request.method === "POST" &&
-        ["/api/open", "/api/transfer", "/upload", "/login", "/logout"].includes(url.pathname));
+        (transfer || ["/api/open", "/upload", "/login", "/logout"].includes(url.pathname)));
     if (request.method !== "GET" && request.method !== "HEAD" && !write)
       return new Response("Method not allowed", { status: 405 });
     if (
@@ -123,7 +127,7 @@ export default {
     } else if (upgrade || !installFiles.has(url.pathname)) {
       const grant = await browserAccess(request, env.PANEL_TOKEN, env.CENTER.getByName("panel"));
       if (typeof grant !== "string") return grant;
-      if (grant && upgrade) forwarded.set(SESSION_HEADER, grant);
+      if (grant && (upgrade || transfer)) forwarded.set(SESSION_HEADER, grant);
       if (upgrade && (url.pathname !== "/" || headers.get("origin") !== url.origin))
         return new Response("Forbidden", { status: 403 });
     }
@@ -169,15 +173,29 @@ class NodeSocket extends EventEmitter {
 export class Center {
   private panel: Panel;
   private readonly auth: BrowserSessions;
+  private readonly peers: BrowserPeers;
   private readonly uploads: Uploads;
   private readonly store: Store;
   constructor(
     private state: DurableObjectState,
     env: Env,
   ) {
-    this.auth = new BrowserSessions(state, env.PANEL_TOKEN, (socket) =>
-      this.panel.disconnect(socket),
+    this.auth = new BrowserSessions(
+      state,
+      env.PANEL_TOKEN,
+      (socket) => this.panel.disconnect(socket),
+      (id) => this.peers.revoke(id),
     );
+    this.peers = new BrowserPeers((id, access) => {
+      const place = this.panel.resource(id, false);
+      if (!place) return;
+      const host = this.panel.hosts.get(place.hostId);
+      if (!host?.connected) throw new DeviceUnavailable(503);
+      return {
+        ...place,
+        endpoint: remoteEndpoint(host, place.cwd, id, browserPrincipal(access, place.hostId)),
+      };
+    });
     this.uploads = new Uploads(state);
     state.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'),
@@ -208,7 +226,13 @@ export class Center {
         env.STORAGE_BUDGET_BYTES === undefined ? undefined : Number(env.STORAGE_BUDGET_BYTES),
     });
     this.store = store;
-    this.panel = new Panel(hosts, store, this.uploads, (socket) => this.auth.allow(socket));
+    this.panel = new Panel(
+      hosts,
+      store,
+      this.uploads,
+      (socket) => this.auth.allow(socket),
+      () => this.peers.revalidate(),
+    );
     for (const socket of state.getWebSockets()) {
       if (socket.readyState !== 1) continue;
       if (!this.auth.allow(socket)) continue;
@@ -254,7 +278,7 @@ export class Center {
         if (request.method === "POST" && response.ok) this.store.checkCapacity();
         return response;
       }
-      return resources(request, this.panel);
+      return resources(request, this.panel, this.peers, this.auth.transferSession(request));
     }
     const [client, socket] = Object.values(new WebSocketPair());
     if (url.pathname === "/api/node") {

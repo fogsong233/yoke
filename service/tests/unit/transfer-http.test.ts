@@ -1,5 +1,5 @@
 import { it, expect, vi } from "vitest";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,9 @@ import { copyFile } from "../../src/workspace/transfer";
 import { ExecutionNode } from "../../src/node/execution";
 import { Server } from "../../src/server/local/server";
 import { FakeHost } from "./fakes";
-import { checkFileTransfer } from "./transfer-probe";
+import { checkFileTransfer, pooledPost, pooledProbe } from "./transfer-probe";
+import { TRANSFER_CHUNK, transferReply } from "../../src/protocol/transfer";
+import { LinkLost } from "../../src/transport/route";
 
 it.each(["local", "remote", "portable"])(
   "routes HTTP and WebRTC through the active %s workspace",
@@ -122,6 +124,128 @@ it("isolates handles in a shared directory and closes local files with the cente
     rmSync(base, { force: true, recursive: true, maxRetries: 5 });
   }
 });
+
+it.each(["login", "open"])(
+  "reuses a connection with isolated grants in a %s panel",
+  async (mode) => {
+    const base = mkdtempSync(join(tmpdir(), "transfer-pool-"));
+    const data = randomBytes(TRANSFER_CHUNK + 137);
+    const digest = createHash("sha256").update(data).digest("hex");
+    writeFileSync(join(base, "file.bin"), data);
+    writeFileSync(
+      join(base, "config.toml"),
+      mode === "login"
+        ? '[auth]\nusername="tester"\npassword="test"\nsession_secret="' + randomUUID() + '"'
+        : "[server]\nenabled=true\n",
+    );
+    const app = new Server(0, base, base, { AGENT_TEAM_STUN: "" });
+    let probe: Awaited<ReturnType<typeof pooledProbe>> | undefined;
+    let reconnect: Awaited<ReturnType<typeof pooledProbe>> | undefined;
+    try {
+      const origin = "http://127.0.0.1:" + (await app.listening);
+      const login = async () => {
+        const response = await fetch(origin + "/login", {
+          method: "POST",
+          redirect: "manual",
+          body: "username=tester&password=test",
+        });
+        return { Cookie: response.headers.get("set-cookie")!.split(";")[0] };
+      };
+      const session: Record<string, string> = mode === "login" ? await login() : {};
+      const page = randomUUID();
+      const post = pooledPost(origin, session, page);
+      const otherTab = pooledPost(origin, session);
+      const a = app["makeWorkspace"]("A", base, "local");
+      const b = app["makeWorkspace"]("B", base, "local");
+      probe = await pooledProbe(post, a.id);
+      const replies = await Promise.all([
+        post("transfer", a.id, { op: "open", path: "file.bin" }),
+        post("transfer", b.id, { op: "create", dir: ".", name: "copy.bin", size: data.length }),
+      ]);
+      const opened = transferReply.parse(await replies[0].json());
+      const created = transferReply.parse(await replies[1].json());
+      if (opened.op !== "open" || created.op !== "create") throw Error("Expected file handles");
+      const q = { op: "bind", channel: randomUUID(), link: probe.link, transfer: opened.id };
+      expect((await otherTab("peer", a.id, q)).status).toBe(502);
+      expect((await post("peer", b.id, q)).status).toBe(410);
+      if (mode === "login") {
+        const different = await login();
+        expect(different.Cookie).not.toBe(session.Cookie);
+        const otherSession = pooledPost(origin, different, page);
+        expect((await otherSession("peer", a.id, q)).status).toBe(502);
+        expect(
+          (await otherSession("transfer", a.id, { op: "read", id: opened.id, offset: 0 })).status,
+        ).toBe(410);
+      }
+      const unscoped = await fetch(origin + "/api/transfer?ws=" + a.id, {
+        method: "POST",
+        headers: { ...session, "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "offer", id: opened.id, route: "direct" }),
+      });
+      expect(unscoped.status).toBe(410);
+      expect((await post("peer", a.id, q, { "X-Agent-Team-Peer-Client": "invalid" })).status).toBe(
+        400,
+      );
+      const [reader, writer] = await Promise.all([
+        probe.bind(a.id, opened.id),
+        probe.bind(b.id, created.id),
+      ]);
+      const [first] = await Promise.all([
+        reader.blocks.exchange(0),
+        writer.blocks.exchange(0, data.subarray(0, TRANSFER_CHUNK)),
+      ]);
+      expect(Buffer.from(first.data)).toEqual(data.subarray(0, TRANSFER_CHUNK));
+
+      if (mode === "login") app["archive"](a);
+      else app["removeWorkspace"](a.id);
+      await vi.waitFor(() => expect(reader.blocks.available).toBe(false), { timeout: 3000 });
+      expect(probe.peer.available).toBe(true);
+      expect(
+        (await post("peer", b.id, { op: "keep", link: probe.link, channel: reader.channel }))
+          .status,
+      ).toBe(410);
+      expect((await otherTab("peer", b.id, { op: "close", link: probe.link })).status).toBe(502);
+      await writer.blocks.exchange(TRANSFER_CHUNK, data.subarray(TRANSFER_CHUNK));
+      expect(
+        (await post("transfer", b.id, { op: "commit", id: created.id, sha256: digest })).status,
+      ).toBe(200);
+
+      const next = transferReply.parse(
+        await (await post("transfer", b.id, { op: "open", path: "copy.bin" })).json(),
+      );
+      if (next.op !== "open") throw Error("Expected persisted copy");
+      const active = await probe.bind(b.id, next.id);
+      await active.blocks.exchange(0);
+      expect((await post("peer", b.id, { op: "close", link: probe.link })).status).toBe(200);
+      await expect(active.blocks.exchange(TRANSFER_CHUNK)).rejects.toThrow(LinkLost);
+      reconnect = await pooledProbe(post, b.id);
+      const restored = await reconnect.bind(b.id, next.id);
+      expect(Buffer.from((await restored.blocks.exchange(0)).data)).toEqual(
+        data.subarray(0, TRANSFER_CHUNK),
+      );
+      const remainder = await restored.blocks.exchange(TRANSFER_CHUNK);
+      expect(remainder.tag).toBe(digest);
+      expect(Buffer.from(remainder.data)).toEqual(data.subarray(TRANSFER_CHUNK));
+      await post("transfer", b.id, { op: "cancel", id: next.id });
+      expect(
+        (
+          await post("peer", b.id, {
+            op: "bind",
+            link: reconnect.link,
+            channel: restored.channel,
+            transfer: next.id,
+          })
+        ).status,
+      ).toBe(410);
+    } finally {
+      probe?.peer.close();
+      reconnect?.peer.close();
+      app.close();
+      rmSync(base, { force: true, recursive: true, maxRetries: 5 });
+    }
+  },
+  20000,
+);
 
 it.each(["bytes", "offset", "checksum", "permission"])(
   "does not publish a file after a bad %s",

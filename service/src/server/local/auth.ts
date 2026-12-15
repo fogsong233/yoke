@@ -1,6 +1,7 @@
 import * as crypto from "crypto";
 import type * as http from "http";
 import type { AuthConfig } from "../../config/config";
+import type { BrowserSession } from "../core/browser-peers";
 
 import { LOGIN_BODY_LIMIT } from "../../config/settings";
 
@@ -17,6 +18,16 @@ export class Auth {
     if (!this.config()) return true;
     const token = parseCookies(req.headers.cookie)["agent_team_session"];
     return !!token && this.validateSessionCookie(token);
+  }
+
+  transferSession(req: http.IncomingMessage): BrowserSession | undefined {
+    if (!this.enabled) return { id: "open", shared: true, allowed: () => !this.enabled };
+    const token = parseCookies(req.headers.cookie)["agent_team_session"];
+    if (!token || !this.validateSessionCookie(token)) return;
+    return {
+      id: crypto.createHash("sha256").update(token).digest("hex"),
+      allowed: () => this.enabled && this.validateSessionCookie(token),
+    };
   }
 
   handleLogin(req: http.IncomingMessage, res: http.ServerResponse): void {

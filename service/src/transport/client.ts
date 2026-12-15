@@ -8,34 +8,43 @@ export function connectClient(
   signal: AbortSignal,
   request: (message: Negotiation) => Promise<Negotiated>,
   changed?: (route: Route) => void,
+  dialing?: (route: Route) => void,
 ) {
   const pending = new Set<Peer>();
   let closed = false;
+  let connected = false;
   function check() {
     signal.throwIfAborted();
     if (closed) throw new LinkLost();
   }
-  const path = new AdaptivePath(async (route) => {
-    check();
-    const offer = await request({ op: "offer", route, id });
-    check();
-    if (offer.op !== "offer") throw Error("Invalid peer offer");
-    const peer = new Peer(factory, route, offer.servers);
-    pending.add(peer);
-    try {
-      const sdp = await peer.describe(offer.sdp);
+  const path = new AdaptivePath(
+    async (route) => {
       check();
-      const reply = await request({ op: "accept", route, id, sdp });
-      if (reply.op !== "accept") throw Error("Invalid peer answer");
-      await peer.ready();
-      return peer;
-    } catch (error) {
-      peer.close();
-      throw error;
-    } finally {
-      pending.delete(peer);
-    }
-  }, changed);
+      if (!connected) dialing?.(route);
+      const offer = await request({ op: "offer", route, id });
+      check();
+      if (offer.op !== "offer") throw Error("Invalid peer offer");
+      const peer = new Peer(factory, route, offer.servers);
+      pending.add(peer);
+      try {
+        const sdp = await peer.describe(offer.sdp);
+        check();
+        const reply = await request({ op: "accept", route, id, sdp });
+        if (reply.op !== "accept") throw Error("Invalid peer answer");
+        await peer.ready();
+        return peer;
+      } catch (error) {
+        peer.close();
+        throw error;
+      } finally {
+        pending.delete(peer);
+      }
+    },
+    (route) => {
+      connected = true;
+      changed?.(route);
+    },
+  );
   function close() {
     closed = true;
     signal.removeEventListener("abort", close);

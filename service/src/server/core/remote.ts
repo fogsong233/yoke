@@ -56,6 +56,7 @@ export class RemoteHost implements Host, RemoteDevice {
           const subscribe =
             libraryId && this.onLibrary && (!this.ready || libraryId !== this.libraryId);
           this.settings = {
+            peerPool: data.peerPool === 1 ? 1 : undefined,
             metrics: metrics.safeParse(data.metrics).data,
             accounts: z.array(z.string()).parse(data.accounts),
             defaultAccount: z.string().nullable().parse(data.defaultAccount),

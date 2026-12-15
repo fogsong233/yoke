@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Hash } from "fast-sha256";
 import type { TransferRequest, TransferReply } from "../../../service/src/protocol/transfer";
-import { peerTransfer } from "./peer-transfer";
-import type { Route } from "../../../service/src/transport/route";
+import { RAW_LIMIT } from "../../../service/src/protocol/files";
+import { hasReadyPeer, peerClientHeaders, peerTransfer } from "./peer-transfer";
+import type { ConnectionStatus, Route } from "../../../service/src/transport/route";
 import { recordTransfer } from "../state/peerStatus";
 import { formatSize } from "../format";
 import { Icon } from "./Icon";
@@ -10,7 +11,20 @@ import { Icon } from "./Icon";
 const chunkSize = 256 * 1024;
 const blobLimit = 128 * 1024 * 1024;
 type SavePicker = (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
-type Progress = { offset: number; size: number; name: string; route?: Route; finishing?: boolean };
+type Progress = {
+  offset: number;
+  size?: number;
+  name: string;
+  connection?: ConnectionStatus;
+  finishing?: boolean;
+};
+
+const connectionLabel = {
+  connecting: "Connecting",
+  relaying: "Connecting via TURN",
+  direct: "P2P connected",
+  relay: "TURN connected",
+};
 
 function encode(bytes: Uint8Array) {
   let binary = "";
@@ -36,8 +50,29 @@ export function saveBlob(parts: BlobPart[], name: string) {
   }
 }
 
+type Download = { size: number; raw: string; inWorkspace: boolean };
+
+async function downloadRaw(ws: string, download: Download, name: string, signal: AbortSignal) {
+  const started = performance.now();
+  const res = await fetch(download.raw, { mode: "same-origin", redirect: "error", signal });
+  if (res.status === 413) throw Error("The file grew. Reopen it to download over P2P.");
+  if (!res.ok) throw Error("Download failed. Check your connection and try again.");
+  const blob = await res.blob();
+  signal.throwIfAborted();
+  if (blob.size !== download.size) throw Error("The file changed. Reopen it and try again.");
+  saveBlob([blob], name);
+  recordTransfer(ws, {
+    at: Date.now(),
+    direction: "Download",
+    route: "server",
+    size: blob.size,
+    duration: Math.max(1, performance.now() - started),
+  });
+}
+
 async function transfer(
   ws: string,
+  hostId: string | undefined,
   path: string,
   file: File | undefined,
   signal: AbortSignal,
@@ -48,7 +83,7 @@ async function transfer(
   async function call<T extends TransferRequest>(request: T) {
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...peerClientHeaders() },
       mode: "same-origin",
       body: JSON.stringify(request),
       signal: request.op === "cancel" || request.op === "commit" ? undefined : signal,
@@ -61,15 +96,26 @@ async function transfer(
   let id: string | undefined;
   let peer: ReturnType<typeof peerTransfer> | undefined;
   let route: Route | undefined;
+  let connection: ConnectionStatus | undefined;
   let current = 0;
   let started = 0;
   function connect(handle: { id: string; rtc?: boolean }, size: number) {
     started = performance.now();
-    if (size && handle.rtc && typeof RTCPeerConnection !== "undefined")
-      peer = peerTransfer(url, handle.id, signal, (next) => {
-        route = next;
-        progress({ offset: current, size, name, route });
-      });
+    if (size && handle.rtc && typeof RTCPeerConnection !== "undefined") {
+      connection = "connecting";
+      peer = peerTransfer(
+        url,
+        handle.id,
+        signal,
+        (next) => {
+          connection = next;
+          if (next === "direct" || next === "relay") route = next;
+          progress({ offset: current, size, name, connection });
+        },
+        { ws, hostId },
+      );
+    }
+    progress({ offset: current, size, name, connection });
   }
   let output: FileSystemWritableFileStream | undefined;
   const hash = new Hash();
@@ -90,7 +136,7 @@ async function transfer(
           : await call({ op: "write", id, offset, data: encode(bytes) });
         if (written.offset !== next) throw Error("Unexpected upload offset");
         current = offset = next;
-        progress({ offset, size, name, route });
+        progress({ offset, size, name, connection });
       }
       signal.throwIfAborted();
       progress({ offset: size, size, name, finishing: true });
@@ -103,6 +149,8 @@ async function transfer(
       )
         throw Error("Invalid upload receipt");
     } else {
+      if (typeof RTCPeerConnection === "undefined")
+        throw Error("This browser cannot connect over P2P or TURN.");
       const browser = window as Window & { showSaveFilePicker?: SavePicker };
       const destination = await browser.showSaveFilePicker?.({ suggestedName: name });
       signal.throwIfAborted();
@@ -115,6 +163,7 @@ async function transfer(
           "Downloads over 128 MiB require a browser with streaming file saves over HTTPS or localhost.",
         );
       signal.throwIfAborted();
+      if (size && !opened.rtc) throw Error("P2P and TURN are unavailable on this device.");
       output = await destination?.createWritable();
       connect(opened, size);
       const parts: BlobPart[] = [];
@@ -136,7 +185,7 @@ async function transfer(
         if (output) await output.write(bytes);
         else parts.push(bytes);
         current = offset;
-        progress({ offset, size, name, route });
+        progress({ offset, size, name, connection });
       } while (offset < size);
       signal.throwIfAborted();
       progress({ offset, size, name, finishing: true });
@@ -179,51 +228,56 @@ async function transfer(
   }
 }
 
-export function DownloadAction(
-  props: { href: string; download: string } | { onClick: () => void; disabled?: boolean },
-) {
-  const label = (
-    <>
+export function DownloadAction(props: { onClick: () => void; disabled?: boolean }) {
+  return (
+    <button className="fp-btn fp-download" aria-label="Download" title="Download file" {...props}>
       <Icon name="download" />
       <span>Download</span>
-    </>
-  );
-  const common = { className: "fp-btn fp-download", "aria-label": "Download" };
-  return "href" in props ? (
-    <a {...common} {...props} title="Download via Raw">
-      {label}
-    </a>
-  ) : (
-    <button {...common} {...props} title="Download file">
-      {label}
     </button>
   );
 }
 
 export function FileTransfer({
   ws,
+  hostId,
   path,
-  folder,
+  download,
   refresh,
 }: {
   ws: string;
+  hostId?: string;
   path: string;
-  folder: boolean;
+  download?: Download;
   refresh: () => void;
 }) {
+  const folder = !download;
   const input = useRef<HTMLInputElement>(null);
   const active = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
   useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => {
+    if (!error || folder) return;
+    const timeout = setTimeout(() => setError(""), 6000);
+    return () => clearTimeout(timeout);
+  }, [error, folder]);
   async function run(file?: File) {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
-    setProgress({ offset: 0, size: file?.size ?? 0, name: file?.name ?? path.split("/").at(-1)! });
+    setProgress({ offset: 0, name: file?.name ?? path.split("/").at(-1)! });
     setError("");
     try {
-      await transfer(ws, path, file, controller.signal, setProgress);
+      if (download) {
+        const ready = download.inWorkspace && hasReadyPeer(ws, hostId);
+        if (!ready && download.size < RAW_LIMIT) {
+          await downloadRaw(ws, download, path.split("/").at(-1)!, controller.signal);
+          return;
+        }
+        if (!download.inWorkspace)
+          throw Error("Open this file in its own workspace to download over P2P.");
+      }
+      await transfer(ws, hostId, path, file, controller.signal, setProgress);
       if (file && !controller.signal.aborted) refresh();
     } catch (e) {
       if (!controller.signal.aborted && !(e instanceof DOMException && e.name === "AbortError"))
@@ -239,6 +293,12 @@ export function FileTransfer({
       setProgress(null);
     }
   }
+  const size = progress?.size ?? 0;
+  const showBytes =
+    progress &&
+    size > 0 &&
+    (progress.offset > 0 ||
+      (progress.connection !== "connecting" && progress.connection !== "relaying"));
   return (
     <>
       {folder && (
@@ -269,17 +329,21 @@ export function FileTransfer({
       {progress && (
         <div className="fp-transfer" role="status">
           <span title={progress.name}>
-            {progress.route && (progress.route === "direct" ? "P2P \u00b7 " : "TURN \u00b7 ")}
+            {progress.finishing
+              ? "Finalizing · "
+              : progress.connection
+                ? connectionLabel[progress.connection] + " · "
+                : !progress.size && "Preparing file · "}
             {progress.name}
           </span>
-          <progress
-            value={progress.offset}
-            max={progress.size || 1}
-            aria-label="Transferred bytes"
-          />
-          <span>
-            {formatSize(progress.offset)} / {formatSize(progress.size)}
-          </span>
+          {showBytes ? (
+            <>
+              <progress value={progress.offset} max={size} aria-label="Transferred bytes" />
+              <span>
+                {formatSize(progress.offset)} / {formatSize(size)}
+              </span>
+            </>
+          ) : null}
           <button
             className="fp-btn"
             disabled={progress.finishing}
@@ -290,7 +354,7 @@ export function FileTransfer({
         </div>
       )}
       {error && (
-        <div role="alert" className="fp-transfer file-error">
+        <div role="alert" className={folder ? "fp-transfer file-error" : "fp-toast"}>
           {error}
         </div>
       )}

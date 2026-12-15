@@ -1,0 +1,188 @@
+import { MultiplexPeer, type Respond } from "./multiplex";
+import type { Block, BlockChannel, RtcFactory } from "./peer";
+import { directIdle, peerTimer, relayIdle } from "./pool";
+import { LinkLost, type IceServer, type Route } from "./route";
+
+export const leaseTime = 20_000;
+export const setupTime = 18_000;
+
+export class ChannelLease {
+  private timer?: ReturnType<typeof peerTimer>;
+  private deadline = 0;
+  private closed = false;
+  private stop?: () => void;
+  private readonly abort = () => this.close();
+  private sender?: BlockChannel;
+  private opening?: Promise<void>;
+
+  constructor(
+    private ended: () => void,
+    private signal: AbortSignal,
+  ) {}
+
+  attach(peer: MultiplexPeer, label: string, receive?: Respond) {
+    this.signal.throwIfAborted();
+    if (receive) {
+      const bound = peer.listen(label, (request) => this.respond(request, receive), this.abort);
+      this.stop = bound.close;
+      this.opening = bound.ready;
+    } else {
+      this.sender = peer.open(label, this.abort);
+      this.stop = () => this.sender?.close();
+    }
+    this.signal.addEventListener("abort", this.abort, { once: true });
+    this.renew();
+  }
+
+  async ready() {
+    await this.opening;
+    this.check();
+  }
+
+  private async respond(block: Block, receive: Respond) {
+    this.check();
+    const response = await receive(block);
+    this.check();
+    return response;
+  }
+
+  private check() {
+    this.signal.throwIfAborted();
+    if (this.closed || Date.now() >= this.deadline) throw new LinkLost();
+  }
+
+  async send(offset: number, data: Uint8Array) {
+    this.check();
+    if (!this.sender) throw new LinkLost();
+    const response = await this.sender.exchange(offset, data);
+    this.check();
+    return response;
+  }
+
+  renew() {
+    this.signal.throwIfAborted();
+    if (this.closed || (this.deadline && Date.now() >= this.deadline)) throw new LinkLost();
+    clearTimeout(this.timer);
+    this.deadline = Date.now() + leaseTime;
+    this.timer = peerTimer(this.abort, leaseTime);
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.timer);
+    this.signal.removeEventListener("abort", this.abort);
+    this.stop?.();
+    this.ended();
+  }
+}
+
+export class DeviceLink {
+  readonly peer: MultiplexPeer;
+  private readonly channels = new Map<string, { owner: object; lease: ChannelLease }>();
+  private timer?: ReturnType<typeof peerTimer>;
+
+  constructor(
+    factory: RtcFactory,
+    route: Route,
+    servers: IceServer[],
+    readonly owner: string,
+    ended: () => void,
+  ) {
+    this.peer = new MultiplexPeer(factory, route, servers, () => {
+      clearTimeout(this.timer);
+      for (const { lease } of this.channels.values()) lease.close();
+      ended();
+    });
+    this.timer = peerTimer(() => this.close(), setupTime);
+  }
+
+  connected() {
+    this.idle();
+  }
+
+  close() {
+    this.peer.close();
+  }
+
+  private idle() {
+    clearTimeout(this.timer);
+    if (!this.channels.size && this.peer.available)
+      this.timer = peerTimer(
+        () => this.close(),
+        this.peer.route === "relay" ? relayIdle : directIdle,
+      );
+  }
+
+  bind(id: string, owner: object, signal: AbortSignal, receive?: Respond) {
+    if (this.channels.has(id)) throw Error("Channel already used");
+    const lease = new ChannelLease(() => {
+      this.channels.delete(id);
+      this.idle();
+    }, signal);
+    lease.attach(this.peer, id, receive);
+    this.channels.set(id, { owner, lease });
+    this.idle();
+    return lease;
+  }
+
+  channel(id: string, owner: object) {
+    const record = this.channels.get(id);
+    if (!record || record.owner !== owner) throw new LinkLost();
+    return record.lease;
+  }
+}
+
+export class DevicePool {
+  private readonly links = new Map<string, { owner: string } | DeviceLink>();
+
+  constructor(
+    private readonly factory: () => Promise<RtcFactory>,
+    private readonly signal: AbortSignal,
+  ) {
+    signal.addEventListener("abort", () => this.close(), { once: true });
+  }
+
+  async create(id: string, owner: string, route: Route, servers: IceServer[]) {
+    this.signal.throwIfAborted();
+    if (this.links.has(id)) throw Error("Peer connection already exists");
+    if (
+      this.links.size >= 128 ||
+      [...this.links.values()].filter((v) => v.owner === owner).length >= 12
+    )
+      throw Error("Too many peer connections");
+    const opening = { owner };
+    this.links.set(id, opening);
+    try {
+      const factory = await this.factory();
+      if (this.links.get(id) !== opening) throw new LinkLost();
+      const link = new DeviceLink(factory, route, servers, owner, () => {
+        if (this.links.get(id) === link) this.links.delete(id);
+      });
+      this.links.set(id, link);
+      return link;
+    } catch (error) {
+      if (this.links.get(id) === opening) this.links.delete(id);
+      throw error;
+    }
+  }
+
+  link(id: string, owner: string) {
+    const link = this.links.get(id);
+    if (!(link instanceof DeviceLink) || link.owner !== owner || !link.peer.available)
+      throw new LinkLost();
+    return link;
+  }
+
+  drop(id: string, owner: string) {
+    const link = this.links.get(id);
+    if (link?.owner !== owner) return;
+    if (link instanceof DeviceLink) link.close();
+    else this.links.delete(id);
+  }
+
+  close() {
+    for (const link of this.links.values()) if (link instanceof DeviceLink) link.close();
+    this.links.clear();
+  }
+}

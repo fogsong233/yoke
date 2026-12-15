@@ -11,12 +11,15 @@ import {
 } from "../protocol/transfer";
 
 export function remoteEndpoint(
-  remote: Pick<RemoteDevice, "request"> & { ice?: IceProvider },
+  remote: Pick<RemoteDevice, "request"> &
+    Partial<Pick<RemoteDevice, "settings">> & { ice?: IceProvider },
   cwd: string,
   id?: string,
+  principal?: string,
 ): TransferEndpoint {
+  const location = { id, cwd, principal: remote.settings?.peerPool === 1 ? principal : undefined };
   const call: TransferEndpoint = async (request) => {
-    const result = transferReply.parse(await remote.request("transfer", { id, cwd, request }));
+    const result = transferReply.parse(await remote.request("transfer", { ...location, request }));
     if (result.op !== request.op) throw Error("Unexpected file transfer response");
     return result;
   };
@@ -24,7 +27,12 @@ export function remoteEndpoint(
     device: remote,
     ice: remote.ice ?? iceProvider({}),
     command: async (command) =>
-      rtcResponse.parse(await remote.request("rtc", { id, cwd, command })),
+      rtcResponse.parse(await remote.request("rtc", { ...location, command })),
+    pool:
+      remote.settings?.peerPool === 1
+        ? async (owner, command) =>
+            rtcResponse.parse(await remote.request("peer_pool", { ...location, owner, command }))
+        : undefined,
   };
   return call;
 }

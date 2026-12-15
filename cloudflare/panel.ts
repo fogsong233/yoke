@@ -2,6 +2,7 @@ import { History } from "./history";
 import { Libraries } from "../service/src/server/core/libraries";
 import { hostedCache } from "./cache";
 import { ServerCore } from "../service/src/server/core/center";
+import { peerResourcesChanged } from "../service/src/server/core/browser-peers";
 import { Projects } from "./projects";
 import { Receipts } from "./receipts";
 import type { Uploads } from "./uploads";
@@ -59,6 +60,7 @@ export class Panel {
     private store: Store,
     private uploads?: Uploads,
     private authorized: (socket: WorkerSocket) => boolean = () => true,
+    private resourceChanged: () => void = () => {},
   ) {
     this.receipts = new Receipts(store.state);
     this.workspaces = store.restore(hosts, this.callbacks);
@@ -123,6 +125,7 @@ export class Panel {
   private broadcast<
     T extends { type: string; workspaceId?: string; message?: Message; messageId?: string },
   >(body: T) {
+    if (peerResourcesChanged(body)) this.resourceChanged();
     const w = body.workspaceId && this.workspaces.get(body.workspaceId);
     if (
       w &&
@@ -200,6 +203,7 @@ export class Panel {
         base: w.git ? (w.pr?.base ?? null) : w.pr?.base,
         hostId: w.hostId,
         projectId: w.projectLink?.projectId,
+        archivedAt: w.archivedAt,
       };
   }
   note(id: string, ref: string) {

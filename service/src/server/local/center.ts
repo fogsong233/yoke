@@ -4,6 +4,7 @@ import { iceProvider, type IceOptions } from "../../transport/ice";
 import type { IceProvider } from "../../transport/signal";
 import type { localEndpoint } from "../../node/transfer";
 import { ServerCore } from "../core/center";
+import { BrowserPeers, browserPrincipal, peerResourcesChanged } from "../core/browser-peers";
 import { localUploads } from "./uploads";
 import { RemoteHost } from "../core/remote";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -46,6 +47,7 @@ export class LocalCenter extends LocalWorkspaces {
   // the server keeps writing into a dead socket forever.
   private alive = new WeakSet<WebSocket>();
   private readonly auth: Auth;
+  private readonly peers: BrowserPeers;
   private readonly http: HttpHandler;
   private readonly quota?: QuotaMonitor;
   private system = new SystemMonitor();
@@ -69,8 +71,16 @@ export class LocalCenter extends LocalWorkspaces {
     this.ice = iceProvider(ice);
     if (this.config.node.enabled) {
       if (!execution) throw Error("Local execution requires the combined build");
-      this.localFiles = (cwd, id) =>
-        execution.localEndpoint(baseDir, cwd, this.transferScope.signal, this.ice, id);
+      this.localFiles = (cwd, id, principal) =>
+        execution.localEndpoint(
+          baseDir,
+          cwd,
+          this.transferScope.signal,
+          this.ice,
+          id,
+          principal,
+          true,
+        );
       for (const [id, cfg] of Object.entries(this.config.hosts))
         this.hostRegistry.register(new execution.LocalHost(id, cfg.label));
       this.quota = new execution.QuotaMonitor(
@@ -96,6 +106,22 @@ export class LocalCenter extends LocalWorkspaces {
         this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
     });
     this.auth = new Auth(() => this.config.auth);
+    this.peers = new BrowserPeers((id, access) => {
+      const w = this.workspaces.get(id) ?? this.libraries?.resource(id, false);
+      if (!w) return;
+      const { cwd, hostId, archivedAt } = w;
+      const host = this.hostRegistry.get(hostId);
+      if (!host?.connected) throw new DeviceUnavailable(503);
+      const principal = browserPrincipal(access, hostId);
+      const endpoint =
+        host instanceof RemoteHost
+          ? remoteEndpoint(host, cwd, id, principal)
+          : host.type === "local"
+            ? this.localFiles?.(cwd, id, principal)
+            : undefined;
+      if (!endpoint) throw new DeviceUnavailable(503);
+      return { cwd, hostId, archivedAt, endpoint };
+    });
     this.watchConfig();
 
     this.http = new HttpHandler(
@@ -134,15 +160,7 @@ export class LocalCenter extends LocalWorkspaces {
       },
       () => this.libraries,
       (id) => this.cachedDiffBase(this.workspaces.get(id)),
-      (id) => {
-        const workspace = this.workspaces.get(id) ?? this.libraries?.resource(id, false);
-        if (!workspace) return;
-        const host = this.hostRegistry.get(workspace.hostId);
-        if (!host?.connected) throw new DeviceUnavailable(503);
-        if (host instanceof RemoteHost) return remoteEndpoint(host, workspace.cwd, id);
-        if (host.type !== "local") throw new DeviceUnavailable(503);
-        return this.localFiles?.(workspace.cwd, id);
-      },
+      this.peers,
     );
     this.httpServer = http.createServer((req, res) => this.http.handle(req, res));
     this.wss = new WebSocketServer({
@@ -311,6 +329,7 @@ export class LocalCenter extends LocalWorkspaces {
   }
 
   protected broadcastUI(msg: unknown): void {
+    if (peerResourcesChanged(msg)) this.peers?.revalidate();
     if (this.uiClients.size === 0) return;
     const data = JSON.stringify(msg);
     for (const ws of this.uiClients) {
@@ -541,6 +560,7 @@ systemctl --user restart agent-team-server
 
   close(): void {
     this.stopClientPolling();
+    this.peers.close();
     for (const h of this.hostRegistry.getAll()) if (h instanceof RemoteHost) h.channel.close();
     this.browser?.close();
     fs.unwatchFile(path.join(this.baseDir, "config.toml"));

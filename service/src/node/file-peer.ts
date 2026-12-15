@@ -9,20 +9,25 @@ type Exchange = (request: Block) => Promise<Block>;
 export class FilePeer {
   private session = new PeerSession(nodeRtc, (request) => this.exchange(request));
   private last?: { request: Block; response: Block };
-  private closed = false;
+  private readonly lifetime = new AbortController();
   constructor(
     private readonly writing: boolean,
     private readonly advance: Exchange,
   ) {}
 
   close() {
-    this.closed = true;
+    this.lifetime.abort(new LinkLost());
     this.session.close();
     this.last = undefined;
   }
 
-  private async exchange(request: Block) {
-    if (this.closed || this.writing !== !!request.data.length) throw new LinkLost();
+  get signal() {
+    return this.lifetime.signal;
+  }
+
+  async exchange(request: Block) {
+    this.signal.throwIfAborted();
+    if (this.writing !== !!request.data.length) throw new LinkLost();
     // The other route can lose the receipt after the receiver has advanced its hash.
     if (this.last?.request.offset === request.offset) {
       if (!Buffer.from(request.data).equals(this.last.request.data))
@@ -30,20 +35,19 @@ export class FilePeer {
       return this.last.response;
     }
     const response = await this.advance(request);
-    if (this.closed) throw new LinkLost();
+    this.signal.throwIfAborted();
     this.last = { request, response };
     return response;
   }
 
   async command(q: RtcCommand, local?: FilePeer): Promise<RtcResponse> {
-    if (this.closed) throw new Error("Unknown or expired transfer");
+    if (this.signal.aborted) throw new Error("Unknown or expired transfer");
     if (q.op === "local") {
       if (!local || this.writing || !local.writing) throw Error("Invalid local delivery");
       return this.push(q.offset, (offset, data) => local.exchange({ offset, data }));
     }
     if (q.op === "answer" && this.writing) throw Error("Invalid peer negotiation");
     if (q.op !== "push") return this.session.command(q);
-    if (this.writing) throw Error("Invalid peer delivery");
     try {
       return await this.push(q.offset, (offset, data) =>
         this.session.exchange(q.route, offset, data),
@@ -54,10 +58,11 @@ export class FilePeer {
     }
   }
 
-  private async push(
+  async push(
     offset: number,
     send: (offset: number, data: Uint8Array) => Promise<Block>,
   ): Promise<RtcResponse> {
+    if (this.writing) throw Error("Invalid peer delivery");
     const { data, tag: sha256 } = await this.exchange({ offset, data: new Uint8Array() });
     if (data.length) {
       const reply = await send(offset, data);

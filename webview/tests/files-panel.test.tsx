@@ -191,7 +191,8 @@ describe("FilesPanel", () => {
     expect(requested).toEqual(["guide.md", "D:/plots/a#b.png"]);
     fireEvent.error(image);
     expect(container.querySelector(".file-error")?.textContent).toContain("Image unavailable");
-    expect(container.querySelector("a[href*='file/raw']")).not.toBeNull();
+    expect(container.querySelector("a[href*='file/raw']")).toBeNull();
+    expect(container.querySelector("button.fp-download")).toBeTruthy();
   });
 
   it("reads a note's paths as the board does: notes/, ./ from the note, the rest from the session", async () => {

@@ -8,6 +8,7 @@ import type {
   WebSocket as WorkerSocket,
 } from "@cloudflare/workers-types";
 import { limitedBody } from "./http";
+import type { BrowserSession } from "../service/src/server/core/browser-peers";
 
 declare const Response: typeof ResponseClass;
 
@@ -153,6 +154,7 @@ export class BrowserSessions {
     private state: DurableObjectState,
     password: string,
     private disconnect: (socket: WorkerSocket) => void,
+    private disconnectPeers: (id: string) => Promise<void> = () => Promise.resolve(),
   ) {
     this.basic = version(password);
     const sql = state.storage.sql;
@@ -178,6 +180,12 @@ export class BrowserSessions {
     return this.valid(id) ? [id] : null;
   }
 
+  transferSession(request: WorkerRequest): BrowserSession | undefined {
+    const id = request.headers.get(SESSION_HEADER);
+    if (id === null) return { id: "basic:" + this.basic, shared: true, allowed: () => true };
+    if (this.valid(id)) return { id, allowed: () => this.valid(id) };
+  }
+
   allow(socket: WorkerSocket) {
     if (socket.readyState !== 1) {
       this.disconnect(socket);
@@ -194,20 +202,23 @@ export class BrowserSessions {
     return false;
   }
 
-  private revoke(id: string) {
+  private async revoke(id: string) {
     this.state.storage.sql.exec("DELETE FROM browser_sessions WHERE digest=?", id);
     this.sessions.delete(id);
     for (const socket of this.state.getWebSockets(id)) this.allow(socket);
+    await this.disconnectPeers(id);
   }
 
   async alarm() {
     let next = Infinity;
+    const revoked = [];
     for (const [id, expires] of this.sessions) {
-      if (!this.valid(id)) this.revoke(id);
+      if (!this.valid(id)) revoked.push(this.revoke(id));
       else next = Math.min(next, expires);
     }
     if (Number.isFinite(next)) await this.state.storage.setAlarm(next);
     else await this.state.storage.deleteAlarm();
+    await Promise.allSettled(revoked);
   }
 
   async handle(request: WorkerRequest) {
@@ -220,7 +231,7 @@ export class BrowserSessions {
       this.sessions.set(id, expires);
       await this.alarm();
     } else if (request.method === "DELETE") {
-      this.revoke(id);
+      await this.revoke(id);
     } else if (request.method !== "GET" || !this.valid(id))
       return new Response(null, { status: 401 });
     return new Response(null, { status: 204 });

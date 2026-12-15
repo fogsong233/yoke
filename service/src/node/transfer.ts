@@ -3,6 +3,9 @@ import { FilePeer } from "./file-peer";
 import { iceProvider } from "../transport/ice";
 import type { IceProvider } from "../transport/signal";
 import type { Block } from "../transport/peer";
+import { DevicePool, type ChannelLease, type DeviceLink } from "../transport/device-pool";
+import { LinkLost } from "../transport/route";
+import type { PoolCommand } from "../transport/pool-signal";
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -64,10 +67,14 @@ type Transfer = {
   peer?: FilePeer;
   rtc?: true;
   owner?: string;
+  principal?: string;
+  pooled?: boolean;
+  binding?: ChannelLease;
   scope?: AbortSignal;
   detach?: () => void;
 };
 const active = new Map<string, Transfer>();
+const pools = new WeakMap<AbortSignal, DevicePool>();
 let restrict: ReturnType<typeof windowsPermissions> | undefined;
 let starting = 0;
 
@@ -114,6 +121,7 @@ async function start(
   q: Extract<TransferRequest, { op: "open" | "create" }>,
   scope?: AbortSignal,
   owner?: string,
+  principal?: string,
 ): Promise<TransferReply> {
   const id = randomUUID();
   const name = q.op === "create" ? q.name : q.path.split("/").pop()!;
@@ -132,7 +140,7 @@ async function start(
     () => true as const,
     () => undefined,
   );
-  const state = { root, base, offset: 0, hash: createHash("sha256"), rtc, owner };
+  const state = { root, base, offset: 0, hash: createHash("sha256"), rtc, owner, principal };
   let t: Transfer;
   if (q.op === "create") {
     if (existing) throw Error("File already exists");
@@ -304,11 +312,24 @@ export function localEndpoint(
   scope?: AbortSignal,
   ice: IceProvider = iceProvider({}),
   owner?: string,
+  principal?: string,
+  pooled = false,
 ): TransferEndpoint {
+  const base = path.resolve(baseDir);
+  function find(id: string, root: string) {
+    const t = active.get(id);
+    if (
+      t?.base === base &&
+      t.root === root &&
+      scope === t.scope &&
+      owner === t.owner &&
+      principal === t.principal
+    )
+      return t;
+  }
   const call: TransferEndpoint = async (request) => {
     const q = transferRequest.parse(request);
     if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
-    const base = path.resolve(baseDir);
     const root = await fs.realpath(cwd);
     if (
       root.split(path.sep).some((name) => privateName.test(name)) ||
@@ -319,14 +340,14 @@ export function localEndpoint(
       if (starting + active.size >= 64) throw Error("Too many transfers");
       starting++;
       try {
-        return await start(base, root, q, scope, owner);
+        return await start(base, root, q, scope, owner, principal);
       } finally {
         starting--;
       }
     }
     const { id } = q;
-    const t = active.get(id);
-    if (!t || t.base !== base || t.root !== root || scope !== t.scope || owner !== t.owner) {
+    const t = find(id, root);
+    if (!t) {
       if (q.op === "cancel") return { op: "cancel" };
       throw Error("Unknown or expired transfer");
     }
@@ -356,19 +377,9 @@ export function localEndpoint(
     ice,
     command: async (q) => {
       if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
-      const base = path.resolve(baseDir);
       const root = await fs.realpath(cwd);
-      const t = active.get(q.id);
-      if (
-        !t ||
-        t.root !== root ||
-        t.base !== base ||
-        t.scope !== scope ||
-        owner !== t.owner ||
-        t.cancelled ||
-        t.pending
-      )
-        throw Error("Unknown or expired transfer");
+      const t = find(q.id, root);
+      if (!t || t.cancelled || t.pending || t.pooled) throw Error("Unknown or expired transfer");
       if (!t.rtc && q.op !== "local") throw Error("WebRTC unavailable");
       let target: FilePeer | undefined;
       if (q.op === "local") {
@@ -377,7 +388,8 @@ export function localEndpoint(
           !dest ||
           dest.base !== base ||
           dest.scope !== scope ||
-          dest.owner !== owner ||
+          (dest.owner !== owner && !principal) ||
+          dest.principal !== principal ||
           dest.cancelled ||
           dest.pending ||
           !inbox.test(dest.target?.dir ?? "")
@@ -388,5 +400,87 @@ export function localEndpoint(
       return bindPeer(q.id, t).command(q, target);
     },
   };
+  if (pooled && scope) {
+    let pool = pools.get(scope);
+    if (!pool) pools.set(scope, (pool = new DevicePool(nodeRtc, scope)));
+    const registry = pool;
+    async function file(q: Extract<PoolCommand, { transfer: string }>) {
+      if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
+      const t = find(q.transfer, await fs.realpath(cwd));
+      if (!t || t.cancelled || !t.rtc || !principal || (t.peer && !t.pooled))
+        throw Error("Unknown or expired transfer");
+      return t;
+    }
+    call.peer.pool = async (namespace, q) => {
+      let link: DeviceLink | undefined;
+      try {
+        if (q.op === "drop") {
+          registry.drop(q.link, namespace);
+          return { op: "ok" };
+        }
+        if (q.op === "offer" || q.op === "answer") {
+          const link = await registry.create(q.link, namespace, q.route, q.servers);
+          try {
+            const sdp = await link.peer.describe(q.op === "answer" ? q.sdp : undefined);
+            if (q.op === "answer")
+              void link.peer.ready().then(
+                () => link.connected(),
+                () => link.close(),
+              );
+            return { op: "description", sdp };
+          } catch {
+            link.close();
+            throw new LinkLost();
+          }
+        }
+        link = registry.link(q.link, namespace);
+        if (q.op === "accept") {
+          await link.peer.accept(q.sdp);
+          await link.peer.ready();
+          link.connected();
+          return { op: "ok" };
+        }
+        const t = await file(q);
+        const browser = namespace.startsWith("browser:");
+        if (browser && namespace !== "browser:" + principal) throw Error("Invalid peer grant");
+        if (q.op === "bind") {
+          if (
+            (browser && q.sender) ||
+            (!browser && (q.sender ? t.target : !inbox.test(t.target?.dir ?? "")))
+          )
+            throw Error("Invalid peer delivery");
+          t.pooled = true;
+          const peer = bindPeer(q.transfer, t);
+          const connection = link;
+          const grant = connection.bind(
+            q.channel,
+            t,
+            peer.signal,
+            q.sender
+              ? undefined
+              : (request) => {
+                  if (!browser) connection.channel(q.channel, t).renew();
+                  return peer.exchange(request);
+                },
+          );
+          t.binding?.close();
+          t.binding = grant;
+          await grant.ready();
+          return { op: "ok" };
+        }
+        const grant = link.channel(q.channel, t);
+        grant.renew();
+        if (q.op === "keep") return { op: "ok" };
+        if (browser || !t.peer) throw Error("Invalid peer delivery");
+        return await t.peer.push(q.offset, (offset, data) => grant.send(offset, data));
+      } catch (error) {
+        if (error instanceof LinkLost) {
+          if (link?.peer.available && "transfer" in q) throw Error("WebRTC channel lost");
+          return { op: "lost" };
+        }
+        throw error;
+      }
+    };
+  }
   return call;
 }

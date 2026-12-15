@@ -4932,8 +4932,63 @@ button.action-target:hover {
 .fp-up {
   padding: 0 5px;
 }
-.fp-download .icon {
+.files-panel .fp-bar .fp-btn.fp-download {
+  position: absolute;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 2;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--accent);
+  color: var(--on, var(--bg-tertiary));
+  box-shadow:
+    0 4px 10px #12133425,
+    0 2px 4px #12133415;
+}
+.fp-download > span {
   display: none;
+}
+.files-panel .fp-bar .fp-download .icon {
+  display: block;
+  width: 26px;
+  height: 26px;
+}
+.files-panel:has(.fp-download) .fp-ask {
+  right: 84px;
+  max-width: calc(100% - 100px);
+}
+.files-panel:has(.fp-download) :is(.code-view-inner, .file-markdown, .file-image) {
+  padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+}
+.fp-toast {
+  position: absolute;
+  inset-inline: 12px;
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  z-index: 3;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: var(--text-primary);
+  color: var(--bg-primary);
+  font-size: var(--fs-text);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  box-shadow: 0 3px 12px #0002;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: fp-toast-in 180ms ease-out;
+  }
+}
+@keyframes fp-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
 }
 .fp-body {
   flex: 1 1 auto;
@@ -5783,38 +5838,6 @@ button.action-target:hover {
     min-height: 40px;
     padding: 0 12px;
     font-size: var(--fs-name);
-  }
-  .files-panel .fp-bar .fp-btn.fp-download {
-    position: absolute;
-    right: 16px;
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-    z-index: 2;
-    width: 56px;
-    height: 56px;
-    padding: 0;
-    border: none;
-    border-radius: 50%;
-    corner-shape: round;
-    background: var(--accent);
-    color: var(--on, var(--bg-tertiary));
-    box-shadow:
-      0 4px 10px #12133425,
-      0 2px 4px #12133415;
-  }
-  .fp-download > span {
-    display: none;
-  }
-  .files-panel .fp-bar .fp-download .icon {
-    display: block;
-    width: 26px;
-    height: 26px;
-  }
-  .files-panel:has(.fp-download) .fp-ask {
-    right: 84px;
-    max-width: calc(100% - 100px);
-  }
-  .files-panel:has(.fp-download) :is(.code-view-inner, .file-markdown, .file-image) {
-    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
   }
   .dir-entry {
     padding: 11px 16px;
