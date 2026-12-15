@@ -408,6 +408,7 @@ export class BrowserController {
     if (!bin) return;
     try {
       const child = spawn(bin, ["stop"], {
+        windowsHide: true,
         env: this.env,
         stdio: "ignore",
         detached: true,

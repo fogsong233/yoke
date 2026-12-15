@@ -33,7 +33,7 @@ function run(cmd: string, args: string[], cwd: string, timeout: number): Promise
     execFile(
       cmd,
       args,
-      { cwd, encoding: "utf-8", timeout, maxBuffer: 4 * 1024 * 1024 },
+      { cwd, windowsHide: true, encoding: "utf-8", timeout, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout) => resolve(err ? null : stdout),
     );
   });
@@ -82,7 +82,7 @@ export function repositoryRoot(cwd: string): string {
     const common = execFileSync(
       "git",
       ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] },
+      { windowsHide: true, encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] },
     ).trim();
     return path.basename(common) === ".git"
       ? path.dirname(path.normalize(fromMsysPath(common)))

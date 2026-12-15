@@ -90,6 +90,7 @@ export function spawnAppServer(opts: {
   if (process.env.VITEST) throw new Error("a test reached the real codex app-server");
   const child = spawn(codexBinary(), ["app-server", ...(opts.args ?? [])], {
     cwd: opts.cwd,
+    windowsHide: true,
     env: opts.env ?? process.env,
     stdio: ["pipe", "pipe", "pipe"],
   });

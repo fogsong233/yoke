@@ -145,6 +145,7 @@ export function readAgyQuota(): Promise<QuotaEntry[] | null> {
   return new Promise((resolve) => {
     const child = spawn(bin, ["usage", "--json"], {
       cwd: dir,
+      windowsHide: true,
       stdio: ["ignore", "pipe", "ignore"],
     });
     let out = "";
