@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { SDKMessage } from "@qodercn-ai/qodercn-agent-sdk";
 import { afterEach, expect, it } from "vitest";
 import { QoderSession } from "../../src/node/session/qoder";
@@ -29,12 +29,10 @@ it("restores a Qoder conversation on the chosen model", () => {
 it("closes interrupted panel calls before the terminal result", async () => {
   const session = new QoderSession({ cwd: process.cwd(), backend: "qoder", model: "qoder/auto" });
   const events: StreamEvent[] = [];
-  const tape = readFileSync(join(__dirname, "../snap/qoder/panel.jsonl"), "utf8")
-    .trim()
-    .split("\n");
   QoderSession.replay = () => ({
     async *[Symbol.asyncIterator]() {
-      for (const line of tape) {
+      const tape = await readFile(join(__dirname, "../snap/qoder/panel.jsonl"), "utf8");
+      for (const line of tape.trim().split("\n")) {
         const { frame } = JSON.parse(line) as { frame?: SDKMessage };
         if (frame) yield frame;
       }
@@ -48,9 +46,10 @@ it("closes interrupted panel calls before the terminal result", async () => {
   const ping = events.find((e) => e.toolName === "mcp__panel__ping")!;
   expect(ping).toBeDefined();
   expect(events.at(-1)).toMatchObject({ kind: "result", interrupted: true });
-  expect(events.filter((e) => e.kind === "tool_result" && e.toolUseId === ping.toolUseId)).toEqual([
-    expect.objectContaining({ isError: true, durationMs: expect.any(Number) }),
-  ]);
+  const results = events.filter((e) => e.kind === "tool_result" && e.toolUseId === ping.toolUseId);
+  expect(results).toHaveLength(1);
+  expect(results[0].isError).toBe(true);
+  expect(results[0].durationMs).toBeTypeOf("number");
 });
 it("settles a stopped turn once and accepts the next send", async () => {
   const session = new QoderSession({ cwd: process.cwd(), backend: "qoder", model: "qoder/auto" });
