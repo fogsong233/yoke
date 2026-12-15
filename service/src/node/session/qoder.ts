@@ -128,9 +128,9 @@ export class QoderSession extends EventEmitter {
     const send = (event: StreamEvent) => this.emit("event", event);
     let terminal: StreamEvent = { kind: "error", content: "Qoder CN closed without a result" };
     const pending = new Map<string, number>();
-    const finishTool = (toolUseId: string, content: string, isError?: boolean) => {
-      const startTime = pending.get(toolUseId);
-      pending.delete(toolUseId);
+    const finishTool = (toolUseId: string | undefined, content: string, isError?: boolean) => {
+      const startTime = toolUseId ? pending.get(toolUseId) : undefined;
+      if (toolUseId) pending.delete(toolUseId);
       send({
         kind: "tool_result",
         toolUseId,
@@ -174,7 +174,7 @@ export class QoderSession extends EventEmitter {
                   ? { name: input.toolName, input: input.arguments }
                   : b;
               const startedAt = Date.now();
-              pending.set(b.id, startedAt);
+              if (b.id) pending.set(b.id, startedAt);
               send({
                 kind: "tool_use",
                 toolUseId: b.id,
