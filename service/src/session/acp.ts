@@ -148,6 +148,7 @@ export function spawnAgy(opts: {
   try {
     child = spawn(bin, args, {
       cwd: opts.cwd,
+      windowsHide: true,
       env: opts.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
     });

@@ -1202,7 +1202,7 @@ export class Server {
           await execFileAsync(
             "curl",
             ["-sfL", "--connect-timeout", "10", "--max-time", "30", "-o", img.path, url],
-            { timeout: 35000 },
+            { windowsHide: true, timeout: 35000 },
           );
           console.log(`[fetchRemoteImages] ${url} → ${img.path}`);
         } catch (e) {
@@ -1283,6 +1283,7 @@ systemctl --user restart agent-team-server
     fs.writeFileSync(tmpScript, script, { mode: 0o755 });
 
     const child = spawn("bash", [tmpScript], {
+      windowsHide: true,
       detached: true,
       stdio: "ignore",
     });

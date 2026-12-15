@@ -120,6 +120,7 @@ export class HistoryService {
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [this.workerFile], {
         stdio: ["pipe", "pipe", "inherit"],
+        windowsHide: true,
       });
       let out = "";
       const timer = setTimeout(() => child.kill("SIGKILL"), TIMEOUT_MS);
