@@ -27,10 +27,10 @@ import {
 } from "../service/tests/snap/fixture.ts";
 import {
   AppServerClient,
-  codexBinary,
   spawnAppServer,
   type Transport,
-} from "../service/src/session/codex-rpc.ts";
+} from "../service/src/node/session/codex-rpc.ts";
+import { codexBinary } from "../service/src/node/platform/executables.ts";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SNAP = path.join(ROOT, "service", "tests", "snap");
@@ -485,7 +485,7 @@ async function cursorDriver(
   extra: Record<string, unknown> = {},
 ): Promise<Driver> {
   const { Agent, Cursor } = await import("@cursor/sdk");
-  const { AGENT_DEFAULTS } = await import("../service/src/session/cursor.ts");
+  const { AGENT_DEFAULTS } = await import("../service/src/node/session/cursor.ts");
   const { cursorModel } = await import("../service/src/config/presets.ts");
   type SDKAgent = import("@cursor/sdk").SDKAgent;
   type Run = import("@cursor/sdk").Run;
@@ -670,9 +670,10 @@ function agyFrame(m: unknown): unknown {
 // requests the replayed session must write: every line both ways, and what
 // its timers and panel tasks did (the replay calls it at these marks).
 async function agyDriver(tape: Tape, model: string, fixture: Fixture): Promise<Driver> {
-  const { AgySession } = await import("../service/src/session/agy.ts");
-  const { agyBinary, spawnAgy } = await import("../service/src/session/acp.ts");
-  const { findSubagentConversation } = await import("../service/src/session/agy-store.ts");
+  const { AgySession } = await import("../service/src/node/session/agy.ts");
+  const { agyBinary } = await import("../service/src/node/platform/executables.ts");
+  const { spawnAgy } = await import("../service/src/node/session/acp.ts");
+  const { findSubagentConversation } = await import("../service/src/node/session/agy-store.ts");
   const version = `agy ${execFileSync(agyBinary(), ["--version"], { encoding: "utf-8" }).trim()}`;
   let lastAt = Date.now();
   let results = 0;

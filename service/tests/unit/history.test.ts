@@ -10,8 +10,8 @@ import { entriesOf } from "../../src/workspace/history-index";
 import { HistoryService, sidebarHits } from "../../src/workspace/history-service";
 import { closeHistory, historyFile, historyIndexFile, historyOf } from "../../src/workspace/state";
 import { Workspace, type Message, type WorkspaceState } from "../../src/workspace/workspace";
-import { HostRegistry } from "../../src/session/host";
-import type { StreamEvent } from "../../src/session/claude";
+import { HostRegistry } from "../../src/protocol/host";
+import type { StreamEvent } from "../../src/protocol/session";
 import { FakeHost } from "./fakes";
 
 const cleanups: Array<() => Promise<void> | void> = [];

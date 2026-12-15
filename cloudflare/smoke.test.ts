@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import WebSocket from "ws";
-import { ExecutionNode } from "../service/src/session/node";
+import { ExecutionNode } from "../service/src/node/execution";
 import { FakeHost } from "../service/tests/unit/fakes";
 
 type Wrangler = {

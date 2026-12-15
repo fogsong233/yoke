@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
+import { ObjectiveStore } from "../../src/project/objective-store";
 import {
-  ObjectiveStore,
   dependencies,
   cycleThrough,
   parse,

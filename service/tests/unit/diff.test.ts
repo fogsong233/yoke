@@ -5,9 +5,9 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { changes, fileDiff, NotARepository } from "../../src/repo/diff";
-import * as gitInfo from "../../src/repo/git";
-import { deviceFile } from "../../src/server/device-file";
+import { changes, fileDiff, NotARepository } from "../../src/node/repo/diff";
+import * as gitInfo from "../../src/node/repo/git";
+import { deviceFile } from "../../src/node/device-file";
 
 const dirs: string[] = [];
 afterEach(() => {

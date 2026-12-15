@@ -1,14 +1,11 @@
-import type { RemoteHost } from "../session/remote";
-import type { HostInfo } from "../session/host";
-import { notesTool } from "./notes";
+import type { RemoteDevice } from "../protocol/device";
+import type { HostInfo } from "../protocol/host";
+import type { notesTool } from "./notes";
 import { checkToolAccess, withToolAccess } from "./tool-access";
-import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 
 import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "../config/presets";
-import { fromMsysPath, resolveWorkspacePath } from "../repo/dirs";
-import { gitCommitsSince, gitHead, gitStatus, gitWorktrees, repositoryRoot } from "../repo/git";
+import type { GitInfo } from "../protocol/git";
 import type { EntryInfo, EntryKind, SessionRow, SqlValue } from "../workspace/history-index";
 import type { HistoryService } from "../workspace/history-service";
 import {
@@ -18,11 +15,11 @@ import {
   type ProjectLink,
   type Workspace,
 } from "../workspace/workspace";
-import { ProjectStore, type Project } from "./store";
+import type { ProjectStore, Project } from "./store";
+import type { ObjectiveStore } from "./objective-store";
 import {
   LIMITS,
   OBJECTIVE_STATUSES,
-  ObjectiveStore,
   checkId,
   checkLength,
   checkTask,
@@ -34,7 +31,8 @@ import {
   type Stamp,
   type Task,
 } from "./objectives";
-import { IssueStore, locate, type IssueModule, type ModuleEntry } from "./issues";
+import type { IssueStore } from "./issue-store";
+import { locate, type IssueModule, type ModuleEntry } from "./issues";
 import { IssueBoard } from "./issue-board";
 import {
   leadToolset,
@@ -95,7 +93,7 @@ export interface ProjectHost {
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
   createWorkspace(name: string, cwd: string, link: ProjectLink, hostId?: string): Workspace;
-  remote?(id?: string): RemoteHost | undefined;
+  remote?(id?: string): Pick<RemoteDevice, "request" | "connected"> | undefined;
   devices?(): HostInfo[];
   addAgent(
     workspace: Workspace,
@@ -133,6 +131,14 @@ type Board = Pick<
   "list" | "get" | "write" | "remove" | "sizes" | "watch" | "close"
 >;
 type Issues = Omit<IssueStore, "dir">;
+interface ProjectRepository {
+  resolve(cwd: string, root?: string): string | null;
+  repositoryRoot(cwd: string): string;
+  gitHead(cwd: string): Promise<string | undefined>;
+  gitCommitsSince(cwd: string, commit: string): Promise<number | undefined>;
+  gitWorktrees(root: string): Promise<string[]>;
+  gitStatus(cwd: string): Promise<GitInfo | null>;
+}
 export interface ProjectStorage extends Pick<
   ProjectStore,
   "get" | "list" | "create" | "save" | "remove" | "notesDir"
@@ -140,7 +146,9 @@ export interface ProjectStorage extends Pick<
   board(id: string): Board;
   issues(id: string): Issues;
   notes(id: string, canWrite: boolean): ReturnType<typeof notesTool>;
-  notesSize(id: string): { files: number; bytes: number };
+  notesSize(
+    id: string,
+  ): { files: number; bytes: number } | Promise<{ files: number; bytes: number }>;
 }
 
 // Projects: a lead workspace per repository that starts worker sessions
@@ -148,7 +156,6 @@ export interface ProjectStorage extends Pick<
 // projects' leads. Every message between sessions goes through the normal
 // send path, shown with its sender (Message.from).
 export class ProjectManager {
-  private store: ProjectStore | ProjectStorage;
   // Times handed out by takeStartSlot that are not long past.
   private slots: number[] = [];
   private peerLog = new Map<string, number[]>();
@@ -161,11 +168,13 @@ export class ProjectManager {
   private closed = false;
 
   constructor(
-    baseDir: string | ProjectStorage,
+    private readonly store: ProjectStorage,
     private host: ProjectHost,
-    include?: (project: Project) => boolean,
-  ) {
-    this.store = typeof baseDir === "string" ? new ProjectStore(baseDir, include) : baseDir;
+    private readonly repository?: ProjectRepository,
+  ) {}
+  private get local() {
+    if (!this.repository) throw Error("Local repository unavailable");
+    return this.repository;
   }
 
   get(id: string): Project | undefined {
@@ -260,7 +269,7 @@ export class ProjectManager {
   // brings the project and its lead into being, named `name` or after the
   // folder. The lead runs nothing until it is written to.
   ensureFor(cwd: string, name?: string, hostId = "local", resolved?: string): Project {
-    const root = resolved ?? repositoryRoot(cwd);
+    const root = resolved ?? this.local.repositoryRoot(cwd);
     const project =
       this.store.list().find((p) => p.root === root && (p.hostId ?? "local") === hostId) ??
       this.create(name?.trim() || path.win32.basename(root) || root, root, undefined, hostId);
@@ -279,7 +288,7 @@ export class ProjectManager {
     for (const w of this.host.workspaces()) {
       if (w.projectLink || this.host.remote?.(w.hostId)) continue;
       let root = roots.get(w.cwd);
-      if (root === undefined) roots.set(w.cwd, (root = repositoryRoot(w.cwd)));
+      if (root === undefined) roots.set(w.cwd, (root = this.local.repositoryRoot(w.cwd)));
       const key = JSON.stringify([w.hostId, root]);
       byRoot.set(key, [...(byRoot.get(key) ?? []), w]);
     }
@@ -443,10 +452,7 @@ export class ProjectManager {
       // A tool that awaited while its project was deleted must not bring
       // the project's folder back.
       this.require(id);
-      board =
-        "board" in this.store
-          ? this.store.board(id)
-          : new ObjectiveStore(this.store.objectivesDir(id));
+      board = this.store.board(id);
       board.watch(() => this.changed(id));
       this.boards.set(id, board);
     }
@@ -460,8 +466,7 @@ export class ProjectManager {
     if (!issues) {
       if (this.closed) throw new Error("The server is shutting down");
       this.require(id);
-      issues =
-        "issues" in this.store ? this.store.issues(id) : new IssueStore(this.store.issuesDir(id));
+      issues = this.store.issues(id);
       issues.watch(() => this.issuesChanged(id));
       this.issueStores.set(id, issues);
     }
@@ -482,7 +487,7 @@ export class ProjectManager {
     const remote = this.host.remote?.(w?.hostId ?? this.require(projectId).hostId);
     const commit = remote
       ? await remote.request<string>("head", { cwd }).catch(() => undefined)
-      : await gitHead(cwd);
+      : await this.local.gitHead(cwd);
     return { at: Date.now(), ...(commit && { commit }) };
   }
 
@@ -503,7 +508,7 @@ export class ProjectManager {
           c,
           remote
             ? await remote.request<number>("since", { cwd: root, commit: c }).catch(() => undefined)
-            : await gitCommitsSince(root, c),
+            : await this.local.gitCommitsSince(root, c),
         ),
       ),
     );
@@ -607,11 +612,7 @@ export class ProjectManager {
           );
     if (this.host.remote?.(workspace.hostId)) {
       if (!link.isolated || link.unreported) {
-        tools.tools.push(
-          "notes" in this.store
-            ? this.store.notes(project.id, !link.unreported)
-            : notesTool(this.store.notesDir(project.id), !link.unreported),
-        );
+        tools.tools.push(this.store.notes(project.id, !link.unreported));
         tools.instructions =
           tools.instructions.replaceAll(
             this.store.notesDir(project.id),
@@ -995,12 +996,10 @@ export class ProjectManager {
       );
     for (const wt of remote
       ? await remote.request<string[]>("trees", { cwd: project.root }).catch(() => [])
-      : await gitWorktrees(project.root)) {
+      : await this.local.gitWorktrees(project.root)) {
       const git = remote
-        ? await remote
-            .request<Awaited<ReturnType<typeof gitStatus>>>("git", { cwd: wt })
-            .catch(() => null)
-        : await gitStatus(wt);
+        ? await remote.request<GitInfo | null>("git", { cwd: wt }).catch(() => null)
+        : await this.local.gitStatus(wt);
       // Which live sessions work there: a worktree no one uses can be reused.
       const users = this.members(projectId).filter(
         (w) => !w.isArchived && w.cwd === wt && w.hostId === (project.hostId ?? "local"),
@@ -1042,10 +1041,7 @@ export class ProjectManager {
   private async size(projectId: string): Promise<string> {
     const { board, archive } = this.board(projectId).sizes();
     const issues = this.issues(projectId).size();
-    const notes =
-      "notesSize" in this.store
-        ? this.store.notesSize(projectId)
-        : await folderSize(this.store.notesDir(projectId));
+    const notes = await this.store.notesSize(projectId);
     const kb = (n: number) => `${Math.ceil(n / 1024)} KB`;
     const files = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
     return [
@@ -1064,8 +1060,6 @@ export class ProjectManager {
       throw Error("Device unavailable: " + hostId);
     const remote = this.host.remote?.(hostId);
     const lead = this.leadOf(projectId);
-    const input =
-      a.cwd === "~" || a.cwd.startsWith("~/") ? path.join(os.homedir(), a.cwd.slice(1)) : a.cwd;
     const cwd = remote
       ? (
           await remote.request<{ cwd: string }>("resolve", {
@@ -1073,7 +1067,7 @@ export class ProjectManager {
             root: same ? project.root : undefined,
           })
         ).cwd
-      : resolveWorkspacePath(same ? path.resolve(project.root, fromMsysPath(input)) : input);
+      : this.local.resolve(a.cwd, same ? project.root : undefined);
     if (remote) {
       checkToolAccess();
       const current = this.require(projectId);
@@ -1193,7 +1187,7 @@ export class ProjectManager {
     const remote = this.host.remote?.(project.hostId);
     const roots = remote
       ? await remote.request<string[]>("trees", { cwd: project.root }).catch(() => [project.root])
-      : await gitWorktrees(project.root);
+      : await this.local.gitWorktrees(project.root);
     const inside = (cwd: string) => roots.some((r) => insideFolder(r, cwd));
     return [...this.host.workspaces()].filter(
       (w) =>
@@ -2169,34 +2163,6 @@ function sessionState(w: Workspace): "archived" | "working" | "waiting to start"
   if (w.isArchived) return "archived";
   if ([...w.agents.values()].some((a) => a.session.isRunning)) return "working";
   return w.messages.some((m) => m.status === "queued") ? "waiting to start" : "idle";
-}
-
-// Files under a folder and their bytes; dot files (an editor's) left out.
-async function folderSize(dir: string): Promise<{ files: number; bytes: number }> {
-  const out = { files: 0, bytes: 0 };
-  let entries: fs.Dirent[];
-  try {
-    entries = await fs.promises.readdir(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const e of entries) {
-    if (e.name.startsWith(".")) continue;
-    const at = path.join(dir, e.name);
-    if (e.isDirectory()) {
-      const sub = await folderSize(at);
-      out.files += sub.files;
-      out.bytes += sub.bytes;
-    } else if (e.isFile()) {
-      try {
-        out.bytes += (await fs.promises.stat(at)).size;
-        out.files++;
-      } catch {
-        // Gone since it was listed.
-      }
-    }
-  }
-  return out;
 }
 
 function oneLine(s: string, max: number): string {

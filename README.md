@@ -276,15 +276,19 @@ detached from the caller; it logs to `~/.cache/agent-team-deploy.log`.
 
 ## Layout
 
+See [backend architecture](docs/architecture.md) for entry points, ownership of portable data and platform boundaries.
+
 ```
-service/src/     Node server
-  server/        HTTP + WebSocket, auth, uploads, quota
-  session/       one adapter per backend (claude.ts, codex.ts, cursor.ts)
-  workspace/     message list, event aggregation, persistence, search
-  project/       project leads, worker sessions, objectives, the panel's MCP tools
-  config/        config.toml, agent + model lists (presets.ts, hand-maintained)
-  browser/       bundled chrome-devtools CLI setup, skill sync, Unix-socket CDP proxy
-  repo/          git status, PR lookups, directory completion
+service/src/
+  node/          execution, agents, local library, device metrics, browser and Git
+    platform/    Windows, Linux and WSL process, path, IPC and file handling
+  server/core/   shared center, remote sessions, device libraries and caches
+  server/local/  local HTTP and WebSocket server, auth and file-backed adapters
+  protocol/      connection, session and device contracts
+  workspace/     workspace lifecycle, event aggregation, persistence and history
+  project/       project leads, worker sessions, boards and panel tools
+  config/        config.toml, agents and model presets
+cloudflare/      Workers and Durable Objects server using the shared center
 webview/src/     React UI (Vite)
   state/         WebSocket client and client-side aggregation
   chat/          transcript rendering, markdown, input helpers

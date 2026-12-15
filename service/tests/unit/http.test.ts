@@ -10,10 +10,10 @@ import * as os from "os";
 import * as path from "path";
 import * as zlib from "zlib";
 import { expectPrivate } from "./private-files";
-import { Auth } from "../../src/server/auth";
-import { HttpHandler } from "../../src/server/http";
+import { Auth } from "../../src/server/local/auth";
+import { HttpHandler } from "../../src/server/local/http";
 import type { AuthConfig } from "../../src/config/config";
-import type { RemoteHost } from "../../src/session/remote";
+import type { RemoteHost } from "../../src/server/core/remote";
 
 vi.mock("fs", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();

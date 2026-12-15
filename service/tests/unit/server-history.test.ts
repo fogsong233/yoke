@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import WebSocket from "ws";
 import type { AgentState, Message, WorkspaceState } from "../../src/workspace/workspace";
 
-vi.mock("../../src/server/quota", () => ({
+vi.mock("../../src/node/quota", () => ({
   QuotaMonitor: class {
     entries = [];
     refreshIfStale() {}
@@ -19,12 +19,12 @@ vi.mock("../../src/server/quota", () => ({
   },
 }));
 
-import { Server } from "../../src/server/server";
-import { ClaudeSession } from "../../src/session/claude";
+import { Server } from "../../src/server/local/server";
+import { ClaudeSession } from "../../src/node/session/claude";
 import { HistoryDb } from "../../src/workspace/history-db";
 import { historyFile } from "../../src/workspace/state";
-import { GitScanner } from "../../src/repo/scanner";
-import * as git from "../../src/repo/git";
+import { GitScanner } from "../../src/node/repo/scanner";
+import * as git from "../../src/node/repo/git";
 
 const ENV_KEYS = ["HOME", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"];
 let savedEnv: Record<string, string | undefined>;

@@ -1,13 +1,13 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { RemoteHost } from "../../src/session/remote";
-import { Channel } from "../../src/session/channel";
-import { Libraries } from "../../src/portable/hub";
+import { RemoteHost } from "../../src/server/core/remote";
+import { Channel } from "../../src/protocol/channel";
+import { Libraries } from "../../src/server/core/libraries";
 import { createHash } from "node:crypto";
 
 it("keeps old text readable if one legacy attachment cannot be proxied", async () => {
-  const host = new RemoteHost("desktop", "test", "", () => {});
+  const host = new RemoteHost("desktop", "test", undefined, () => {});
   const hub = new Libraries(
     { get: () => undefined, put: () => {}, remove: () => {}, clear: () => {} },
     () => {},
@@ -58,7 +58,7 @@ it("keeps old text readable if one legacy attachment cannot be proxied", async (
 });
 
 it("drops a replaced library before announcing reused workspace IDs", () => {
-  const host = new RemoteHost("desktop", "test", "", () => {});
+  const host = new RemoteHost("desktop", "test", undefined, () => {});
   const clear = vi.fn(),
     emit = vi.fn();
   const hub = new Libraries(
@@ -109,7 +109,7 @@ const pair = () => {
 };
 
 it("subscribes again when an unacknowledged snapshot replays before the new device settings", async () => {
-  const host = new RemoteHost("desktop", "test", "", () => {});
+  const host = new RemoteHost("desktop", "test", undefined, () => {});
   const id = randomUUID();
   let subscribed = false;
   let count = 0;

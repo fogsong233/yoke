@@ -7,11 +7,11 @@ import * as http from "http";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
-import { Auth } from "../../src/server/auth";
-import { HttpHandler } from "../../src/server/http";
+import { Auth } from "../../src/server/local/auth";
+import { HttpHandler } from "../../src/server/local/http";
 import { execFileSync } from "child_process";
 import { boardRef, findBySuffix, resolveProjectPath } from "../../src/project/paths";
-import { openInVSCode, VSCodeUnavailable } from "../../src/repo/vscode";
+import { openInVSCode, VSCodeUnavailable } from "../../src/node/repo/vscode";
 
 let base: string;
 let root: string;

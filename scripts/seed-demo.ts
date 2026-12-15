@@ -13,7 +13,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { ProjectStore } from "../service/src/project/store";
-import { ObjectiveStore, type Objective } from "../service/src/project/objectives";
+import { ObjectiveStore } from "../service/src/project/objective-store";
+import { type Objective } from "../service/src/project/objectives";
 import { closeHistory, saveIndex, saveWorkspace } from "../service/src/workspace/state";
 import { LEAD_MODEL } from "../service/src/project/manager";
 import { MODEL_OPTIONS } from "../service/src/config/presets";
@@ -23,7 +24,7 @@ import type {
   MessageOrigin,
   WorkspaceState,
 } from "../service/src/workspace/workspace";
-import type { StreamEvent } from "../service/src/session/claude";
+import type { StreamEvent } from "../service/src/protocol/session";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 if (!process.argv[2]) throw new Error("usage: npm run demo -- <base dir of a dev instance>");
@@ -324,7 +325,7 @@ function seed(): void {
         "1. **mobile panels** — `webview/src/panels/SidePanel.tsx` 的 sheet 头部按钮只有 26px，" +
           "`webview/src/styles.css:3588` 的 body 内边距在手机上也偏小。worktree 在 `ui/mobile-panels`。",
         "2. **wake-up time** — CLI 把唤醒时间向上取整到整分钟，结果面板比实际早 30–90 秒。" +
-          "见 `service/src/session/claude.ts:1461` 的 `noteSchedule`。",
+          "见 `service/src/node/session/claude.ts:1591` 的 `noteSchedule`。",
         "",
         "看板上记为 `ui/mobile-panels` 和 `session/wake-time`。",
       ].join("\n"),
@@ -333,7 +334,7 @@ function seed(): void {
         read("webview/src/panels/SidePanel.tsx", "export function SidePanel({ … }) {\n  …\n}", 2),
         ...explore(
           "Find where the wake-up time is computed",
-          "service/src/session/claude.ts:1461 noteSchedule: at = now + delaySeconds; the CLI's result says the real delay.",
+          "service/src/node/session/claude.ts:1591 noteSchedule: at = now + delaySeconds; the CLI's result says the real delay.",
         ),
         {
           kind: "tool_use",
@@ -361,7 +362,7 @@ function seed(): void {
       [
         "Finished:",
         "",
-        "唤醒时间修好了：`service/src/session/claude.ts:1470-1476` 改成读 CLI 的 tool result（`in 93s`），" +
+        "唤醒时间修好了：`service/src/node/session/claude.ts:1605-1611` 改成读 CLI 的 tool result（`in 93s`），" +
           "被拒绝的调用不再算作已安排。",
         "",
         "测试：`service/tests/unit/claude-session.test.ts`，snap `service/tests/snap/claude/wakeup-interrupt.snap.md` 两行时间变了，" +
@@ -373,7 +374,7 @@ function seed(): void {
       leadAgent,
       39,
       "收到。`session/wake-time` 做完了，已从看板删掉。改动在 worktree `fix/wake-time`，可以直接看 " +
-        "[claude.ts](service/src/session/claude.ts:1461) 的 diff。",
+        "[claude.ts](service/src/node/session/claude.ts:1591) 的 diff。",
       [panelTool("delete_objective", { id: "session/wake-time" }, "Deleted session/wake-time.", 1)],
       52_900,
     ),
@@ -459,11 +460,11 @@ function seed(): void {
     reply(
       wakeAgent,
       41,
-      "改好了，`noteSchedule` 现在读 tool result 里的 `(in 93s)`，读不到再退回 delaySeconds。见 `service/src/session/claude.ts:1461`。",
+      "改好了，`noteSchedule` 现在读 tool result 里的 `(in 93s)`，读不到再退回 delaySeconds。见 `service/src/node/session/claude.ts:1591`。",
       [
-        read("service/src/session/claude.ts", "…", 1),
+        read("service/src/node/session/claude.ts", "…", 1),
         edit(
-          "service/src/session/claude.ts",
+          "service/src/node/session/claude.ts",
           "const delay = Number(input.delaySeconds ?? 0);",
           "const delay = Number(/\\(in (\\d+)s\\)/.exec(result)?.[1] ?? input.delaySeconds ?? 0);",
           2,
@@ -489,7 +490,7 @@ function seed(): void {
     reply(
       routesAgent,
       150,
-      "已修复并提交，见 `service/src/server/http.ts` 的 `sendRaw`。",
+      "已修复并提交，见 `service/src/server/local/http.ts` 的 `sendRaw`。",
       [bash("npm test -w service", "Tests  316 passed (316)", 1)],
       40_100,
     ),

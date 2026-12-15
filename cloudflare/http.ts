@@ -5,9 +5,9 @@ import type {
   Response as WorkerResponse,
   Response as ResponseClass,
 } from "@cloudflare/workers-types";
-import { DeviceUnavailable } from "../service/src/session/channel";
-import type { RemoteHost } from "../service/src/session/remote";
-import type { FileQuery } from "../service/src/server/device-file";
+import { DeviceUnavailable } from "../service/src/protocol/channel";
+import type { RemoteHost } from "../service/src/server/core/remote";
+import type { FileQuery } from "../service/src/protocol/files";
 
 declare const Response: typeof ResponseClass;
 

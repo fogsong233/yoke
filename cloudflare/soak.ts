@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import WebSocket from "ws";
 import { z } from "zod";
-import { ExecutionNode } from "../service/src/session/node";
+import { ExecutionNode } from "../service/src/node/execution";
 import { FakeHost } from "../service/tests/unit/fakes";
 
 process.env.VITEST = "1";

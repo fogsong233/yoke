@@ -11,10 +11,10 @@ import {
   BrowserController,
   UnixSocketCdpProxy,
   cd4aConfigPath,
-  detectWslChromeUserDataDir,
   ensureBinOnPath,
   syncBrowserSkill,
-} from "../../src/browser/setup";
+} from "../../src/node/browser/setup";
+import { detectWslChromeUserDataDir } from "../../src/node/platform/wsl";
 
 interface BridgeModule {
   defaultChromeUserDataDir(

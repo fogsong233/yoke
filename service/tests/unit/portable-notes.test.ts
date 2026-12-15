@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { resources } from "../../../cloudflare/http";
-import { diskCache } from "../../src/portable/disk";
-import { Libraries } from "../../src/portable/hub";
-import { Source } from "../../src/portable/source";
-import { Auth } from "../../src/server/auth";
-import { deviceFile, type FileQuery } from "../../src/server/device-file";
-import { HttpHandler } from "../../src/server/http";
-import { RemoteHost } from "../../src/session/remote";
+import { diskCache } from "../../src/server/local/cache";
+import { Libraries } from "../../src/server/core/libraries";
+import { Source } from "../../src/node/library/source";
+import { Auth } from "../../src/server/local/auth";
+import { deviceFile } from "../../src/node/device-file";
+import type { FileQuery } from "../../src/protocol/files";
+import { HttpHandler } from "../../src/server/local/http";
+import { RemoteHost } from "../../src/server/core/remote";
 import { FakeHost } from "./fakes";
 
 it.each(["self-hosted", "Cloudflare"])(
@@ -40,7 +41,7 @@ it.each(["self-hosted", "Cloudflare"])(
     writeFileSync(join(base, "notes", "both.md"), "workspace");
     writeFileSync(join(shared, "both.md"), "project");
     writeFileSync(join(shared, "only.md"), "shared");
-    const host = new RemoteHost("desktop", "Desktop", "", () => {});
+    const host = new RemoteHost("desktop", "Desktop", undefined, () => {});
     library.attach(host);
     host.libraryId = source.id;
     host.onLibrary!({ id: source.id, frame: { type: "library_snapshot", ...snapshot } });

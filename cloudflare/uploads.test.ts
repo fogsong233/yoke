@@ -1,3 +1,4 @@
+import { localUploads } from "../service/src/server/local/uploads";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -6,7 +7,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { crc32 } from "node:zlib";
 import type { DurableObjectState, Request as WorkerRequest } from "@cloudflare/workers-types";
-import { RemoteHost } from "../service/src/session/remote";
+import { RemoteHost } from "../service/src/server/core/remote";
 import { Workspace, type MessageImage } from "../service/src/workspace/workspace";
 import { Store } from "./store";
 import { Uploads } from "./uploads";
@@ -153,7 +154,7 @@ void test("rejects forged paths, active content and excessive requests before bi
     assert.throws(() => uploads.resolve([{ ...first, url }]));
   assert.equal((await preview("uploads/not-an-image")).status, 404);
   assert.equal((await preview(first.url, "DELETE")).status, 405);
-  const remote = new RemoteHost("a", "A", "", () => {});
+  const remote = new RemoteHost("a", "A", undefined, () => {});
   uploads.enable(remote);
   assert.throws(() => remote.readUploads!(["/" + first.url]), /Unknown/);
   uploads.bind("w", "m", [first]);
@@ -211,7 +212,7 @@ void test("pasting an attachment prompt never transfers a file to another device
   const { uploads, save } = fixture(t);
   const image = await save();
   uploads.bind("first-workspace", "original", [image]);
-  const remote = new RemoteHost("b", "B", "", () => {});
+  const remote = new RemoteHost("b", "B", undefined, () => {});
   uploads.enable(remote);
   const calls = recordDevice(remote);
   const w = new Workspace(
@@ -236,7 +237,7 @@ void test("pasting an attachment prompt never transfers a file to another device
 
 void test("self-hosted retries restore images from the legacy prompt on disk", async (t) => {
   const dir = join("data", "uploads");
-  const remote = new RemoteHost("a", "A", dir, () => {});
+  const remote = new RemoteHost("a", "A", localUploads(dir), () => {});
   const calls = recordDevice(remote);
   const hosts = new Map([["a", remote]]);
   const w = new Workspace("w", "demo", "project", "a", "/repo", hosts);
@@ -259,7 +260,7 @@ void test("self-hosted retries restore images from the legacy prompt on disk", a
 
 void test("offline messages deliver the same bytes on send and steer after restore", async (t) => {
   const { uploads, save, state, transaction, db } = fixture(t);
-  const remote = new RemoteHost("a", "A", "", () => {});
+  const remote = new RemoteHost("a", "A", undefined, () => {});
   const w = new Workspace("w", "demo", "project", "a", "/repo", new Map([["a", remote]]));
   Object.defineProperty(remote, "connected", { value: true, configurable: true });
   const agent = w.addAgent("A", "gpt-6-astra", "", "", { backend: "codex" });
@@ -271,7 +272,7 @@ void test("offline messages deliver the same bytes on send and steer after resto
   assert.deepEqual(queued.images, [image]);
   transaction(() => uploads.bind(w.id, queued.id, queued.images));
 
-  const next = new RemoteHost("a", "A", "", () => {});
+  const next = new RemoteHost("a", "A", undefined, () => {});
   new Uploads(state).enable(next);
   const reloaded = Workspace.fromState(structuredClone(w.getState()), new Map([["a", next]]));
   const calls = recordDevice(next);

@@ -10,12 +10,12 @@ import type { DurableObjectState } from "@cloudflare/workers-types";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
-import { ExecutionNode } from "../service/src/session/node";
+import { ExecutionNode } from "../service/src/node/execution";
 import { FakeHost, type FakeSession } from "../service/tests/unit/fakes";
 import { ProjectData } from "./project-store";
 import { IssueBoard } from "../service/src/project/issue-board";
 import { Workspace } from "../service/src/workspace/workspace";
-import { RemoteHost } from "../service/src/session/remote";
+import { RemoteHost } from "../service/src/server/core/remote";
 import { Panel } from "./panel";
 import { Store } from "./store";
 
@@ -483,7 +483,9 @@ function database(t: TestContext) {
 
 void test("interrupted project deletion preserves its lead and other projects across restart", (t) => {
   const { db, state } = database(t);
-  const hosts = new Map(["alpha", "beta"].map((id) => [id, new RemoteHost(id, id, "", () => {})]));
+  const hosts = new Map(
+    ["alpha", "beta"].map((id) => [id, new RemoteHost(id, id, undefined, () => {})]),
+  );
   const store = new Store(state);
   for (const id of hosts.keys()) {
     const w = new Workspace(id, id, "repo", id, "/repo", hosts);
@@ -515,7 +517,7 @@ void test("interrupted project deletion preserves its lead and other projects ac
 
 void test("interrupted creation cannot resurrect a partial lead as a legacy project", (t) => {
   const { db, state } = database(t);
-  const host = new RemoteHost("alpha", "alpha", "", () => {});
+  const host = new RemoteHost("alpha", "alpha", undefined, () => {});
   Object.defineProperty(host, "connected", { value: true });
   const hosts = new Map([["alpha", host]]);
   const open = () => new Panel(hosts, new Store(state));
@@ -567,7 +569,9 @@ void test("interrupted issue move never duplicates an issue across modules", (t)
 
 void test("an existing history-only center upgrades once without adopting unrelated workspaces", (t) => {
   const { db, state } = database(t);
-  const hosts = new Map(["alpha", "beta"].map((id) => [id, new RemoteHost(id, id, "", () => {})]));
+  const hosts = new Map(
+    ["alpha", "beta"].map((id) => [id, new RemoteHost(id, id, undefined, () => {})]),
+  );
   const old = new Store(state);
   const loose = new Workspace("plain", "Plain", "repo", "alpha", "/repo", hosts);
   old.save(loose);

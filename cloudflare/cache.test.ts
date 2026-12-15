@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { DurableObjectState } from "@cloudflare/workers-types";
-import { sqlCache } from "../service/src/portable/cache";
+import { sqlCache } from "../service/src/server/core/cache";
 import { hostedCache } from "./cache";
 
 function fixture(t: TestContext) {

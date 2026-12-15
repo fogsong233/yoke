@@ -2,8 +2,8 @@
 // No test or SDK dependencies, so scripts/capture-sdk.ts can load fixtures
 // under plain node.
 import type { Message } from "../../src/workspace/workspace";
-import type { StreamEvent, UsageStats } from "../../src/session/claude";
-import type { RpcMessage } from "../../src/session/codex-rpc";
+import type { StreamEvent, UsageStats } from "../../src/protocol/session";
+import type { RpcMessage } from "../../src/node/session/codex-rpc";
 import type { PanelToolset } from "../../src/project/tools";
 import { z } from "zod";
 

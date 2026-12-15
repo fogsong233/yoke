@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { diskCache } from "../../src/portable/disk";
+import { diskCache } from "../../src/server/local/cache";
 import { expectPrivate, expose } from "./private-files";
 
 function fixture() {

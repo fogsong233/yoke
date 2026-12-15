@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as readline from "node:readline";
 import { z } from "zod";
-import { PanelMcpSocket, currentMcpCallMeta, forGemini } from "../../src/session/panel-mcp";
+import { PanelMcpSocket, currentMcpCallMeta, forGemini } from "../../src/node/session/panel-mcp";
 import {
   leadToolset,
   workerToolset,

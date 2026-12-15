@@ -6,8 +6,8 @@ import type {
   Response as ResponseClass,
 } from "@cloudflare/workers-types";
 import { z } from "zod";
-import { format } from "../service/src/portable/image";
-import type { RemoteHost } from "../service/src/session/remote";
+import { format } from "../service/src/protocol/image";
+import type { RemoteHost } from "../service/src/server/core/remote";
 import type { MessageImage } from "../service/src/workspace/workspace";
 import { json, limitedBody } from "./http";
 

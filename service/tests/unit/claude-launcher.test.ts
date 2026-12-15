@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ClaudeSession } from "../../src/session/claude";
+import { ClaudeSession } from "../../src/node/session/claude";
 describe("Claude executable override", () => {
   it("passes the configured launcher to the Agent SDK", () => {
     const previous = process.env.AGENT_TEAM_CLAUDE_EXECUTABLE;

@@ -7,7 +7,7 @@ import { delimiter, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
-import { ExecutionNode } from "../service/src/session/node";
+import { ExecutionNode } from "../service/src/node/execution";
 import { FakeHost } from "../service/tests/unit/fakes";
 
 const key = () => randomBytes(32).toString("base64url");

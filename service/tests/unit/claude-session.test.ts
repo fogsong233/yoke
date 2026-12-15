@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { HookInput, Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeSession, StreamEvent } from "../../src/session/claude";
-import { HostRegistry, LocalHost } from "../../src/session/host";
+import { ClaudeSession } from "../../src/node/session/claude";
+import type { StreamEvent } from "../../src/protocol/session";
+import { LocalHost } from "../../src/node/session/host";
+import { HostRegistry } from "../../src/protocol/host";
 import { Workspace } from "../../src/workspace/workspace";
 import {
   leadToolset,

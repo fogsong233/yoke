@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { fromMsysPath } from "../repo/dirs";
+import { fromMsysPath } from "../node/platform/paths";
 
 // A project: one repository (with any worktrees, on any disk) that a lead
 // agent looks after. Its external memory lives here, in the server's data

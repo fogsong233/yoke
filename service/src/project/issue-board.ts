@@ -1,4 +1,5 @@
 import { checkId, checkLength, type Objective, type Stamp } from "./objectives";
+import type { IssueStore } from "./issue-store";
 import {
   EVIDENCE,
   GROUP_PATTERN,
@@ -13,7 +14,6 @@ import {
   type IssueGroup,
   type IssueModule,
   type IssueState,
-  type IssueStore,
   type Located,
   type ModuleEntry,
 } from "./issues";

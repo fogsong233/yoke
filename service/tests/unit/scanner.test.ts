@@ -1,7 +1,7 @@
 // GitScanner with git/gh stubbed: when the PR lookup (a network call) runs,
 // what survives a failed lookup, and which targets are told about changes.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { GitInfo, PrInfo } from "../../src/repo/git";
+import type { GitInfo, PrInfo } from "../../src/protocol/git";
 
 const git = vi.hoisted(() => ({
   status: new Map<string, GitInfo | null>(),
@@ -10,7 +10,7 @@ const git = vi.hoisted(() => ({
   statusGate: null as Promise<void> | null,
 }));
 
-vi.mock("../../src/repo/git", () => ({
+vi.mock("../../src/node/repo/git", () => ({
   gitStatus: async (cwd: string) => {
     if (git.statusGate) await git.statusGate;
     return git.status.get(cwd) ?? null;
@@ -21,7 +21,7 @@ vi.mock("../../src/repo/git", () => ({
   },
 }));
 
-import { GitScanner, type GitTarget } from "../../src/repo/scanner";
+import { GitScanner, type GitTarget } from "../../src/node/repo/scanner";
 
 const info = (branch: string, dirty = 0): GitInfo => ({ branch, dirty, ahead: 0, behind: 0 });
 const pr = (n: number): PrInfo => ({

@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { z } from "zod";
 import type { AgentOptions, RunResult, SDKCustomTool, SendOptions } from "@cursor/sdk";
-import { CursorSession, type CursorSdk } from "../../src/session/cursor";
-import type { StreamEvent } from "../../src/session/claude";
+import { CursorSession, type CursorSdk } from "../../src/node/session/cursor";
+import type { StreamEvent } from "../../src/protocol/session";
 import type { PanelToolset } from "../../src/project/tools";
 import { backendForModel, cursorModel, supportsFastMode } from "../../src/config/presets";
 

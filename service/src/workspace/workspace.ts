@@ -1,16 +1,16 @@
-import {
+import type {
+  BackgroundTask,
   SessionConfig,
   StreamEvent,
   SessionState,
   CommandInfo,
   ContextUsage,
   RunState,
-  BackgroundTask,
   ThinkingStats,
-} from "../session/claude";
-import type { GitInfo, PrInfo } from "../repo/git";
-import { HostSessionHandle, HostRegistry } from "../session/host";
-import type { RateLimitSnapshot } from "../session/codex-rpc";
+  RateLimitSnapshot,
+} from "../protocol/session";
+import type { GitInfo, PrInfo } from "../protocol/git";
+import { HostSessionHandle, HostRegistry } from "../protocol/host";
 import {
   MODEL_OPTIONS,
   backendForModel,

@@ -12,7 +12,7 @@ import type {
   Response as ResponseClass,
 } from "@cloudflare/workers-types";
 import { z } from "zod";
-import { RemoteHost } from "../service/src/session/remote";
+import { RemoteHost } from "../service/src/server/core/remote";
 import { binary, resources } from "./http";
 import { Panel } from "./panel";
 import { Store } from "./store";
@@ -186,7 +186,7 @@ export class Center {
       // The node backs off up to 15 s plus a 10 s handshake. Keep the
       // channel epoch and replay queue through a short outage only.
       let grace: ReturnType<typeof setTimeout> | undefined;
-      const host = new RemoteHost(id, id, "", () => {
+      const host = new RemoteHost(id, id, undefined, () => {
         if (grace) clearTimeout(grace);
         grace = host.channel.connected
           ? undefined

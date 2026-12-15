@@ -5,8 +5,10 @@
 // messages (content, status, thinking stats) and the live thinking view.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeSession, type StreamEvent } from "../../src/session/claude";
-import { LocalHost, HostRegistry, type HostSessionHandle } from "../../src/session/host";
+import { ClaudeSession } from "../../src/node/session/claude";
+import type { StreamEvent } from "../../src/protocol/session";
+import { LocalHost } from "../../src/node/session/host";
+import { HostRegistry, HostSessionHandle } from "../../src/protocol/host";
 import { Workspace, type WorkspaceCallbacks } from "../../src/workspace/workspace";
 import { summarizeMessages } from "../../src/workspace/summary";
 import { readRecording, recordingPath, RECORD_CWD, DEFAULT_MODEL } from "./harness";

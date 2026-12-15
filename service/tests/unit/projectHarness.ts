@@ -4,10 +4,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { afterEach } from "vitest";
-import { ProjectManager, type ProjectHost } from "../../src/project/manager";
+import { localProjects } from "../../src/project/local";
+import type { ProjectManager, ProjectHost } from "../../src/project/manager";
 import type { Objective } from "../../src/project/objectives";
 import { Workspace, type Message, type WorkspaceCallbacks } from "../../src/workspace/workspace";
-import { HostRegistry } from "../../src/session/host";
+import { HostRegistry } from "../../src/protocol/host";
 import { HistoryService } from "../../src/workspace/history-service";
 import { closeHistory, historyFile, historyIndexFile, historyOf } from "../../src/workspace/state";
 import { FakeHost, FakeSession } from "./fakes";
@@ -108,7 +109,7 @@ export function setupProjects() {
       }),
     broadcast: (m) => void frames.push(m as Record<string, unknown>),
   };
-  const manager = new ProjectManager(base, host);
+  const manager = localProjects(base, host);
   managers.push(manager);
   const session = (w: Workspace) => [...w.agents.values()][0].session as FakeSession;
   const call = (w: Workspace, tool: string, args: Record<string, unknown> = {}) =>

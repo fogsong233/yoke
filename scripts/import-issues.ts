@@ -13,7 +13,8 @@
 // to that task's objective.
 import * as fs from "fs";
 import * as path from "path";
-import { ObjectiveStore, type Objective } from "../service/src/project/objectives";
+import { ObjectiveStore } from "../service/src/project/objective-store";
+import { type Objective } from "../service/src/project/objectives";
 import {
   locate,
   parseModule,

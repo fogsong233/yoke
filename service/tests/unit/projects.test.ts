@@ -6,12 +6,12 @@ import { z } from "zod";
 import { ProjectStore } from "../../src/project/store";
 import { leadToolset, workerToolset, type PanelApi } from "../../src/project/tools";
 import { SETTLE_MS, START_SPACING_MS, awaitsUser } from "../../src/project/manager";
-import { MCP_TEXT_LIMIT } from "../../src/session/claude";
+import { MCP_TEXT_LIMIT } from "../../src/node/session/claude";
 import { Workspace } from "../../src/workspace/workspace";
 import { historyOf, saveIndex, saveWorkspace, loadAll } from "../../src/workspace/state";
 import { summarizeMessages } from "../../src/workspace/summary";
 import { FakeHost, FakeSession } from "./fakes";
-import { HostRegistry } from "../../src/session/host";
+import { HostRegistry } from "../../src/protocol/host";
 import { setupProjects as setup, tick, tmpDir as tmp, withTask } from "./projectHarness";
 
 describe("ProjectStore", () => {

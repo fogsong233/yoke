@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ENTRY_KINDS, type EntryKind } from "../workspace/history-index";
+import { ENTRY_KINDS, type EntryKind } from "../workspace/history-entries";
 import type { Project } from "./store";
 import {
   LIMITS,

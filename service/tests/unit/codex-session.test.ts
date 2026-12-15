@@ -1,19 +1,22 @@
+import { localUploads } from "../../src/server/local/uploads";
 import { once } from "node:events";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, promises as fs, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocketServer } from "ws";
-import { ExecutionNode } from "../../src/session/node";
-import { RemoteHost } from "../../src/session/remote";
+import { ExecutionNode } from "../../src/node/execution";
+import { RemoteHost } from "../../src/server/core/remote";
 import * as net from "node:net";
 import * as readline from "node:readline";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { z } from "zod";
-import { CodexSession } from "../../src/session/codex";
-import { codexBinary, type RpcMessage, type Transport } from "../../src/session/codex-rpc";
-import type { StreamEvent } from "../../src/session/claude";
-import { HostRegistry, LocalHost } from "../../src/session/host";
+import { CodexSession } from "../../src/node/session/codex";
+import { type RpcMessage, type Transport } from "../../src/node/session/codex-rpc";
+import { codexBinary } from "../../src/node/platform/executables";
+import type { StreamEvent } from "../../src/protocol/session";
+import { LocalHost } from "../../src/node/session/host";
+import { HostRegistry } from "../../src/protocol/host";
 import { Workspace } from "../../src/workspace/workspace";
 import {
   workerToolset,
@@ -216,7 +219,7 @@ describe("Codex worker reporting", () => {
   it("restores remote reporting on the original read-only thread and revokes its old bridge", async () => {
     report.mockClear();
     const dir = mkdtempSync(join(tmpdir(), "codex-remote-"));
-    const remote = new RemoteHost("r", "remote", dir, () => {});
+    const remote = new RemoteHost("r", "remote", localUploads(dir), () => {});
     const listener = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     listener.on("connection", (socket) => remote.channel.attach(socket));
     let node: ExecutionNode | undefined;

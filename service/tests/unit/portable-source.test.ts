@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { Source } from "../../src/portable/source";
+import { Source } from "../../src/node/library/source";
 import { expectPrivate } from "./private-files";
 
 const core = vi.hoisted(() => ({
@@ -12,8 +12,8 @@ const core = vi.hoisted(() => ({
   apply: vi.fn(),
   close: vi.fn(),
 }));
-vi.mock("../../src/server/library", async (original) => ({
-  ...(await original<typeof import("../../src/server/library")>()),
+vi.mock("../../src/node/library/library", async (original) => ({
+  ...(await original<typeof import("../../src/node/library/library")>()),
   Library: class {
     constructor(_base: string, publish: typeof core.emit) {
       core.emit = publish;

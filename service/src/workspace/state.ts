@@ -1,10 +1,10 @@
-import { makePrivate, writePrivateFile } from "../private-files";
+import { makePrivate, writePrivateFile } from "../node/platform/private-files";
 import * as fs from "fs";
 import * as path from "path";
-import { fromMsysPath } from "../repo/dirs";
+import { fromMsysPath } from "../node/platform/paths";
 import { HistoryDb } from "./history-db";
 import { Message, WorkspaceState } from "./workspace";
-import type { CommandInfo, StreamEvent } from "../session/claude";
+import type { CommandInfo, StreamEvent } from "../protocol/session";
 
 const DATA_DIR = ".agent-team";
 const CACHE_DIR = "cache";

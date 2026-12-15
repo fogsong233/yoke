@@ -11,7 +11,7 @@ import type { Message, WorkspaceState, AgentState } from "../../src/workspace/wo
 import type { Project } from "../../src/project/store";
 import type { Objective } from "../../src/project/objectives";
 
-vi.mock("../../src/server/quota", () => ({
+vi.mock("../../src/node/quota", () => ({
   QuotaMonitor: class {
     entries = [];
     refreshIfStale() {}
@@ -20,12 +20,12 @@ vi.mock("../../src/server/quota", () => ({
   },
 }));
 
-import { Server } from "../../src/server/server";
+import { Server } from "../../src/server/local/server";
 import { ProjectManager } from "../../src/project/manager";
 import { closeHistory, historyOf, saveIndex, saveWorkspace } from "../../src/workspace/state";
-import { ClaudeSession, MCP_TEXT_LIMIT } from "../../src/session/claude";
-import { CodexSession } from "../../src/session/codex";
-import type { RpcMessage } from "../../src/session/codex-rpc";
+import { ClaudeSession, MCP_TEXT_LIMIT } from "../../src/node/session/claude";
+import { CodexSession } from "../../src/node/session/codex";
+import type { RpcMessage } from "../../src/node/session/codex-rpc";
 
 interface FakeTool {
   name: string;

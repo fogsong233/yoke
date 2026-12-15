@@ -7,7 +7,7 @@ import {
   type Message,
 } from "../service/src/workspace/workspace";
 import { summarizeMessage } from "../service/src/workspace/summary";
-import { RemoteHost } from "../service/src/session/remote";
+import { RemoteHost } from "../service/src/server/core/remote";
 import { HistoryCatalog } from "./history-catalog";
 
 const chunk = 512 * 1024;
@@ -358,7 +358,8 @@ export class Store {
       this.previous.set(id, { meta, hot, next });
       const registry = new Map(hosts);
       const device = state.hostId;
-      if (!registry.has(device)) registry.set(device, new RemoteHost(device, device, "", () => {}));
+      if (!registry.has(device))
+        registry.set(device, new RemoteHost(device, device, undefined, () => {}));
       const w = Workspace.fromState(state, registry, callbacks);
       for (const m of w.messages) {
         if (hot.get(m.id)?.message.status !== "streaming") continue;

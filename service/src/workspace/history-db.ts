@@ -1,4 +1,4 @@
-import { prepareDatabase, makePrivate } from "../private-files";
+import { prepareDatabase, makePrivate } from "../node/platform/private-files";
 import { createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { SendReceipts } from "./receipts";

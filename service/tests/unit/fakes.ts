@@ -1,8 +1,8 @@
 // In-memory stand-ins for the CLI sessions a Workspace drives: they record
 // what was sent and never start a process.
 import { EventEmitter } from "events";
-import type { Host, HostSessionHandle, HostInfo } from "../../src/session/host";
-import type { SessionConfig, SessionState, UsageStats } from "../../src/session/claude";
+import type { Host, HostSessionHandle, HostInfo } from "../../src/protocol/host";
+import type { SessionConfig, SessionState, UsageStats } from "../../src/protocol/session";
 import type { PanelToolset } from "../../src/project/tools";
 
 const emptyUsage: UsageStats = {

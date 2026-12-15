@@ -1,12 +1,8 @@
 import { describe, it, expect } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import {
-  IssueStore,
-  parseModule,
-  serializeModule,
-  type IssueModule,
-} from "../../src/project/issues";
+import { IssueStore } from "../../src/project/issue-store";
+import { parseModule, serializeModule, type IssueModule } from "../../src/project/issues";
 import { setupProjects as setup, tick, tmpDir } from "./projectHarness";
 
 const MODULE: IssueModule = {

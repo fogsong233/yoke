@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { completeDirs, fromMsysPath, resolveWorkspacePath } from "../../src/repo/dirs";
+import { completeDirs, resolveWorkspacePath } from "../../src/node/repo/dirs";
+import { fromMsysPath } from "../../src/node/platform/paths";
 
 let root: string;
 

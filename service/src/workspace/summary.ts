@@ -1,5 +1,5 @@
 import type { Message } from "./workspace";
-import type { StreamEvent } from "../session/claude";
+import type { StreamEvent } from "../protocol/session";
 import { PANEL_ACTIONS } from "../project/panel-actions";
 
 // History pages carry only what the collapsed view needs: kinds, chips,

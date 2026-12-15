@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { backup, DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { DurableObjectState, WebSocket } from "@cloudflare/workers-types";
-import { RemoteHost } from "../service/src/session/remote";
+import { RemoteHost } from "../service/src/server/core/remote";
 import { Workspace, type Message } from "../service/src/workspace/workspace";
 import { ProjectData } from "./project-store";
 import { History } from "./history";
@@ -54,7 +54,7 @@ function fixture(t: TestContext, path = ":memory:") {
       throw Error(reason);
     },
   } as unknown as DurableObjectState;
-  const host = new RemoteHost("a", "A", "", () => {});
+  const host = new RemoteHost("a", "A", undefined, () => {});
   const hosts = new Map([["a", host]]);
   const w = new Workspace("w", "Demo", "Demo", "a", "/tmp", hosts, cb);
   return { db, state, hosts, w, reads };

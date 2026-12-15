@@ -1,9 +1,9 @@
 import { execFile, execFileSync, spawn } from "child_process";
 import { afterEach, expect, it, vi } from "vitest";
 import { findBySuffix } from "../../src/project/paths";
-import { changes } from "../../src/repo/diff";
-import { gitStatus, repositoryRoot } from "../../src/repo/git";
-import { spawnAppServer } from "../../src/session/codex-rpc";
+import { changes } from "../../src/node/repo/diff";
+import { gitStatus, repositoryRoot } from "../../src/node/repo/git";
+import { spawnAppServer } from "../../src/node/session/codex-rpc";
 
 vi.mock("child_process", async (original) => {
   const stop = () => {

@@ -1,15 +1,14 @@
 import { History } from "./history";
-import { Libraries } from "../service/src/portable/hub";
+import { Libraries } from "../service/src/server/core/libraries";
 import { hostedCache } from "./cache";
-import { FolderScanner } from "../service/src/repo/folder-scanner";
+import { ServerCore } from "../service/src/server/core/center";
 import { Projects } from "./projects";
 import { Receipts } from "./receipts";
 import type { Uploads } from "./uploads";
 import type { WebSocket as WorkerSocket } from "@cloudflare/workers-types";
 import { z } from "zod";
-import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "../service/src/config/presets";
-import { mergeLocalCommands } from "../service/src/server/commands";
-import type { RemoteHost } from "../service/src/session/remote";
+import { mergeLocalCommands } from "../service/src/workspace/commands";
+import type { RemoteHost } from "../service/src/server/core/remote";
 import type { Store } from "./store";
 import {
   Workspace,
@@ -50,8 +49,7 @@ export class Panel {
   private clients = new Set<WorkerSocket>();
   private workspaces: Map<string, Workspace>;
   private checkpoint = new Map<string, number>();
-  private scanners = new Map<string, FolderScanner<Workspace>>();
-  private online = new Set<string>();
+  private readonly core: ServerCore;
   private history: History;
   private receipts: Receipts;
   readonly projects: Projects;
@@ -88,6 +86,13 @@ export class Panel {
       this.history,
     );
     this.projects.initialize();
+    this.core = new ServerCore({
+      workspaces: this.workspaces,
+      projects: this.projects.manager,
+      describe: (w) => ({ ...w.getInfo(false), awaitsUser: this.projects.manager.awaitsUser(w) }),
+      publishGit: (w) =>
+        this.broadcast({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
+    });
     this.libraries = new Libraries(
       hostedCache(store.state),
       (body) => this.broadcast(body),
@@ -141,47 +146,14 @@ export class Panel {
     for (const socket of this.clients) this.send(socket, payload);
   }
   private scan(host: RemoteHost) {
-    if (!this.clients.size || !host.connected) return;
-    let scanner = this.scanners.get(host.id);
-    if (!scanner) {
-      scanner = new FolderScanner<Workspace>(
-        () => [...this.workspaces.values()].filter((w) => !w.isArchived && w.hostId === host.id),
-        (w) => {
-          if (host.connected && this.workspaces.get(w.id) === w)
-            this.broadcast({
-              type: "workspace_git_update",
-              workspaceId: w.id,
-              git: w.git,
-              pr: w.pr,
-            });
-        },
-        (cwd) => host.request("git", { cwd }),
-        (cwd, branch) => host.request("pr", { cwd, branch }),
-      );
-      this.scanners.set(host.id, scanner);
-    }
-    void scanner.scan().catch(() => {});
+    if (this.clients.size) this.core.scan(host);
   }
   private info() {
     return [...this.hosts.values()].map((h) => h.getInfo());
   }
   changed(host: RemoteHost) {
     this.libraries.changed(host);
-    if (!host.connected) this.online.delete(host.id);
-    else if (!this.online.has(host.id)) {
-      this.online.add(host.id);
-      for (const w of this.workspaces.values()) {
-        if (w.hostId !== host.id) continue;
-        for (const [id, entry] of w.agents) {
-          if (
-            !entry.session.wakeDue &&
-            !w.messages.some((m) => m.queuedFor === id && m.status === "queued")
-          )
-            continue;
-          w.resumeAfter(id, host.hasStarted(id) ? 0 : this.projects.manager.takeStartSlot(250));
-        }
-      }
-    }
+    this.core.connectionChanged(host);
     this.scan(host);
     this.broadcast({ type: "hosts_update", hosts: this.info() });
   }
@@ -204,27 +176,14 @@ export class Panel {
     this.clients.add(socket);
     if (resumed) return;
     for (const host of this.hosts.values()) this.scan(host);
-    const devices = this.libraries.view();
-    this.send(socket, {
-      type: "init",
-      workspaces: [
-        ...[...this.workspaces.values()].map((w) => ({
-          ...w.getInfo(false),
-          awaitsUser: this.projects.manager.awaitsUser(w),
-        })),
-        ...devices.workspaces,
-      ],
-      config: {
-        capabilities: { sendAck: true },
-        presets: AGENT_PRESETS,
-        models: MODEL_OPTIONS.map((m) => ({ ...m, effortLevels: effortLevelsForModel(m.id) })),
-        commands: mergeLocalCommands([]),
-        hosts: {},
-      },
-      hosts: this.info(),
-      projects: [...this.projects.manager.list(), ...devices.projects],
-      issues: { ...this.projects.manager.issueSets(), ...devices.issues },
-    });
+    this.send(
+      socket,
+      this.core.init(
+        this.info(),
+        { capabilities: { sendAck: true }, commands: mergeLocalCommands([]), hosts: {} },
+        this.libraries,
+      ),
+    );
   }
   resource(id: string, project: boolean) {
     const source = this.libraries.resource(id, project);

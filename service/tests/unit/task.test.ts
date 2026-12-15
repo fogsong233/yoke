@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { Workspace, Message, WorkspaceCallbacks } from "../../src/workspace/workspace";
-import { HostRegistry } from "../../src/session/host";
-import { StreamEvent } from "../../src/session/claude";
+import { HostRegistry } from "../../src/protocol/host";
+import type { StreamEvent } from "../../src/protocol/session";
 import { FakeHost, FakeSession } from "./fakes";
 
 function makeWorkspace(model = "claude-fable-5") {

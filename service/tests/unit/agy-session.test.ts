@@ -8,16 +8,17 @@ import {
   AGY_MEDIA_WARN_BYTES,
   AGY_TIMINGS,
   AgySession,
-} from "../../src/session/agy";
-import { createLogTailer, parseAgyRetryLog } from "../../src/session/acp";
-import { ProcessGroup } from "../../src/session/process-group";
-import { endedText, logTail, ShellTask } from "../../src/session/agy-tasks";
-import { PanelMcpSocket } from "../../src/session/panel-mcp";
-import { HostRegistry, LocalHost } from "../../src/session/host";
+} from "../../src/node/session/agy";
+import { createLogTailer, parseAgyRetryLog } from "../../src/node/session/acp";
+import { ProcessGroup } from "../../src/node/platform/process-group";
+import { endedText, logTail, ShellTask } from "../../src/node/session/agy-tasks";
+import { PanelMcpSocket } from "../../src/node/session/panel-mcp";
+import { LocalHost } from "../../src/node/session/host";
+import { HostRegistry } from "../../src/protocol/host";
 import { closeHistory, loadAll, saveIndex, saveWorkspace } from "../../src/workspace/state";
 import { Workspace } from "../../src/workspace/workspace";
-import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
-import type { StreamEvent } from "../../src/session/claude";
+import type { RpcMessage, Transport } from "../../src/node/session/codex-rpc";
+import type { StreamEvent } from "../../src/protocol/session";
 
 type Params = Record<string, unknown>;
 type Update = Record<string, unknown>;
@@ -180,12 +181,26 @@ function alive(pid: number) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 5_000) => {
-  const deadline = Date.now() + ms;
+  const deadline = performance.now() + ms;
   while (!cond()) {
-    if (Date.now() > deadline) throw new Error("timed out");
+    if (performance.now() > deadline) throw new Error("timed out");
     await sleep(10);
   }
 };
+
+it("waits for the condition even if the wall clock advances during a poll", async () => {
+  const wall = vi.spyOn(Date, "now");
+  try {
+    let attempts = 0;
+    await until(() => {
+      if (++attempts === 1) wall.mockReturnValue(Date.now() + 60_000);
+      return attempts === 2;
+    }, 4_000);
+    expect(attempts).toBe(2);
+  } finally {
+    wall.mockRestore();
+  }
+});
 
 let fake: FakeAgy;
 beforeEach(() => {

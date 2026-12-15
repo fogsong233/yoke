@@ -254,7 +254,7 @@ export class ProjectData implements ProjectStorage {
   }
   notes(id: string, canWrite: boolean) {
     const files = () => this.entries(id, "notes").map((e) => e.name);
-    return notesTool(this.notesDir(id), canWrite, {
+    return notesTool(canWrite, {
       list: files,
       read: (file) => {
         const value = this.read(id, "notes", file);

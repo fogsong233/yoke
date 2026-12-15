@@ -1,5 +1,5 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
-import { sqlCache, type PageCache } from "../service/src/portable/cache";
+import { sqlCache, type PageCache } from "../service/src/server/core/cache";
 
 export function hostedCache(state: DurableObjectState): PageCache {
   return sqlCache({

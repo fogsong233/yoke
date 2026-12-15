@@ -1,5 +1,5 @@
 // Prove an agy model works through the server's own session
-// (service/src/session/agy.ts), panel tools included: one message in a fresh
+// (service/src/node/session/agy.ts), panel tools included: one message in a fresh
 // temp folder (agy writes in its folder unasked), and the events it maps to.
 // Spends the user's Gemini quota: one run at a time, never in a loop.
 // Usage: npm run smoke:agy -- <agy/model> [effort]
@@ -7,8 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import type { StreamEvent } from "../service/src/session/claude.ts";
-import { AgySession } from "../service/src/session/agy.ts";
+import type { StreamEvent } from "../service/src/protocol/session.ts";
+import { AgySession } from "../service/src/node/session/agy.ts";
 
 const [model, effort] = process.argv.slice(2);
 if (!model?.startsWith("agy/")) {

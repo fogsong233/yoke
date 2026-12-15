@@ -1,4 +1,4 @@
-import { prepareDatabase, makePrivate } from "../private-files";
+import { prepareDatabase, makePrivate } from "../node/platform/private-files";
 import * as fs from "fs";
 import {
   DatabaseSync,
@@ -7,8 +7,8 @@ import {
   type StatementSync,
 } from "node:sqlite";
 import { entriesOf, ENTRY_KINDS, type EntryKind } from "./history-entries";
-export { entriesOf, ENTRY_KINDS, type EntryKind, type Entry } from "./history-entries";
 import type { Message } from "./workspace";
+export { entriesOf, ENTRY_KINDS, type EntryKind, type Entry } from "./history-entries";
 
 // The search index over the history (history-db.ts): every message cut into
 // entries — what was said, thinking, each tool call, each tool's output,

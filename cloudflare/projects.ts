@@ -3,7 +3,7 @@ import type { Store } from "./store";
 import { z } from "zod";
 import { MODEL_OPTIONS, backendForModel } from "../service/src/config/presets";
 import { ProjectManager, type ProjectHost } from "../service/src/project/manager";
-import { RemoteHost } from "../service/src/session/remote";
+import { RemoteHost } from "../service/src/server/core/remote";
 import {
   Workspace,
   type WorkspaceCallbacks,
@@ -58,7 +58,7 @@ export class Projects {
   ) {
     this.data = new ProjectData(store);
     // A retired device is offline. Undefined would select the manager's local Git and filesystem paths.
-    const missing = new RemoteHost("offline", "Offline", "", () => {});
+    const missing = new RemoteHost("offline", "Offline", undefined, () => {});
     class HostedManager extends ProjectManager {
       override create(...args: Parameters<ProjectManager["create"]>) {
         return store.state.storage.transactionSync(() => super.create(...args));

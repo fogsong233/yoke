@@ -5,7 +5,7 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { RateLimitSnapshot } from "../../src/session/codex-rpc";
+import type { RateLimitSnapshot } from "../../src/protocol/session";
 
 type Reply = { headers: Record<string, string>; delay?: number } | "error" | "timeout";
 
@@ -48,14 +48,15 @@ vi.mock("http", () => {
 
 // The Codex limits come from a short-lived app-server; none is started here.
 const codex = vi.hoisted(() => ({ reads: 0, limits: null as RateLimitSnapshot | null }));
-vi.mock("../../src/session/codex", () => ({
+vi.mock("../../src/node/session/codex", () => ({
   readCodexRateLimits: () => {
     codex.reads++;
     return Promise.resolve(codex.limits);
   },
 }));
 
-import { QuotaMonitor, parseAgyQuota, type QuotaEntry } from "../../src/server/quota";
+import { QuotaMonitor, parseAgyQuota } from "../../src/node/quota";
+import type { QuotaEntry } from "../../src/protocol/device";
 
 const flush = () => new Promise((r) => setTimeout(r, 5));
 const ENV_KEYS = [

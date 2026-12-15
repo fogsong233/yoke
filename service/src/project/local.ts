@@ -1,0 +1,103 @@
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { writePrivateFile } from "../node/platform/private-files";
+import { resolveWorkspacePath } from "../node/repo/dirs";
+import { fromMsysPath } from "../node/platform/paths";
+import {
+  gitCommitsSince,
+  gitHead,
+  gitStatus,
+  gitWorktrees,
+  repositoryRoot,
+} from "../node/repo/git";
+import { ProjectManager, type ProjectHost, type ProjectStorage } from "./manager";
+import { ProjectStore, type Project } from "./store";
+import { IssueStore } from "./issue-store";
+import { ObjectiveStore } from "./objective-store";
+import { notesTool } from "./notes";
+class LocalProjectStore extends ProjectStore implements ProjectStorage {
+  board(id: string) {
+    return new ObjectiveStore(this.objectivesDir(id));
+  }
+  issues(id: string) {
+    return new IssueStore(this.issuesDir(id));
+  }
+  notesSize(id: string) {
+    return folderSize(this.notesDir(id));
+  }
+  notes(id: string, canWrite: boolean) {
+    const dir = this.notesDir(id);
+    function resolve(file: string) {
+      let abs = dir;
+      for (const part of file.split("/")) {
+        abs = path.join(abs, part);
+        if (fs.lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink())
+          throw Error("Linked notes are unavailable");
+      }
+      return abs;
+    }
+    return notesTool(canWrite, {
+      async list() {
+        return (await fs.promises.readdir(dir, { recursive: true }))
+          .filter((f) => f.endsWith(".md"))
+          .map((f) => f.replaceAll(path.sep, "/"));
+      },
+      read(file) {
+        return fs.promises.readFile(resolve(file), "utf8");
+      },
+      write(file, content) {
+        const abs = resolve(file);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        writePrivateFile(abs, content);
+      },
+    });
+  }
+}
+export function localProjects(
+  baseDir: string,
+  host: ProjectHost,
+  include?: (project: Project) => boolean,
+) {
+  return new ProjectManager(new LocalProjectStore(baseDir, include), host, {
+    gitHead,
+    gitStatus,
+    gitWorktrees,
+    gitCommitsSince,
+    repositoryRoot,
+    resolve(cwd, root) {
+      const input =
+        cwd === "~" || cwd.startsWith("~/") ? path.join(os.homedir(), cwd.slice(1)) : cwd;
+      return resolveWorkspacePath(
+        root === undefined ? input : path.resolve(root, fromMsysPath(input)),
+      );
+    },
+  });
+}
+// Files under a folder and their bytes; dot files (an editor's) left out.
+async function folderSize(dir: string): Promise<{ files: number; bytes: number }> {
+  const out = { files: 0, bytes: 0 };
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    if (e.name.startsWith(".")) continue;
+    const at = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      const sub = await folderSize(at);
+      out.files += sub.files;
+      out.bytes += sub.bytes;
+    } else if (e.isFile()) {
+      try {
+        out.bytes += (await fs.promises.stat(at)).size;
+        out.files++;
+      } catch {
+        // Gone since it was listed.
+      }
+    }
+  }
+  return out;
+}
