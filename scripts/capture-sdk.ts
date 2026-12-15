@@ -908,7 +908,7 @@ async function qoderDriver(tape: Tape, model: string, fixture: Fixture): Promise
       return Promise.resolve();
     },
     async interrupt() {
-      await session.interrupt();
+      tape.add({ control: { op: "interrupt", response: await session.interrupt() } });
     },
     stopTask: () => Promise.reject(Error("Qoder task cancellation unavailable")),
     compact: () => Promise.reject(Error("Qoder compact unavailable")),

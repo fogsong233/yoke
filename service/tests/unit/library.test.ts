@@ -56,6 +56,23 @@ async function create(base: string, l: Library) {
   });
   return worker.id;
 }
+it("counts portable Qoder members for device quota until archived", async () => {
+  const { base, start } = setup();
+  const l = start();
+  const workspaceId = await create(base, l);
+  expect(l.hasLocalAgents("qoder")).toBe(false);
+  await l.request({
+    type: "add_agent",
+    workspaceId,
+    model: "qoder/auto",
+    name: "Q",
+    color: "red",
+    avatar: "x",
+  });
+  expect(l.hasLocalAgents("qoder")).toBe(true);
+  await l.request({ type: "archive_workspace", workspaceId });
+  expect(l.hasLocalAgents("qoder")).toBe(false);
+});
 it("uses local metadata and shared boards without listening, and denies server control", async () => {
   const listen = vi.spyOn(http.Server.prototype, "listen");
   const scan = vi.spyOn(GitScanner.prototype, "scan");

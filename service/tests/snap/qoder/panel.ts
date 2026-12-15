@@ -15,6 +15,9 @@ export default fixture({
     expect(agentMessages(r)[0].content.trim()).toBe("PONG");
     expect(r.events.some((e) => e.toolName === "mcp__panel__ping")).toBe(true);
     expect(r.events.some((e) => e.kind === "tool_result" && e.content === "PONG")).toBe(true);
+    expect(r.events.find((e) => e.kind === "tool_result" && e.content === "PONG")?.durationMs).toBe(
+      234,
+    );
     expect(r.sessions[0].sessionId).toBeTruthy();
   },
 });

@@ -127,6 +127,18 @@ export class QoderSession extends EventEmitter {
     this.emit("runState", "working");
     const send = (event: StreamEvent) => this.emit("event", event);
     let terminal: StreamEvent = { kind: "error", content: "Qoder CN closed without a result" };
+    const pending = new Map<string, number>();
+    const finishTool = (toolUseId: string, content: string, isError?: boolean) => {
+      const startTime = pending.get(toolUseId);
+      pending.delete(toolUseId);
+      send({
+        kind: "tool_result",
+        toolUseId,
+        content,
+        isError,
+        durationMs: startTime === undefined ? undefined : Date.now() - startTime,
+      });
+    };
     let streamed = false;
     let step = 0;
     try {
@@ -161,23 +173,20 @@ export class QoderSession extends EventEmitter {
                 b.name === "mcp_call" && typeof input?.toolName === "string"
                   ? { name: input.toolName, input: input.arguments }
                   : b;
+              const startedAt = Date.now();
+              pending.set(b.id, startedAt);
               send({
                 kind: "tool_use",
                 toolUseId: b.id,
                 toolName: call.name,
                 content: formatToolUse(call),
                 toolInput: extractToolInput(call),
-                startedAt: Date.now(),
+                startedAt,
                 step: ++step,
               });
             }
             if (b.type === "tool_result")
-              send({
-                kind: "tool_result",
-                toolUseId: b.tool_use_id,
-                content: toolResultText(b.content),
-                isError: b.is_error,
-              });
+              finishTool(b.tool_use_id, toolResultText(b.content), b.is_error);
           }
         }
         if (f.type === "result") {
@@ -196,6 +205,12 @@ export class QoderSession extends EventEmitter {
     } catch (e) {
       terminal = { kind: "error", content: "[Qoder CN] " + String(e) };
     } finally {
+      for (const id of pending.keys())
+        finishTool(
+          id,
+          controller.signal.aborted ? "Interrupted" : "Qoder CN closed without a tool result",
+          true,
+        );
       this.active = null;
       this.usage.turns++;
       this.usage.duration_ms += Date.now() - start;
