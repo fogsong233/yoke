@@ -314,6 +314,7 @@ export interface BackgroundTask {
 }
 
 export interface HostInfo {
+  metrics?: DeviceMetrics;
   commands?: CommandInfo[];
   accounts?: string[];
   defaultAccount?: string | null;
@@ -375,14 +376,17 @@ export interface QuotaEntry {
   fetchedAt: number;
 }
 
-export interface SystemStatus {
+export interface DeviceMetrics {
+  cpuUsage: number;
+  memTotal: number;
+  memUsed: number;
+}
+
+export interface SystemStatus extends DeviceMetrics {
   osName: string;
   osArch: string;
   cpuModel: string;
   cpuCores: number;
-  cpuUsage: number;
-  memTotal: number;
-  memUsed: number;
   uptime: number;
   hostname: string;
   quota: QuotaEntry[];
@@ -446,7 +450,9 @@ export function useServer() {
   const [defaultAccount, setDefaultAccountState] = useState<string | null>(null);
   const [hosts, setHosts] = useState<HostInfo[]>([]);
   const [hostConfigs, setHostConfigs] = useState<Record<string, HostConfig>>({});
-  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
+  const [systemStatus, setSystemStatus] = useState<
+    SystemStatus | Pick<SystemStatus, "quota"> | null
+  >(null);
   const [archiveAfterDays, setArchiveAfterDays] = useState<number>(0);
   const [lastError, setLastError] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<{ query: string; hits: SearchHit[] }>({
@@ -1043,17 +1049,26 @@ export function useServer() {
     if (detailRefetchRef.current.size > 0) flushDetailRefetches();
   }, [workspaces, flushDetailRefetches]);
 
+  const markDisconnected = useCallback(() => {
+    setConnected(false);
+    setSystemStatus((prev) => prev && { quota: prev.quota });
+    setHosts((prev) =>
+      prev.some((h) => h.metrics)
+        ? prev.map((h) => (h.metrics ? { ...h, metrics: undefined } : h))
+        : prev,
+    );
+  }, []);
+
   const connect = useCallback((): WebSocket => {
     const ws = new WebSocket(resolveWsUrl());
     wsRef.current = ws;
     ready.current = null;
-
     ws.onopen = () => setConnected(true);
     ws.onclose = (event) => {
       // A socket we already gave up on (failed probe) must not schedule a
       // second reconnect on top of the replacement.
       if (wsRef.current !== ws) return;
-      setConnected(false);
+      markDisconnected();
       wsRef.current = null;
       delivery.cancel();
       settleProbe();
@@ -1086,7 +1101,7 @@ export function useServer() {
       else handleServerMessage(msg);
     };
     return ws;
-  }, [delivery, handleServerMessage, managedCenter, settleProbe]);
+  }, [delivery, handleServerMessage, managedCenter, markDisconnected, settleProbe]);
 
   // Gives `ws` PROBE_TIMEOUT_MS to show it is alive: any frame, or for an
   // attempt still connecting, opening. Otherwise it is replaced by a new
@@ -1101,7 +1116,7 @@ export function useServer() {
             wsRef.current = null;
             delivery.cancel();
             sock.close();
-            setConnected(false);
+            markDisconnected();
           }
           settleProbe();
           if (dead) watch(connect(), true);
@@ -1109,7 +1124,7 @@ export function useServer() {
       };
       watch(ws, connecting);
     },
-    [connect, delivery, settleProbe],
+    [connect, delivery, markDisconnected, settleProbe],
   );
 
   // Check that the socket still carries traffic; reconnect right away if it

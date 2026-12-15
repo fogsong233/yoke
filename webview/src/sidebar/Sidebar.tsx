@@ -1,6 +1,13 @@
 import { Surface } from "../ui/Surface";
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { HostInfo, Workspace, Project, SystemStatus, SearchHit } from "../state/useServer";
+import type {
+  HostInfo,
+  Workspace,
+  Project,
+  DeviceMetrics,
+  SystemStatus,
+  SearchHit,
+} from "../state/useServer";
 import {
   groupWorkspaces,
   isGroupExpanded,
@@ -151,14 +158,14 @@ function LimitLabel({ limit }: { limit: Limit }) {
   );
 }
 
-type SidebarStatus = SystemStatus | Pick<SystemStatus, "quota">;
+type SidebarStatus = SystemStatus | { metrics?: DeviceMetrics; quota: SystemStatus["quota"] };
 
 function UsageSummary({
   status,
   memPct,
   peak,
 }: {
-  status: SystemStatus | null;
+  status: DeviceMetrics | null;
   memPct: number;
   peak?: Limit;
 }) {
@@ -275,7 +282,7 @@ export function SystemStatusPanel({
   defaultAccount: string | null;
   onSetDefault: (account: string | null) => void;
 }) {
-  const status = "cpuUsage" in reported ? reported : null;
+  const status = "cpuUsage" in reported ? reported : (reported.metrics ?? null);
   const memPct =
     status && status.memTotal > 0 ? Math.round((status.memUsed / status.memTotal) * 100) : 0;
 

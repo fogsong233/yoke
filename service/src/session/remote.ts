@@ -57,7 +57,15 @@ export function snapshot(s: HostSessionHandle) {
   };
 }
 type Wake = ReturnType<NonNullable<HostSessionHandle["takeWake"]>>;
+const metrics = z
+  .object({
+    cpuUsage: z.number().min(0).max(100),
+    memUsed: z.int().nonnegative(),
+    memTotal: z.int().positive(),
+  })
+  .refine((m) => m.memUsed <= m.memTotal);
 export type DeviceSettings = {
+  metrics?: z.infer<typeof metrics>;
   accounts: string[];
   defaultAccount: string | null;
   projects: ProjectsConfig;
@@ -99,6 +107,7 @@ export class RemoteHost implements Host {
           const subscribe =
             libraryId && this.onLibrary && (!this.ready || libraryId !== this.libraryId);
           this.settings = {
+            metrics: metrics.safeParse(data.metrics).data,
             accounts: z.array(z.string()).parse(data.accounts),
             defaultAccount: z.string().nullable().parse(data.defaultAccount),
             projects: z
@@ -177,6 +186,7 @@ export class RemoteHost implements Host {
       type: this.type,
       connected: this.connected,
       ...this.settings,
+      metrics: this.connected ? this.settings.metrics : undefined,
       commands: this.commands,
     };
   }

@@ -3,7 +3,7 @@ import path from "node:path";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import { Channel } from "./channel";
-import { events, snapshot, type RemoteToolset } from "./remote";
+import { events, snapshot, type DeviceSettings, type RemoteToolset } from "./remote";
 import { LocalHost, type Host, type HostSessionHandle } from "./host";
 import type { SessionState } from "./claude";
 import { loadConfig } from "../config/config";
@@ -20,6 +20,7 @@ import {
 } from "../repo/git";
 import { BrowserController } from "../browser/setup";
 import { QuotaMonitor } from "../server/quota";
+import { SystemMonitor } from "../server/system";
 import { scopedSettings } from "../server/settings";
 import { deviceFile } from "../server/device-file";
 import { Source } from "../portable/source";
@@ -33,6 +34,8 @@ export class ExecutionNode {
   private sessions = new Map<string, Entry>();
   private browser: BrowserController;
   private quota: QuotaMonitor;
+  private system = new SystemMonitor();
+  private metrics: DeviceSettings["metrics"];
   private account: string | null;
   private timer?: NodeJS.Timeout;
   private refresh: NodeJS.Timeout;
@@ -65,7 +68,7 @@ export class ExecutionNode {
       );
     }
     this.watch(base);
-    this.refresh = setInterval(() => this.publish(), 10000);
+    this.refresh = setInterval(() => this.publish(true), 10000);
     this.connect();
   }
   private newChannel() {
@@ -76,7 +79,7 @@ export class ExecutionNode {
         if (reset) this.disposeSessions();
         if (online) {
           this.delay = 500;
-          this.publish();
+          this.publish(true);
         }
       },
     );
@@ -132,16 +135,25 @@ export class ExecutionNode {
       this.delay = Math.min(this.delay * 2, 15000);
     });
   }
-  private publish() {
+  private publish(sample = false) {
     if (!this.channel.connected) return;
+    if (sample) {
+      const { cpuUsage, memUsed, memTotal } = this.system.snapshot();
+      this.metrics = { cpuUsage, memUsed, memTotal };
+    }
     if (!process.env.VITEST) this.quota.refreshIfStale();
-    this.channel.notify("settings", {
-      library: this.source?.id,
-      accounts: Object.keys(this.config.accounts),
-      projects: this.config.projects,
-      defaultAccount: this.account,
-      quota: this.quota.entries,
-    });
+    this.channel.notify(
+      "settings",
+      {
+        library: this.source?.id,
+        metrics: this.metrics,
+        accounts: Object.keys(this.config.accounts),
+        projects: this.config.projects,
+        defaultAccount: this.account,
+        quota: this.quota.entries,
+      },
+      { replay: false },
+    );
   }
   private apply() {
     this.source?.apply();

@@ -38,7 +38,11 @@ type Frame = {
   project?: Project;
   projects?: Project[];
   config?: { models: { id: string; backend: string }[] };
-  hosts?: { id: string; connected: boolean }[];
+  hosts?: {
+    id: string;
+    connected: boolean;
+    metrics?: { cpuUsage: number; memUsed: number; memTotal: number };
+  }[];
   messages?: PageMessage[];
   message?: string | PageMessage;
   workspaceId?: string;
@@ -115,7 +119,7 @@ async function center(t: TestContext, storage: string) {
         .reverse()
         .find((f) => f.hosts)
         ?.hosts?.find((h) => h.id === "desktop");
-      return latest?.connected === expected ? true : undefined;
+      return latest?.connected === expected ? latest : undefined;
     });
   const configure = async (base: string) => {
     const file = join(base, "config.toml");
@@ -193,7 +197,10 @@ void test("a portable node keeps its thread and attachments across A to B to A w
     if (body.type === "load_messages") pages.push({ tag, sent: result.data !== undefined });
     return result;
   };
-  await a.online(true);
+  const usage = (await a.online(true)).metrics;
+  assert(usage && usage.cpuUsage >= 0 && usage.cpuUsage <= 100);
+  assert(usage.memTotal > 0 && usage.memUsed >= 0 && usage.memUsed <= usage.memTotal);
+  assert.deepEqual(Object.keys(usage).sort(), ["cpuUsage", "memTotal", "memUsed"]);
   a.send("create_workspace", {
     hostId: "desktop",
     name: "Mobile",
@@ -250,8 +257,8 @@ void test("a portable node keeps its thread and attachments across A to B to A w
   );
 
   await b.configure(root);
-  await a.online(false);
-  await b.online(true);
+  assert.equal((await a.online(false)).metrics, undefined);
+  assert.equal((await b.online(true)).metrics?.memTotal, usage.memTotal);
   const incoming = await b.wait(
     () => b.frames.find((f) => f.workspace?.id === workspaceId)?.workspace,
   );

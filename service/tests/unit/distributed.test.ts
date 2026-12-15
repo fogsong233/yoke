@@ -397,6 +397,66 @@ async function rig(portable = false) {
     url,
   };
 }
+it("reports only CPU and memory counters from connected devices and tolerates older nodes", async () => {
+  const { node, remote, down, up, wait } = await rig();
+  const metrics = remote.getInfo().metrics!;
+  expect(Object.keys(metrics).sort()).toEqual(["cpuUsage", "memTotal", "memUsed"]);
+  expect(metrics.cpuUsage).toBeGreaterThanOrEqual(0);
+  expect(metrics.cpuUsage).toBeLessThanOrEqual(100);
+  expect(metrics.memTotal).toBeGreaterThan(0);
+  expect(metrics.memUsed).toBeGreaterThanOrEqual(0);
+  expect(metrics.memUsed).toBeLessThanOrEqual(metrics.memTotal);
+
+  const send = async (account: string, counters?: unknown) => {
+    node["channel"].notify("settings", {
+      accounts: [account],
+      defaultAccount: account,
+      projects: {},
+      quota: [],
+      metrics: counters,
+    });
+    await wait(() => remote.settings.defaultAccount === account);
+    return remote.getInfo().metrics;
+  };
+  const changed = { cpuUsage: 0, memTotal: 1024, memUsed: 256 };
+  expect(await send("updated", { ...changed, hostname: "private" })).toEqual(changed);
+  expect(await send("legacy")).toBeUndefined();
+  expect(await send("overflow", { ...changed, memUsed: 1025 })).toBeUndefined();
+  expect(await send("zero", { ...changed, memTotal: 0 })).toBeUndefined();
+  expect(await send("invalid", { ...changed, cpuUsage: -1 })).toBeUndefined();
+  expect(await send("back", changed)).toEqual(changed);
+  await down();
+  expect(remote.getInfo().metrics).toBeUndefined();
+  await up();
+  expect(remote.getInfo().metrics?.memTotal).toBe(metrics.memTotal);
+});
+it("refreshes counters every ten seconds and does not replay a lost sample on reconnect", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { node, remote, wait } = await rig();
+  const reading = { ...node["system"].snapshot(), cpuUsage: 10, memTotal: 101, memUsed: 25 };
+  const sample = vi.spyOn(node["system"], "snapshot").mockReturnValue(reading);
+  vi.advanceTimersByTime(10000);
+  await wait(() => remote.getInfo().metrics?.memTotal === 101);
+  expect(sample).toHaveBeenCalledTimes(1);
+  expect(remote.getInfo().metrics?.cpuUsage).toBe(10);
+  const broadcasts = vi.spyOn(remote, "getInfo");
+  sample
+    .mockReturnValueOnce({ ...reading, cpuUsage: 20 })
+    .mockReturnValue({ ...reading, cpuUsage: 30 });
+  vi.spyOn(node["ws"]!, "send").mockImplementationOnce(() => {
+    throw Error("sample lost");
+  });
+  vi.advanceTimersByTime(10000);
+  await wait(() => !remote.connected);
+  await wait(() => remote.connected && remote.settings.metrics?.cpuUsage === 30);
+  const online = broadcasts.mock.results.flatMap((r) =>
+    r.type === "return" && r.value.connected ? [r.value.metrics?.cpuUsage] : [],
+  );
+  expect(online[0]).toBe(30);
+});
 it("keeps the device account in sync when a portable agent rotates logins", async () => {
   const { base, node, remote, host, wait, create } = await rig(true);
   const source = node["source"]!;

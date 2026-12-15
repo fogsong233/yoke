@@ -145,11 +145,12 @@ export class Channel {
       this.outbox.delete(k);
     }
   }
-  private enqueue(data: object, rejectOnFailure = false) {
+  private enqueue(data: object, { rejectOnFailure = false, replay = true } = {}) {
     const msg = JSON.stringify({ ...data, seq: this.sent + 1 });
     if (Buffer.byteLength(msg) > 96 * 1024 * 1024) throw Error("Device message exceeds 96 MiB");
     const seq = ++this.sent;
     this.outbox.set(seq, msg);
+    if (!replay) this.discard(seq);
     try {
       if (this.connected) this.socket?.send(msg);
     } catch {
@@ -162,13 +163,13 @@ export class Channel {
     // A rejected write must not replay, but the next frame must stay contiguous.
     if (this.outbox.has(seq)) this.outbox.set(seq, JSON.stringify({ seq, payload: null }));
   }
-  notify(method: string, payload: unknown) {
-    this.enqueue({ method, payload });
+  notify(method: string, payload: unknown, options?: { replay?: boolean }) {
+    this.enqueue({ method, payload }, options);
   }
   call<T>(method: string, payload: unknown, timeout?: number): Promise<T> {
     const id = randomUUID();
     return new Promise<T>((resolve, reject) => {
-      this.enqueue({ method, payload, id }, true);
+      this.enqueue({ method, payload, id }, { rejectOnFailure: true });
       if (timeout === undefined) {
         this.waiting.set(id, { resolve: (v) => resolve(v as T), reject });
         return;

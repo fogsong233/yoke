@@ -2629,6 +2629,124 @@ describe("message delivery", () => {
       expect(document.querySelector(".quote-bar")).toBeTruthy();
     },
   );
+  function openDevices(hosts: unknown[], second: string) {
+    render(<App />);
+    const socket = FakeSocket.instances.at(-1)!;
+    const first = { ...portableWorkspace, createdAt: Date.now() };
+    act(() => socket.open());
+    socket.receive({
+      type: "init",
+      workspaces: [first, { ...first, id: "w2", name: "w2", hostId: second, portable: false }],
+      config: { presets: [], models: [], commands: [], hosts: {} },
+      hosts,
+    });
+    return socket;
+  }
+  it.each(["one-dark", "bloom"])(
+    "tracks CPU and memory of the active conversation on a cloud center in %s",
+    (theme) => {
+      vi.stubEnv("MODE", "cloudflare");
+      vi.stubGlobal("matchMedia", (query: string) =>
+        Object.assign(new EventTarget(), { matches: query.includes("768px") }),
+      );
+      const stop = startAppearance();
+      try {
+        updateAppearance({ theme });
+        const win = { ...desktop(true), metrics: { cpuUsage: 17, memUsed: 3, memTotal: 4 } };
+        const linux = {
+          ...desktop(true),
+          id: "linux",
+          metrics: { cpuUsage: 83, memUsed: 1, memTotal: 5 },
+        };
+        const usage = () =>
+          theme === "bloom"
+            ? Array.from(
+                document.querySelectorAll(".sidebar .usage-ring [stroke-dasharray]"),
+                (p) => p.getAttribute("stroke-dasharray")!.split(" ")[0],
+              )
+            : Array.from(
+                document.querySelectorAll<HTMLElement>(".sidebar .status-bar-fill"),
+                (bar) => bar.style.width.slice(0, -1),
+              );
+        const socket = openDevices([linux, win], "linux");
+        expect(usage()).toEqual(["17", "75"]);
+        selectWorkspace("w2");
+        expect(usage()).toEqual(["83", "20"]);
+        socket.receive({
+          type: "hosts_update",
+          hosts: [win, { ...linux, metrics: { cpuUsage: 0, memUsed: 2, memTotal: 5 } }],
+        });
+        expect(usage()).toEqual(["0", "40"]);
+        socket.receive({ type: "hosts_update", hosts: [win, { ...linux, connected: false }] });
+        expect(usage()).toEqual([]);
+        socket.receive({ type: "hosts_update", hosts: [win] });
+        expect(usage()).toEqual([]);
+        selectWorkspace("w");
+        expect(usage()).toEqual(["17", "75"]);
+        socket.drop();
+        expect(usage()).toEqual([]);
+        act(() => {
+          vi.advanceTimersByTime(2100);
+        });
+        const fresh = FakeSocket.instances.at(-1)!;
+        expect(fresh).not.toBe(socket);
+        act(() => fresh.open());
+        expect(usage()).toEqual([]);
+        fresh.receive({ type: "hosts_update", hosts: [win] });
+        expect(usage()).toEqual(["17", "75"]);
+      } finally {
+        act(() => updateAppearance({ theme: "one-dark" }));
+        stop();
+      }
+    },
+  );
+  it("never substitutes center CPU and memory for a remote conversation", () => {
+    const local = { id: "local", type: "local", label: "Center", connected: true };
+    const device = { ...desktop(true), accounts: ["QA"], quota: [] };
+    const socket = openDevices([local, device], "local");
+    socket.receive({ type: "system_status", cpuUsage: 96, memTotal: 8, memUsed: 7, quota: [] });
+    const cpu = () => document.querySelector(".sidebar .status-item .status-pct")?.textContent;
+    expect(cpu()).toBeUndefined();
+    expect(screen.getByLabelText("Account").textContent).toContain("QA");
+    socket.receive({
+      type: "hosts_update",
+      hosts: [local, { ...device, metrics: { cpuUsage: 19, memTotal: 4, memUsed: 1 } }],
+    });
+    expect(cpu()).toBe("19%");
+    selectWorkspace("w2");
+    expect(cpu()).toBe("96%");
+    selectWorkspace("w");
+    socket.receive({ type: "hosts_update", hosts: [local] });
+    expect(cpu()).toBeUndefined();
+    selectWorkspace("w2");
+    expect(cpu()).toBe("96%");
+    socket.drop();
+    expect(cpu()).toBeUndefined();
+    act(() => {
+      vi.advanceTimersByTime(2100);
+    });
+    const fresh = FakeSocket.instances.at(-1)!;
+    act(() => fresh.open());
+    expect(cpu()).toBeUndefined();
+    fresh.receive({ type: "system_status", cpuUsage: 44, memTotal: 8, memUsed: 6, quota: [] });
+    expect(cpu()).toBe("44%");
+  });
+  it("does not mix center CPU and memory with the first device when no workspace is open", () => {
+    render(<App />);
+    const socket = FakeSocket.instances.at(-1)!;
+    act(() => socket.open());
+    socket.receive({
+      type: "init",
+      workspaces: [],
+      config: { presets: [], models: [], commands: [], hosts: {} },
+      hosts: [
+        { ...desktop(true), accounts: ["QA"], metrics: { cpuUsage: 16, memTotal: 4, memUsed: 1 } },
+      ],
+    });
+    socket.receive({ type: "system_status", cpuUsage: 96, memTotal: 8, memUsed: 7, quota: [] });
+    expect(screen.getByLabelText("Account").textContent).toContain("QA");
+    expect(document.querySelectorAll(".sidebar .status-bar-fill")).toHaveLength(0);
+  });
   it.each(["one-dark", "bloom"])(
     "shows active cloud device accounts and limits without machine metrics in %s",
     (theme) => {

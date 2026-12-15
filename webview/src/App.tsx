@@ -705,14 +705,18 @@ function DefaultUI({
   const agentHost = addAgentFor ? workspaces.find((w) => w.id === addAgentFor)?.hostId : undefined;
   const agentDevice = hosts.find((h) => h.id === agentHost);
   const deviceQuota = device?.quota;
+  const remoteDevice = device?.type === "remote";
+  const metrics =
+    activeWs && remoteDevice && connected && device.connected ? device.metrics : undefined;
   const hasDeviceUsage =
-    server.managedCenter &&
+    (remoteDevice || server.managedCenter) &&
     !!(device?.accounts?.length || deviceQuota?.some((q) => q.fiveHour || q.sevenDay));
   const sidebarStatus = useMemo(() => {
-    if (!systemStatus) return hasDeviceUsage ? { quota: deviceQuota ?? [] } : null;
-    if (missingDevice) return { ...systemStatus, quota: [] };
+    if (missingDevice) return null;
+    if (remoteDevice || !systemStatus)
+      return metrics || hasDeviceUsage ? { metrics, quota: deviceQuota ?? [] } : null;
     return deviceQuota ? { ...systemStatus, quota: deviceQuota } : systemStatus;
-  }, [systemStatus, missingDevice, deviceQuota, hasDeviceUsage]);
+  }, [systemStatus, missingDevice, deviceQuota, hasDeviceUsage, remoteDevice, metrics]);
   const selectAccount = useCallback(
     (account: string | null) => {
       if (!missingDevice) setDefaultAccount(account, device?.id);
