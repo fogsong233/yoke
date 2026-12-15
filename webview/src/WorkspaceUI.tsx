@@ -88,7 +88,7 @@ import {
   isTextInput,
   settleScroller,
 } from "./viewport/viewportHeal";
-import { uploadImage } from "./state/uploadImage";
+import { imageCandidate, uploadImage } from "./state/uploadImage";
 import { uploadSnapshot } from "./dev/debugSnapshot";
 
 // Re-exported for tests and for anyone importing the old single-file layout.
@@ -1641,7 +1641,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   const handleFileSelect = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = Array.from(e.target.files || []);
-      addImages(files.filter((f) => f.type.startsWith("image/")));
+      addImages(files.filter(imageCandidate));
       e.target.value = "";
     },
     [addImages],

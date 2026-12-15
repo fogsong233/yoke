@@ -3012,34 +3012,39 @@ describe("message delivery", () => {
       }
     },
   );
-  it("sends a mislabelled phone image with its actual type without changing the original bytes", async () => {
-    vi.stubEnv("MODE", "cloudflare");
-    const socket = boot([settled(1)]);
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:img");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(Response.json({ name: "截图.jpg", url: "uploaded.png" })),
-    );
-    const png = Uint8Array.from(
-      atob(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      ),
-      (c) => c.charCodeAt(0),
-    );
-    const photo = new File([png], "截图.jpg", { type: "image/jpeg" });
-    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [photo] } });
-    type("photo");
-    await send();
-    await act(() => vi.advanceTimersByTimeAsync(1));
-    const [, options] = vi.mocked(fetch).mock.calls[0];
-    expect(options?.headers).toMatchObject({
-      "Content-Type": "image/png",
-      "X-Filename": encodeURIComponent(photo.name),
-    });
-    expect(options?.body).toBe(photo);
-    expect(messages(socket)[0].images).toEqual([{ name: "截图.jpg", url: "uploaded.png" }]);
-  });
+  it.each(["image/jpeg", "", "application/octet-stream"])(
+    "sends a phone image marked %s with its actual type without changing the original bytes",
+    async (mime) => {
+      vi.stubEnv("MODE", "cloudflare");
+      const socket = boot([settled(1)]);
+      vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:img");
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(Response.json({ name: "截图.jpg", url: "uploaded.png" })),
+      );
+      const png = Uint8Array.from(
+        atob(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        ),
+        (c) => c.charCodeAt(0),
+      );
+      const photo = new File([png], "截图.jpg", { type: mime });
+      fireEvent.change(document.querySelector('input[type="file"]')!, {
+        target: { files: [photo] },
+      });
+      type("photo");
+      await send();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      const [, options] = vi.mocked(fetch).mock.calls[0];
+      expect(options?.headers).toMatchObject({
+        "Content-Type": "image/png",
+        "X-Filename": encodeURIComponent(photo.name),
+      });
+      expect(options?.body).toBe(photo);
+      expect(messages(socket)[0].images).toEqual([{ name: "截图.jpg", url: "uploaded.png" }]);
+    },
+  );
 
   it("keeps the image and text draft when the browser cannot convert a rejected photo", async () => {
     vi.stubEnv("MODE", "cloudflare");

@@ -1,12 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { uploadImage } from "../src/state/uploadImage";
 
-const original = new File(
-  [Uint8Array.of(255, 216, 255, 218, 1, 2, 3, 4, 255, 217), "trailer"],
-  "相机.jpg",
-  { type: "image/jpeg" },
-);
-const receipt = { name: original.name, url: "uploads/photo.png" };
+let original: File;
+const receipt = { name: "相机.jpg", url: "uploads/photo.png" };
 const rejected = () =>
   Response.json({ error: "Image does not match its content type." }, { status: 415 });
 
@@ -14,6 +10,11 @@ const create = vi.fn(() => "blob:test");
 const revoke = vi.fn();
 
 beforeEach(() => {
+  original = new File(
+    [Uint8Array.of(255, 216, 255, 218, 1, 2, 3, 4, 255, 217), "trailer"],
+    receipt.name,
+    { type: "image/jpeg" },
+  );
   vi.stubEnv("MODE", "cloudflare");
   vi.stubGlobal("fetch", vi.fn());
   vi.spyOn(URL, "createObjectURL").mockImplementation(create.mockClear());
@@ -62,6 +63,19 @@ it("re-encodes a rejected photo once, honoring the actual canvas format and orig
   });
   expect(draw).toHaveBeenCalledWith(expect.anything(), 0, 0, 1600, 800);
   expect(revoke).toHaveBeenCalledWith("blob:test");
+});
+
+it("reuses the converted bytes on manual retry of the same attachment after a lost ACK", async () => {
+  const photo = new File([original], "retry.jpg", { type: original.type });
+  const draw = canvas(new Blob(["photo"], { type: "image/jpeg" }));
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(rejected())
+    .mockResolvedValueOnce(Response.json(receipt))
+    .mockResolvedValueOnce(Response.json(receipt));
+  await uploadImage(photo);
+  await uploadImage(photo);
+  expect(draw).toHaveBeenCalledOnce();
+  expect(vi.mocked(fetch).mock.calls[2][1]?.body).toBe(vi.mocked(fetch).mock.calls[1][1]?.body);
 });
 
 it("stops after a second format rejection", async () => {

@@ -1,3 +1,13 @@
+export function imageCandidate(file: File) {
+  return (
+    file.type.startsWith("image/") ||
+    ((!file.type || file.type === "application/octet-stream") &&
+      /\.(png|jpe?g|gif|webp)$/i.test(file.name))
+  );
+}
+
+const convertedImages = new WeakMap<File, Blob>();
+
 async function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promise<Blob> {
   const img = new Image();
   const src = URL.createObjectURL(file);
@@ -63,20 +73,23 @@ export async function uploadImage(file: File): Promise<{ name: string; url: stri
       credentials: "include",
       body: blob,
     });
-  // Hosted retries compare the exact uploaded bytes. Only convert a small original after a format rejection.
-  let res = await send(original ? file : await compressToBlob(file).catch(() => file));
+  // A lost ACK can require the exact same encoded bytes for the same pending attachment.
+  const cached = hosted && convertedImages.get(file);
+  let body = cached || (original ? file : await compressToBlob(file).catch(() => file));
+  let res = await send(body);
   const invalid = () =>
     new Error("Cannot read this image. Try a screenshot or export it as JPEG or PNG.");
-  if (original && res.status === 415) {
-    const converted = await compressToBlob(file).catch(() => {
+  if (original && body === file && res.status === 415) {
+    body = await compressToBlob(file).catch(() => {
       throw invalid();
     });
-    res = await send(converted);
+    res = await send(body);
   }
   if (res.status === 415) throw invalid();
   if (!res.ok) {
     const detail = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(detail?.error || `Upload failed: ${res.status}`);
   }
+  if (hosted && body !== file) convertedImages.set(file, body);
   return res.json() as Promise<{ name: string; url: string }>;
 }

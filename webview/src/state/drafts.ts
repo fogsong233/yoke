@@ -1,5 +1,6 @@
 import { useLayoutEffect, useEffect, useRef, useState, useCallback } from "react";
 import type { Message } from "./useServer";
+import { imageCandidate } from "./uploadImage";
 
 export type DraftExtras = {
   images: Array<{ file: File; preview: string }>;
@@ -127,7 +128,7 @@ export async function loadImages(id: string) {
       const value: unknown = request.result;
       resolve(
         Array.isArray(value)
-          ? value.filter((f): f is File => f instanceof File && f.type.startsWith("image/"))
+          ? value.filter((f): f is File => f instanceof File && imageCandidate(f))
           : [],
       );
     };
