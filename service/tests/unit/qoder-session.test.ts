@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import type { SDKMessage } from "@qodercn-ai/qodercn-agent-sdk";
 import { afterEach, expect, it } from "vitest";
@@ -28,7 +29,7 @@ it("restores a Qoder conversation on the chosen model", () => {
 it("closes interrupted panel calls before the terminal result", async () => {
   const session = new QoderSession({ cwd: process.cwd(), backend: "qoder", model: "qoder/auto" });
   const events: StreamEvent[] = [];
-  const tape = readFileSync(new URL("../snap/qoder/panel.jsonl", import.meta.url), "utf8")
+  const tape = readFileSync(join(__dirname, "../snap/qoder/panel.jsonl"), "utf8")
     .trim()
     .split("\n");
   QoderSession.replay = () => ({
