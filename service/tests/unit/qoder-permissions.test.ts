@@ -15,6 +15,24 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it.each(["http://127.0.0.1:7897", undefined])(
+  "passes the HTTPS proxy and its exclusions to WebFetch when configured (%s)",
+  async (proxy) => {
+    expect(vi.isMockFunction(startDaemon)).toBe(true);
+    vi.stubEnv("VITEST", undefined);
+    vi.stubEnv("https_proxy", undefined);
+    vi.stubEnv("no_proxy", undefined);
+    vi.stubEnv("HTTPS_PROXY", proxy);
+    vi.stubEnv("NO_PROXY", "localhost,127.0.0.1");
+    const session = new QoderSession({ cwd: process.cwd(), backend: "qoder", model: "qoder/auto" });
+    await session.send("Fetch a page");
+    expect(startDaemon).toHaveBeenCalledOnce();
+    const options = vi.mocked(startDaemon).mock.calls[0][0];
+    expect(options.proxy).toBe(proxy);
+    expect(options.noProxy).toBe(proxy ? "localhost,127.0.0.1" : undefined);
+  },
+);
+
 it.each([null, "existing"])(
   "runs tools without an interactive approval surface (resume %s)",
   async (id) => {

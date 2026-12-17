@@ -13,7 +13,16 @@ async function startQoderDaemon() {
     process.platform === "win32" && !process.env.MSYS2_PATH_TYPE
       ? { ...process.env, MSYS2_PATH_TYPE: "inherit" }
       : undefined;
-  const launch = () => startDaemon({ launchMode: "process", auth: qodercliAuth(), env });
+  // WebFetch uses the daemon's proxy settings even when the CLI inherits HTTPS_PROXY.
+  const proxy = process.env.https_proxy || process.env.HTTPS_PROXY;
+  const noProxy = process.env.no_proxy ?? process.env.NO_PROXY;
+  const launch = () =>
+    startDaemon({
+      launchMode: "process",
+      auth: qodercliAuth(),
+      env,
+      ...(proxy && { proxy, noProxy }),
+    });
   return launchDaemon(launch);
 }
 
