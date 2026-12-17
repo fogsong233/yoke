@@ -5,6 +5,8 @@ const cases: Route[] = [
   {},
   { settings: "Appearance" },
   { create: true },
+  { start: "conversation", startHost: "Desk + 手机/1" },
+  { start: "conversation", startHost: "Linux#2", workerProject: "project/1" },
   { board: "project/中文" },
   { workspace: "a ?#" },
   ...(

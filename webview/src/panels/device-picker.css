@@ -1,12 +1,151 @@
 .dialog.dialog-device-picker {
-  width: 320px;
+  width: 440px;
   min-width: 0;
   overflow-y: auto;
   max-height: calc(100dvh - 32px);
-  max-width: min(320px, calc(100vw - 24px));
+  max-width: min(440px, calc(100vw - 24px));
+}
+.conversation-device {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  border-radius: 16px;
+  padding: 0 10px;
+  min-width: 0;
+  max-width: min(40%, 240px);
+  height: 32px;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-tag);
+}
+.workspace-info-bar .ws-upgrade-btn {
+  flex: none;
+  white-space: nowrap;
+}
+@media (max-width: 440px) {
+  .ws-upgrade-btn .upgrade-detail {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}
+.conversation-device:hover {
+  background: var(--bg-hover);
+}
+.conversation-device .clip {
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.conversation-device[data-offline="true"] span:last-child {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.conversation-device[data-offline="true"] {
+  color: var(--error);
+}
+.device-dot,
+.device-online::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.conversation-device[data-offline="true"] .device-dot {
+  background: currentColor;
+}
+.device-search {
+  margin-bottom: 12px;
+  width: 100%;
+}
+.dialog-device-picker .device {
+  border-radius: 16px;
+  background: var(--bg-secondary);
+  padding: 12px 14px;
 }
 .device + .device {
-  margin-top: 14px;
+  margin-top: 8px;
+}
+.device-heading,
+.device-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.device-current,
+.device-online,
+.device-chat-project {
+  font-size: var(--fs-tag);
+  color: var(--text-muted);
+}
+.device-current {
+  color: var(--accent);
+}
+.device-online {
+  margin-left: auto;
+}
+.device-online::before {
+  margin-right: 5px;
+}
+.device-actions,
+.device-chats {
+  margin-block: 8px;
+  font-size: var(--fs-meta);
+}
+.device-chats summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  cursor: pointer;
+  font-size: var(--fs-meta);
+  list-style: none;
+}
+.device-chats summary::-webkit-details-marker {
+  display: none;
+}
+.device-chats summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.device-chats[open] summary::after {
+  transform: translateY(2px) rotate(-135deg);
+}
+.device-chats button + button {
+  margin-top: 4px;
+}
+.device-actions .btn-secondary,
+.device-chat-project {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  min-width: 0;
+}
+.device-actions .btn-secondary {
+  font-size: inherit;
+}
+.device-actions .btn-secondary,
+.dialog-device-picker .device-share,
+.device-search {
+  min-height: 38px;
+}
+.device-chat-project {
+  max-width: 45%;
 }
 .device-name {
   font-size: var(--font-size);

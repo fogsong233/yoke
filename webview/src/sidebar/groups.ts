@@ -9,6 +9,7 @@ export interface WorkspaceGroup {
   // a project's workspaces fold under "project:<id>" wherever they work.
   key: string;
   label: string;
+  temporary?: boolean;
   project?: Project;
   workspaces: Workspace[];
   // A project's archived sessions, newest first, shown under it on demand.
@@ -51,9 +52,9 @@ export function groupWorkspaces(
     const folder = ws.cwd || "(no path)";
     const key = project
       ? `project:${project.id}`
-      : ws.task
+      : ws.task && !ws.projectLink
         ? "tasks"
-        : ws.hostId && ws.hostId !== "local"
+        : (ws.hostId && ws.hostId !== "local") || folder === "tasks"
           ? JSON.stringify([ws.hostId, folder])
           : folder;
     let entry = byKey.get(key);
@@ -72,9 +73,10 @@ export function groupWorkspaces(
       label:
         project?.name ??
         (key === "tasks"
-          ? "Temporary"
+          ? "Temporary chats"
           : (live[0]?.cwd.split(/[\\/]/).filter(Boolean).pop() ?? (live[0]?.cwd || "(no path)"))),
       ...(project && { project }),
+      ...(key === "tasks" && { temporary: true }),
       workspaces: live,
       archived,
       lastActive: Math.max(...[...live, ...archived].map(lastActive)),

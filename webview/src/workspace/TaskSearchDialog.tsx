@@ -142,6 +142,12 @@ export function TaskSearchDialog({
           })}
         </div>
         {rows.length === 0 && <p role="status">No online devices.</p>}
+        {rows.length > 0 && !hosts.some((h) => h.connected && h.shares?.length) && (
+          <p className="task-search-note" role="status">
+            No shared folders on online devices. To enable search, add a read-only folder under{" "}
+            <code>node.shares</code> in that device’s <code>config.toml</code>.
+          </p>
+        )}
         {pickedCount > 4 && <p role="status">Pick at most four devices.</p>}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>

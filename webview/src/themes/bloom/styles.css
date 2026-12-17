@@ -299,6 +299,54 @@
       flex: none;
       grid-template-columns: max-content max-content;
     }
+    .workspace-info-bar:has(.conversation-device) {
+      justify-content: flex-start;
+      gap: 6px;
+      flex-wrap: nowrap;
+      .ui-presence {
+        flex: 0 1 auto;
+        min-width: 44px;
+        max-width: min(48%, 200px);
+        margin-right: 0;
+        .agents-chip-label,
+        .ui-project {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+      }
+      .ws-upgrade-btn {
+        height: var(--session-height);
+        border: 0;
+        font-weight: 600;
+        color: var(--selink);
+      }
+    }
+    .conversation-device {
+      background: var(--pane);
+      color: var(--dim);
+      height: var(--session-height);
+      min-width: 39px;
+      .bloom-icon {
+        flex: none;
+        width: 19px;
+        height: 19px;
+      }
+    }
+    .dialog-device-picker .device {
+      background: var(--pane);
+      border-radius: 20px;
+    }
+    .dialog-device-picker .device-share {
+      border: 0;
+      border-radius: 12px;
+      background: var(--bg);
+    }
+    .dialog-device-picker .device-actions .btn-secondary {
+      background: var(--sel);
+      color: var(--selink);
+      border: none;
+    }
     .ws-info-branch .ws-info-icon {
       font-size: 0;
       width: 15px;

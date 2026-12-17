@@ -4,18 +4,22 @@ import type { ShareTarget } from "../../../service/src/protocol/shares";
 import { useTransient } from "../core/navigation";
 import type { HostInfo } from "../state/useServer";
 import { useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
-import { DevicePicker } from "./DevicePicker";
-import { FilesPanel } from "./FilesPanel";
+import { DevicePicker, type DeviceActions } from "./DevicePicker";
+import { FilesPanel, type CodeQuote } from "./FilesPanel";
 
 export function DeviceBrowser({
   hosts,
   connected,
   initial,
+  actions,
+  onQuote,
   onClose,
 }: {
   hosts: HostInfo[];
   connected: boolean;
   initial?: { target: ShareTarget; path: string };
+  actions?: DeviceActions;
+  onQuote?: (quote: CodeQuote) => void;
   onClose: () => void;
 }) {
   const [choice, choose] = useState<ShareTarget | undefined>(initial?.target);
@@ -24,6 +28,7 @@ export function DeviceBrowser({
   if (!choice)
     return (
       <DevicePicker
+        actions={actions}
         hosts={connected ? hosts : hosts.map((h) => ({ ...h, connected: false }))}
         onClose={onClose}
         onSelect={(device, share, version) => choose({ device, share, version })}
@@ -38,6 +43,7 @@ export function DeviceBrowser({
     <SelectedDirectory
       target={choice}
       initialPath={initial?.path}
+      onQuote={onQuote}
       name={folder && host ? deviceLabel(host, hosts) + " · " + folder.label : undefined}
       back={back}
       onClose={onClose}
@@ -49,12 +55,14 @@ function SelectedDirectory({
   target,
   initialPath,
   name,
+  onQuote,
   back,
   onClose,
 }: {
   target: ShareTarget;
   initialPath?: string;
   name?: string;
+  onQuote?: (quote: CodeQuote) => void;
   back: () => void;
   onClose: () => void;
 }) {
@@ -79,7 +87,17 @@ function SelectedDirectory({
           </button>
         </div>
         {name ? (
-          <FilesPanel device={target} initialPath={initialPath} />
+          <FilesPanel
+            device={target}
+            initialPath={initialPath}
+            onAsk={
+              onQuote &&
+              ((quote) => {
+                onClose();
+                onQuote({ ...quote, source: name });
+              })
+            }
+          />
         ) : (
           <p role="alert" className="file-note">
             Shared folder unavailable. Select an online device to try again.

@@ -82,6 +82,16 @@ const shapes = {
   mark: (
     <path fill="var(--accent)" d="M12 6C8-5-5 8 6 12c-11 4 2 17 6 6 4 11 17-2 6-6 11-4-2-17-6-6Z" />
   ),
+  devices: (
+    <g fill="currentColor">
+      <path d="M3 5h15v2h-1a5 5 0 0 0-5 5v3H3Z" opacity=".28" />
+      <path d="M5 3h11a4 4 0 0 1 4 4h-2.5A1.5 1.5 0 0 0 16 5.5H5A1.5 1.5 0 0 0 3.5 7v6A1.5 1.5 0 0 0 5 14.5h7V17h-2v1.5h1a1.25 1.25 0 0 1 0 2.5H6a1.25 1.25 0 0 1 0-2.5h1V17H5a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4Z" />
+      <path
+        fillRule="evenodd"
+        d="M16.5 8.5H20a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-3.5a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3ZM17 18a.8.8 0 0 0 0 1.6h2.5a.8.8 0 0 0 0-1.6Z"
+      />
+    </g>
+  ),
   palette: (
     <>
       <g className="pinwheel">

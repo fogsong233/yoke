@@ -1,4 +1,22 @@
-import type { ModelOption, Workspace } from "../state/useServer";
+import type { HostInfo, ModelOption, Project, Workspace } from "../state/useServer";
+
+export function workerDevices(
+  project: Project | undefined,
+  workspaces: Workspace[],
+  hosts: HostInfo[],
+) {
+  const lead = project?.leadWorkspaceId
+    ? workspaces.find((w) => w.id === project.leadWorkspaceId)
+    : undefined;
+  if (!project?.taskProject || project.archivedAt || !lead || lead.archivedAt)
+    return { devices: [], preferred: undefined };
+  return {
+    devices: lead.portable
+      ? hosts.filter((h) => h.id === lead.hostId)
+      : hosts.filter((h) => !workspaces.some((w) => w.portable && w.hostId === h.id)),
+    preferred: lead.portable ? lead.hostId : (project.hostId ?? lead.hostId),
+  };
+}
 
 export function taskModels(models: ModelOption[], codex: boolean) {
   return models.filter(

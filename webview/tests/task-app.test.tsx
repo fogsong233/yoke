@@ -91,7 +91,294 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function clipSelection(start: number, end: number) {
+  const node = document.querySelector(".code-text code")!.firstChild!;
+  const range = document.createRange();
+  range.setStart(node, start);
+  range.setEnd(node, end);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  fireEvent(document, new Event("selectionchange"));
+  fireEvent.click(within(document.body).getByRole("button", { name: /Add to draft/ }));
+}
+
 describe("temporary conversations", () => {
+  it("collects only selected text from two devices in the active draft without sending or granting access", async () => {
+    const share = { id: "docs", label: "Docs", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
+    const { sock, recv } = boot([task("here"), task("there", { hostId: "m1" })], [], "here");
+    recv({ type: "hosts_update", hosts: hosts.map((h) => ({ ...h, shares: [share] })) });
+    const fetcher = vi.fn((url: string) => {
+      const params = new URL(url, "http://localhost/").searchParams;
+      const id = params.get("device");
+      const path = params.get("path");
+      return Promise.resolve(
+        Response.json(
+          path === "."
+            ? { kind: "dir", path, entries: [{ name: "same.txt", dir: false, size: 32 }] }
+            : {
+                kind: "text",
+                path,
+                content: "private\nsecret " + id + " rest\n",
+                size: 32,
+                truncated: false,
+              },
+        ),
+      );
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const text = document.querySelector("textarea")!;
+    fireEvent.input(text, { target: { value: "Compare" } });
+    for (const h of hosts) {
+      fireEvent.click(document.querySelector(".conversation-device")!);
+      const section = within(document.body).getByRole("region", { name: h.label });
+      await act(async () => {
+        fireEvent.click(within(section).getByText("Docs"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        fireEvent.click(within(document.body).getByText("same.txt"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      clipSelection(15, 15 + h.id.length);
+      expect(text.value).toContain(h.label + " · Docs");
+      expect(text.value).toContain("\n" + h.id + "\n");
+      expect(text.value).not.toMatch(/private|secret|rest/);
+      expect(document.querySelector(".dialog-device-files")).toBeNull();
+    }
+    expect(text.value.match(/same.txt:2/g)).toHaveLength(2);
+    expect(text.value.startsWith("Compare")).toBe(true);
+    expect(localStorage.getItem("agent-team.draft.here")).toBe(text.value);
+    expect(localStorage.getItem("agent-team.draft.there")).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(
+      sock
+        .frames()
+        .some((f) => ["grant_task_search", "send_message", "create_task"].includes(String(f.type))),
+    ).toBe(false);
+  });
+
+  it("clips the right revision when two devices return the same path in reverse order", async () => {
+    const agent = {
+      id: "a",
+      name: "Alice",
+      model: "claude-opus",
+      avatar: "a",
+      color: "blue",
+      isDefault: true,
+    };
+    const { sock, recv } = boot([task("t", { agents: [agent] })], [], "t");
+    const share = { id: "docs", label: "Docs", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
+    recv({ type: "hosts_update", hosts: hosts.map((h) => ({ ...h, shares: [share] })) });
+    fireEvent.click(document.querySelector(".conversation-device")!);
+    const page = within(document.body);
+    fireEvent.click(page.getByRole("button", { name: "Search across devices" }));
+    for (const h of hosts)
+      fireEvent.change(page.getByLabelText(h.label), { target: { value: share.id } });
+    fireEvent.click(page.getByRole("button", { name: "Allow once" }));
+    const path = "report.txt";
+    const load = vi.fn((url: string) =>
+      Promise.resolve(
+        Response.json({ kind: "text", path, content: "public private", size: 14, ref: url }),
+      ),
+    );
+    vi.stubGlobal("fetch", load);
+    recv({
+      type: "task_search_status",
+      requestId: 1,
+      workspaceId: "t",
+      agentId: "a",
+      state: "done",
+      runs: ["m1", "local"].map((device, i) => ({
+        device,
+        status: "done",
+        result: {
+          partial: false,
+          files: [{ path, size: 14, modified: 42, revision: String(i).repeat(64) }],
+        },
+      })),
+    });
+    expect(load).not.toHaveBeenCalled();
+    const header = page.getByText(/Mac · Docs · 1 match/);
+    fireEvent.click(header);
+    await act(async () => {
+      fireEvent.click(within(header.closest("details")!).getByText(path));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(
+      Object.fromEntries(new URL(load.mock.calls[0][0], document.baseURI).searchParams),
+    ).toEqual({
+      device: "m1",
+      share: share.id,
+      version: share.version,
+      path,
+      revision: "0".repeat(64),
+    });
+    clipSelection(0, 6);
+    const draft = document.querySelector("textarea")!.value;
+    expect(draft).toContain("Mac · Docs · report.txt:1");
+    expect(draft).toContain("public");
+    expect(draft).not.toMatch(/private|Local/);
+    expect(page.getByText(/Local · Docs · 1 match/)).toBeTruthy();
+    expect(sock.frames().some((f) => f.type === "send_message")).toBe(false);
+  });
+
+  it("switches to an existing chat by device without disturbing either draft", () => {
+    localStorage.setItem("agent-team.draft.there", "on Mac");
+    const { sock } = boot([task("here"), task("there", { hostId: "m1" })], [], "here");
+    fireEvent.input(document.querySelector("textarea")!, { target: { value: "keep here" } });
+    fireEvent.click(document.querySelector(".conversation-device")!);
+    const device = within(within(document.body).getByRole("region", { name: "Mac" }));
+    fireEvent.click(device.getByText(/Other chats/));
+    fireEvent.click(device.getByText("there"));
+    expect(document.querySelector(".dialog-device-picker")).toBeNull();
+    expect(document.querySelector(".panel-title")?.textContent).toBe("there");
+    expect(document.querySelector("textarea")!.value).toBe("on Mac");
+    expect(localStorage.getItem("agent-team.draft.here")).toBe("keep here");
+    expect(sock.frames().some((f) => f.type === "send_message")).toBe(false);
+  });
+
+  it("separates chats from projects and identifies each chat's own device", () => {
+    const lead = task("tlead", { projectLink: { projectId: "tp1", role: "lead" } });
+    const { recv } = boot(
+      [lead, task("desk"), task("away", { hostId: "m1" })],
+      [taskProject()],
+      "away",
+    );
+    const temporary = within(document.body).getByRole("region", { name: "Temporary chats" });
+    expect(temporary.closest(".ws-group")).toBeNull();
+    expect(temporary.querySelector(".drawer-group, .ws-group-project")).toBeNull();
+    expect(temporary.querySelector(".task-item.active")?.textContent).toContain("Mac");
+    expect(within(temporary).getByText("Local")).toBeTruthy();
+    expect(within(temporary).getByTitle("New conversation")).toBeTruthy();
+    const projects = within(document.body).getByRole("region", { name: "Projects" });
+    expect(
+      projects.compareDocumentPosition(temporary) & Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
+    expect(projects.textContent).toContain("TaskP");
+    recv({ type: "hosts_update", hosts: [hosts[0]] });
+    expect(temporary.querySelector(".task-item.active")?.textContent).toContain("m1");
+    expect(temporary.querySelector(".task-item.active")?.textContent).toContain("offline");
+    fireEvent.click(within(temporary).getByRole("button", { name: /Fold temporary chats/i }));
+    expect(temporary.querySelector(".task-item")).toBeNull();
+    expect(projects.textContent).toContain("TaskP");
+  });
+
+  it("launches a conversation on the chosen device and never silently replaces an offline choice", () => {
+    const { sock, recv } = boot([task("here")], [], "here");
+    fireEvent.click(within(document.body).getByRole("button", { name: "Devices · Local" }));
+    const devices = within(within(document.body).getByRole("dialog", { name: "Devices" }));
+    expect(devices.getByText("Current chat")).toBeTruthy();
+    fireEvent.click(devices.getByRole("button", { name: "New chat on Mac" }));
+    const dialog = within(document.querySelector('[aria-label="New conversation"]') as HTMLElement);
+    expect(dialog.getByLabelText<HTMLSelectElement>("Device").value).toBe("m1");
+    fireEvent.change(dialog.getByLabelText("Model"), { target: { value: "claude-opus" } });
+    recv({ type: "hosts_update", hosts: [hosts[0]] });
+    expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Start" }).disabled).toBe(true);
+    recv({ type: "hosts_update", hosts });
+    fireEvent.click(dialog.getByRole("button", { name: "Start" }));
+    expect(sock.frames().filter((f) => f.type === "create_task")).toEqual([
+      { type: "create_task", name: "Temporary conversation", hostId: "m1", model: "claude-opus" },
+    ]);
+  });
+
+  it("creates a remote worker from Devices with the current project and offers no cross-library action", () => {
+    const lead = task("tlead", { projectLink: { projectId: "tp1", role: "lead" } });
+    const { sock, recv } = boot([lead, task("other", { hostId: "m1" })], [taskProject()], "tlead");
+    fireEvent.click(within(document.body).getByRole("button", { name: "Devices · Local" }));
+    const devices = within(within(document.body).getByRole("dialog", { name: "Devices" }));
+    const worker = { name: "New worker on Mac" };
+    recv({ type: "workspace_updated", workspace: { ...lead, portable: true } });
+    expect(devices.queryByRole("button", worker)).toBeNull();
+    recv({ type: "workspace_updated", workspace: { ...lead, portable: false } });
+    fireEvent.click(devices.getByRole("button", worker));
+    const dialog = within(document.querySelector('[aria-label="New conversation"]') as HTMLElement);
+    expect(dialog.getByLabelText<HTMLSelectElement>("Device").value).toBe("m1");
+    fireEvent.change(dialog.getByLabelText("Model"), { target: { value: "claude-opus" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Start" }));
+    expect(sock.frames().filter((f) => f.type === "create_task")).toEqual([
+      { type: "create_task", name: "Worker", hostId: "m1", model: "claude-opus", projectId: "tp1" },
+    ]);
+  });
+  it("explains missing shared folders before granting a file search", () => {
+    const agent = {
+      id: "alice",
+      name: "Alice",
+      model: "claude-opus",
+      avatar: "a",
+      color: "blue",
+      isDefault: true,
+    };
+    const { sock, recv } = boot([task("t1", { agents: [agent] })], [], "t1");
+    const button = document.querySelector<HTMLButtonElement>(
+      '.rail-btn[title="Allow file search"]',
+    );
+    expect(button).not.toBeNull();
+    fireEvent.click(button!);
+    const dialog = within(
+      document.querySelector('[aria-label="Allow task search"]') as HTMLElement,
+    );
+    expect(dialog.getByRole("status").textContent).toContain("No shared folders on online devices");
+    const allow = dialog.getByRole<HTMLButtonElement>("button", { name: "Allow once" });
+    expect(allow.disabled).toBe(true);
+    fireEvent.click(allow);
+    expect(sock.frames().some((f) => f.type === "grant_task_search")).toBe(false);
+
+    const folder = {
+      id: "books",
+      label: "Books",
+      version: "593a87e1-7208-40bc-ab1c-ef95f878cde6",
+    };
+    recv({ type: "hosts_update", hosts: [hosts[0], { ...hosts[1], shares: [folder] }] });
+    expect(dialog.queryByText(/No shared folders on online devices/)).toBeNull();
+    fireEvent.change(dialog.getByLabelText("Mac"), { target: { value: folder.id } });
+    fireEvent.click(allow);
+    expect(sock.frames()).toContainEqual({
+      type: "grant_task_search",
+      requestId: 1,
+      workspaceId: "t1",
+      agentId: agent.id,
+      targets: [{ device: "m1", share: folder.id, version: folder.version }],
+    });
+  });
+
+  it("keeps the selected folders and member visible across devices and flags a replaced share", () => {
+    const agent = {
+      id: "a",
+      name: "Alice",
+      model: "claude-opus",
+      avatar: "a",
+      color: "blue",
+      isDefault: true,
+    };
+    const { recv, sock } = boot([task("solo", { agents: [agent] })], [], "solo");
+    const share = { id: "docs", label: "Docs", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
+    recv({ type: "hosts_update", hosts: hosts.map((h) => ({ ...h, shares: [share] })) });
+    fireEvent.click(document.querySelector(".conversation-device")!);
+    fireEvent.click(within(document.body).getByRole("button", { name: "Search across devices" }));
+    const dialog = within(within(document.body).getByRole("dialog", { name: "Allow task search" }));
+    for (const host of hosts)
+      fireEvent.change(dialog.getByLabelText(host.label), { target: { value: "docs" } });
+    expect(sock.frames().some((f) => f.type === "grant_task_search")).toBe(false);
+    fireEvent.click(dialog.getByRole("button", { name: "Allow once" }));
+    const scopes = within(document.body).getByRole("group", { name: "Selected folders" });
+    expect(scopes.textContent).toContain("Local · Docs");
+    expect(scopes.textContent).toContain("Mac · Docs");
+    expect(document.querySelector(".task-access [role=status]")?.textContent).toContain("Alice");
+    recv({
+      type: "hosts_update",
+      hosts: [
+        { ...hosts[0], shares: [share] },
+        { ...hosts[1], shares: [{ ...share, label: "Other", version: "new" }] },
+      ],
+    });
+    expect(scopes.textContent).toContain("Mac · docs · unavailable");
+    expect(scopes.textContent).not.toContain("Other");
+    fireEvent.click(within(document.body).getByText("Revoke"));
+    expect(sock.frames().filter((f) => f.type === "grant_task_search")).toHaveLength(1);
+    expect(sock.frames().filter((f) => f.type === "cancel_task_search")).toHaveLength(1);
+  });
+
   it("shows progress before the workspace list arrives and then reveals the start page", () => {
     const previous = location.href;
     history.replaceState(null, "", "#/");

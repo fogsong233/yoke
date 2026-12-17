@@ -4,6 +4,7 @@ import { useState } from "react";
 import { deviceLabel } from "../core/device-label";
 import { formatSize } from "../format";
 import { DeviceBrowser } from "../panels/DeviceBrowser";
+import type { CodeQuote } from "../panels/FilesPanel";
 import type { HostInfo, TaskSearch } from "../state/useServer";
 import { TaskSearchDialog } from "./TaskSearchDialog";
 
@@ -15,12 +16,14 @@ export function TaskSearchPanel({
   onClose,
   onRetry,
   onExtract,
+  onQuote,
 }: {
   search: TaskSearch;
   hosts: HostInfo[];
   agent?: string;
   connected: boolean;
   onClose: () => void;
+  onQuote?: (quote: CodeQuote) => void;
   onExtract: (search: TaskSearch, device: string, revision: string, destination: string) => void;
   onRetry: (targets: TaskSearch["targets"]) => void;
 }) {
@@ -48,6 +51,16 @@ export function TaskSearchPanel({
     searching: "Searching selected folders…",
     done: partial ? "Partial results" : "Search complete",
   };
+  const scopes = search.targets.map((target) => {
+    const host = hosts.find((h) => h.id === target.device);
+    const folder = host?.shares?.find((s) => s.id === target.share && s.version === target.version);
+    return {
+      target,
+      host,
+      live: connected && host?.connected && !!folder,
+      label: `${host ? deviceLabel(host, hosts) : target.device} · ${folder?.label ?? target.share}`,
+    };
+  });
   return (
     <>
       <section className="task-access" aria-label="File search">
@@ -62,20 +75,15 @@ export function TaskSearchPanel({
         <button type="button" className="btn-inline" onClick={onClose}>
           {busy ? "Cancel transfer" : done ? "Dismiss" : "Revoke"}
         </button>
-        {search.runs.length > 0 && (
-          <div className="task-results">
-            {search.runs.map((run) => {
-              const host = hosts.find((h) => h.id === run.device);
-              const target = search.targets.find((t) => t.device === run.device)!;
-              const live =
-                connected &&
-                host?.connected &&
-                host.shares?.some((s) => s.id === target.share && s.version === target.version);
-              const label = host ? deviceLabel(host, hosts) : run.device;
-              if (run.status !== "done")
+        {scopes.length > 0 && (
+          <div className="task-results" aria-label="Selected folders" role="group">
+            {scopes.map(({ target, host, live, label }) => {
+              const run = search.runs.find((r) => r.device === target.device);
+              if (run?.status !== "done")
                 return (
-                  <div key={run.device}>
-                    {label} · {run.status}
+                  <div key={target.device}>
+                    {label}
+                    {!live ? " · unavailable" : run ? " · " + run.status : ""}
                   </div>
                 );
               const { files, partial } = run.result;
@@ -168,6 +176,7 @@ export function TaskSearchPanel({
       {file && (
         <DeviceBrowser
           initial={file}
+          onQuote={onQuote}
           hosts={hosts}
           connected={connected}
           onClose={() => open(undefined)}

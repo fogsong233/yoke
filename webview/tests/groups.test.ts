@@ -29,6 +29,18 @@ function ws(id: string, cwd: string, lastMessageAt: number, busy = false): Works
 }
 
 describe("groupWorkspaces", () => {
+  it("keeps temporary chats separate from a folder named tasks and pending project links", () => {
+    const chat = { ...ws("quick", "", NOW), task: true as const };
+    const groups = groupWorkspaces([
+      ws("folder", "tasks", NOW),
+      chat,
+      { ...chat, id: "pending", projectLink: { projectId: "p", role: "lead" } },
+      { ...chat, id: "old", archivedAt: NOW },
+    ]);
+    expect(groups.filter((g) => g.temporary).map((g) => g.workspaces)).toEqual([[chat]]);
+    expect(new Set(groups.map((g) => g.key)).size).toBe(3);
+  });
+
   it("groups by cwd and sorts groups and members by recency", () => {
     const groups = groupWorkspaces([
       ws("old-a", "/repo/a", NOW - 10 * 86_400_000),

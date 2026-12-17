@@ -115,6 +115,19 @@ function props(): SidebarProps {
   };
 }
 
+it("uses the Bloom devices glyph beside Settings and keeps the classic drawer icon", () => {
+  const p = props();
+  const onDevices = vi.fn();
+  const { getByRole, rerender } = render(<Sidebar {...p} onDevices={onDevices} />);
+  const button = getByRole("button", { name: "Devices" });
+  expect(button.querySelector('svg.bloom-icon[aria-hidden="true"] path[d]')).not.toBeNull();
+  fireEvent.click(button);
+  expect(onDevices).toHaveBeenCalledOnce();
+  rerender(<Sidebar {...p} onDevices={onDevices} onCloseDrawer={undefined} />);
+  expect(button.querySelector(".bloom-icon")).toBeNull();
+  expect(button.querySelector('svg[width="18"]')).not.toBeNull();
+});
+
 it("keeps appearance, settings, workspace creation, search and diagnostics distinct", () => {
   const p = props();
   const { getByTitle, getByLabelText, getByText, rerender, container } = render(<Sidebar {...p} />);

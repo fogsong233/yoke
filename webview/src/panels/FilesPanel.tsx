@@ -37,6 +37,7 @@ export type { FileRoot } from "./file-target";
 export interface CodeQuote extends PickedLines {
   path: string;
   lang: string | null;
+  source?: string;
 }
 
 interface DirEntry {
@@ -177,11 +178,13 @@ export function CodeView({
   lang,
   target,
   onPick,
+  exactSelection = false,
 }: {
   content: string;
   lang: string | null;
   target: FileRef;
   onPick?: (lines: PickedLines | null) => void;
+  exactSelection?: boolean;
 }) {
   const lines = useMemo(() => {
     const n = content.split("\n").length;
@@ -204,11 +207,15 @@ export function CodeView({
   const read = useCallback(
     (range: Range) => {
       const pre = text.current;
-      return (
-        pre && pickLines(content, textOffset(pre, range, "start"), textOffset(pre, range, "end"))
-      );
+      if (!pre) return null;
+      const start = textOffset(pre, range, "start");
+      const end = textOffset(pre, range, "end");
+      const lines = pickLines(content, start, end);
+      if (!exactSelection || !lines) return lines;
+      const selected = content.slice(start, end);
+      return selected.trim() ? { ...lines, text: selected } : null;
     },
-    [content],
+    [content, exactSelection],
   );
   useSelectedLines(text, read, onPick);
   return (
@@ -282,7 +289,10 @@ type WorkspaceFiles = {
   openFile?: (path: string) => void;
 };
 
-export function FilesPanel(props: WorkspaceFiles | { device: ShareTarget; initialPath?: string }) {
+export function FilesPanel(
+  props:
+    WorkspaceFiles | { device: ShareTarget; initialPath?: string; onAsk?: WorkspaceFiles["onAsk"] },
+) {
   if ("device" in props)
     return (
       <FileBrowser
@@ -291,6 +301,7 @@ export function FilesPanel(props: WorkspaceFiles | { device: ShareTarget; initia
         target={{ path: props.initialPath ?? "." }}
         roots={[]}
         hostId={props.device.device}
+        onAsk={props.onAsk}
       />
     );
   return <FileBrowser {...props} />;
@@ -334,7 +345,11 @@ function FileBrowser({
     picked && (
       <button
         className="fp-btn fp-ask"
-        title="Ask about these lines in the chat"
+        title={
+          shared
+            ? "Add only the selected text to your draft without sending"
+            : "Ask about these lines in the chat"
+        }
         // Keeps the selection: the click reads it.
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
@@ -342,7 +357,7 @@ function FileBrowser({
           document.getSelection()?.removeAllRanges();
         }}
       >
-        Ask · L{picked.from}
+        {shared ? "Add to draft" : "Ask"} · L{picked.from}
         {picked.to > picked.from && `–${picked.to}`}
       </button>
     );
@@ -571,7 +586,13 @@ function FileBrowser({
               </FileOpenContext.Provider>
             </div>
           ) : (
-            <CodeView content={view.content} lang={languageFor(path)} target={ref} onPick={pick} />
+            <CodeView
+              content={view.content}
+              lang={languageFor(path)}
+              target={ref}
+              onPick={pick}
+              exactSelection={shared}
+            />
           ))}
         {view?.kind === "text" && view.truncated && (
           <div className="file-note">

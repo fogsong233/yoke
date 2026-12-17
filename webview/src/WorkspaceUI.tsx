@@ -1,7 +1,8 @@
 import { TaskSearchDialog } from "./workspace/TaskSearchDialog";
 import "./ui/navigation/classic.css";
 import { useFlag } from "./core/navigation";
-import { taskModels, workspaceConversation } from "./core/conversation";
+import { taskModels, workerDevices, workspaceConversation } from "./core/conversation";
+import { deviceLabel } from "./core/device-label";
 import { readSetting, writeSetting } from "./core/settings";
 import { Surface } from "./ui/Surface";
 import {
@@ -661,6 +662,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   const device = conversation
     ? hosts.find((h) => h.id === conversation.execution.hostId)
     : hosts[0];
+  const deviceName = device ? deviceLabel(device, hosts) : activeWs?.hostId;
   const conversationModels = useMemo(
     () => taskModels(models, !!device?.taskChat),
     [models, device?.taskChat],
@@ -735,13 +737,14 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     [activeWs, workspaces, activeProject],
   );
   const activeWorkCount = thread ? workCount([thread]) : 0;
-  const railItems: RailItem[] = [
-    ...(activeWs?.task &&
+  const searchable =
+    activeWs?.task &&
     !activeWs.archivedAt &&
     activeWs.agents.length &&
     connected &&
-    device?.connected &&
-    (taskSearch || hosts.some((h) => h.connected && h.shares?.length))
+    device?.connected;
+  const railItems: RailItem[] = [
+    ...(searchable
       ? [
           {
             id: "search",
@@ -910,6 +913,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
         {
           workspace: id,
           drawer: undefined,
+          devices: undefined,
           board: undefined,
           agents: undefined,
           sent: undefined,
@@ -917,7 +921,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
           file: nav.route.panel === "files" ? fileTargets.current.get(id) : undefined,
           maximized: undefined,
         },
-        nav.route.drawer ? "replace" : "push",
+        nav.route.drawer || nav.route.devices ? "replace" : "push",
       );
     },
     [nav, revealChat],
@@ -967,7 +971,8 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     () => nav.patch({ start: "choose", workerProject: undefined }),
     [nav],
   );
-  const closeStart = () => nav.patch({ start: undefined, workerProject: undefined }, "close");
+  const closeStart = () =>
+    nav.patch({ start: undefined, workerProject: undefined, startHost: undefined }, "close");
   const start = nav.route.start;
   const workerProject = nav.route.workerProject;
   const startupStatus = !server.initialized && (
@@ -1645,13 +1650,16 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     (q: CodeQuote) => {
       const cwd = activeWsRef.current?.cwd;
       const path = cwd && q.path.startsWith(`${cwd}/`) ? q.path.slice(cwd.length + 1) : q.path;
-      const where = `\`${path}:${q.to > q.from ? `${q.from}-${q.to}` : q.from}\``;
-      const longest = Math.max(0, ...(q.text.match(/`{3,}/g) ?? []).map((m) => m.length));
+      const location = q.source ? `${q.source} · ${q.path}`.replace(/[`\r\n]/g, " ") : path;
+      const where = `\`${location}:${q.to > q.from ? `${q.from}-${q.to}` : q.from}\``;
+      let longest = 0;
+      for (const m of q.text.matchAll(/`{3,}/g)) longest = Math.max(longest, m[0].length);
       const fence = "`".repeat(Math.max(3, longest + 1));
       const quote = `${where}\n${fence}${q.lang ?? ""}\n${q.text}\n${fence}\n`;
       const draft = textareaRef.current?.value ?? "";
       setDivText(draft.trim() ? `${draft.trimEnd()}\n\n${quote}` : quote);
-      if (window.matchMedia?.(PHONE).matches) closePanel();
+      if (q.source && nav.route.drawer) nav.patch({ drawer: undefined }, "close");
+      if (window.matchMedia?.(PHONE).matches && nav.route.panel) closePanel();
       else if (nav.route.maximized) nav.patch({ maximized: undefined }, "close");
     },
     [setDivText, textareaRef, closePanel, nav],
@@ -2033,21 +2041,15 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
       )}
     </button>
   );
-  const newTaskProject = workerProject ? projects.find((p) => p.id === workerProject) : undefined;
-  const newTaskLead =
-    newTaskProject && newTaskProject.leadWorkspaceId
-      ? workspaces.find((w) => w.id === newTaskProject.leadWorkspaceId)
-      : undefined;
-  const newTaskHosts = !workerProject
-    ? hosts
-    : newTaskProject?.taskProject &&
-        !newTaskProject.archivedAt &&
-        newTaskLead &&
-        !newTaskLead.archivedAt
-      ? newTaskLead.portable
-        ? hosts.filter((h) => h.id === newTaskLead.hostId)
-        : hosts.filter((h) => !workspaces.some((w) => w.portable && w.hostId === h.id))
-      : [];
+  const workerTargets = workerDevices(
+    workerProject
+      ? projects.find((p) => p.id === workerProject)
+      : nav.route.devices
+        ? activeProject
+        : undefined,
+    workspaces,
+    hosts,
+  );
   return (
     <SessionLinkContext.Provider value={sessionLinks}>
       <div className="app" ref={appRef}>
@@ -2162,6 +2164,20 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                     </span>
                   )}
                   {expressive && sessionButton}
+                  {isTaskWs && (
+                    <button
+                      className="conversation-device"
+                      aria-label={`Devices · ${deviceName}`}
+                      aria-haspopup="dialog"
+                      title={`Devices · ${deviceName}`}
+                      data-offline={!connected || !device?.connected}
+                      onClick={() => setDevices(true)}
+                    >
+                      {expressive ? <ThemeIcon name="devices" /> : <span className="device-dot" />}
+                      <span className="clip">{deviceName}</span>
+                      {(!connected || !device?.connected) && <span>offline</span>}
+                    </button>
+                  )}
                   {!isTaskWs && <GitBar git={activeWs.git ?? null} pr={activeWs.pr ?? null} />}
                   <span className="ws-info-spacer" />
                   {!expressive && headerRail}
@@ -2176,7 +2192,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                       disabled={!connected || isAnyRunning || !device?.connected}
                       onClick={() => setUpgradeTask(activeWs.id)}
                     >
-                      Upgrade to project
+                      Upgrade<span className="upgrade-detail"> to project</span>
                     </button>
                   )}
                   {/* A lead goes with its project. */}
@@ -2211,6 +2227,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                     agent={activeWs.agents.find((a) => a.id === taskSearch.agentId)?.name}
                     connected={connected}
                     onExtract={server.extractImages}
+                    onQuote={activeWs.archivedAt == null ? askAbout : undefined}
                     onClose={cancelTaskSearch}
                     onRetry={(targets) =>
                       grantTaskSearch(activeWs.id, taskSearch.agentId, targets, true)
@@ -2686,23 +2703,49 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
         )}
 
         {nav.route.devices && (
-          <DeviceBrowser hosts={hosts} connected={connected} onClose={() => setDevices(false)} />
+          <DeviceBrowser
+            key={activeWsId}
+            hosts={hosts}
+            connected={connected}
+            onQuote={activeWs && activeWs.archivedAt == null ? askAbout : undefined}
+            onClose={() => setDevices(false)}
+            actions={{
+              current: activeWs?.hostId,
+              chats: sortedWorkspaces.filter((w) => w.id !== activeWsId && w.archivedAt == null),
+              worker:
+                activeProject && !activeWs?.archivedAt
+                  ? { project: activeProject.name, devices: workerTargets.devices }
+                  : undefined,
+              open: openWorkspace,
+              start: (startHost, worker) =>
+                nav.patch(
+                  {
+                    start: "conversation",
+                    startHost,
+                    workerProject: worker ? activeProject?.id : undefined,
+                    devices: undefined,
+                  },
+                  "replace",
+                ),
+              search:
+                searchable && !taskSearch
+                  ? () => {
+                      nav.patch({ devices: undefined, drawer: undefined }, "close");
+                      setSearchFor(activeWs.id);
+                    }
+                  : undefined,
+            }}
+          />
         )}
         {start === "choose" && (
           <StartDialog onClose={closeStart}>{startupStatus || startPage}</StartDialog>
         )}
         {server.initialized && start === "conversation" && (
           <TaskDialog
-            key={workerProject ? "worker:" + workerProject : "conversation"}
+            key={JSON.stringify([workerProject, nav.route.startHost])}
             worker={!!workerProject}
-            hosts={newTaskHosts}
-            preferredHostId={
-              newTaskProject && newTaskLead
-                ? newTaskLead.portable
-                  ? newTaskLead.hostId
-                  : (newTaskProject.hostId ?? newTaskLead.hostId)
-                : undefined
-            }
+            hosts={workerProject ? workerTargets.devices : hosts}
+            preferredHostId={nav.route.startHost ?? workerTargets.preferred}
             connected={connected}
             models={models}
             onClose={closeStart}

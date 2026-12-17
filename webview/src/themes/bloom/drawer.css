@@ -52,10 +52,13 @@
       gap: 0;
     }
     .sidebar-title {
-      font-size: calc(var(--font-size) * 1.28);
+      font-size: min(calc(var(--font-size) * 1.28), 5.2vw, 21px);
       margin-left: 8px;
       min-width: 0;
-      overflow-wrap: anywhere;
+      white-space: nowrap;
+      .disconnected {
+        display: block;
+      }
       font-weight: 650;
       letter-spacing: -0.035em;
       text-transform: none;
@@ -210,6 +213,35 @@
     }
     .task-list {
       touch-action: pan-y pinch-zoom;
+    }
+    .chat-section-header {
+      color: var(--accent);
+      padding-inline: 14px 2px;
+      min-height: 40px;
+    }
+    .temporary-chats .ws-group-add {
+      width: 40px;
+      height: 40px;
+      background: var(--pane);
+    }
+    .temporary-chats .task-item {
+      grid-template-columns: 32px minmax(0, 1fr) auto;
+      min-height: 52px;
+      align-items: center;
+      padding: 6px 12px 6px 4px;
+      border-radius: 22px;
+    }
+    .temporary-chats .task-item.active {
+      background: var(--sel);
+    }
+    .temporary-chats .task-item.active .chat-device {
+      color: var(--selink);
+    }
+    .temporary-chats .task-item .task-hover:not(:has(.drawer-notice))::after {
+      content: none;
+    }
+    .temporary-chats .task-item .task-hover:has(.drawer-notice) .task-time {
+      display: none;
     }
     .ws-group {
       margin: 0 0 8px;

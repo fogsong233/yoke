@@ -18,6 +18,8 @@ import { WorkspaceActivity, ThemeIcon } from "../ui/widgets";
 import { SystemStatusPanel, type SidebarStatus } from "./SystemStatusPanel";
 import { DrawerGroup, WorkspaceRow } from "./DrawerGroup";
 import { getAppearance } from "../appearance";
+import { deviceLabel } from "../core/device-label";
+import "./conversations.css";
 
 function DrawerNotice({ unread, awaits }: { unread: number; awaits: boolean }) {
   const label = [unread && `${unread} unread`, awaits && "Waiting for your reply"]
@@ -150,6 +152,9 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   const activeIsArchived = archived.some((w) => w.id === p.activeWsId);
   const showArchived = archivedOpen || activeIsArchived;
   const live = groups.filter((g) => !g.project?.archivedAt);
+  const temporary = live.find((g) => g.temporary);
+  const projects = live.filter((g) => g.project);
+  const folders = live.filter((g) => !g.project && !g.temporary);
   const shelved = groups.filter((g) => g.project?.archivedAt);
   const [shelfOpen, setShelfOpen] = useState(false);
   const showShelf =
@@ -312,12 +317,14 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   };
 
   const renderGroup = (g: WorkspaceGroup, shelf = false) => {
-    const expanded = isGroupExpanded(
-      g,
-      p.groupOverrides,
-      now,
-      [...g.workspaces, ...g.archived].some((w) => w.id === p.activeWsId),
-    );
+    const expanded = g.temporary
+      ? p.groupOverrides[g.key] !== false
+      : isGroupExpanded(
+          g,
+          p.groupOverrides,
+          now,
+          [...g.workspaces, ...g.archived].some((w) => w.id === p.activeWsId),
+        );
     const toggle = () => p.onToggleGroup(g.key, !expanded);
     const lead = g.project
       ? [...g.workspaces, ...g.archived].find((w) => w.projectLink?.role === "lead")
@@ -378,6 +385,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           const running = ws.agents.some(isAgentActive);
           const unread = ws.unread ?? 0;
           const awaits = ws.awaitsUser && !running && ws.id !== p.activeWsId;
+          const host = g.temporary ? p.hosts?.find((h) => h.id === ws.hostId) : undefined;
           return (
             <WorkspaceRow
               expressive={!!expressive}
@@ -413,7 +421,14 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
                     )}
                   </span>
                 </div>
-                {ws.hostId !== hostId && deviceLine(ws)}
+                {g.temporary ? (
+                  <div className="chat-device">
+                    {host ? deviceLabel(host, p.hosts ?? []) : ws.hostId}
+                    {(!p.connected || (p.hosts && !host?.connected)) && " · offline"}
+                  </div>
+                ) : (
+                  ws.hostId !== hostId && deviceLine(ws)
+                )}
               </div>
               <span className="task-hover">
                 <span className="task-time">
@@ -427,6 +442,33 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         {past.length > 0 && archiveList(g, past, leadHost)}
       </div>
     );
+    if (g.temporary) {
+      return (
+        <section aria-label={g.label} className="temporary-chats">
+          <div className="chat-section-header">
+            <button
+              type="button"
+              className="chat-section-toggle"
+              aria-expanded={expanded}
+              aria-label={`${expanded ? "Fold" : "Unfold"} ${g.label}`}
+              onClick={toggle}
+            >
+              <span className="ws-group-label">{g.label}</span>
+              {indicators}
+            </button>
+            <button
+              type="button"
+              className="ws-group-add"
+              title="New conversation"
+              onClick={() => p.onCreateIn("")}
+            >
+              {expressive ? <ThemeIcon name="add" /> : <Icon name="plus" />}
+            </button>
+          </div>
+          {expanded && sessions()}
+        </section>
+      );
+    }
     if (expressive) {
       return (
         <DrawerGroup
@@ -597,21 +639,25 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         <span className="sidebar-actions">
           {p.onDevices && (
             <button title="Devices" aria-label="Devices" onClick={p.onDevices}>
-              <svg
-                viewBox="0 0 24 24"
-                width="18"
-                height="18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M11 16H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v1M8 16v4m-3 0h6" />
-                <rect x="14" y="10" width="8" height="11" rx="2" />
-                <path d="M17.5 18.5h1" />
-              </svg>
+              {expressive ? (
+                <ThemeIcon name="devices" />
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M11 16H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v1M8 16v4m-3 0h6" />
+                  <rect x="14" y="10" width="8" height="11" rx="2" />
+                  <path d="M17.5 18.5h1" />
+                </svg>
+              )}
             </button>
           )}
           {p.onSettings && (
@@ -691,7 +737,19 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
             {groups.length === 0 && archived.length === 0 && (
               <div className="sidebar-empty">No workspaces yet</div>
             )}
-            {live.map((g) => renderGroup(g))}
+            {temporary && renderGroup(temporary)}
+            {projects.length > 0 && (
+              <section aria-label="Projects">
+                {temporary && <div className="chat-section-header">Projects</div>}
+                {projects.map((g) => renderGroup(g))}
+              </section>
+            )}
+            {folders.length > 0 && (
+              <section aria-label="Folders">
+                {temporary && <div className="chat-section-header">Folders</div>}
+                {folders.map((g) => renderGroup(g))}
+              </section>
+            )}
             {shelved.length > 0 && (
               <div className="ws-group ws-shelf">
                 <div

@@ -32,6 +32,7 @@ export interface Route {
   create?: boolean;
   start?: "choose" | "project" | "conversation";
   workerProject?: string;
+  startHost?: string;
   devices?: boolean;
   add?: string;
   maximized?: boolean;
@@ -42,8 +43,12 @@ const encodePath = (s: string) => s.split("/").map(enc).join("/");
 export function routeHash(route: Route) {
   const { workspace, settings, board, agents, panel, file } = route;
   if (settings) return "#/settings/" + enc(settings.toLowerCase());
-  if (route.start === "conversation" && route.workerProject)
-    return "#/project/" + enc(route.workerProject) + "/new-worker";
+  if (route.start === "conversation") {
+    const path = route.workerProject
+      ? "#/project/" + enc(route.workerProject) + "/new-worker"
+      : "#/start/conversation";
+    return route.startHost ? path + "?device=" + enc(route.startHost) : path;
+  }
   if (route.start) return route.start === "choose" ? "#/start" : "#/start/" + route.start;
   if (route.create) return "#/new";
   if (route.devices) return "#/devices";
@@ -83,10 +88,18 @@ export function parseRoute(hash: string): Route {
     if (scope === "settings")
       return { settings: settingsTabs.find((tab) => tab.toLowerCase() === id) ?? "General" };
     if (scope === "project" && id && view === "board") return { board: id };
-    if (scope === "project" && id && view === "new-worker")
-      return { start: "conversation", workerProject: id };
-    if (scope === "start")
-      return { start: id === "project" || id === "conversation" ? id : "choose" };
+    if (
+      (scope === "project" && id && view === "new-worker") ||
+      (scope === "start" && id === "conversation")
+    ) {
+      const startHost = new URLSearchParams(query).get("device");
+      return {
+        start: "conversation",
+        ...(scope === "project" && { workerProject: id }),
+        ...(startHost && { startHost }),
+      };
+    }
+    if (scope === "start") return { start: id === "project" ? id : "choose" };
     if (scope === "new") return { create: true };
     if (scope === "devices") return { devices: true };
     if (scope === "drawer") return { drawer: true };
