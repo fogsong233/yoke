@@ -33,6 +33,23 @@ it.each(["http://127.0.0.1:7897", undefined])(
   },
 );
 
+it("keeps the inherited proxy environment when an older daemon cannot accept a bypass list", async () => {
+  vi.stubEnv("VITEST", undefined);
+  vi.stubEnv("https_proxy", "http://127.0.0.1:7897");
+  vi.stubEnv("no_proxy", "localhost");
+  vi.mocked(startDaemon).mockRejectedValueOnce(
+    new Error("daemon is missing required capability: daemon_proxy_bypass_v1"),
+  );
+  const session = new QoderSession({ cwd: process.cwd(), backend: "qoder", model: "qoder/auto" });
+  await session.send("Fetch a page");
+  expect(startDaemon).toHaveBeenCalledTimes(2);
+  const [first, fallback] = vi.mocked(startDaemon).mock.calls.map(([options]) => options);
+  expect(first).toMatchObject({ proxy: "http://127.0.0.1:7897", noProxy: "localhost" });
+  expect(fallback).not.toHaveProperty("proxy");
+  expect(fallback).not.toHaveProperty("noProxy");
+  expect(query).toHaveBeenCalledOnce();
+});
+
 it.each([null, "existing"])(
   "runs tools without an interactive approval surface (resume %s)",
   async (id) => {

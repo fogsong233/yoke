@@ -16,14 +16,25 @@ async function startQoderDaemon() {
   // WebFetch uses the daemon's proxy settings even when the CLI inherits HTTPS_PROXY.
   const proxy = process.env.https_proxy || process.env.HTTPS_PROXY;
   const noProxy = process.env.no_proxy ?? process.env.NO_PROXY;
-  const launch = () =>
-    startDaemon({
-      launchMode: "process",
+  return launchDaemon(async () => {
+    const options = {
+      launchMode: "process" as const,
       auth: qodercliAuth(),
       env,
-      ...(proxy && { proxy, noProxy }),
-    });
-  return launchDaemon(launch);
+    };
+    if (!proxy) return startDaemon(options);
+    try {
+      return await startDaemon({ ...options, proxy, noProxy });
+    } catch (error) {
+      if (
+        noProxy === undefined ||
+        !(error instanceof Error) ||
+        error.message !== "daemon is missing required capability: daemon_proxy_bypass_v1"
+      )
+        throw error;
+      return startDaemon(options);
+    }
+  });
 }
 
 export async function readQoderUsage() {
