@@ -150,10 +150,13 @@ it("races a new TURN connection if the standby dies during a direct retry", asyn
   await vi.advanceTimersByTimeAsync(31000);
   first.close();
   const next = pool.acquire("a", dial);
-  const pending = next.ready();
+  const status = vi.fn();
+  const pending = next.ready(status);
   await vi.advanceTimersByTimeAsync(100);
   standby.close();
-  await vi.advanceTimersByTimeAsync(1100);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(status).toHaveBeenLastCalledWith("connecting");
+  await vi.advanceTimersByTimeAsync(850);
   expect(dial).toHaveBeenCalledTimes(4);
   expect(await pending).toBe(replacement);
   late.resolve(path("direct"));

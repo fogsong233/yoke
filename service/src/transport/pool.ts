@@ -127,7 +127,7 @@ class Entry<P extends PooledPath> {
     const current = this.path;
     if (!current?.available) current?.close();
     const standby = restore && current?.available ? current : undefined;
-    if (!standby) this.setStatus("connecting");
+    this.setStatus("connecting");
     const path = await this.connect(dial, standby);
     if (signal.aborted) {
       path.close();
