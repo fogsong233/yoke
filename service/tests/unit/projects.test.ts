@@ -1330,6 +1330,16 @@ describe("rate-limit retries", () => {
     h.endTurn(w);
     return { ...h, lead, w, agentId, s };
   };
+  it("does not retry an assignment after the project is deleted", async () => {
+    const { manager, lead, w, agentId, s } = await limited();
+    const sent = [...s.sent];
+    expect(w.agents.get(agentId)?.retryPending).toBe(true);
+    manager.delete(lead.projectLink!.projectId);
+    expect(w.projectLink).toBeUndefined();
+    expect(w.retryLast(agentId)).toBe(false);
+    expect(s.sent).toEqual(sent);
+  });
+
   const CARRY_ON = "[From the panel] A usage limit cut your turn off. Carry on where you left off.";
   // A worker whose turn the CLI started (after its task was done) the
   // limit cut: no prompt of ours to send again.

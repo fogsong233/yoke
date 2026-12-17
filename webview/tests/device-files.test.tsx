@@ -37,6 +37,24 @@ describe("FilesPanel over a device share", () => {
   const open = () => render(<FilesPanel device={device} />);
   const paths = () => calls.map((c) => new URLSearchParams(c.url.split("?")[1]).get("path"));
 
+  it("keeps a preview with a file revision on its selected file", async () => {
+    views["docs/summary.md"] = {
+      kind: "text",
+      path: "docs/summary.md",
+      content: "Study summary with `./guide.pdf`.",
+      truncated: false,
+    };
+    const { container, findByText } = render(
+      <FilesPanel device={{ ...device, revision: "a".repeat(64) }} initialPath="docs/summary.md" />,
+    );
+    const link = await findByText("./guide.pdf");
+    fireEvent.click(link);
+    const up = container.querySelector<HTMLButtonElement>('button[title="Parent folder"]')!;
+    expect(up.disabled).toBe(true);
+    fireEvent.click(up);
+    expect(paths()).toEqual(["docs/summary.md"]);
+  });
+
   it("lists the share's root, asking only for device, share and version", async () => {
     views = {
       ".": {

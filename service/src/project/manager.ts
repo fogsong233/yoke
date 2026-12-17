@@ -210,7 +210,19 @@ export class ProjectManager {
   }
 
   list(): ProjectInfo[] {
-    return this.store.list().map((p) => ({ ...p, objectives: this.board(p.id).list() }));
+    return this.store
+      .list()
+      .filter((p) => !p.taskProject || this.taskLead(p))
+      .map((p) => ({ ...p, objectives: this.board(p.id).list() }));
+  }
+
+  private taskLead(project: Project) {
+    const lead = this.leadOf(project.id);
+    return lead?.task &&
+      lead.projectLink?.role === "lead" &&
+      lead.projectLink.projectId === project.id
+      ? lead
+      : undefined;
   }
 
   // Each project's issues, for a client that connects; those with none are
@@ -256,7 +268,7 @@ export class ProjectManager {
       throw Error("Conversation device unavailable");
     let link: ProjectLink | undefined;
     if (project) {
-      const lead = this.leadOf(project.id);
+      const lead = this.taskLead(project);
       if (!project.taskProject || project.archivedAt || !lead?.task || lead.isArchived)
         throw Error("This project cannot add a task on that device");
       link = { projectId: project.id, role: "worker", ...(!fromLead && { unreported: true }) };
@@ -276,17 +288,26 @@ export class ProjectManager {
     }
     if (!this.taskDevices().some((h) => h.id === w.hostId))
       throw Error("Conversation device unavailable");
-    const project = this.store.create(taskName.parse(name), "");
+    const title = taskName.parse(name);
+    const pending = this.store.list().filter((p) => p.taskProject && p.leadWorkspaceId === w.id);
+    if (
+      pending.length > 1 ||
+      pending.some(
+        (p) => p.archivedAt || p.root !== "" || p.hostId !== w.hostId || this.members(p.id).length,
+      )
+    )
+      throw Error("This task already belongs to a project");
+    const existing = pending[0];
+    const project =
+      existing ??
+      this.store.create(title, "", { taskProject: true, hostId: w.hostId, leadWorkspaceId: w.id });
     try {
-      project.taskProject = true;
-      project.hostId = w.hostId;
-      project.leadWorkspaceId = w.id;
       this.store.save(project);
       w.projectLink = { projectId: project.id, role: "lead" };
       this.host.saveWorkspaceNow(w);
     } catch (e) {
       w.projectLink = undefined;
-      this.store.remove(project.id);
+      if (!existing) this.store.remove(project.id);
       throw e;
     }
     this.installTools(w);
@@ -458,6 +479,7 @@ export class ProjectManager {
         a.session.setPanelTools?.(null);
       }
       this.dropQueuedFromLead(w);
+      w.dropLeadRetries();
       this.host.saveWorkspaceNow(w);
       this.host.workspaceChanged(w);
     }

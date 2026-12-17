@@ -482,7 +482,6 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   const closeBoard = useCallback(() => nav.patch({ board: undefined }, "close"), [nav]);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const closeDeleteProject = useCallback(() => setDeletingProjectId(null), []);
-  const [newTaskIn, setNewTaskIn] = useState<{ projectId: string; hostId: string } | null>(null);
   const [upgradeTask, setUpgradeTask] = useState<string>();
   const [searchFor, setSearchFor] = useState<string>();
   const projectsRef = useRef(projects);
@@ -964,26 +963,29 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     },
     [deleteWorkspace, setActiveWsId],
   );
-  const onCreateWorkspace = useCallback(() => nav.patch({ start: "choose" }), [nav]);
-  const closeStart = () => nav.patch({ start: undefined }, "close");
+  const onCreateWorkspace = useCallback(
+    () => nav.patch({ start: "choose", workerProject: undefined }),
+    [nav],
+  );
+  const closeStart = () => nav.patch({ start: undefined, workerProject: undefined }, "close");
   const start = nav.route.start;
+  const workerProject = nav.route.workerProject;
   const startPage = (
     <StartPage
       disabled={!connected}
-      onTask={() => {
-        setNewTaskIn(null);
-        nav.patch({ start: "conversation" }, start === "choose" ? "replace" : "push");
-      }}
+      onTask={() =>
+        nav.patch(
+          { start: "conversation", workerProject: undefined },
+          start === "choose" ? "replace" : "push",
+        )
+      }
       onProject={() => nav.patch({ start: "project" }, start === "choose" ? "replace" : "push")}
     />
   );
   const onCreateWorkspaceIn = useCallback(
     (cwd: string, hostId?: string, taskProjectId?: string) => {
       if (cwd === "") {
-        setNewTaskIn(
-          taskProjectId ? { projectId: taskProjectId, hostId: hostId ?? "local" } : null,
-        );
-        nav.patch({ start: "conversation" }, "push");
+        nav.patch({ start: "conversation", workerProject: taskProjectId }, "push");
         return;
       }
       setCreateHost(hostId);
@@ -2025,14 +2027,17 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
       )}
     </button>
   );
-  const newTaskProject = newTaskIn ? projects.find((p) => p.id === newTaskIn.projectId) : undefined;
+  const newTaskProject = workerProject ? projects.find((p) => p.id === workerProject) : undefined;
   const newTaskLead =
     newTaskProject && newTaskProject.leadWorkspaceId
       ? workspaces.find((w) => w.id === newTaskProject.leadWorkspaceId)
       : undefined;
-  const newTaskHosts = !newTaskIn
+  const newTaskHosts = !workerProject
     ? hosts
-    : newTaskProject && !newTaskProject.archivedAt && newTaskLead
+    : newTaskProject?.taskProject &&
+        !newTaskProject.archivedAt &&
+        newTaskLead &&
+        !newTaskLead.archivedAt
       ? newTaskLead.portable
         ? hosts.filter((h) => h.id === newTaskLead.hostId)
         : hosts.filter((h) => !workspaces.some((w) => w.portable && w.hostId === h.id))
@@ -2680,25 +2685,23 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
         {start === "choose" && <StartDialog onClose={closeStart}>{startPage}</StartDialog>}
         {start === "conversation" && (
           <TaskDialog
-            worker={!!newTaskIn}
+            key={workerProject ? "worker:" + workerProject : "conversation"}
+            worker={!!workerProject}
             hosts={newTaskHosts}
             preferredHostId={
-              newTaskIn
-                ? newTaskLead?.portable
+              newTaskProject && newTaskLead
+                ? newTaskLead.portable
                   ? newTaskLead.hostId
-                  : newTaskIn.hostId
+                  : (newTaskProject.hostId ?? newTaskLead.hostId)
                 : undefined
             }
             connected={connected}
             models={models}
-            onClose={() => {
-              setNewTaskIn(null);
-              closeStart();
-            }}
+            onClose={closeStart}
             onCreate={
               hosts.some((h) => h.taskChat)
                 ? (name, hostId, model, effort) =>
-                    createTask(name, hostId, model, newTaskIn?.projectId, effort)
+                    createTask(name, hostId, model, workerProject, effort)
                 : undefined
             }
           />

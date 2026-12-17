@@ -268,6 +268,33 @@ describe("temporary conversations", () => {
 });
 
 describe("task projects", () => {
+  it("restores the project and its device when a worker form is opened from a link", () => {
+    const original = location.href;
+    history.replaceState(null, "", "#/project/tp1/new-worker");
+    try {
+      const lead = task("tlead", {
+        hostId: "m1",
+        projectLink: { projectId: "tp1", role: "lead" },
+      });
+      const { sock } = boot([lead], [taskProject({ hostId: "m1" })], lead.id);
+      const dlg = within(document.querySelector('[aria-label="New conversation"]') as HTMLElement);
+      expect(dlg.getByText("New worker")).toBeTruthy();
+      expect(dlg.getByLabelText<HTMLSelectElement>("Device").value).toBe("m1");
+      fireEvent.change(dlg.getByLabelText("Device"), { target: { value: "local" } });
+      fireEvent.change(dlg.getByLabelText("Model"), { target: { value: "claude-opus" } });
+      fireEvent.click(dlg.getByRole("button", { name: "Start" }));
+      expect(sock.frames()).toContainEqual({
+        type: "create_task",
+        name: "Worker",
+        hostId: "local",
+        model: "claude-opus",
+        projectId: "tp1",
+      });
+    } finally {
+      history.replaceState(null, "", original);
+    }
+  });
+
   it("keeps project identity separate from the device and the temporary group", () => {
     const projects = ["Alpha", "Beta"].map((id) =>
       taskProject({ id, name: id, leadWorkspaceId: id + "-lead", hostId: "local" }),
@@ -344,99 +371,116 @@ describe("task projects", () => {
     recv(ready);
     expect(document.querySelector(".task-access")).toBeNull();
   });
-  it("keeps completed matches, previews only on click and requests a fresh grant for missing devices only", async () => {
-    const alice = {
-      id: "a",
-      name: "Alice",
-      model: "claude-opus",
-      avatar: "a",
-      color: "blue",
-      isDefault: true,
-    };
-    const { sock, recv } = boot([task("s", { agents: [alice] })], [], "s");
-    const share = { id: "books", label: "Books", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
-    recv({
-      type: "hosts_update",
-      hosts: [
-        ...hosts.map((h) => ({ ...h, type: "remote", shares: [share] })),
-        { id: "ubuntu", label: "Linux", type: "remote", connected: true, pdfImages: true },
-      ],
-    });
-    fireEvent.click(document.querySelector('.rail-btn[title="Allow file search"]')!);
-    const d = within(document.querySelector('[aria-label="Allow task search"]') as HTMLElement);
-    for (const label of ["Local", "Mac"])
-      fireEvent.change(d.getByLabelText(label), { target: { value: "books" } });
-    fireEvent.click(d.getByRole("button", { name: "Allow once" }));
-    const file = "books/story.pdf";
-    const load = vi.fn((url: string) =>
-      Promise.resolve(Response.json({ kind: "binary", path: file, size: 100, ref: url })),
-    );
-    vi.stubGlobal("fetch", load);
-    const status = { type: "task_search_status", requestId: 1, workspaceId: "s", agentId: "a" };
-    recv({
-      ...status,
-      state: "done",
-      runs: [
-        {
-          device: "local",
-          status: "done",
-          result: {
-            partial: false,
-            files: [{ path: file, size: 100, modified: 42, revision: "a".repeat(64) }],
+  it.each(["done", "failed"] as const)(
+    "keeps completed matches when retrying a missing device ends with %s",
+    async (outcome) => {
+      const alice = {
+        id: "a",
+        name: "Alice",
+        model: "claude-opus",
+        avatar: "a",
+        color: "blue",
+        isDefault: true,
+      };
+      const { sock, recv } = boot([task("s", { agents: [alice] })], [], "s");
+      const share = {
+        id: "books",
+        label: "Books",
+        version: "593a87e1-7208-40bc-ab1c-ef95f878cde6",
+      };
+      recv({
+        type: "hosts_update",
+        hosts: [
+          ...hosts.map((h) => ({ ...h, type: "remote", shares: [share] })),
+          { id: "ubuntu", label: "Linux", type: "remote", connected: true, pdfImages: true },
+        ],
+      });
+      fireEvent.click(document.querySelector('.rail-btn[title="Allow file search"]')!);
+      const d = within(document.querySelector('[aria-label="Allow task search"]') as HTMLElement);
+      for (const label of ["Local", "Mac"])
+        fireEvent.change(d.getByLabelText(label), { target: { value: "books" } });
+      fireEvent.click(d.getByRole("button", { name: "Allow once" }));
+      const file = "books/story.pdf";
+      const load = vi.fn((url: string) =>
+        Promise.resolve(Response.json({ kind: "binary", path: file, size: 100, ref: url })),
+      );
+      vi.stubGlobal("fetch", load);
+      const status = { type: "task_search_status", requestId: 1, workspaceId: "s", agentId: "a" };
+      recv({
+        ...status,
+        state: "done",
+        runs: [
+          {
+            device: "local",
+            status: "done",
+            result: {
+              partial: false,
+              files: [{ path: file, size: 100, modified: 42, revision: "a".repeat(64) }],
+            },
           },
-        },
-        { device: "m1", status: "offline" },
-      ],
-    });
-    recv({ ...status, state: "closed" });
-    const section = within(document.querySelector(".task-access") as HTMLElement);
-    expect(section.getByRole("status").textContent).toContain("Partial results");
-    expect(load).not.toHaveBeenCalled();
-    fireEvent.click(document.querySelector(".task-results summary")!);
-    expect(section.getByText("Extract images")).toBeTruthy();
-    await act(async () => {
-      fireEvent.click(section.getByText(file));
-      await Promise.resolve();
-    });
-    expect(load).toHaveBeenCalledTimes(1);
-    const request = new URL(load.mock.calls[0][0], document.baseURI);
-    expect(Object.fromEntries(request.searchParams)).toEqual({
-      device: "local",
-      share: "books",
-      version: share.version,
-      revision: "a".repeat(64),
-      path: file,
-    });
-    fireEvent.click(document.querySelector(".device-files-heading button")!);
-    fireEvent.click(section.getByText("Retry missing devices"));
-    const retry = within(document.querySelector('[aria-label="Allow task search"]') as HTMLElement);
-    expect(retry.queryByLabelText("Local")).toBeNull();
-    fireEvent.click(retry.getByRole("button", { name: "Allow once" }));
-    expect(sock.frames()).toContainEqual({
-      type: "grant_task_search",
-      requestId: 2,
-      workspaceId: "s",
-      agentId: "a",
-      targets: [{ device: "m1", share: "books", version: share.version }],
-    });
-    recv({ ...status, state: "closed" });
-    recv({
-      ...status,
-      requestId: 2,
-      state: "done",
-      runs: [{ device: "m1", status: "done", result: { partial: false, files: [] } }],
-    });
-    expect(document.querySelector(".task-results")?.textContent).toContain(file);
-    expect(document.querySelector(".task-result .btn-secondary")).toBeNull();
-    expect(document.querySelector(".task-results")?.textContent).toContain(
-      "Search again to extract images",
-    );
-    recv({
-      type: "hosts_update",
-      hosts: hosts.map((h) => ({ ...h, shares: [{ ...share, version: "new" }] })),
-    });
-    expect(document.querySelector<HTMLButtonElement>(".task-results button")?.disabled).toBe(true);
-  });
+          { device: "m1", status: "offline" },
+        ],
+      });
+      recv({ ...status, state: "closed" });
+      const section = within(document.querySelector(".task-access") as HTMLElement);
+      expect(section.getByRole("status").textContent).toContain("Partial results");
+      expect(load).not.toHaveBeenCalled();
+      fireEvent.click(document.querySelector(".task-results summary")!);
+      expect(section.getByText("Extract images")).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(section.getByText(file));
+        await Promise.resolve();
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+      const request = new URL(load.mock.calls[0][0], document.baseURI);
+      expect(Object.fromEntries(request.searchParams)).toEqual({
+        device: "local",
+        share: "books",
+        version: share.version,
+        revision: "a".repeat(64),
+        path: file,
+      });
+      fireEvent.click(document.querySelector(".device-files-heading button")!);
+      fireEvent.click(section.getByText("Retry missing devices"));
+      const retry = within(
+        document.querySelector('[aria-label="Allow task search"]') as HTMLElement,
+      );
+      expect(retry.queryByLabelText("Local")).toBeNull();
+      fireEvent.click(retry.getByRole("button", { name: "Allow once" }));
+      expect(sock.frames()).toContainEqual({
+        type: "grant_task_search",
+        requestId: 2,
+        workspaceId: "s",
+        agentId: "a",
+        targets: [{ device: "m1", share: "books", version: share.version }],
+      });
+      recv({ ...status, state: "closed" });
+      const retried = { ...status, requestId: 2 };
+      if (outcome === "failed") {
+        recv({ ...retried, state: "closed" });
+        recv({ ...retried, state: "failed", error: "Agent is busy" });
+        expect(section.getByText("Retry missing devices")).toBeTruthy();
+      } else {
+        recv({
+          ...retried,
+          state: "done",
+          runs: [{ device: "m1", status: "done", result: { partial: false, files: [] } }],
+        });
+      }
+      expect(document.querySelector(".task-results")?.textContent).toContain(file);
+      expect(document.querySelector(".task-result .btn-secondary")).toBeNull();
+      expect(document.querySelector(".task-results")?.textContent).toContain(
+        "Search again to extract images",
+      );
+      recv({
+        type: "hosts_update",
+        hosts: hosts.map((h) => ({ ...h, shares: [{ ...share, version: "new" }] })),
+      });
+      expect(document.querySelector<HTMLButtonElement>(".task-results button")?.disabled).toBe(
+        true,
+      );
+    },
+  );
 
   it("requires two user grants to send a selected PDF and keeps returned images out of chat", () => {
     const alice = {

@@ -600,6 +600,16 @@ export function useServer() {
               };
             }
             if (msg.state === "closed" && prev.state === "done") return prev;
+            const retained = prev.runs.filter((run) => run.retained);
+            if (retained.length && (msg.state === "failed" || msg.state === "closed"))
+              return {
+                ...prev,
+                state: "done",
+                runs: prev.targets.map(
+                  ({ device }) =>
+                    retained.find((run) => run.device === device) ?? { device, status: "failed" },
+                ),
+              };
             return null;
           });
           break;

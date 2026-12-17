@@ -315,6 +315,43 @@ const readState = (base: string, id: string): WorkspaceState => {
 };
 
 describe("conversation tasks", () => {
+  it("finishes an interrupted promotion without duplicating the task project", async () => {
+    const { base, web } = seed();
+    let s = await start(base, web);
+    try {
+      s.send({ type: "create_task", hostId: "local", model: "claude-opus-5-5", name: "Upgrade" });
+      await until(() => s.frames.some((f) => f.type === "workspace_created"), "task");
+      const workspace = s.frames.find((f) => f.type === "workspace_created")!
+        .workspace as WorkspaceState;
+      s.stop();
+      const partial: Project = {
+        id: "proj-interrupted",
+        hostId: "local",
+        name: "Study",
+        root: "",
+        leadWorkspaceId: workspace.id,
+        taskProject: true,
+        createdAt: 1,
+      };
+      const dir = path.join(base, ".agent-team", "projects", partial.id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify(partial));
+      s = await start(base, web);
+      const initial = s.frames.find((f) => f.type === "init")!.projects as Project[];
+      expect(initial.filter((p) => p.taskProject)).toEqual([]);
+      s.send({ type: "promote_task", workspaceId: workspace.id, name: "Study" });
+      await until(() => s.frames.some((f) => f.type === "project_updated"), "promotion");
+      expect(s.server["projects"].list().filter((p) => p.taskProject)).toMatchObject([partial]);
+      expect(readState(base, workspace.id).projectLink).toEqual({
+        projectId: partial.id,
+        role: "lead",
+      });
+    } finally {
+      s.stop();
+      await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("routes workers both ways and keeps reporting private until granted", async () => {
     const { base, web } = seed();
     const { server, frames, send, stop } = await start(base, web);

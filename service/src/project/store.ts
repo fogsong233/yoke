@@ -69,9 +69,20 @@ export class ProjectStore {
     return path.join(this.dir, id, "issues");
   }
 
-  create(name: string, root: string): Project {
+  create(
+    name: string,
+    root: string,
+    task?: Pick<Project, "taskProject" | "hostId" | "leadWorkspaceId">,
+  ): Project {
     const id = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const project: Project = { id, name, root, leadWorkspaceId: null, createdAt: Date.now() };
+    const project: Project = {
+      id,
+      name,
+      root,
+      leadWorkspaceId: null,
+      createdAt: Date.now(),
+      ...task,
+    };
     try {
       fs.mkdirSync(this.notesDir(id), { recursive: true });
       fs.mkdirSync(this.objectivesDir(id), { recursive: true });

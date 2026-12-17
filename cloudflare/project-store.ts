@@ -155,13 +155,18 @@ export class ProjectData implements ProjectStorage {
   get(id: string) {
     return this.projects.get(id);
   }
-  create(name: string, root: string) {
-    const p = {
+  create(
+    name: string,
+    root: string,
+    task?: Pick<Project, "taskProject" | "hostId" | "leadWorkspaceId">,
+  ) {
+    const p: Project = {
       id: "proj-" + randomUUID(),
       name,
       root,
       leadWorkspaceId: null,
       createdAt: Date.now(),
+      ...task,
     };
     this.projects.set(p.id, p);
     return p;

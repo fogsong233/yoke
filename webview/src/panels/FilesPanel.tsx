@@ -307,6 +307,7 @@ function FileBrowser({
   openFile,
 }: Omit<WorkspaceFiles, "wsId"> & { wsId: string | ShareTarget }) {
   const shared = typeof wsId !== "string";
+  const pinned = shared && !!wsId.revision;
   const location = fileQuery(wsId);
   const [ref, setRef] = useState(target);
   const [load, setLoad] = useState<Load>({ loading: true });
@@ -491,7 +492,7 @@ function FileBrowser({
         <button
           className="fp-btn fp-up"
           title="Parent folder"
-          disabled={shared && path === "."}
+          disabled={pinned || (shared && path === ".")}
           onClick={() => open(parent)}
         >
           <Icon name="up" />
@@ -565,7 +566,7 @@ function FileBrowser({
         {view?.kind === "text" &&
           (isMarkdown && !source ? (
             <div className="file-markdown message-content">
-              <FileOpenContext.Provider value={openRef}>
+              <FileOpenContext.Provider value={pinned ? null : openRef}>
                 <MdBlock>{view.content}</MdBlock>
               </FileOpenContext.Provider>
             </div>
