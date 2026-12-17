@@ -208,7 +208,9 @@ export class Navigation {
     if (replace) history.replaceState(state, "", routeHash(entry.route));
     else history.pushState(state, "", routeHash(entry.route));
   }
-  private onHistory = () => {
+  private onHistory = (event: Event) => {
+    // The preceding popstate may already have started the next history.go().
+    if (this.pending && event.type === "hashchange") return;
     const target = readEntry();
     if (this.pending) {
       const closing = this.pending;

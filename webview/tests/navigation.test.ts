@@ -122,6 +122,20 @@ it.each([false, true])(
   },
 );
 
+it("keeps the chat under a panel opened immediately after closing the preview and drawer", async () => {
+  const nav = start();
+  nav.patch({ drawer: true });
+  nav.patch({ devices: true });
+  const release = nav.overlay(vi.fn());
+  nav.patch({ devices: undefined }, "close");
+  nav.patch({ drawer: undefined }, "close");
+  release();
+  nav.patch({ agents: "alice" });
+  await vi.waitFor(() => expect(location.hash).toBe("#/workspace/a/agents/alice"));
+  await pop(() => history.back());
+  expect(location.hash).toBe("#/workspace/a");
+});
+
 it("accepts an external hash change without replacing the app", async () => {
   const nav = start();
   await pop(() => {
