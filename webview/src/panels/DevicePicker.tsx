@@ -124,7 +124,9 @@ export function DevicePicker({
                       className="device-share"
                       onClick={() => onSelect(host.id, share.id, share.version)}
                     >
-                      <span className="device-share-name">{share.label}</span>
+                      <span className="device-share-name">
+                        {deviceLabel(share, host.shares ?? [])}
+                      </span>
                       <span className="device-share-note">read-only</span>
                     </button>
                   ))}

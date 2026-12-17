@@ -58,7 +58,7 @@ export function TaskSearchPanel({
       target,
       host,
       live: connected && host?.connected && !!folder,
-      label: `${host ? deviceLabel(host, hosts) : target.device} · ${folder?.label ?? target.share}`,
+      label: `${host ? deviceLabel(host, hosts) : target.device} · ${folder ? deviceLabel(folder, host?.shares ?? []) : target.share}`,
     };
   });
   return (

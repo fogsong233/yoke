@@ -133,7 +133,7 @@ export function TaskSearchDialog({
                   )}
                   {options.map((s) => (
                     <option key={s.id} value={s.id} disabled={!host?.connected}>
-                      {s.label}
+                      {deviceLabel(s, shares)}
                     </option>
                   ))}
                 </select>

@@ -169,10 +169,19 @@ describe("temporary conversations", () => {
     };
     const { sock, recv } = boot([task("t", { agents: [agent] })], [], "t");
     const share = { id: "docs", label: "Docs", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
-    recv({ type: "hosts_update", hosts: hosts.map((h) => ({ ...h, shares: [share] })) });
+    recv({
+      type: "hosts_update",
+      hosts: hosts.map((h) => ({
+        ...h,
+        shares: h.id === "m1" ? [share, { ...share, id: "work" }] : [share],
+      })),
+    });
     fireEvent.click(document.querySelector(".conversation-device")!);
     const page = within(document.body);
+    expect(page.getByText("Docs (work)")).toBeTruthy();
+    expect(page.getByText("Docs (docs)")).toBeTruthy();
     fireEvent.click(page.getByRole("button", { name: "Search across devices" }));
+    expect(page.getByRole("option", { name: "Docs (docs)" })).toBeTruthy();
     for (const h of hosts)
       fireEvent.change(page.getByLabelText(h.label), { target: { value: share.id } });
     fireEvent.click(page.getByRole("button", { name: "Allow once" }));
@@ -199,7 +208,7 @@ describe("temporary conversations", () => {
       })),
     });
     expect(load).not.toHaveBeenCalled();
-    const header = page.getByText(/Mac · Docs · 1 match/);
+    const header = page.getByText(/Mac · Docs \(docs\) · 1 match/);
     fireEvent.click(header);
     await act(async () => {
       fireEvent.click(within(header.closest("details")!).getByText(path));
@@ -216,7 +225,7 @@ describe("temporary conversations", () => {
     });
     clipSelection(0, 6);
     const draft = document.querySelector("textarea")!.value;
-    expect(draft).toContain("Mac · Docs · report.txt:1");
+    expect(draft).toContain("Mac · Docs (docs) · report.txt:1");
     expect(draft).toContain("public");
     expect(draft).not.toMatch(/private|Local/);
     expect(page.getByText(/Local · Docs · 1 match/)).toBeTruthy();

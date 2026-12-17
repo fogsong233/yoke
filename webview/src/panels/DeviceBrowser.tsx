@@ -44,7 +44,11 @@ export function DeviceBrowser({
       target={choice}
       initialPath={initial?.path}
       onQuote={onQuote}
-      name={folder && host ? deviceLabel(host, hosts) + " · " + folder.label : undefined}
+      name={
+        folder && host
+          ? deviceLabel(host, hosts) + " · " + deviceLabel(folder, host.shares ?? [])
+          : undefined
+      }
       back={back}
       onClose={onClose}
     />
