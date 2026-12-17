@@ -166,7 +166,7 @@ export class Navigation {
   private guards = new Set<Blocker>();
   // history.back() is asynchronous. A newly opened layer must be written after the pop.
   private pending?: Entry;
-  private overlays = new Map<number, () => void>();
+  private overlays = new Map<number, { dismiss: () => void; parent?: string }>();
   private queue: Array<() => void> = [];
   private seq = Date.now();
   private entry: Entry;
@@ -236,7 +236,7 @@ export class Navigation {
         this.write(this.entry, false);
         return;
       }
-    const dismiss = this.overlays.get(this.entry.key);
+    const dismiss = this.overlays.get(this.entry.key)?.dismiss;
     this.overlays.delete(this.entry.key);
     if (
       route.panel !== this.route.panel ||
@@ -268,7 +268,7 @@ export class Navigation {
   overlay = (dismiss: () => void) => {
     const base = this.entry;
     const entry = { key: ++this.seq, parent: routeHash(base.route), route: base.route };
-    this.overlays.set(entry.key, dismiss);
+    this.overlays.set(entry.key, { dismiss, parent: base.parent });
     this.entry = entry;
     const push = () => this.write(entry, false);
     if (this.pending) this.queue.push(push);
@@ -291,22 +291,30 @@ export class Navigation {
     const before = routeHash(this.route);
     const same = hash === before;
     if (same && JSON.stringify(this.route) === JSON.stringify(route)) return;
-    if (this.overlays.delete(this.entry.key)) mode = "replace";
-    const back = mode === "close" && this.entry.parent === hash && !this.pending;
+    const overlay = this.overlays.get(this.entry.key);
+    if (overlay) {
+      this.overlays.delete(this.entry.key);
+      if (mode === "push") mode = "replace";
+    }
     const entry = {
       route,
       key: ++this.seq,
       parent: same || mode !== "push" ? this.entry.parent : before,
     };
     this.entry = entry;
-    if (back) {
-      this.pending = entry;
-      history.back();
-    } else {
-      const write = () => this.write(entry, same || mode !== "push");
-      if (this.pending) this.queue.push(write);
-      else write();
-    }
+    const write = () => {
+      if (this.pending) {
+        this.queue.push(write);
+        return;
+      }
+      // A transient preview duplicates its owner's hash. A queued close must
+      // check the parent reached by the previous pop, not the pending route.
+      if (mode === "close" && (overlay ? overlay.parent : readEntry()?.parent) === hash) {
+        this.pending = entry;
+        history.go(overlay ? -2 : -1);
+      } else this.write(entry, same || mode !== "push");
+    };
+    write();
     this.notify();
   };
   patch = (patch: Partial<Route>, mode?: "push" | "replace" | "close") =>

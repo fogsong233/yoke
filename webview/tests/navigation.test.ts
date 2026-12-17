@@ -105,6 +105,23 @@ it("only dismisses the top temporary layer, without changing the address", async
   await pop(() => history.back());
   expect(location.hash).toBe("#/workspace/a");
 });
+it.each([false, true])(
+  "closes a device preview without leaving Devices in history (drawer %s)",
+  async (drawer) => {
+    const nav = start();
+    nav.patch({ workspace: "b" });
+    if (drawer) nav.patch({ drawer: true });
+    nav.patch({ devices: true });
+    const release = nav.overlay(vi.fn());
+    nav.patch({ devices: undefined }, "close");
+    if (drawer) nav.patch({ drawer: undefined }, "close");
+    release();
+    await vi.waitFor(() => expect(location.hash).toBe("#/workspace/b"));
+    await pop(() => history.back());
+    expect(nav.route).toEqual({ workspace: "a" });
+  },
+);
+
 it("accepts an external hash change without replacing the app", async () => {
   const nav = start();
   await pop(() => {
