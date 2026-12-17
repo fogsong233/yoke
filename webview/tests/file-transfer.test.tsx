@@ -25,12 +25,13 @@ function panel(
   respond: (request: TransferRequest, signal?: AbortSignal | null) => unknown,
   hostId?: string,
   root = "C:/work",
+  owner = "work#1",
 ) {
   const requests: TransferRequest[] = [];
   const fetch = vi.fn(async (url: string, options?: RequestInit) => {
     if (!options) return Response.json(view);
     if (url.startsWith("api/file/raw?")) return new Response(data);
-    expect(url).toBe("api/transfer?ws=work%231");
+    expect(url).toBe("api/transfer?ws=" + encodeURIComponent(owner));
     expect(options).toMatchObject({
       mode: "same-origin",
       method: "POST",
@@ -65,10 +66,11 @@ it.each([
     () => Response.json({ error: "stopped" }, { status: 400 }),
     undefined,
     root,
+    allowed ? "work#1" : "other",
   );
   fireEvent.click(await ui.findByRole("button", { name: "Download" }));
   await ui.findByRole("alert");
-  expect(ui.requests).toEqual(allowed ? [{ op: "open", path: "Book.bin" }] : []);
+  expect(ui.requests).toEqual([{ op: "open", path: allowed ? "Book.bin" : path }]);
 });
 
 function connected() {
@@ -190,7 +192,7 @@ it("downloads complete shared notes from the preview without a device or Raw", a
 });
 
 it.each(["device", "local"])(
-  "refuses large files outside roots on %s with one toast",
+  "shows one toast for a large external file on %s without WebRTC",
   async (hostId) => {
     const ui = panel(
       { ...book, path: "/outside/file", size: 50 * 1024 * 1024 + 1 },
@@ -203,6 +205,33 @@ it.each(["device", "local"])(
     expect(ui.fetch).toHaveBeenCalledOnce();
   },
 );
+
+it.each([
+  ["D:\\Books\\A #1.pdf", "D:/Books/A #1.pdf"],
+  ["/var/tmp/A #1.pdf", "/var/tmp/A #1.pdf"],
+])("uses the preview device and a ready peer for %s", async (path, absolute) => {
+  const output = stream();
+  const read = peerRead();
+  const ui = panel(
+    { ...book, size: data.length, path },
+    (q) => ({ op: q.op, id, size: data.length, rtc: true }),
+    "device",
+    "/project",
+    "other",
+  );
+  fireEvent.click(await ui.findByRole("button", { name: "Download" }));
+  await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
+  expect(webRtc.hasReadyPeer).toHaveBeenCalledWith("other", "device");
+  expect(ui.requests).toEqual([
+    { op: "open", path: absolute },
+    { op: "cancel", id },
+  ]);
+  expect(read).toHaveBeenCalledWith(0, data.length);
+  expect(Reflect.get(window, "showSaveFilePicker")).toHaveBeenCalledWith({
+    suggestedName: "A #1.pdf",
+  });
+  expect(ui.fetch.mock.calls.every(([url]) => !url.includes("file/raw"))).toBe(true);
+});
 
 it("streams and verifies inbox files over a ready peer while keeping image preview", async () => {
   const output = stream();
@@ -444,32 +473,44 @@ it("does not fetch an oversized image to preview it and refuses a device without
   expect(ui.fetch.mock.calls.every(([url]) => !url.includes("file/raw"))).toBe(true);
 });
 
-it("negotiates a fresh relay at 10 MB, verifies every chunk and never downloads via HTTP", async () => {
-  vi.stubGlobal("RTCPeerConnection", class {});
-  const output = stream();
-  const bytes = new Uint8Array(limit);
-  const checksum = sha(bytes);
-  const ui = panel(book, (q) => ({ op: q.op, id, size: limit, rtc: true }));
-  vi.spyOn(webRtc, "peerTransfer").mockImplementation((_url, _id, _signal, changed) => ({
-    close: vi.fn(),
-    roundTrip: vi.fn(),
-    write: vi.fn(),
-    read: (offset, count) => {
-      changed("relay");
-      return Promise.resolve({
-        offset,
-        data: bytes.subarray(offset, offset + count),
-        sha256: offset + count === limit ? checksum : undefined,
-      });
-    },
-  }));
-  fireEvent.click(await ui.findByRole("button", { name: "Download" }));
-  await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
-  expect(output.write).toHaveBeenCalledTimes(limit / chunk);
-  expect(ui.requests.map((q) => q.op)).toEqual(["open", "cancel"]);
-  expect(ui.fetch.mock.calls.every(([url]) => !url.includes("file/raw"))).toBe(true);
-  expect(latestTransfer("work#1")).toMatchObject({ route: "relay", size: limit });
-});
+it.each([
+  ["inside", book, "work#1"],
+  ["outside", { ...book, path: "/books/book.pdf" }, "other"],
+] as const)(
+  "negotiates a fresh relay %s the workspace at 10 MB, verifies every chunk and never downloads via HTTP",
+  async (_where, view, owner) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const output = stream();
+    const bytes = new Uint8Array(limit);
+    const checksum = sha(bytes);
+    const ui = panel(
+      view,
+      (q) => ({ op: q.op, id, size: limit, rtc: true }),
+      undefined,
+      undefined,
+      owner,
+    );
+    vi.spyOn(webRtc, "peerTransfer").mockImplementation((_url, _id, _signal, changed) => ({
+      close: vi.fn(),
+      roundTrip: vi.fn(),
+      write: vi.fn(),
+      read: (offset, count) => {
+        changed("relay");
+        return Promise.resolve({
+          offset,
+          data: bytes.subarray(offset, offset + count),
+          sha256: offset + count === limit ? checksum : undefined,
+        });
+      },
+    }));
+    fireEvent.click(await ui.findByRole("button", { name: "Download" }));
+    await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
+    expect(output.write).toHaveBeenCalledTimes(limit / chunk);
+    expect(ui.requests.map((q) => q.op)).toEqual(["open", "cancel"]);
+    expect(ui.fetch.mock.calls.every(([url]) => !url.includes("file/raw"))).toBe(true);
+    expect(latestTransfer(owner)).toMatchObject({ route: "relay", size: limit });
+  },
+);
 
 it("never saves a Raw size rejection as a file when the preview is stale", async () => {
   const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});

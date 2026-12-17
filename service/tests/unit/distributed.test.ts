@@ -1,3 +1,6 @@
+import * as pdf from "../../src/node/pdf-images";
+import { tinyPdf } from "./pdf-fixture";
+import type { SearchRun } from "../../src/protocol/task-search";
 import { execFileSync } from "node:child_process";
 import { it, expect, vi, onTestFinished } from "vitest";
 import { randomBytes, createHash } from "node:crypto";
@@ -473,7 +476,7 @@ it("replays a notification exactly once after a synchronous send error", async (
   expect(calls.filter((m) => m === "destroy")).toHaveLength(1);
 });
 
-async function rig(portable = false, secondToken?: string) {
+async function rig(portable = false, secondToken?: string, shareRepo = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "remote-"));
   const repo = path.join(root, "repo"),
     base = path.join(root, "device");
@@ -499,6 +502,7 @@ async function rig(portable = false, secondToken?: string) {
       '"\nurl="ws://' +
       url +
       '/api/node"' +
+      (shareRepo ? "\n[node.shares.books]\npath=" + JSON.stringify(repo) : "") +
       (portable
         ? '\n[accounts.first]\noauth_token="first-secret"\n[accounts.second]\noauth_token="second-secret"\n'
         : ""),
@@ -550,6 +554,335 @@ async function rig(portable = false, secondToken?: string) {
     url,
   };
 }
+it("keeps the portable task but revokes its search grant when the node changes centers", async () => {
+  const first = await rig(true, undefined, true);
+  const { root, base, repo, server, node, host, remote, wait } = first;
+  const second = path.join(root, "second");
+  fs.mkdirSync(second);
+  const token = key();
+  fs.writeFileSync(
+    path.join(second, "config.toml"),
+    auth + '[node]\nenabled=false\n[nodes.r]\ntoken_sha256="' + hash(token) + '"',
+  );
+  const next = new Server(0, second, second, { AGENT_TEAM_STUN: "" });
+  try {
+    const port = await next.listening;
+    fs.writeFileSync(path.join(repo, "guide.pdf"), "local bytes");
+    const info = host.getInfo();
+    vi.spyOn(host, "getInfo").mockReturnValue({ ...info, taskChat: true });
+    node["publish"]();
+    await wait(() => !!remote.getInfo().taskChat && !!remote.getInfo().shares?.length);
+    const version = remote.getInfo().shares![0].version;
+    const library = server["libraries"]!;
+    await library.route(
+      { type: "create_task", name: "Travel", hostId: "r", model: "claude-opus-5-5" },
+      () => {},
+    );
+    await wait(() => library.view().workspaces.length === 1);
+    const task = library.view().workspaces[0];
+    const session = host.lastSession!;
+    const grant = (version: string) => ({
+      type: "grant_task_search",
+      workspaceId: task.id,
+      agentId: task.agents[0].id,
+      targets: [{ device: "r", share: "books", version }],
+      requestId: 1,
+    });
+    const owner = {};
+    const events: string[] = [];
+    server["searches"].route(owner, grant(version), (e) => events.push(e.state));
+    await wait(() => events.includes("ready") && !!session.panelTools);
+    const stale = session.panelTools!.tools.find((t) => t.name === "find_files")!;
+    const pathToConfig = path.join(base, "config.toml");
+    fs.writeFileSync(
+      pathToConfig,
+      fs
+        .readFileSync(pathToConfig, "utf8")
+        .replace(first.url, "127.0.0.1:" + port)
+        .replace(/token="[^"]+"/, 'token="' + token + '"'),
+    );
+    const nextRemote = next["remote"]("r")!;
+    const moved = next["libraries"]!;
+    await vi.waitFor(
+      () => {
+        expect(nextRemote.connected).toBe(true);
+        expect(remote.connected).toBe(false);
+        expect(moved.view().workspaces.map((w) => w.id)).toEqual([task.id]);
+        expect(events).toEqual(["ready", "closed"]);
+      },
+      { timeout: 6500, interval: 20 },
+    );
+    expect(host.lastSession).toBe(session);
+    expect(session.panelTools).toBeNull();
+    expect(moved.view().workspaces[0].agents[0].id).toBe(task.agents[0].id);
+    const updated = nextRemote.getInfo().shares![0].version;
+    expect(updated).not.toBe(version);
+    const refused: string[] = [];
+    server["searches"].route(owner, grant(version), (e) => refused.push(e.state));
+    next["searches"].route(owner, grant(version), (e) => refused.push(e.state));
+    expect(refused).toEqual(["failed", "failed"]);
+    const current: string[] = [];
+    next["searches"].route(owner, grant(updated), (e) => current.push(e.state));
+    await wait(() => current.includes("ready") && !!session.panelTools);
+    const fresh = session.panelTools!.tools.find((t) => t.name === "find_files")!;
+    await moved.route(
+      {
+        type: "send_message",
+        workspaceId: task.id,
+        content: "find the guide",
+        clientId: randomUUID(),
+      },
+      () => {},
+    );
+    await wait(() => session.isRunning);
+    await expect(stale.handler({ name: "guide" })).rejects.toThrow();
+    await expect(fresh.handler({ name: "guide" })).resolves.toContain("guide.pdf");
+    expect(current).toEqual(["ready", "searching", "done"]);
+    next["searches"].close(owner);
+  } finally {
+    next.close();
+  }
+}, 15000);
+
+it.each([false, true])(
+  "delegates one search from an authorized task to a different node (portable %s)",
+  async (portable) => {
+    const token = key();
+    const { root, host, node, remote, nodes, url, server, wait, projects } = await rig(
+      portable,
+      token,
+    );
+    const device = path.join(root, "peer");
+    const dir = path.join(device, "docs");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "book.pdf"), "never send file text");
+    fs.writeFileSync(path.join(dir, ".env.book"), "private");
+    fs.writeFileSync(
+      path.join(device, "config.toml"),
+      '[server]\nenabled=false\n[node]\nid="peer"\ntoken="' +
+        token +
+        '"\nurl="ws://' +
+        url +
+        '/api/node"\n[node.shares.books]\npath=' +
+        JSON.stringify(dir),
+    );
+    const other = new FakeHost();
+    nodes.push(new ExecutionNode(device, other));
+    const info = host.getInfo();
+    vi.spyOn(host, "getInfo").mockReturnValue({ ...info, taskChat: true });
+    node["publish"]();
+    const target = server["remote"]("peer")!;
+    await wait(() => !!remote.getInfo().taskChat && !!target.getInfo().shares?.length);
+    const create = {
+      type: "create_task",
+      name: "Find",
+      hostId: "r",
+      model: "claude-opus-5-5",
+      effort: "low",
+    };
+    let workspaceId: string, agentId: string;
+    if (portable) {
+      const library = server["libraries"]!;
+      await library.route(create, () => {});
+      await wait(() => library.view().workspaces.length === 1);
+      const task = library.view().workspaces[0];
+      workspaceId = task.id;
+      agentId = task.agents[0].id;
+    } else {
+      const task = projects.createTask(create);
+      workspaceId = task.id;
+      agentId = task.resolveAgent()!.info.id;
+    }
+    await wait(() => !!host.lastSession);
+    const peer = host.lastSession!;
+    expect(peer.getState().config.effort).toBe("low");
+    const statuses: string[] = [];
+    const grants = server["searches"];
+    const owner = {};
+    const request = {
+      type: "grant_task_search",
+      workspaceId,
+      agentId,
+      targets: [{ device: "peer", share: "books", version: target.getInfo().shares![0].version }],
+    };
+    const updates: unknown[] = [];
+    grants.route(owner, { ...request, requestId: 17 }, (e) => {
+      statuses.push(e.state);
+      updates.push(e);
+    });
+    await wait(() => statuses.includes("ready") && !!peer.panelTools);
+    const search = peer.panelTools!.tools.find((t) => t.name === "find_files")!;
+    expect(peer.panelTools!.tools).toHaveLength(1);
+    const collision: string[] = [];
+    grants.route({}, request, (e) => collision.push(e.state));
+    expect(collision).toEqual(["failed"]);
+    const msg = {
+      type: "send_message",
+      workspaceId,
+      content: "Find my book",
+      clientId: randomUUID(),
+    };
+    if (portable) await server["libraries"]!.route(msg, () => {});
+    else await server["workspaces"].get(workspaceId)!.sendMessage(msg.content);
+    await wait(() => peer.isRunning);
+    const content = await search.handler({ name: "book" });
+    expect(JSON.parse(content)).toMatchObject([
+      { device: "peer", status: "done", result: { files: [{ path: "book.pdf", size: 20 }] } },
+    ]);
+    expect(updates).toContainEqual(
+      expect.objectContaining({
+        requestId: 17,
+        state: "done",
+        runs: [
+          {
+            device: "peer",
+            status: "done",
+            result: {
+              partial: false,
+              files: [
+                {
+                  path: "book.pdf",
+                  revision: expect.stringMatching(/^[a-f0-9]{64}$/) as string,
+                  size: 20,
+                  modified: Number(
+                    fs.statSync(path.join(dir, "book.pdf"), { bigint: true }).mtimeMs,
+                  ),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    expect(content).not.toContain("revision");
+    expect(content).not.toContain("never send");
+    expect(content).not.toContain(dir);
+    expect(other.lastSession).toBeNull();
+    await expect(search.handler({ name: "book" })).rejects.toThrow();
+    grants.close(owner);
+    await wait(() => !peer.panelTools);
+    await expect(search.handler({ name: "book" })).rejects.toThrow();
+    expect(statuses).toEqual(["ready", "searching", "done", "closed"]);
+  },
+  15000,
+);
+it("delivers only a confirmed PDF by peer and clears temporary files", async () => {
+  const token = key();
+  const program = pdf.pdfProgram();
+  if (process.env.AGENT_TEAM_PDFIMAGES === "/usr/bin/pdfimages")
+    expect(program).toBe("/usr/bin/pdfimages");
+  const fake = !program;
+  const actual = pdf.extractPdf;
+  const used: string[] = [];
+  const settings = vi.spyOn(pdf, "pdfProgram").mockReturnValue(program ?? "fake");
+  const processPdf = vi.spyOn(pdf, "extractPdf").mockImplementation((exe, dir, input, signal) => {
+    used.push(dir);
+    expect(fs.readFileSync(input, "utf8")).toBe(tinyPdf());
+    return fake
+      ? Promise.resolve({ images: ["iVBORw0KGgo="], partial: false })
+      : actual(exe, dir, input, signal);
+  });
+  onTestFinished(() => {
+    settings.mockRestore();
+    processPdf.mockRestore();
+  });
+  const { root, remote, wait, url, nodes, server } = await rig(false, token);
+  const peer = path.join(root, "peer");
+  const folder = path.join(peer, "books");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "one.pdf"), tinyPdf());
+  fs.writeFileSync(
+    path.join(peer, "config.toml"),
+    '[server]\nenabled=false\n[node]\nid="peer"\ntoken="' +
+      token +
+      '"\nurl="ws://' +
+      url +
+      '/api/node"\n[node.shares.books]\npath=' +
+      JSON.stringify(folder),
+  );
+  nodes.push(new ExecutionNode(peer, new FakeHost()));
+  const source = server["remote"]("peer")!;
+  await wait(() => !!remote.settings.pdfImages && !!source.settings.shares?.length);
+  const ref = { share: "books", version: source.settings.shares![0].version };
+  const requester = {};
+  const job = { requestId: 17, workspaceId: "task", agentId: "caller" };
+  const result = await source.request<{ files: { revision: string }[]; partial: boolean }>(
+    "search_metadata",
+    {
+      ...job,
+      requestId: undefined,
+      grant: randomUUID(),
+      expires: Date.now() + 30000,
+      ref,
+      filter: { name: "one" },
+    },
+  );
+  const runs = [{ device: "peer", status: "done", result }] as SearchRun[];
+  const pdfs = server["searches"]["pdf"];
+  pdfs.remember(requester, {
+    ...job,
+    runs,
+    targets: [{ device: "peer", ...ref }],
+    expires: Date.now() + 60000,
+    live: () => true,
+  });
+  const params = {
+    type: "extract_images",
+    ...job,
+    device: "peer",
+    destination: "r",
+    allowRead: true,
+    allowExtract: true,
+    revision: result.files[0].revision,
+  };
+  const denied: string[] = [];
+  pdfs.run({}, params, (e) => denied.push(e.state));
+  pdfs.run(requester, { ...params, revision: "0".repeat(64) }, (e) => denied.push(e.state));
+  expect(denied).toEqual(["failed", "failed"]);
+  expect(() => pdfs.run(requester, { ...params, allowRead: false }, () => {})).toThrow();
+  const updates: string[] = [];
+  let images: string[] = [];
+  pdfs.run(requester, params, (e) => {
+    updates.push(e.state);
+    images = e.result?.images ?? [];
+  });
+  pdfs.run(requester, params, (e) => updates.push(e.state));
+  await vi.waitFor(() => expect(updates).toContain("done"), { timeout: 16000 });
+  expect(updates).toEqual(["sending", "extracting", "done"]);
+  expect(images).toHaveLength(1);
+  expect(images[0]).toMatch(/^iVBORw0KGgo/);
+  expect(used).toHaveLength(1);
+  expect(fs.existsSync(used[0])).toBe(false);
+  if (!fake) expect(Buffer.from(images[0], "base64").readUInt32BE(16)).toBe(2);
+  pdfs.run(requester, params, (e) => denied.push(e.state));
+  expect(denied).toEqual(["failed", "failed", "failed"]);
+  const second = {};
+  pdfs.remember(second, {
+    ...job,
+    runs,
+    targets: [{ device: "peer", ...ref }],
+    expires: Date.now() + 60000,
+    live: () => true,
+  });
+  processPdf.mockImplementationOnce(
+    (_exe, dir, _input, signal) =>
+      new Promise((resolve) => {
+        used.push(dir);
+        signal.addEventListener(
+          "abort",
+          () => resolve({ images: ["iVBORw0KGgo="], partial: false }),
+          { once: true },
+        );
+      }),
+  );
+  const late: string[] = [];
+  pdfs.run(second, params, (e) => late.push(e.state));
+  await vi.waitFor(() => expect(used).toHaveLength(2), { timeout: 3500 });
+  pdfs.close(second);
+  await vi.waitFor(() => expect(fs.existsSync(used[1])).toBe(false), { timeout: 3000 });
+  expect(late).toEqual(["sending", "extracting"]);
+  expect(fs.readFileSync(path.join(folder, "one.pdf"), "utf8")).toBe(tinyPdf());
+}, 25000);
 it.each(["pooled", "legacy"])(
   "sends files between two execution nodes with a %s receiver without prompting the recipient",
   async (version) => {

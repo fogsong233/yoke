@@ -1,3 +1,4 @@
+import { initializeTask, type TaskModel } from "../service/src/workspace/tasks";
 import { randomUUID } from "node:crypto";
 import type { Store } from "./store";
 import { z } from "zod";
@@ -17,6 +18,8 @@ type Emit = (body: { type: string; workspaceId?: string; [key: string]: unknown 
 const id = z.string().min(1).max(4096);
 const action = z.object({
   type: z.enum([
+    "create_task",
+    "promote_task",
     "create_workspace",
     "create_project",
     "delete_project",
@@ -64,6 +67,9 @@ export class Projects {
       override create(...args: Parameters<ProjectManager["create"]>) {
         return store.state.storage.transactionSync(() => super.create(...args));
       }
+      override promoteTask(id: string, name: string) {
+        return store.state.storage.transactionSync(() => super.promoteTask(id, name));
+      }
       override delete(id: string) {
         store.state.storage.transactionSync(() => super.delete(id));
       }
@@ -71,6 +77,7 @@ export class Projects {
     this.manager = new HostedManager(this.data, {
       workspace: (id) => workspaces.get(id),
       workspaces: () => workspaces.values(),
+      createTask: (name, device, selection, link) => this.create(name, "", link, device, selection),
       createWorkspace: (name, cwd, link, device) => this.create(name, cwd, link, id.parse(device)),
       remote: (device) => hosts.get(device ?? "") ?? missing,
       transferEndpoint: (w, principal) => {
@@ -114,6 +121,7 @@ export class Projects {
         id: link.projectId,
         name: w.name.replace(/ · lead$/, ""),
         root: w.cwd,
+        ...(w.task && { taskProject: true as const }),
         hostId: w.hostId,
         leadWorkspaceId: w.id,
         createdAt: w.createdAt,
@@ -149,7 +157,13 @@ export class Projects {
     if (!h?.connected) throw Error("Select an online device");
     return h;
   }
-  private create(name: string, cwd: string, link: ProjectLink, device: string) {
+  private create(
+    name: string,
+    cwd: string,
+    link: ProjectLink | undefined,
+    device: string,
+    taskModel?: TaskModel,
+  ) {
     this.target(device);
     const w = new Workspace(
       randomUUID(),
@@ -162,7 +176,17 @@ export class Projects {
     );
     w.projectLink = link;
     this.workspaces.set(w.id, w);
-    this.save(w);
+    try {
+      if (taskModel) {
+        initializeTask(w, taskModel);
+        this.manager.installTools(w);
+      }
+      this.save(w);
+    } catch (e) {
+      this.workspaces.delete(w.id);
+      w.dispose();
+      throw e;
+    }
     this.emit({ type: "workspace_created", workspace: w.getInfo() });
     return w;
   }
@@ -224,6 +248,12 @@ export class Projects {
     if (!action.shape.type.safeParse((raw as { type: string }).type).success) return false;
     const m = action.parse(raw);
     switch (m.type) {
+      case "create_task":
+        this.manager.createTask(m);
+        break;
+      case "promote_task":
+        this.manager.promoteTask(id.parse(m.workspaceId), id.parse(m.name));
+        break;
       case "create_workspace":
       case "create_project":
         return this.resolve(m, live);

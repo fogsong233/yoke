@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import { DRIVE } from "../core/file-path";
 
 // Opens a file reference ("src/a.ts:12-20", "/tmp/report.md") in the file
 // viewer; null outside a workspace view, where references stay plain text.
@@ -78,7 +79,7 @@ export function linkFileRef(href: string): string | null {
   return s;
 }
 
-export const DRIVE = /^[a-z]:[\\/]/i;
+export { DRIVE };
 
 function withoutSection(path: string) {
   if (FILE_EXT.test(path)) return path;

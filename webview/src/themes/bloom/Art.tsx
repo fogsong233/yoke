@@ -294,7 +294,15 @@ const symbols = {
 export function bloomPanelIcon(id: string) {
   return (
     <BloomIcon
-      name={id === "changes" ? "changes" : id === "files" ? "folder_open" : "view_kanban"}
+      name={
+        id === "search"
+          ? "search"
+          : id === "changes"
+            ? "changes"
+            : id === "files"
+              ? "folder_open"
+              : "view_kanban"
+      }
     />
   );
 }

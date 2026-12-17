@@ -1,5 +1,7 @@
+import { TaskSearchDialog } from "./workspace/TaskSearchDialog";
 import "./ui/navigation/classic.css";
 import { useFlag } from "./core/navigation";
+import { taskModels, workspaceConversation } from "./core/conversation";
 import { readSetting, writeSetting } from "./core/settings";
 import { Surface } from "./ui/Surface";
 import {
@@ -32,6 +34,8 @@ import { SidePanel, useViewportWidth } from "./panels/SidePanel";
 import { Rail, type RailItem } from "./panels/Rail";
 import { AgentPopover, type AgentPopoverActions } from "./workspace/AgentPopover";
 import { workCount } from "./panels/SessionTasks";
+import { TaskSearchPanel } from "./workspace/TaskSearchPanel";
+import { DeviceBrowser } from "./panels/DeviceBrowser";
 import { FilesPanel, type CodeQuote } from "./panels/FilesPanel";
 import {
   fileRoots,
@@ -52,7 +56,11 @@ import {
   originLabel,
   SessionLinkContext,
 } from "./chat/messages";
+import { FolderActivity } from "./workspace/FolderActivity";
 import { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
+import { StartDialog, StartPage } from "./workspace/StartPage";
+import { TaskDialog } from "./workspace/TaskDialog";
+import { UpgradeTaskDialog } from "./workspace/TaskUpgrade";
 import { Sidebar as BaseSidebar } from "./sidebar/Sidebar";
 import { useEdgeStretch } from "./ui/stretch";
 import { ThemeIcon } from "./ui/widgets";
@@ -181,6 +189,8 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     hosts,
     systemStatus,
     createWorkspace,
+    createTask,
+    promoteTask,
     renameProject,
     deleteProject,
     deleteWorkspace,
@@ -370,6 +380,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
 
   // Set when switching to a workspace whose draft should be typed on at once.
   const focusComposerRef = useRef(false);
+  const setDevices = useFlag(nav, "devices");
   const showCreate = nav.route.create;
   const setShowCreate = useFlag(nav, "create");
   const [createHost, setCreateHost] = useState<string>();
@@ -422,6 +433,8 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     [nav, closeAgentPopover],
   );
   const fileTargets = useRef(new Map<string, FileRef & { owner?: string }>());
+  const workspacesRef = useRef(workspaces);
+  workspacesRef.current = workspaces;
   const closePanel = useCallback(
     () => nav.patch({ panel: undefined, file: undefined, maximized: undefined }, "close"),
     [nav],
@@ -449,12 +462,16 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   const showFile = useCallback(
     (wsId: string, ref: FileRef, session: string) => {
       if (nav.route.workspace !== session) return;
+      if (workspacesRef.current.find((w) => w.id === wsId)?.task) {
+        setNotice("Temporary conversations have no files.");
+        return;
+      }
       fileSeq.current++;
       const file = { ...ref, owner: wsId };
       fileTargets.current.set(session, file);
       nav.patch({ panel: "files", file });
     },
-    [nav],
+    [nav, setNotice],
   );
   const togglePin = useCallback(() => {
     writeSetting("panelDock", panelPinned ? "0" : "1");
@@ -465,6 +482,9 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   const closeBoard = useCallback(() => nav.patch({ board: undefined }, "close"), [nav]);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const closeDeleteProject = useCallback(() => setDeletingProjectId(null), []);
+  const [newTaskIn, setNewTaskIn] = useState<{ projectId: string; hostId: string } | null>(null);
+  const [upgradeTask, setUpgradeTask] = useState<string>();
+  const [searchFor, setSearchFor] = useState<string>();
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
   // A lead whose project has not arrived yet has nothing to delete.
@@ -567,10 +587,11 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
 
   const addImages = useCallback(
     (files: File[]) => {
+      if (workspacesRef.current.find((w) => w.id === activeWsId)?.task) return;
       const images = files.map((file) => ({ file, preview: URL.createObjectURL(file) }));
       updateExtras((prev) => ({ ...prev, images: [...prev.images, ...images] }));
     },
-    [updateExtras],
+    [updateExtras, activeWsId],
   );
 
   useEffect(
@@ -580,8 +601,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   useEffect(() => installMacTextKeys(), []);
   const projectFolders = useMemo(
     () => [
-      ...projects.map((p) => ({ hostId: p.hostId ?? "local", cwd: p.root })),
-      ...workspaces.filter((w) => w.projectLink).map((w) => ({ hostId: w.hostId, cwd: w.cwd })),
+      ...projects.filter((p) => p.root).map((p) => ({ hostId: p.hostId ?? "local", cwd: p.root })),
+      ...workspaces
+        .filter((w) => w.projectLink && w.cwd)
+        .map((w) => ({ hostId: w.hostId, cwd: w.cwd })),
     ],
     [projects, workspaces],
   );
@@ -597,6 +620,18 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     [workspaces],
   );
   const activeWs = workspaces.find((w) => w.id === activeWsId);
+  const conversation = useMemo(() => activeWs && workspaceConversation(activeWs), [activeWs]);
+  const isTaskWs = !!activeWs?.task;
+  useEffect(() => {
+    if (isTaskWs && openPanel) closePanel();
+  }, [isTaskWs, openPanel, closePanel]);
+  const { taskSearch, grantTaskSearch, cancelTaskSearch } = server;
+  useEffect(() => {
+    if (taskSearch && taskSearch.workspaceId !== activeWsId) cancelTaskSearch();
+    if (searchFor && searchFor !== activeWsId) setSearchFor(undefined);
+    if (upgradeTask && (upgradeTask !== activeWsId || activeWs?.projectLink))
+      setUpgradeTask(undefined);
+  }, [activeWsId, activeWs?.projectLink, taskSearch, searchFor, upgradeTask, cancelTaskSearch]);
   const [filters, setFilters] = useState(() => new Map<string, string>());
   const selectMember = useCallback(
     (id: string | null) => {
@@ -612,8 +647,8 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   );
   const filterId = activeWs && expressive ? filters.get(activeWs.id) : undefined;
   const member =
-    filterId && activeWs && activeWs.agents.length > 1
-      ? activeWs.agents.find((a) => a.id === filterId)
+    filterId && conversation && conversation.members.length > 1
+      ? conversation.members.find(({ agent }) => agent.id === filterId)?.agent
       : undefined;
   useEffect(() => {
     if (filterId && !member) selectMember(null);
@@ -624,9 +659,17 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   );
   const memberId = member?.id;
   useEdgeStretch(appRef, expressive && !docked ? (activeWs?.id ?? "empty") : undefined);
-  const device = activeWs ? hosts.find((h) => h.id === activeWs.hostId) : hosts[0];
-  const portableOffline = activeWs?.portable && !device?.connected;
-  const missingDevice = !!activeWs && !device && (activeWs.hostId !== "local" || hosts.length > 0);
+  const device = conversation
+    ? hosts.find((h) => h.id === conversation.execution.hostId)
+    : hosts[0];
+  const conversationModels = useMemo(
+    () => taskModels(models, !!device?.taskChat),
+    [models, device?.taskChat],
+  );
+  const nodeOwned = conversation?.record.kind === "node";
+  const portableOffline = nodeOwned && !device?.connected;
+  const missingDevice =
+    !!conversation && !device && (conversation.execution.hostId !== "local" || hosts.length > 0);
   const agentHost = addAgentFor ? workspaces.find((w) => w.id === addAgentFor)?.hostId : undefined;
   const agentDevice = hosts.find((h) => h.id === agentHost);
   const deviceQuota = device?.quota;
@@ -648,9 +691,9 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     },
     [device?.id, missingDevice, setDefaultAccount],
   );
-  const activeProject = activeWs?.projectLink
-    ? projects.find((p) => p.id === activeWs.projectLink!.projectId)
-    : undefined;
+  const projectId = conversation?.projectLink?.projectId;
+  const activeProject =
+    projectId === undefined ? undefined : projects.find((p) => p.id === projectId);
   const boardProject = projects.find((p) => p.id === boardProjectId);
   useEffect(() => {
     if (server.initialized && boardProjectId && !boardProject)
@@ -694,6 +737,27 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   );
   const activeWorkCount = thread ? workCount([thread]) : 0;
   const railItems: RailItem[] = [
+    ...(activeWs?.task &&
+    !activeWs.archivedAt &&
+    activeWs.agents.length &&
+    connected &&
+    device?.connected &&
+    (taskSearch || hosts.some((h) => h.connected && h.shares?.length))
+      ? [
+          {
+            id: "search",
+            label:
+              taskSearch?.state === "done"
+                ? "Dismiss search results"
+                : taskSearch
+                  ? "Revoke file search"
+                  : "Allow file search",
+            icon: "search" as const,
+            active: !!taskSearch || searchFor === activeWs.id,
+            onClick: () => (taskSearch ? cancelTaskSearch() : setSearchFor(activeWs.id)),
+          },
+        ]
+      : []),
     ...(activeProject
       ? [
           {
@@ -708,20 +772,24 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
           },
         ]
       : []),
-    {
-      id: "files",
-      label: "Files",
-      icon: "files" as const,
-      active: openPanel === "files",
-      onClick: () => togglePanel("files"),
-    },
-    {
-      id: "changes",
-      label: "Changes",
-      icon: "changes" as const,
-      active: openPanel === "changes",
-      onClick: () => togglePanel("changes"),
-    },
+    ...(isTaskWs
+      ? []
+      : [
+          {
+            id: "files",
+            label: "Files",
+            icon: "files" as const,
+            active: openPanel === "files",
+            onClick: () => togglePanel("files"),
+          },
+          {
+            id: "changes",
+            label: "Changes",
+            icon: "changes" as const,
+            active: openPanel === "changes",
+            onClick: () => togglePanel("changes"),
+          },
+        ]),
   ];
   const fileScope = activeWsId ?? "";
   const targetFile = nav.route.file;
@@ -857,8 +925,6 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   );
   // Links to other sessions (message senders, the board, the lead) can
   // outlive the session they point at.
-  const workspacesRef = useRef(workspaces);
-  workspacesRef.current = workspaces;
   const openWorkspace = useCallback(
     (id: string) => {
       if (workspacesRef.current.some((w) => w.id === id)) onSelectWorkspace(id);
@@ -898,18 +964,33 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     },
     [deleteWorkspace, setActiveWsId],
   );
-  const onCreateWorkspace = useCallback(() => {
-    setCreateHost(undefined);
-    setCreateInPath(undefined);
-    setShowCreate(true);
-  }, [setShowCreate]);
+  const onCreateWorkspace = useCallback(() => nav.patch({ start: "choose" }), [nav]);
+  const closeStart = () => nav.patch({ start: undefined }, "close");
+  const start = nav.route.start;
+  const startPage = (
+    <StartPage
+      disabled={!connected}
+      onTask={() => {
+        setNewTaskIn(null);
+        nav.patch({ start: "conversation" }, start === "choose" ? "replace" : "push");
+      }}
+      onProject={() => nav.patch({ start: "project" }, start === "choose" ? "replace" : "push")}
+    />
+  );
   const onCreateWorkspaceIn = useCallback(
-    (cwd: string, hostId?: string) => {
+    (cwd: string, hostId?: string, taskProjectId?: string) => {
+      if (cwd === "") {
+        setNewTaskIn(
+          taskProjectId ? { projectId: taskProjectId, hostId: hostId ?? "local" } : null,
+        );
+        nav.patch({ start: "conversation" }, "push");
+        return;
+      }
       setCreateHost(hostId);
       setCreateInPath(cwd);
       setShowCreate(true);
     },
-    [setShowCreate],
+    [setShowCreate, nav],
   );
   const onReplayDemo = useCallback(() => {
     startReplayDemo(onSelectWorkspace);
@@ -1191,7 +1272,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   // A device can reconnect while the browser stays connected to its center.
   const pageId = connected && hasActive ? activeWsId : null;
   const activeLoaded = activeWs?.messagesLoaded ?? true;
-  const reconnects = activeWs?.portable ? (device?.reconnects ?? 0) : 0;
+  const reconnects = nodeOwned ? (device?.reconnects ?? 0) : 0;
   const loadedRef = useRef({ id: null as string | null, loaded: false, reconnects: 0 });
   useEffect(() => {
     const prev = loadedRef.current;
@@ -1266,7 +1347,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
     if (el.scrollHeight <= el.clientHeight + 1) loadEarlier();
   }, [activeWs, memberId, connected, pendingJump, showingSent, loadEarlier]);
 
-  const firstMsgId = activeWs?.messages[0]?.id;
+  const firstMsgId = conversation?.messages[0]?.id;
   useLayoutEffect(() => {
     const a = anchorRef.current;
     const el = messagesContainerRef.current;
@@ -1667,6 +1748,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
       restoringImages
     )
       return;
+    if (ws.task && pendingImages.length) {
+      setNotice("Remove attachments before sending in a conversation without file access.");
+      return;
+    }
     const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
     const content = recipient ? ("@" + recipient + " " + text).trim() : text;
     if (recipient && (server.managedCenter || ws.portable) && textareaRef.current) {
@@ -1940,6 +2025,18 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
       )}
     </button>
   );
+  const newTaskProject = newTaskIn ? projects.find((p) => p.id === newTaskIn.projectId) : undefined;
+  const newTaskLead =
+    newTaskProject && newTaskProject.leadWorkspaceId
+      ? workspaces.find((w) => w.id === newTaskProject.leadWorkspaceId)
+      : undefined;
+  const newTaskHosts = !newTaskIn
+    ? hosts
+    : newTaskProject && !newTaskProject.archivedAt && newTaskLead
+      ? newTaskLead.portable
+        ? hosts.filter((h) => h.id === newTaskLead.hostId)
+        : hosts.filter((h) => !workspaces.some((w) => w.portable && w.hostId === h.id))
+      : [];
   return (
     <SessionLinkContext.Provider value={sessionLinks}>
       <div className="app" ref={appRef}>
@@ -2002,6 +2099,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
             onRestoreProject={onRestoreProject}
             onDebugSnapshot={takeSnapshot}
             onSettings={openSettings}
+            onDevices={() => setDevices(true)}
             onSetDefaultAccount={selectAccount}
           />
         </div>
@@ -2044,22 +2142,34 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                       : undefined
                   }
                 >
-                  <span className="ws-info-item" title={activeWs.cwd}>
-                    <span className="ws-info-icon">&#128193;</span>
-                    <span className="ws-info-path">
-                      <bdi>{activeWs.cwd}</bdi>
+                  {!isTaskWs && (
+                    <span className="ws-info-item" title={activeWs.cwd}>
+                      <span className="ws-info-icon">&#128193;</span>
+                      <span className="ws-info-path">
+                        <bdi>{activeWs.cwd}</bdi>
+                      </span>
                     </span>
-                  </span>
+                  )}
                   {expressive && sessionButton}
-                  <GitBar git={activeWs.git ?? null} pr={activeWs.pr ?? null} />
+                  {!isTaskWs && <GitBar git={activeWs.git ?? null} pr={activeWs.pr ?? null} />}
                   <span className="ws-info-spacer" />
                   {!expressive && headerRail}
                   <ReportSwitch
                     link={activeWs.projectLink}
                     onSet={(reports) => setReporting(activeWs.id, reports)}
                   />
+                  {activeWs.task && !activeWs.projectLink && activeWs.archivedAt == null && (
+                    <button
+                      className="btn-ghost ws-upgrade-btn"
+                      title="Turn this conversation into a project"
+                      disabled={!connected || isAnyRunning || !device?.connected}
+                      onClick={() => setUpgradeTask(activeWs.id)}
+                    >
+                      Upgrade to project
+                    </button>
+                  )}
                   {/* A lead goes with its project. */}
-                  {activeWs.archivedAt == null && activeWs.projectLink?.role !== "lead" ? (
+                  {activeWs.archivedAt == null && conversation?.role !== "leader" ? (
                     <button
                       className="btn-ghost ws-archive-btn"
                       title="Archive: unload history from memory and stop idle sessions"
@@ -2070,6 +2180,32 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                     </button>
                   ) : null}
                 </div>
+                {connected &&
+                  !missingDevice &&
+                  device?.connected !== false &&
+                  !isTaskWs &&
+                  activeWs.archivedAt == null && (
+                    <FolderActivity
+                      workspaces={workspaces}
+                      hostId={activeWs.hostId}
+                      cwd={activeWs.cwd}
+                      currentId={activeWs.id}
+                    />
+                  )}
+                {taskSearch?.workspaceId === activeWs.id && (
+                  <TaskSearchPanel
+                    key={taskSearch.requestId}
+                    search={taskSearch}
+                    hosts={hosts}
+                    agent={activeWs.agents.find((a) => a.id === taskSearch.agentId)?.name}
+                    connected={connected}
+                    onExtract={server.extractImages}
+                    onClose={cancelTaskSearch}
+                    onRetry={(targets) =>
+                      grantTaskSearch(activeWs.id, taskSearch.agentId, targets, true)
+                    }
+                  />
+                )}
                 {activeWs.archivedAt != null && (
                   <div className="archived-banner">
                     <span>
@@ -2334,23 +2470,25 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                     hidden
                     onChange={handleFileSelect}
                   />
-                  <button
-                    className="btn-attach"
-                    onPointerDown={
-                      expressive
-                        ? (e) => {
-                            if (e.button === 0 && document.activeElement === textareaRef.current)
-                              e.preventDefault();
-                          }
-                        : undefined
-                    }
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={!hasAgents || floating}
-                    aria-hidden={floating || undefined}
-                    title="Attach image"
-                  >
-                    {expressive ? <ThemeIcon name="attach" /> : "+"}
-                  </button>
+                  {!isTaskWs && (
+                    <button
+                      className="btn-attach"
+                      onPointerDown={
+                        expressive
+                          ? (e) => {
+                              if (e.button === 0 && document.activeElement === textareaRef.current)
+                                e.preventDefault();
+                            }
+                          : undefined
+                      }
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={!hasAgents || floating}
+                      aria-hidden={floating || undefined}
+                      title="Attach image"
+                    >
+                      {expressive ? <ThemeIcon name="attach" /> : "+"}
+                    </button>
+                  )}
                   {member && !mentionTarget && !floating && (
                     <span className="ui-auto-mention" title={"@" + member.name}>
                       @{member.name}
@@ -2378,7 +2516,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                       compositionEndTsRef.current = e.timeStamp;
                       handleTextareaChange(e.currentTarget);
                     }}
+                    onDragOver={isTaskWs ? (e) => e.preventDefault() : undefined}
+                    onDrop={isTaskWs ? (e) => e.preventDefault() : undefined}
                     onPaste={(e) => {
+                      if (isTaskWs) return;
                       const imgs = extractImageFiles(e.clipboardData);
                       if (imgs.length === 0) return;
                       e.preventDefault();
@@ -2464,42 +2605,41 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                 </button>
                 <span>Agent Team</span>
               </div>
-              <div className="empty-state">
-                {workspaces.length === 0
-                  ? "No workspaces yet. Click + to create one."
-                  : "Select a workspace."}
-              </div>
+              {start === "choose" ? null : startPage}
             </>
           )}
         </div>
 
-        {files && openPanel === "files" && (
-          <SidePanel
-            title="Files"
-            subtitle={activeProject?.name ?? activeWs?.name}
-            kind="wide"
-            pinned={panelPinned}
-            maximized={panelMax}
-            inset={sidebarWidth}
-            width={filesWidth}
-            onPin={togglePin}
-            onMaximize={toggleMax}
-            onClose={closePanel}
-            onWidth={setFilesWidth}
-            flush
-          >
-            <FilesPanel
-              key={`${files.wsId}:${files.seq}`}
-              wsId={files.wsId}
-              hostId={fileHost}
-              target={files.ref}
-              roots={roots}
-              onAsk={askAbout}
-              onOpen={keepFile}
-            />
-          </SidePanel>
-        )}
-        {activeWs && openPanel === "changes" && (
+        {!isTaskWs &&
+          files &&
+          !workspaces.find((w) => w.id === files.wsId)?.task &&
+          openPanel === "files" && (
+            <SidePanel
+              title="Files"
+              subtitle={activeProject?.name ?? activeWs?.name}
+              kind="wide"
+              pinned={panelPinned}
+              maximized={panelMax}
+              inset={sidebarWidth}
+              width={filesWidth}
+              onPin={togglePin}
+              onMaximize={toggleMax}
+              onClose={closePanel}
+              onWidth={setFilesWidth}
+              flush
+            >
+              <FilesPanel
+                key={`${files.wsId}:${files.seq}`}
+                wsId={files.wsId}
+                hostId={fileHost}
+                target={files.ref}
+                roots={roots}
+                onAsk={askAbout}
+                onOpen={keepFile}
+              />
+            </SidePanel>
+          )}
+        {!isTaskWs && activeWs && openPanel === "changes" && (
           <SidePanel
             title="Changes"
             subtitle={activeWs.name}
@@ -2534,9 +2674,71 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
           />
         )}
 
+        {nav.route.devices && (
+          <DeviceBrowser hosts={hosts} connected={connected} onClose={() => setDevices(false)} />
+        )}
+        {start === "choose" && <StartDialog onClose={closeStart}>{startPage}</StartDialog>}
+        {start === "conversation" && (
+          <TaskDialog
+            worker={!!newTaskIn}
+            hosts={newTaskHosts}
+            preferredHostId={
+              newTaskIn
+                ? newTaskLead?.portable
+                  ? newTaskLead.hostId
+                  : newTaskIn.hostId
+                : undefined
+            }
+            connected={connected}
+            models={models}
+            onClose={() => {
+              setNewTaskIn(null);
+              closeStart();
+            }}
+            onCreate={
+              hosts.some((h) => h.taskChat)
+                ? (name, hostId, model, effort) =>
+                    createTask(name, hostId, model, newTaskIn?.projectId, effort)
+                : undefined
+            }
+          />
+        )}
+        {activeWs?.task && searchFor === activeWs.id && connected && (
+          <TaskSearchDialog
+            agents={activeWs.agents}
+            hosts={hosts}
+            onGrant={(agentId, targets) => {
+              grantTaskSearch(activeWs.id, agentId, targets);
+              setSearchFor(undefined);
+            }}
+            onClose={() => setSearchFor(undefined)}
+          />
+        )}
+        {activeWs?.task && upgradeTask === activeWs.id && !activeWs.projectLink && (
+          <UpgradeTaskDialog
+            currentName={activeWs.name}
+            onUpgrade={(name) => {
+              promoteTask(activeWs.id, name);
+              setUpgradeTask(undefined);
+            }}
+            onClose={() => setUpgradeTask(undefined)}
+          />
+        )}
+        {start === "project" && (
+          <CreateWorkspaceDialog
+            workspaces={workspaces}
+            projectOnly
+            hosts={connected ? hosts : hosts.map((h) => ({ ...h, connected: false }))}
+            onClose={closeStart}
+            onCreate={server.createProject}
+            onListDirs={listDirs}
+            dirSuggestions={dirSuggestions}
+          />
+        )}
         {showCreate && (
           <CreateWorkspaceDialog
-            hosts={hosts}
+            workspaces={workspaces}
+            hosts={connected ? hosts : hosts.map((h) => ({ ...h, connected: false }))}
             onClose={() => setShowCreate(false)}
             onCreate={createWorkspace}
             onListDirs={listDirs}
@@ -2564,7 +2766,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
             expressive={expressive}
             session={activeWs}
             connected={connected}
-            models={models}
+            models={isTaskWs ? conversationModels : models}
             actions={agentActions}
             anchor={agentPopover.anchor}
             align={agentPopover.align}
@@ -2594,8 +2796,9 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
           <BoardPage
             key={boardProject.id}
             allowEditor={
-              !server.managedCenter ||
-              hosts.some((h) => h.id === boardProject.hostId && h.connected)
+              !boardProject.taskProject &&
+              (!server.managedCenter ||
+                hosts.some((h) => h.id === boardProject.hostId && h.connected))
             }
             project={boardProject}
             issues={issues[boardProject.id] ?? NO_ISSUES}
@@ -2635,7 +2838,11 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
             return (
               <ConfirmDialog
                 title={`Delete project ${project.name}`}
-                body={`Deletes its lead session, objectives and notes.${kept}`}
+                body={
+                  project.taskProject
+                    ? "Deletes the project board and notes. The leader and workers stay as separate conversations."
+                    : `Deletes its lead session, objectives and notes.${kept}`
+                }
                 confirmLabel="Delete project"
                 danger
                 onConfirm={() => deleteProject(project.id)}
@@ -2648,7 +2855,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
           <AddAgentDialog
             expressive={expressive}
             presets={presets}
-            models={models}
+            models={isTaskWs ? conversationModels : models}
             accounts={agentDevice?.accounts ?? (agentHost === "local" ? accounts : [])}
             onClose={() => setAddAgentFor(null)}
             onAdd={(name, model, avatar, color, account, effort) =>
@@ -2665,7 +2872,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
 // "name — folder", unless the name already starts with the folder's
 // ("clice · lead" of the project clice).
 function headerTitle(ws: Workspace): string {
-  return ws.name === ws.project || ws.name.startsWith(`${ws.project} `)
+  return !ws.project || ws.name === ws.project || ws.name.startsWith(`${ws.project} `)
     ? ws.name
     : `${ws.name} — ${ws.project}`;
 }

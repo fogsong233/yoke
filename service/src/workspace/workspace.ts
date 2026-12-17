@@ -1,3 +1,4 @@
+import { taskConfig } from "./tasks";
 import type {
   BackgroundTask,
   SessionConfig,
@@ -158,6 +159,7 @@ export interface WorkspaceInfo {
   // Set while the workspace is archived (idle past the configured window or
   // archived by hand). Archived workspaces keep their history on disk only.
   archivedAt: number | null;
+  task?: true;
   projectLink?: ProjectLink;
   // A worker stopped on the user (project/manager.ts awaitsUser); the server
   // adds it to the list it sends.
@@ -180,6 +182,7 @@ export interface WorkspaceState {
   createdAt: number;
   lastActivityAt?: number;
   archivedAt?: number | null;
+  task?: true;
   projectLink?: ProjectLink;
   unread?: number;
 }
@@ -187,6 +190,7 @@ export interface WorkspaceState {
 type CommandOutcome = string | { forward: string } | null;
 
 export interface AgentEntry {
+  revokeSearch?: () => void;
   info: AgentInfo;
   session: HostSessionHandle;
   handler: (event: StreamEvent) => void;
@@ -359,6 +363,7 @@ export class Workspace {
   // Timestamp of the newest message; maintained so it survives unloading.
   lastActivityAt: number;
   archivedAt: number | null = null;
+  task?: true;
   projectLink?: ProjectLink;
   // Messages since a client last showed it (WorkspaceInfo.unread).
   unseen = 0;
@@ -935,7 +940,13 @@ export class Workspace {
     const isDefault = this.agents.size === 0;
 
     const info: AgentInfo = { id, name, model, avatar, color, isDefault, account };
-    const session = host.createSession(id, { cwd: this.cwd, model, ...config }, account);
+    if (this.task && !host.getInfo().taskChat)
+      throw Error("Update this device to use conversations");
+    const session = host.createSession(
+      id,
+      this.task ? taskConfig(model, config) : { cwd: this.cwd, model, ...config },
+      account,
+    );
     const handler = this.attachSession(id, session);
 
     this.agents.set(id, { info, session, handler, currentMsg: null });
@@ -1057,6 +1068,7 @@ export class Workspace {
   // Stopped first, detached after: stopping closes the agent's open cards
   // through its own events.
   private releaseSession(agentId: string, entry: AgentEntry): void {
+    entry.revokeSearch?.();
     const host = this.hostRegistry.get(this.hostId);
     if (host) host.destroySession(agentId);
     else entry.session.abort();
@@ -1202,6 +1214,7 @@ export class Workspace {
     }
     const next = arg;
     if (next === current) return `**${name}** already runs on **${label(current)}**.`;
+    if (this.task && !choices.some((m) => m.id === next)) return "Unknown conversation model.";
     if (backendForModel(next) !== backend) {
       const [kind, of] = {
         claude: ["Claude session", "Claude"],
@@ -1288,10 +1301,12 @@ export class Workspace {
     quote?: { messageId: string; agentId: string | null; content: string },
     beforePublish?: (message: Message) => void,
   ): Promise<void> {
+    if (this.task && images?.length) throw Error("Attachments are disabled for this conversation");
+    if (this.task && !this.online) throw Error("Conversation device unavailable");
     let resolvedTarget = target;
     let cleanContent = content;
     const mentionMatch = content.match(/(?:^|\s)@(\S+)/);
-    if (mentionMatch) {
+    if (mentionMatch && (!this.task || this.resolveAgent(mentionMatch[1]))) {
       if (!resolvedTarget) resolvedTarget = mentionMatch[1];
       cleanContent = content.replace(/(?:^|\s)@\S+\s*/, " ").trim();
     }
@@ -1580,7 +1595,8 @@ export class Workspace {
   // Runs whenever an agent becomes idle: promote the oldest queued message
   // for that agent and dispatch its stored prompt.
   private get online() {
-    return this.hostRegistry.get(this.hostId)?.connected === true;
+    const host = this.hostRegistry.get(this.hostId);
+    return host?.connected === true && (!this.task || !!host.getInfo().taskChat);
   }
   dequeueNext(agentId: string): void {
     if (!this.online) return;
@@ -1745,6 +1761,7 @@ export class Workspace {
     const entry = this.agents.get(agentId);
     if (!entry) return;
     const busy = this.hasWork(entry);
+    entry.revokeSearch?.();
     entry.session.abort();
     this.finalizeAbort(entry, busy);
   }
@@ -1756,6 +1773,7 @@ export class Workspace {
       clearTimeout(entry.resumeTimer);
       delete entry.resumeTimer;
       const busy = this.hasWork(entry);
+      entry.revokeSearch?.();
       entry.session.abort(by);
       this.finalizeAbort(entry, busy, by);
     }
@@ -1825,6 +1843,7 @@ export class Workspace {
     if (entry.session.isRunning) return false;
     if (this.hasWork(entry) && entry.input) entry.input.stopped = "user";
     this.dropRetry(entry);
+    entry.revokeSearch?.();
     entry.session.abort();
     entry.session.sessionId = null;
     const hadContext = this.lastContext(entry) !== null;
@@ -1885,6 +1904,7 @@ export class Workspace {
       project: this.project,
       hostId: this.hostId,
       cwd: this.cwd,
+      ...(this.task && { task: true as const }),
       git: this.git,
       pr: this.pr,
       agents: [...this.agents.values()].map((a) => this.agentInfo(a)),
@@ -1908,13 +1928,17 @@ export class Workspace {
       project: this.project,
       hostId: this.hostId,
       cwd: this.cwd,
+      ...(this.task && { task: true as const }),
       agents: [...this.agents.values()].map((a) => {
         const session = a.session.getState();
         // Account tokens and provider keys: recomputed from config.toml on
         // restore, never written to the state files.
         return {
           ...a.info,
-          session: { ...session, config: { ...session.config, providerEnv: undefined } },
+          session: {
+            ...session,
+            config: { ...session.config, ...(this.task && { cwd: "" }), providerEnv: undefined },
+          },
           ...(a.delivered && {
             delivered: { ...a.delivered, ...(a.input !== a.delivered && { since: true }) },
           }),
@@ -1950,6 +1974,8 @@ export class Workspace {
       hostRegistry,
       cb,
     );
+    if (state.task && state.cwd !== "") throw Error("Unexpected conversation directory");
+    ws.task = state.task;
     ws.createdAt = state.createdAt;
     ws.archivedAt = state.archivedAt ?? null;
     ws.projectLink = state.projectLink;
@@ -1992,7 +2018,13 @@ export class Workspace {
     );
 
     for (const agentState of state.agents) {
-      const session = host.restoreSession(agentState.id, agentState.session, agentState.account);
+      const stored = agentState.session;
+      if (!!stored.config.task !== !!ws.task) throw Error("Inconsistent task session");
+      const session = host.restoreSession(
+        agentState.id,
+        ws.task ? { ...stored, config: taskConfig(agentState.model, stored.config) } : stored,
+        agentState.account,
+      );
       const handler = ws.attachSession(agentState.id, session);
       ws.agents.set(agentState.id, {
         info: {

@@ -15,6 +15,7 @@ import { ProjectManager, type ProjectHost, type ProjectStorage } from "./manager
 import { ProjectStore, type Project } from "./store";
 import { IssueStore } from "./issue-store";
 import { ObjectiveStore } from "./objective-store";
+import { directory, read } from "./local-files";
 import { notesTool } from "./notes";
 class LocalProjectStore extends ProjectStore implements ProjectStorage {
   board(id: string) {
@@ -27,28 +28,27 @@ class LocalProjectStore extends ProjectStore implements ProjectStorage {
     return folderSize(this.notesDir(id));
   }
   notes(id: string, canWrite: boolean) {
-    const dir = this.notesDir(id);
-    function resolve(file: string) {
-      let abs = dir;
-      for (const part of file.split("/")) {
-        abs = path.join(abs, part);
-        if (fs.lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink())
-          throw Error("Linked notes are unavailable");
-      }
+    const base = this.baseDir;
+    const components = [".agent-team", "projects", id, "notes"];
+    function resolve(file: string, create = false) {
+      const parts = file.split("/");
+      const name = parts.pop()!;
+      const abs = path.join(directory(base, [...components, ...parts], create), name);
+      const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Linked notes are unavailable");
       return abs;
     }
     return notesTool(canWrite, {
       async list() {
-        return (await fs.promises.readdir(dir, { recursive: true }))
+        return (await fs.promises.readdir(directory(base, components), { recursive: true }))
           .filter((f) => f.endsWith(".md"))
           .map((f) => f.replaceAll(path.sep, "/"));
       },
       read(file) {
-        return fs.promises.readFile(resolve(file), "utf8");
+        return read(resolve(file), 2 * 1024 * 1024).toString("utf8");
       },
       write(file, content) {
-        const abs = resolve(file);
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        const abs = resolve(file, true);
         writePrivateFile(abs, content);
       },
     });

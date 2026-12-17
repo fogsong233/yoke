@@ -1,5 +1,23 @@
 import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "../../protocol/files";
 import type { RemoteHost } from "./remote";
+import type { ShareDevice } from "./browser-peers";
+import type { ShareTarget, ShareInfo } from "../../protocol/shares";
+import { remoteEndpoint } from "../../workspace/transfer";
+
+export function sharedDevice(
+  target: ShareTarget,
+  host?: RemoteHost,
+  local?: ShareDevice & { shares: ShareInfo[] },
+): ShareDevice | undefined {
+  const shares = host ? host.settings.shares : local?.shares;
+  if (!shares?.some((s) => s.id === target.share && s.version === target.version)) return;
+  if (!host) return local;
+  if (!host.connected || host.id !== target.device || host.settings.peerPool !== 1) return;
+  return {
+    read: (input) => host.request("shared_file", input),
+    endpoint: (ref, principal) => remoteEndpoint(host, "", undefined, principal, ref),
+  };
+}
 
 type FileResult = { raw?: string; missing?: boolean; candidates?: string[]; size?: number };
 

@@ -10,7 +10,16 @@ import {
 import { directIdle, peerTimer, relayIdle } from "../../transport/pool";
 import { LinkLost } from "../../transport/route";
 import type { Route } from "../../transport/route";
-import { transferError, transferWorkspace } from "./transfer";
+import { transferError, transferTarget, shareTarget } from "./transfer";
+import {
+  sameTarget,
+  sharedRead,
+  type FileTarget,
+  type ShareTarget,
+  type ShareRef,
+  type SharedRead,
+} from "../../protocol/shares";
+import { RAW_LIMIT, RAW_TOO_LARGE } from "../../protocol/files";
 
 export type BrowserSession = { id: string; allowed: () => boolean; shared?: true };
 export type BrowserAccess = { session: BrowserSession; page?: string };
@@ -19,11 +28,16 @@ export type TransferPlace = {
   hostId: string;
   archivedAt?: number | null;
   endpoint: TransferEndpoint;
+  downloadAt?: (root: string) => TransferEndpoint;
 };
 type Resolve = (ws: string, access: BrowserAccess) => TransferPlace | undefined;
+export type ShareDevice = {
+  read: (input: SharedRead) => Promise<unknown>;
+  endpoint: (ref: ShareRef, principal: string) => TransferEndpoint;
+};
 type FileGrant = {
   id: string;
-  ws: string;
+  ws: FileTarget;
   place: TransferPlace;
   access: BrowserAccess;
   until: number;
@@ -84,17 +98,82 @@ function sameDevice(one: TransferPlace, other: TransferPlace) {
   return one.hostId === other.hostId && one.endpoint.peer?.device === other.endpoint.peer?.device;
 }
 
+function downloadPath(cwd: string, path: string) {
+  const windows = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(cwd);
+  const root = (windows ? /^[a-z]:\//i : /^\/(?!\/)/).exec(path)?.[0];
+  if (root) return { root, relative: path.slice(root.length) };
+  if (windows && path.startsWith("//")) {
+    const share = /^\/\/[^/]+\/[^/]+\//.exec(cwd.replaceAll("\\", "/") + "/")?.[0];
+    if (share && path.toLowerCase().startsWith(share.toLowerCase()))
+      return { root: share, relative: path.slice(share.length) };
+  }
+  if (/^(?:[a-z]:|[\\/])/i.test(path)) throw Error("Invalid or private transfer name");
+}
+
 export class BrowserPeers {
   private readonly files = new Map<string, FileGrant>();
   private readonly connections = new Map<string, Connection>();
   private sweep?: ReturnType<typeof peerTimer>;
 
   constructor(
-    private readonly resolve: Resolve,
+    private readonly workspace: Resolve,
     private readonly online: (hostId: string) => boolean = () => true,
+    private readonly shared?: (target: ShareTarget) => ShareDevice | undefined,
   ) {}
 
-  filesAt(ws: string, access: BrowserAccess): TransferEndpoint | undefined {
+  private resolve(target: FileTarget, access: BrowserAccess): TransferPlace | undefined {
+    if (typeof target === "string") return this.workspace(target, access);
+    if (!access.page) throw Error("Transfer access revoked");
+    const device = this.shared?.(target);
+    if (!device) throw Error("Transfer access revoked");
+    const { share, version, revision } = target;
+    const endpoint = device.endpoint(
+      { share, version, ...(revision && { revision }) },
+      browserPrincipal(access, target.device)!,
+    );
+    return { cwd: version, hostId: target.device, endpoint };
+  }
+
+  async preview(url: URL, session: BrowserSession) {
+    const target = shareTarget(url, true);
+    const raw = url.pathname === "/api/file/raw";
+    if (!target || (!raw && url.pathname !== "/api/file"))
+      return { status: 400, body: { error: "Select one shared folder." } };
+    const input = sharedRead.safeParse({
+      ref: {
+        share: target.share,
+        version: target.version,
+        ...(target.revision && { revision: target.revision }),
+      },
+      raw,
+      path: url.searchParams.get("path"),
+    });
+    if (!input.success) return { status: 400, body: { error: "Invalid relative path." } };
+    try {
+      const device = this.shared?.(target);
+      if (!device || !session.allowed()) throw Error("Transfer access revoked");
+      const body = await device.read(input.data);
+      if (!session.allowed() || !this.shared?.(target)) throw Error("Transfer access revoked");
+      if (raw) {
+        if (!body || typeof body !== "object" || !("raw" in body) || typeof body.raw !== "string")
+          throw Error("Transfer access revoked");
+        if (Buffer.byteLength(body.raw, "base64") >= RAW_LIMIT) throw Error(RAW_TOO_LARGE);
+        return { status: 200, bytes: Buffer.from(body.raw, "base64"), name: input.data.path };
+      }
+      return { status: 200, body };
+    } catch (e) {
+      if (e instanceof Error && e.message === RAW_TOO_LARGE)
+        return { status: 413, body: { error: RAW_TOO_LARGE } };
+      if (target.revision)
+        return {
+          status: 409,
+          body: { error: "File changed or unavailable. Search again before opening." },
+        };
+      return { status: 403, body: { error: "Shared file unavailable or access revoked." } };
+    }
+  }
+
+  filesAt(ws: FileTarget, access: BrowserAccess): TransferEndpoint | undefined {
     check(access);
     const place = this.resolve(ws, access);
     if (!place) return;
@@ -106,6 +185,8 @@ export class BrowserPeers {
       if (file || scoped(access)) throw Error("Unknown or expired transfer");
     };
     const call: TransferEndpoint = async (q) => {
+      if (typeof ws !== "string" && q.op !== "open" && q.op !== "read" && q.op !== "cancel")
+        throw Error("Transfer access revoked");
       if (q.op === "cancel") {
         check(access);
         const existing = this.files.get(q.id);
@@ -113,10 +194,21 @@ export class BrowserPeers {
           return { op: "cancel" };
       }
       const file = "id" in q ? guard(q.id) : undefined;
-      const reply = await endpoint(q);
+      let target = file?.place ?? place;
+      if (q.op === "open") {
+        const absolute = downloadPath(place.cwd, q.path);
+        if (absolute) {
+          if (!access.page || place.archivedAt || !place.downloadAt)
+            throw Error("Transfer access revoked");
+          // Only this read handle uses the volume root. Authorization stays with the original workspace.
+          target = { ...place, endpoint: place.downloadAt(absolute.root) };
+          q = { op: "open", path: absolute.relative };
+        }
+      }
+      const reply = await target.endpoint(q);
       if (reply.op === "open" || reply.op === "create") {
         if (scoped(access)) {
-          const granted = { id: reply.id, ws, place, access, until: Date.now() + fileIdle };
+          const granted = { id: reply.id, ws, place: target, access, until: Date.now() + fileIdle };
           if (!this.valid(granted)) {
             await this.cancel(granted);
             throw Error("Transfer access revoked");
@@ -138,7 +230,7 @@ export class BrowserPeers {
         ...original,
         command: async (q) => {
           const file = guard(q.id);
-          const reply = await original.command(q);
+          const reply = await (file?.place.endpoint.peer ?? original).command(q);
           if (file && q.op === "accept" && reply.op === "ok")
             file.until = Date.now() + legacyGrantLifetime;
           return reply;
@@ -148,9 +240,9 @@ export class BrowserPeers {
     return call;
   }
 
-  private matches(file: FileGrant, ws: string, place: TransferPlace, access: BrowserAccess) {
+  private matches(file: FileGrant, ws: FileTarget, place: TransferPlace, access: BrowserAccess) {
     return (
-      file.ws === ws &&
+      sameTarget(file.ws, ws) &&
       file.access.session.id === access.session.id &&
       file.access.page === access.page &&
       place.cwd === file.place.cwd &&
@@ -251,7 +343,7 @@ export class BrowserPeers {
   }
 
   async handle(url: URL, raw: Buffer, access: BrowserAccess) {
-    const ws = transferWorkspace(url);
+    const ws = transferTarget(url);
     if (!ws) return { status: 400, body: { error: "Select one workspace." } };
     if (!access.page) return { status: 400, body: { error: "Peer page identifier required." } };
     try {
@@ -264,7 +356,7 @@ export class BrowserPeers {
     }
   }
 
-  private async signal(ws: string, access: BrowserAccess, q: PeerRequest): Promise<PeerReply> {
+  private async signal(ws: FileTarget, access: BrowserAccess, q: PeerRequest): Promise<PeerReply> {
     check(access);
     const place = this.resolve(ws, access);
     if (!place) throw Error("Unknown workspace.");
@@ -335,7 +427,7 @@ export class BrowserPeers {
     const file = q.op === "bind" ? this.files.get(q.transfer) : link.channels.get(q.channel);
     if (!file || !this.matches(file, ws, place, access) || !this.valid(file))
       throw Error("Unknown or expired transfer");
-    const current = place.endpoint.peer?.pool;
+    const current = file.place.endpoint.peer?.pool;
     if (!current) throw new LinkLost();
     if ((await current(owner, { ...q, transfer: file.id })).op !== "ok") throw new LinkLost();
     if (

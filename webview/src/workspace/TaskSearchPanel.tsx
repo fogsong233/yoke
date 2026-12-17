@@ -1,0 +1,190 @@
+import { ExtractImagesDialog } from "./ExtractImagesDialog";
+import type { ShareTarget } from "../../../service/src/protocol/shares";
+import { useState } from "react";
+import { deviceLabel } from "../core/device-label";
+import { formatSize } from "../format";
+import { DeviceBrowser } from "../panels/DeviceBrowser";
+import type { HostInfo, TaskSearch } from "../state/useServer";
+import { TaskSearchDialog } from "./TaskSearchDialog";
+
+export function TaskSearchPanel({
+  search,
+  hosts,
+  agent,
+  connected,
+  onClose,
+  onRetry,
+  onExtract,
+}: {
+  search: TaskSearch;
+  hosts: HostInfo[];
+  agent?: string;
+  connected: boolean;
+  onClose: () => void;
+  onExtract: (search: TaskSearch, device: string, revision: string, destination: string) => void;
+  onRetry: (targets: TaskSearch["targets"]) => void;
+}) {
+  const [extract, select] = useState<{
+    device: string;
+    label: string;
+    revision: string;
+    path: string;
+    size: number;
+  }>();
+  const { pdf } = search;
+  const busy = pdf?.state === "sending" || pdf?.state === "extracting";
+  const candidates = hosts.filter((h) => h.type === "remote" && h.pdfImages);
+  const [file, open] = useState<{ target: ShareTarget; path: string }>();
+  const [retry, setRetry] = useState(false);
+  const done = search.state === "done";
+  const unfinished = search.targets.filter((t) =>
+    search.runs.some((r) => r.device === t.device && r.status !== "done"),
+  );
+  const partial =
+    unfinished.length > 0 || search.runs.some((r) => r.status === "done" && r.result.partial);
+  const states = {
+    requesting: "Requesting permission…",
+    ready: "One search allowed next turn",
+    searching: "Searching selected folders…",
+    done: partial ? "Partial results" : "Search complete",
+  };
+  return (
+    <>
+      <section className="task-access" aria-label="File search">
+        <span role="status">
+          {agent} · {states[search.state]}
+        </span>
+        {done && !busy && unfinished.length > 0 && agent && (
+          <button className="btn-inline" onClick={() => setRetry(true)}>
+            Retry missing devices
+          </button>
+        )}
+        <button type="button" className="btn-inline" onClick={onClose}>
+          {busy ? "Cancel transfer" : done ? "Dismiss" : "Revoke"}
+        </button>
+        {search.runs.length > 0 && (
+          <div className="task-results">
+            {search.runs.map((run) => {
+              const host = hosts.find((h) => h.id === run.device);
+              const target = search.targets.find((t) => t.device === run.device)!;
+              const live =
+                connected &&
+                host?.connected &&
+                host.shares?.some((s) => s.id === target.share && s.version === target.version);
+              const label = host ? deviceLabel(host, hosts) : run.device;
+              if (run.status !== "done")
+                return (
+                  <div key={run.device}>
+                    {label} · {run.status}
+                  </div>
+                );
+              const { files, partial } = run.result;
+              return (
+                <details key={run.device}>
+                  <summary>
+                    {label} · {files.length} {files.length === 1 ? "match" : "matches"}
+                    {partial ? " · incomplete" : ""}
+                    {!live ? " · unavailable" : ""}
+                  </summary>
+                  {files.map((f) => (
+                    <div className="task-result" key={f.path}>
+                      <button
+                        type="button"
+                        className="btn-inline"
+                        disabled={!live}
+                        onClick={() =>
+                          open({ target: { ...target, revision: f.revision }, path: f.path })
+                        }
+                      >
+                        <span>{f.path}</span>
+                        <small>
+                          {formatSize(f.size)} · {new Date(f.modified).toLocaleDateString()}
+                        </small>
+                      </button>
+                      {done &&
+                        host?.type === "remote" &&
+                        f.size > 0 &&
+                        f.size <= 64 * 1024 * 1024 &&
+                        /\.pdf$/i.test(f.path) &&
+                        candidates.some((h) => h.id !== run.device) &&
+                        (run.retained ? (
+                          <span className="task-search-note">Search again to extract images</span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!live || busy}
+                            className="btn-secondary"
+                            onClick={() => select({ ...f, device: run.device, label })}
+                          >
+                            Extract images
+                          </button>
+                        ))}
+                    </div>
+                  ))}
+                </details>
+              );
+            })}
+            {pdf && (
+              <div className="task-output" role="status">
+                {hosts.find((h) => h.id === pdf.destination)?.label ?? pdf.destination} ·{" "}
+                {pdf.state === "sending"
+                  ? "Transferring PDF…"
+                  : pdf.state === "extracting"
+                    ? "Extracting images…"
+                    : pdf.state === "failed"
+                      ? "Could not complete extraction. Check the device and search again."
+                      : pdf.result?.partial
+                        ? "Partial extraction"
+                        : pdf.result?.images.length
+                          ? "Images ready"
+                          : "No embedded images"}
+                {pdf.result?.images.map((data, i) => (
+                  <a
+                    key={i}
+                    href={"data:image/png;base64," + data}
+                    download={"image-" + (i + 1) + ".png"}
+                  >
+                    Save image {i + 1}
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+      {extract && (
+        <ExtractImagesDialog
+          file={extract.path}
+          size={extract.size}
+          source={extract.label}
+          destinations={candidates.filter((h) => h.id !== extract.device)}
+          onConfirm={(id) => {
+            onExtract(search, extract.device, extract.revision, id);
+            select(undefined);
+          }}
+          onClose={() => select(undefined)}
+        />
+      )}
+      {file && (
+        <DeviceBrowser
+          initial={file}
+          hosts={hosts}
+          connected={connected}
+          onClose={() => open(undefined)}
+        />
+      )}
+      {retry && agent && (
+        <TaskSearchDialog
+          hosts={hosts.filter((h) => unfinished.some((t) => t.device === h.id))}
+          agents={[{ id: search.agentId, name: agent }]}
+          initial={{ agentId: search.agentId, targets: unfinished }}
+          onGrant={(_, targets) => {
+            setRetry(false);
+            onRetry(targets);
+          }}
+          onClose={() => setRetry(false)}
+        />
+      )}
+    </>
+  );
+}

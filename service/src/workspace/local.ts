@@ -1,3 +1,4 @@
+import { initializeTask, type TaskModel } from "./tasks";
 import { sessionEnvironment } from "../node/environment";
 import type { RemoteDevice } from "../protocol/device";
 import * as fs from "fs";
@@ -106,7 +107,10 @@ export abstract class LocalWorkspaces {
     this.commands = mergeLocalCommands(settings.commands ?? []);
     this.hostRegistry = new HostRegistry();
     this.git = new GitScanner(
-      () => [...this.workspaces.values()].filter((w) => !w.isArchived && !this.remote(w.hostId)),
+      () =>
+        [...this.workspaces.values()].filter(
+          (w) => !w.task && !w.isArchived && !this.remote(w.hostId),
+        ),
       (w) =>
         this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
     );
@@ -215,6 +219,14 @@ export abstract class LocalWorkspaces {
         return;
       }
 
+      case "create_task":
+        this.projectAction(ws, () => this.projects.createTask(msg));
+        return;
+      case "promote_task":
+        this.projectAction(ws, () =>
+          this.projects.promoteTask(msg.workspaceId as string, msg.name as string),
+        );
+        return;
       case "create_workspace":
         return this.route(ws, () =>
           this.createWorkspace(
@@ -271,6 +283,10 @@ export abstract class LocalWorkspaces {
 
       case "send_message": {
         const rawImages = msg.images as Array<{ name: string; url: string }> | undefined;
+        if (rawImages?.length && this.workspaces.get(msg.workspaceId as string)?.task) {
+          ws({ type: "error", message: "Attachments are disabled for this conversation" });
+          return;
+        }
         const images = rawImages?.length
           ? rawImages.map((img) => ({
               name: img.name,
@@ -536,6 +552,7 @@ export abstract class LocalWorkspaces {
     cwd: string,
     hostId?: string,
     projectLink?: ProjectLink,
+    taskModel?: TaskModel,
   ): Workspace {
     const resolvedHostId = this.target(hostId).id;
     const id = genId("ws");
@@ -551,7 +568,7 @@ export abstract class LocalWorkspaces {
 
     // Same-folder workspaces share the scanner's cache; seed from it so the
     // header has branch/PR info from the first frame.
-    const cached = this.remote(resolvedHostId) ? undefined : this.git.cached(cwd);
+    const cached = taskModel || this.remote(resolvedHostId) ? undefined : this.git.cached(cwd);
     if (cached) {
       workspace.git = cached.git;
       workspace.pr = cached.pr;
@@ -559,6 +576,14 @@ export abstract class LocalWorkspaces {
     workspace.projectLink = projectLink;
     this.workspaces.set(id, workspace);
     try {
+      if (taskModel) {
+        initializeTask(
+          workspace,
+          taskModel,
+          this.remote(resolvedHostId) ? undefined : this.sessionEnv(taskModel.model),
+        );
+        this.projects.installTools(workspace);
+      }
       this.persistWorkspaceNow(id);
       this.persistIndex();
     } catch (e) {
@@ -1043,9 +1068,11 @@ export abstract class LocalWorkspaces {
     return {
       workspaces: () => this.workspaces.values(),
       workspace: (id) => this.workspaces.get(id),
+      createTask: (name, id, selection, link) => this.makeWorkspace(name, "", id, link, selection),
       createWorkspace: (name, cwd, link, id) => this.makeWorkspace(name, cwd, id, link),
       remote: (id) => this.remote(id ?? "local"),
       transferEndpoint: (w, principal) => {
+        if (w.task) throw Error("Conversation files unavailable");
         const device = this.hostRegistry.get(w.hostId);
         if (device?.type === "local" && this.localFiles)
           return this.localFiles(w.cwd, w.id, principal);

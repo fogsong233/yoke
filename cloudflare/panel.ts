@@ -1,3 +1,4 @@
+import { TaskSearches } from "../service/src/server/core/task-search";
 import { History } from "./history";
 import { Libraries } from "../service/src/server/core/libraries";
 import { hostedCache } from "./cache";
@@ -50,6 +51,7 @@ export class Panel {
   private clients = new Set<WorkerSocket>();
   private workspaces: Map<string, Workspace>;
   private checkpoint = new Map<string, number>();
+  private readonly searches: TaskSearches;
   private readonly core: ServerCore;
   private history: History;
   private receipts: Receipts;
@@ -104,7 +106,16 @@ export class Panel {
         return this.uploads.forDevice(images);
       },
     );
-    for (const host of this.hosts.values()) this.libraries.attach(host);
+    this.searches = new TaskSearches({
+      projects: this.projects.manager,
+      tasks: this.workspaces,
+      remote: (id) => this.hosts.get(id),
+      library: () => this.libraries,
+    });
+    for (const host of this.hosts.values()) {
+      this.searches.attach(host);
+      this.libraries.attach(host);
+    }
   }
 
   private send(socket: WorkerSocket, body: object | string) {
@@ -155,12 +166,14 @@ export class Panel {
     return [...this.hosts.values()].map((h) => h.getInfo());
   }
   changed(host: RemoteHost) {
+    this.searches.changed(host);
     this.libraries.changed(host);
     this.core.connectionChanged(host);
     this.scan(host);
     this.broadcast({ type: "hosts_update", hosts: this.info() });
   }
   disconnect(socket: WorkerSocket) {
+    this.searches.close(socket);
     this.clients.delete(socket);
   }
   async receive(socket: WorkerSocket, data: string | ArrayBuffer) {
@@ -221,6 +234,7 @@ export class Panel {
   }
   private async handle(socket: WorkerSocket, data: string) {
     const raw: unknown = JSON.parse(data);
+    if (this.searches.route(socket, raw, (body) => this.send(socket, body))) return;
     const routed = this.libraries.route(raw, (body) => this.send(socket, body));
     if (routed) return routed;
     if (raw && typeof raw === "object" && "type" in raw && raw.type === "send_message") {
@@ -362,6 +376,7 @@ export class Panel {
     const w = this.workspaces.get(m.workspaceId ?? "");
     if (!w) throw Error("Unknown workspace");
     const content = z.string().parse(m.content);
+    if (m.images?.length && w.task) throw Error("Attachments are disabled for this conversation");
     if (m.images?.length && !this.uploads) throw Error("Attachments unavailable");
     const images = this.uploads?.resolve(m.images);
     if (!content.trim() && !images?.length) throw Error("Empty message");

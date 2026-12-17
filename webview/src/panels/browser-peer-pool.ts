@@ -1,3 +1,5 @@
+import type { FileTarget } from "../../../service/src/protocol/shares";
+import { fileQuery } from "./file-target";
 import { MultiplexPeer } from "../../../service/src/transport/multiplex";
 import type { RtcFactory } from "../../../service/src/transport/peer";
 import { PeerPool } from "../../../service/src/transport/pool";
@@ -17,7 +19,7 @@ let centerOnline = false;
 let page: string | undefined;
 const pool = new PeerPool<string, BrowserPath>();
 const unsupported = new Set<string>();
-const focused = new Map<string, { ws: string; warm: () => void }>();
+const focused = new Map<string, { ws: FileTarget; warm: () => void }>();
 
 class PeerUnsupported extends Error {}
 class SignalingOffline extends Error {}
@@ -39,8 +41,8 @@ export function syncPeerWorkspaces(
   centerOnline = online;
 }
 
-export function hasReadyPeer(ws: string, hostId?: string) {
-  const host = workspaces.get(ws);
+export function hasReadyPeer(ws: FileTarget, hostId?: string) {
+  const host = typeof ws === "string" ? workspaces.get(ws) : ws.device;
   if (
     !centerOnline ||
     !host ||
@@ -80,10 +82,10 @@ function waitForNetwork(signal: AbortSignal, delay: number) {
   });
 }
 
-async function post(ws: string, request: PeerRequest, signal?: AbortSignal, keepalive = false) {
+async function post(ws: FileTarget, request: PeerRequest, signal?: AbortSignal, keepalive = false) {
   const limit = AbortSignal.timeout(17000);
   if (!keepalive && !navigator.onLine) throw new SignalingOffline("Browser offline");
-  const response = await fetch("api/peer?ws=" + encodeURIComponent(ws), {
+  const response = await fetch("api/peer?" + fileQuery(ws), {
     method: "POST",
     mode: "same-origin",
     redirect: "manual",
@@ -121,7 +123,7 @@ async function post(ws: string, request: PeerRequest, signal?: AbortSignal, keep
   return reply;
 }
 
-function dial(ws: string, host: string) {
+function dial(ws: FileTarget, host: string) {
   async function connect(route: Route, signal: AbortSignal): Promise<BrowserPath> {
     if (unsupported.has(host)) throw new PeerUnsupported();
     const id = peerId();
@@ -132,7 +134,7 @@ function dial(ws: string, host: string) {
       const active = focused.get(host)?.ws;
       const workspace =
         active ??
-        (workspaces.get(ws) === host
+        (typeof ws !== "string" || workspaces.get(ws) === host
           ? ws
           : ([...workspaces].find(([, device]) => device === host)?.[0] ?? ws));
       void post(workspace, { op: "close", link: id }, undefined, true).catch(() => undefined);
@@ -197,7 +199,7 @@ function dial(ws: string, host: string) {
   };
 }
 
-export function focusPeer(ws: string, host: string) {
+export function focusPeer(ws: FileTarget, host: string) {
   if (typeof RTCPeerConnection === "undefined") return;
   let leave: (() => void) | undefined;
   const warm = () => {
@@ -226,14 +228,15 @@ export function focusPeer(ws: string, host: string) {
 }
 
 export function pooledTransfer(
-  ws: string,
+  ws: FileTarget,
   hostId: string | undefined,
   id: string,
   signal: AbortSignal,
   changed: StatusCallback,
   legacy: () => ReturnType<typeof import("./peer-transfer").legacyPeerTransfer>,
 ) {
-  const host = workspaces.get(ws) ?? hostId ?? "workspace:" + ws;
+  const host =
+    typeof ws === "string" ? (workspaces.get(ws) ?? hostId ?? "workspace:" + ws) : ws.device;
   const lease = pool.acquire(host, dial(ws, host));
   let previous: ReturnType<typeof legacy> | undefined;
   const client = channelClient(

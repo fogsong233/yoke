@@ -5,7 +5,11 @@ import type {
   Response as WorkerResponse,
   Response as ResponseClass,
 } from "@cloudflare/workers-types";
-import { handleTransfer, transferBodyLimit } from "../service/src/server/core/transfer";
+import {
+  handleTransfer,
+  transferBodyLimit,
+  shareRequest,
+} from "../service/src/server/core/transfer";
 import {
   browserAccess,
   type BrowserPeers,
@@ -54,8 +58,9 @@ export function json(body: unknown, status = 200) {
   return Response.json(body, { status, headers: noCache });
 }
 
-export async function limitedBody(req: WorkerRequest, limit: number) {
-  if (!req.body || Number(req.headers.get("content-length") ?? 0) > limit) return;
+export async function limitedBody(req: WorkerRequest, limit: number, drain = 0) {
+  const declared = Number(req.headers.get("content-length") ?? 0);
+  if (!req.body || declared > limit + drain) return;
   const reader = req.body.getReader();
   const parts: Uint8Array[] = [];
   let length = 0;
@@ -65,12 +70,13 @@ export async function limitedBody(req: WorkerRequest, limit: number) {
     const chunk: unknown = part.value;
     if (!(chunk instanceof Uint8Array)) return;
     length += chunk.byteLength;
-    if (length > limit) {
+    if (length > limit + drain) {
       await reader.cancel();
       return;
     }
-    parts.push(chunk);
+    if (length <= limit && declared <= limit) parts.push(chunk);
   }
+  if (length > limit || declared > limit) return;
   return Buffer.concat(parts);
 }
 function device(panel: Resources, id: string) {
@@ -127,7 +133,7 @@ async function openEditor(request: WorkerRequest, panel: Resources) {
     return json({ error: "Invalid project or file." }, 400);
   }
   const location = panel.resource(input.project, true);
-  if (!location) return json({ error: "Unknown project" }, 404);
+  if (!location || !location.cwd) return json({ error: "Unknown project" }, 404);
   if (/^notes(\/|$)/.test(input.path.trim().replaceAll("\\", "/")))
     return json({ error: "Shared notes are on the center." }, 400);
   const host = device(panel, location.hostId);
@@ -166,7 +172,8 @@ export async function resources(
       if (request.method !== "POST") return json({ error: "Use POST." }, 405);
       if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json")
         return json({ error: "Expected JSON." }, 415);
-      const raw = await limitedBody(request, transferBodyLimit);
+      // In workerd, leaving a frame partly unread can reset the socket before the 413 arrives.
+      const raw = await limitedBody(request, transferBodyLimit, 64 * 1024);
       if (!raw) return json({ error: "Transfer request too large." }, 413);
       let access;
       try {
@@ -184,11 +191,20 @@ export async function resources(
     if (op === "/api/open") return await openEditor(request, panel);
     if (!["/api/file", "/api/file/raw", "/api/diff", "/api/diff/file"].includes(op))
       return json({ error: "Unknown endpoint" }, 404);
+    if (shareRequest(url)) {
+      if (!session || !peers || request.method !== "GET")
+        return json({ error: "Shared file unavailable." }, 403);
+      const response = await peers.preview(url, session);
+      return "bytes" in response && response.bytes
+        ? binary(response.bytes, response.name)
+        : json(response.body, response.status);
+    }
     const query = Object.fromEntries(url.searchParams),
       project = !op.startsWith("/api/diff") && url.searchParams.has("project");
     const id = project ? query.project : query.ws;
     const location = id && panel.resource(id, project);
-    if (!location) return json({ error: "Unknown workspace or project" }, 404);
+    if (!location || (!location.cwd && !project))
+      return json({ error: "Unknown workspace or project" }, 404);
     const ref = (query.path ?? ".").trim().replaceAll("\\", "/");
     const shared = location.projectId && /^notes(\/|$)/.test(ref) && op === "/api/file";
     const note = () => location.projectId && panel.note(location.projectId, ref);
@@ -196,6 +212,7 @@ export async function resources(
       const data = await note();
       return data ? json({ ...data, ref }) : json({ error: "Note not found" }, 404);
     }
+    if (!location.cwd) return json({ error: "Unknown workspace or project" }, 404);
     const host = device(panel, location.hostId);
     const payload: FileQuery = { op, project, cwd: location.cwd, base: location.base, query };
     let result = await requestFile(host, payload);

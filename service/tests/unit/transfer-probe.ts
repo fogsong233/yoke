@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { ExecutionNode } from "../../src/node/execution";
+import { FakeHost } from "./fakes";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeRtc } from "../../src/node/rtc";
 import { connectClient } from "../../src/transport/client";
@@ -10,25 +14,35 @@ import type { Negotiated } from "../../src/transport/signal";
 import type { Route } from "../../src/transport/route";
 import { TRANSFER_CHUNK, transferReply } from "../../src/protocol/transfer";
 
-export function pooledPost(origin: string, headers: Record<string, string>, page = randomUUID()) {
+export function pooledPost(
+  origin: string,
+  headers: Record<string, string>,
+  page = randomUUID(),
+  share?: { device: string; share: string; version: string },
+) {
   return (
     scope: "peer" | "transfer",
     workspace: string,
     body: unknown,
     extra: Record<string, string> = {},
   ) =>
-    fetch(origin + `/api/${scope}?ws=${encodeURIComponent(workspace)}`, {
-      method: "POST",
-      headers: {
-        Origin: origin,
-        "Content-Type": "application/json",
-        [peerClientHeader]: page,
-        ...headers,
-        ...extra,
+    fetch(
+      origin +
+        `/api/${scope}?` +
+        (share ? new URLSearchParams(share).toString() : "ws=" + encodeURIComponent(workspace)),
+      {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          "Content-Type": "application/json",
+          [peerClientHeader]: page,
+          ...headers,
+          ...extra,
+        },
+        body: JSON.stringify(body),
+        redirect: "manual",
       },
-      body: JSON.stringify(body),
-      redirect: "manual",
-    });
+    );
 }
 
 export async function pooledProbe(
@@ -69,6 +83,216 @@ export async function pooledProbe(
   };
 }
 
+export async function checkDeviceRouting(
+  origin: string,
+  headers: Record<string, string>,
+  first: { device: string; version: string; root: string },
+  secondToken: string,
+  secondVersion: () => string | undefined,
+) {
+  const base = await mkdtemp(join(tmpdir(), "books-peer-"));
+  const name = "same-name.txt";
+  const host = new FakeHost();
+  const url = origin.replace(/^http/, "ws") + "/api/node";
+  let node: ExecutionNode | undefined;
+  try {
+    await writeFile(
+      join(base, "config.toml"),
+      `[server]\nenabled=false\n[node]\nid="twin"\nurl="${url}"\ntoken="${secondToken}"\n[node.shares.books]\npath=${JSON.stringify(base)}\n`,
+    );
+    await writeFile(join(first.root, name), "first");
+    await writeFile(join(base, name), "second");
+    node = new ExecutionNode(base, host);
+    for (let i = 0; i < 200 && !secondVersion(); i++) await delay(20);
+    const other = secondVersion();
+    assert.ok(other);
+    assert.notEqual(other, first.version);
+    const load = (device: string, version: string) =>
+      fetch(
+        origin +
+          "/api/file/raw?" +
+          new URLSearchParams({ device, version, share: "books", path: name }).toString(),
+        { headers },
+      );
+    assert.equal(await (await load(first.device, first.version)).text(), "first");
+    assert.equal(await (await load("twin", other)).text(), "second");
+    assert.equal((await load("twin", first.version)).status, 403);
+    assert.equal((await load(first.device, other)).status, 403);
+    const page = randomUUID();
+    const a = pooledPost(origin, headers, page, {
+      device: first.device,
+      share: "books",
+      version: first.version,
+    });
+    const b = pooledPost(origin, headers, page, { device: "twin", share: "books", version: other });
+    const open = transferReply.parse(
+      await (await a("transfer", "", { op: "open", path: name })).json(),
+    );
+    assert.equal(open.op, "open");
+    const read = { op: "read", id: open.id, offset: 0 };
+    assert.equal((await b("transfer", "", read)).status, 410);
+    const reply = transferReply.parse(await (await a("transfer", "", read)).json());
+    assert.equal(reply.op, "read");
+    assert.equal(Buffer.from(reply.data, "base64").toString(), "first");
+    assert.equal(host.lastSession, null);
+  } finally {
+    node?.close();
+    await rm(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+export async function checkSharedDownload(
+  origin: string,
+  headers: Record<string, string>,
+  device: string,
+  version: string,
+  root: string,
+  revoke?: () => Promise<void>,
+) {
+  const target = { device, share: "books", version };
+  const query = new URLSearchParams(target).toString();
+  const get = (path: string, raw = false, extra = "") =>
+    fetch(
+      origin +
+        "/api/file" +
+        (raw ? "/raw" : "") +
+        "?" +
+        query +
+        "&path=" +
+        encodeURIComponent(path) +
+        extra,
+      { headers },
+    );
+  const large = randomBytes(24 * 1024 * 1024);
+  const tiny = Buffer.from("new page");
+  await writeFile(join(root, "handbook.pdf"), large);
+  await writeFile(join(root, "chapter.txt"), tiny);
+  const photo = "Notes # 讲义 ".repeat(8) + "1.png";
+  const picture = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await writeFile(join(root, photo), picture);
+  const listing = await get(".");
+  assert.equal(listing.status, 200);
+  const text = await listing.text();
+  assert.ok(text.includes("chapter.txt") && !text.includes("config.toml"));
+  assert.doesNotMatch(text, /"path":"[^.]/);
+  assert.ok(text.includes(photo));
+  assert.deepEqual(await (await get(photo)).json(), {
+    kind: "image",
+    path: photo,
+    size: picture.length,
+  });
+  const rawImage = await get(photo, true);
+  assert.equal(rawImage.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await rawImage.arrayBuffer()), picture);
+  assert.equal((await get("../config.toml")).status, 403);
+  assert.equal((await get("chapter.txt", false, "&version=" + version)).status, 400);
+  assert.equal((await get("chapter.txt", false, "&ws=local")).status, 400);
+  assert.equal((await get("handbook.pdf", true)).status, 413);
+  assert.equal(await (await get("chapter.txt", true)).text(), "new page");
+  const post = pooledPost(origin, headers, randomUUID(), target);
+  const other = pooledPost(origin, headers, randomUUID(), target);
+  assert.equal(
+    (await post("transfer", "", { op: "create", dir: ".", name: "invalid", size: 0 })).status,
+    403,
+  );
+  const pool = await pooledProbe(post, "");
+  try {
+    for (const [path, bytes] of [
+      ["handbook.pdf", large],
+      ["chapter.txt", tiny],
+    ] as const) {
+      const response = await post("transfer", "", { op: "open", path });
+      assert.equal(response.status, 200);
+      const opened = transferReply.parse(await response.json());
+      assert.ok(opened.op === "open" && opened.size === bytes.length);
+      const takeover = await other("transfer", "", { op: "read", id: opened.id, offset: 0 });
+      assert.equal(takeover.status, 410);
+      const { blocks } = await pool.bind("", opened.id);
+      try {
+        const hash = createHash("sha256");
+        let offset = 0;
+        while (offset < bytes.length) {
+          const block = await blocks.exchange(offset);
+          assert.ok(block.data.length > 0);
+          offset += block.data.length;
+          hash.update(block.data);
+          if (offset === bytes.length)
+            assert.equal(block.tag, createHash("sha256").update(bytes).digest("hex"));
+        }
+        assert.equal(hash.digest("hex"), createHash("sha256").update(bytes).digest("hex"));
+      } finally {
+        blocks.close();
+        await post("transfer", "", { op: "cancel", id: opened.id });
+      }
+    }
+    if (revoke) {
+      const opened = transferReply.parse(
+        await (await post("transfer", "", { op: "open", path: "handbook.pdf" })).json(),
+      );
+      assert.equal(opened.op, "open");
+      const { blocks } = await pool.bind("", opened.id);
+      try {
+        const first = await blocks.exchange(0);
+        assert.equal(first.data.length, TRANSFER_CHUNK);
+        await revoke();
+        await assert.rejects(async () => blocks.exchange(first.data.length));
+        assert.equal((await get("chapter.txt")).status, 403);
+      } finally {
+        blocks.close();
+      }
+    }
+  } finally {
+    pool.peer.close();
+    await post("peer", "", { op: "close", link: pool.link });
+  }
+}
+
+export async function checkExternalDownload(
+  post: ReturnType<typeof pooledPost>,
+  pool: Awaited<ReturnType<typeof pooledProbe>>,
+  workspace: string,
+) {
+  const folder = await mkdtemp(join(tmpdir(), "outside-download-"));
+  try {
+    const file = join(folder, "Book #1.pdf");
+    const data = randomBytes(TRANSFER_CHUNK + 13);
+    await writeFile(file, data);
+    const path = file.replaceAll("\\", "/");
+    const result = await post("transfer", workspace, { op: "open", path });
+    assert.equal(result.status, 200, await result.clone().text());
+    const opened = transferReply.parse(await result.json());
+    assert.ok(opened.op === "open" && opened.rtc && opened.size === data.length);
+    try {
+      const { blocks, channel } = await pool.bind(workspace, opened.id);
+      try {
+        const first = await blocks.exchange(0);
+        const keep = await post("peer", workspace, { op: "keep", link: pool.link, channel });
+        assert.equal(keep.status, 200);
+        const last = await blocks.exchange(first.data.length);
+        assert.deepEqual(Buffer.concat([first.data, last.data]), data);
+        assert.equal(last.tag, createHash("sha256").update(data).digest("hex"));
+      } finally {
+        blocks.close();
+      }
+    } finally {
+      const cancelled = await post("transfer", workspace, { op: "cancel", id: opened.id });
+      assert.equal(cancelled.status, 200);
+    }
+    const write = await post("transfer", workspace, {
+      op: "create",
+      dir: folder.replaceAll("\\", "/"),
+      name: "forbidden",
+      size: 0,
+    });
+    assert.notEqual(write.status, 200);
+  } finally {
+    await rm(folder, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 export async function checkFileTransfer(
   origin: string,
   headers: Record<string, string>,
@@ -98,7 +322,8 @@ export async function checkFileTransfer(
   assert.equal((await post(upload, {}, url + "&ws=other")).status, 400);
   assert.equal((await post(upload, {}, origin + "/api/transfer?ws=missing")).status, 404);
   assert.equal((await post({ ...upload, dir: ".." })).status, 400);
-  assert.equal((await post({ pad: "a".repeat(400000) })).status, 413);
+  const oversized = await post({ pad: "a".repeat(400000) });
+  assert.equal(oversized.status, 413, (await oversized.text()).slice(0, 250));
   const created = await ok(upload);
   assert.ok(created.op === "create");
   const id = created.id;

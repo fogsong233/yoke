@@ -1,4 +1,5 @@
-import { handleTransfer, transferBodyLimit } from "../core/transfer";
+import { projectNote } from "../../project/local-files";
+import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer";
 import { browserAccess, type BrowserPeers } from "../core/browser-peers";
 import { peerClientHeader } from "../../transport/pool-signal";
 import { DeviceUnavailable } from "../../protocol/channel";
@@ -182,14 +183,50 @@ export class HttpHandler {
         req.method === "GET" &&
         ["/api/file", "/api/file/raw", "/api/diff", "/api/diff/file"].includes(pathname)
       ) {
+        if (shareRequest(url)) {
+          const session = this.auth.transferSession(req);
+          if (!session || !this.peers || req.headers["sec-fetch-site"] === "cross-site")
+            return json(res, 403, { error: "Shared file unavailable." });
+          res.setHeader("Cache-Control", "private, no-store");
+          void this.peers
+            .preview(url, session)
+            .then((response) => {
+              if (!("bytes" in response) || !response.bytes)
+                return json(res, response.status, response.body);
+              const type = MIME[path.win32.extname(response.name).toLowerCase()];
+              res.setHeader(
+                "Content-Type",
+                type?.startsWith("image/") ? type : "application/octet-stream",
+              );
+              res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+              res.setHeader("X-Content-Type-Options", "nosniff");
+              res.end(response.bytes);
+            })
+            .catch(() => json(res, 500, { error: "Shared file unavailable." }));
+          return;
+        }
         const project = url.searchParams.has("project") && !pathname.startsWith("/api/diff");
         const id = url.searchParams.get(project ? "project" : "ws") ?? "";
-        const remote = this.device?.(id, project);
         const input = url.searchParams.get("path") ?? "";
+        const library = this.libraries?.();
+        const source = library?.resource(id, project);
+        const cwd = (project ? this.projectOf(id)?.root : this.cwdOf(id)) ?? source?.cwd;
+        if (cwd === "") {
+          if (!project || pathname !== "/api/file" || !/^notes(\/|$)/.test(input))
+            return json(res, 404, { error: "Unknown file location" });
+          const read = async () =>
+            source ? library?.note(id, input) : projectNote(this.baseDir, id, input);
+          void read()
+            .then((data) =>
+              data
+                ? json(res, 200, { ...data, ref: input })
+                : json(res, 404, { error: "Unknown note" }),
+            )
+            .catch(() => json(res, 404, { error: "Note unavailable" }));
+          return;
+        }
+        const remote = this.device?.(id, project);
         if (remote) {
-          const library = this.libraries?.();
-          const source = library?.resource(id, project);
-          const cwd = (project ? this.projectOf(id)?.root : this.cwdOf(id)) ?? source?.cwd;
           if (!cwd) return json(res, 404, { error: "Unknown workspace" });
           const request: FileQuery = {
             cwd,
@@ -463,7 +500,7 @@ export class HttpHandler {
     { abs: string; ref: string; candidates?: string[] } | { status: number; error: string }
   > {
     const paths = this.projectOf(projectId);
-    if (!paths) return { status: 404, error: "No such project" };
+    if (!paths?.root) return { status: 404, error: "No such project" };
     if (input.length > 4096) return { status: 400, error: "Not a path that can be opened" };
     const abs = resolveProjectPath(input || ".", paths.root, paths.notesDir);
     if (!abs) return { status: 403, error: "Outside the project's repository and notes" };

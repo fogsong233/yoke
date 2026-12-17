@@ -38,6 +38,12 @@ enabled = true
 # proxy = "http://127.0.0.1:7897"
 # token = "..."
 
+# Optional read-only folders for the browser's Devices menu. Configure on
+# this device only. Use an absolute path. Omit the table to share nothing.
+# [node.shares.books]
+# label = "Books"
+# path = "/home/me/Books"  # Windows example: 'D:\Books'
+
 # On the center, one table per remote device (requires auth):
 # [nodes.wsl]
 # label = "Ubuntu WSL"

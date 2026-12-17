@@ -1,3 +1,5 @@
+import { PdfJobs } from "./pdf-jobs";
+import { binding } from "../protocol/task-search";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -28,6 +30,8 @@ import { SystemMonitor } from "./system";
 import { scopedSettings } from "../config/settings";
 import { deviceFile } from "./device-file";
 import { localEndpoint } from "./transfer";
+import { DeviceShares } from "./shares";
+import { sharedRead, shareRef } from "../protocol/shares";
 import { rtcCommand, type TransferRequest } from "../protocol/transfer";
 import { peerOwner, poolCommand, principalId } from "../transport/pool-signal";
 import { Source } from "./library/source";
@@ -46,6 +50,7 @@ function nodeAgent(node: NodeConfig) {
 
 type Entry = { s: HostSessionHandle; account?: string; turn?: number };
 export class ExecutionNode {
+  private searches = new Map<string, () => void>();
   private source?: Source;
   private subscribed = false;
   private config;
@@ -62,12 +67,16 @@ export class ExecutionNode {
   private ws?: WebSocket;
   private stopped = false;
   private transferScope = new AbortController();
+  private readonly shares: DeviceShares;
+  private readonly pdf: PdfJobs;
   private delay = 500;
   constructor(
     private base: string,
-    private host: Host = new LocalHost("local", "Local"),
+    private host: Host = new LocalHost("local", "Local", undefined, base),
   ) {
     this.config = loadConfig(base);
+    this.shares = new DeviceShares(base);
+    this.pdf = new PdfJobs(base, this.shares);
     this.agent = nodeAgent(this.config.node);
     this.account = loadSettings(base).defaultAccount ?? null;
     this.browser = new BrowserController(base, {
@@ -88,7 +97,7 @@ export class ExecutionNode {
       this.source = new Source(
         base,
         (frame) => this.publishFrame(frame),
-        host instanceof LocalHost ? new LocalHost("local", "Local") : host,
+        host instanceof LocalHost ? new LocalHost("local", "Local", undefined, base) : host,
         false,
         (limits) => this.quota.noteCodex(limits),
       );
@@ -107,6 +116,7 @@ export class ExecutionNode {
       (method, data) => this.handle(method, data),
       (online, reset) => {
         if (!online) {
+          for (const stop of this.searches.values()) stop();
           this.transferScope.abort();
           this.transferScope = new AbortController();
         }
@@ -116,6 +126,7 @@ export class ExecutionNode {
         this.refresh = undefined;
         if (reset) this.disposeSessions();
         if (online) {
+          this.shares.configure(this.config.node.shares, this.transferScope.signal);
           this.delay = 500;
           this.refresh = setInterval(() => this.publish(true), 10000);
           this.publish(true);
@@ -139,6 +150,7 @@ export class ExecutionNode {
         if (move && !rotate) throw Error("Use separate credentials for each center");
         if (move || reroute) this.agent = nodeAgent(next.node);
         this.config = next;
+        this.shares.configure(next.node.shares, this.transferScope.signal);
         if (move) {
           clearTimeout(this.timer);
           const ws = this.ws;
@@ -155,6 +167,9 @@ export class ExecutionNode {
           .catch(() => console.error("Node browser setup failed"));
         this.apply();
       } catch {
+        delete this.config.node.shares;
+        this.shares.configure(undefined, this.transferScope.signal);
+        this.publish();
         console.error("Check node config.toml");
       }
     });
@@ -187,7 +202,10 @@ export class ExecutionNode {
     this.channel.notify(
       "settings",
       {
+        ...(this.pdf.program && { pdfImages: true }),
+        taskChat: this.host.getInfo().taskChat ? true : undefined,
         peerPool: 1,
+        shares: this.shares.list(),
         library: this.source?.id,
         metrics: this.metrics,
         accounts: Object.keys(this.config.accounts),
@@ -288,6 +306,53 @@ export class ExecutionNode {
         this.apply();
         return;
       }
+      case "bind_search": {
+        const { library, ...permission } = data as Record<string, unknown>;
+        if (!this.source || !this.subscribed || library !== this.source.id)
+          throw Error("Wrong library");
+        const b = binding.parse(permission);
+        const grant = b.grant;
+        const stop = this.source.bindSearch(
+          b,
+          (filter) => this.channel.call<string>("use_search", { grant, filter }, 17000),
+          () => {
+            this.searches.delete(grant);
+            if (this.channel.connected)
+              this.channel.notify("use_search", { grant }, { replay: false });
+          },
+        );
+        this.searches.set(grant, stop);
+        return;
+      }
+      case "end_search":
+        return this.searches.get((data as { grant: string }).grant)?.();
+      case "stop_metadata":
+        return this.shares.cancelSearch((data as { grant: string }).grant);
+      case "pdf_job":
+        return this.pdf.handle(data, this.transferScope.signal);
+      case "search_metadata":
+        return this.shares.search(data);
+      case "shared_file":
+        return this.shares.read(sharedRead.parse(data));
+      case "shared_transfer":
+      case "shared_rtc":
+      case "shared_peer_pool": {
+        const q = data as {
+          ref: unknown;
+          principal: unknown;
+          command: unknown;
+          owner: unknown;
+          request: TransferRequest;
+        };
+        const files = this.shares.endpoint(
+          shareRef.parse(q.ref),
+          principalId.parse(q.principal),
+          this.transferScope.signal,
+        );
+        if (method === "shared_transfer") return files(q.request);
+        if (method === "shared_rtc") return files.peer!.command(rtcCommand.parse(q.command));
+        return files.peer!.pool!(peerOwner.parse(q.owner), poolCommand.parse(q.command));
+      }
       case "file":
         return deviceFile(data as Parameters<typeof deviceFile>[0], this.base);
       case "rtc": {
@@ -351,7 +416,10 @@ export class ExecutionNode {
         this.sessions.delete(id);
         this.host.destroySession(id);
         return;
+      case "restore_task":
       case "restore": {
+        if ((method === "restore_task") !== !!state.config.task)
+          throw Error("Invalid task session");
         if (this.sessions.has(id)) return;
         state.config.providerEnv = sessionEnvironment(
           this.config,

@@ -76,13 +76,17 @@ export function App() {
   const drafts = useDrafts(server.workspaces, nav);
   const activeId = route.file?.owner ?? route.workspace;
   const active = server.workspaces.find((ws) => ws.id === activeId && !ws.archivedAt);
-  const activeHost = active?.hostId;
+  const activeHost = active?.task ? undefined : active?.hostId;
   const peerOnline =
     !!activeHost &&
     server.connected &&
     server.hosts.some((host) => host.id === activeHost && host.connected);
   useEffect(() => {
-    syncPeerWorkspaces(server.workspaces, server.hosts, server.connected);
+    syncPeerWorkspaces(
+      server.workspaces.filter((w) => !w.task),
+      server.hosts,
+      server.connected,
+    );
   }, [server.workspaces, server.hosts, server.connected]);
   useEffect(() => {
     if (activeId && activeHost && peerOnline) return focusPeer(activeId, activeHost);
@@ -106,7 +110,9 @@ export function App() {
         {route.settings && (server.initialized || route.settings === "Appearance") && (
           <SettingsDialog
             selectedTab={route.settings}
-            peerWorkspaces={route.settings === "P2P" ? server.workspaces : undefined}
+            peerWorkspaces={
+              route.settings === "P2P" ? server.workspaces.filter((w) => !w.task) : undefined
+            }
             activeId={route.file?.owner ?? route.workspace}
             connected={server.connected}
             onTab={(settings) => nav.patch({ settings }, "replace")}

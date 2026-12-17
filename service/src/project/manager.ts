@@ -1,3 +1,5 @@
+import { restrictedProjectTools } from "./task-tools";
+import { taskConfig, taskName, taskRequest, type TaskModel } from "../workspace/tasks";
 import type { RemoteDevice } from "../protocol/device";
 import type { TransferEndpoint } from "../protocol/transfer";
 import { copyFile } from "../workspace/transfer";
@@ -47,6 +49,7 @@ import {
   type PanelApi,
   type HistorySearch,
   type PanelToolset,
+  type PanelTool,
   type StartSessionArgs,
 } from "./tools";
 
@@ -97,8 +100,11 @@ export interface ProjectHost {
   transferEndpoint(workspace: Workspace, principal?: string): TransferEndpoint;
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
+  createTask?(name: string, hostId: string, selection: TaskModel, link?: ProjectLink): Workspace;
   createWorkspace(name: string, cwd: string, link: ProjectLink, hostId?: string): Workspace;
-  remote?(id?: string): Pick<RemoteDevice, "request" | "connected"> | undefined;
+  remote?(
+    id?: string,
+  ): (Pick<RemoteDevice, "request" | "connected"> & { readonly libraryId?: string }) | undefined;
   devices?(): HostInfo[];
   addAgent(
     workspace: Workspace,
@@ -231,6 +237,64 @@ export class ProjectManager {
     return { model, ...(effort && effortLevelsForModel(model).includes(effort) && { effort }) };
   }
 
+  private taskDevices(project?: Project) {
+    return (this.host.devices?.() ?? []).filter(
+      (h) =>
+        h.connected &&
+        h.taskChat &&
+        (!project || h.id === project.hostId || !this.host.remote?.(h.id)?.libraryId),
+    );
+  }
+
+  createTask(input: unknown, fromLead = false): Workspace {
+    const { name, hostId, model, effort, projectId } = taskRequest.parse(input);
+    taskConfig(model, {});
+    if (effort && !effortLevelsForModel(model).includes(effort))
+      throw Error("Invalid conversation effort");
+    const project = projectId ? this.require(projectId) : undefined;
+    if (!this.host.createTask || !this.taskDevices(project).some((h) => h.id === hostId))
+      throw Error("Conversation device unavailable");
+    let link: ProjectLink | undefined;
+    if (project) {
+      const lead = this.leadOf(project.id);
+      if (!project.taskProject || project.archivedAt || !lead?.task || lead.isArchived)
+        throw Error("This project cannot add a task on that device");
+      link = { projectId: project.id, role: "worker", ...(!fromLead && { unreported: true }) };
+    }
+    return this.host.createTask(name, hostId, { model, effort }, link);
+  }
+
+  promoteTask(id: string, name: string): Project {
+    const w = this.host.workspace(id);
+    if (!w?.task || w.isArchived || !w.isQuiet || !w.agents.size)
+      throw Error("Select an active, idle conversation");
+    if (w.projectLink) {
+      const current = this.require(w.projectLink.projectId);
+      if (current.taskProject && current.leadWorkspaceId === w.id && w.projectLink.role === "lead")
+        return current;
+      throw Error("This task already belongs to a project");
+    }
+    if (!this.taskDevices().some((h) => h.id === w.hostId))
+      throw Error("Conversation device unavailable");
+    const project = this.store.create(taskName.parse(name), "");
+    try {
+      project.taskProject = true;
+      project.hostId = w.hostId;
+      project.leadWorkspaceId = w.id;
+      this.store.save(project);
+      w.projectLink = { projectId: project.id, role: "lead" };
+      this.host.saveWorkspaceNow(w);
+    } catch (e) {
+      w.projectLink = undefined;
+      this.store.remove(project.id);
+      throw e;
+    }
+    this.installTools(w);
+    this.changed(project.id);
+    this.host.workspaceChanged(w);
+    return project;
+  }
+
   create(name: string, root: string, model?: string, hostId = "local"): Project {
     const defaults = this.defaultModel(hostId);
     model ??= defaults.model;
@@ -291,7 +355,7 @@ export class ProjectManager {
     const byRoot = new Map<string, Workspace[]>();
     const roots = new Map<string, string>();
     for (const w of this.host.workspaces()) {
-      if (w.projectLink || this.host.remote?.(w.hostId)) continue;
+      if (w.task || w.projectLink || this.host.remote?.(w.hostId)) continue;
       let root = roots.get(w.cwd);
       if (root === undefined) roots.set(w.cwd, (root = this.local.repositoryRoot(w.cwd)));
       const key = JSON.stringify([w.hostId, root]);
@@ -353,7 +417,7 @@ export class ProjectManager {
       if (this.store.get(id)?.archivedAt) this.setArchived(id, false);
       return;
     }
-    if (this.host.remote?.(w.hostId)) return;
+    if (w.task || this.host.remote?.(w.hostId)) return;
     const project = this.ensureFor(w.cwd, undefined, w.hostId);
     w.projectLink = { projectId: project.id, role: "worker", unreported: true };
     const tools = this.toolsFor(w);
@@ -369,7 +433,7 @@ export class ProjectManager {
     project.name = trimmed;
     this.store.save(project);
     const lead = this.leadOf(id);
-    if (lead) {
+    if (lead && !lead.task) {
       lead.name = `${trimmed} · lead`;
       this.host.saveWorkspaceNow(lead);
       this.host.workspaceChanged(lead);
@@ -381,17 +445,18 @@ export class ProjectManager {
     this.changed(id);
   }
 
-  // Deletes the project with its lead and its memory (objectives, notes).
-  // Its worker sessions stay, as plain workspaces.
   delete(id: string): void {
     this.require(id);
     for (const w of this.members(id)) {
-      if (w.projectLink?.role === "lead") {
+      if (!w.task && w.projectLink?.role === "lead") {
         this.host.removeWorkspace(w.id);
         continue;
       }
       w.projectLink = undefined;
-      for (const a of w.agents.values()) a.session.setPanelTools?.(null);
+      for (const a of w.agents.values()) {
+        a.revokeSearch?.();
+        a.session.setPanelTools?.(null);
+      }
       this.dropQueuedFromLead(w);
       this.host.saveWorkspaceNow(w);
       this.host.workspaceChanged(w);
@@ -488,6 +553,7 @@ export class ProjectManager {
   private async stamp(projectId: string, sessionId?: string): Promise<Stamp> {
     const root = this.require(projectId).root;
     const w = sessionId ? this.host.workspace(sessionId) : undefined;
+    if (!root) return { at: Date.now() };
     const cwd = w?.cwd ?? root;
     const remote = this.host.remote?.(w?.hostId ?? this.require(projectId).hostId);
     const commit = remote
@@ -572,9 +638,23 @@ export class ProjectManager {
     return [first, ...panelModels().filter((m) => m !== first)];
   }
 
-  installTools(w: Workspace, agentId?: string) {
-    const tools = this.toolsFor(w);
-    if (!tools) return;
+  installTools(w: Workspace, agentId?: string, search?: PanelTool) {
+    if (!search && w.task)
+      for (const [id, entry] of w.agents) if (!agentId || id === agentId) entry.revokeSearch?.();
+    let tools = this.toolsFor(w);
+    if (search && w.task && agentId) {
+      tools = {
+        ...tools,
+        instructions:
+          (tools?.instructions ?? "") +
+          " You have one user-approved search this turn. Call find_files once for the requested name. Distinguish offline and incomplete results from no matches.",
+        tools: [...(tools?.tools ?? []), search],
+      };
+    }
+    if (!tools) {
+      if (w.task && agentId) w.agents.get(agentId)?.session.setPanelTools?.(null);
+      return;
+    }
     const local = !this.host.remote?.(w.hostId);
     for (const [id, entry] of w.agents) {
       if (agentId !== undefined && agentId !== id) continue;
@@ -583,7 +663,7 @@ export class ProjectManager {
         // Local calls bypass RemoteHost's per-agent authorization.
         const allowed = () => w.agents.get(id) === entry;
         const bound = tools.tools.map((tool) => {
-          if (tool.name !== "start_session" && tool.name !== "send_file") return tool;
+          if (!w.task && tool.name !== "start_session" && tool.name !== "send_file") return tool;
           const handler: typeof tool.handler = (args) =>
             withToolAccess(allowed, () => tool.handler(args));
           return { ...tool, handler };
@@ -598,6 +678,7 @@ export class ProjectManager {
   toolsFor(workspace: Workspace): PanelToolset | null {
     const link = workspace.projectLink;
     const project = link && this.store.get(link.projectId);
+    if (!!workspace.task !== !!project?.taskProject) return null;
     if (!link || !project) return null;
     const tools =
       link.role === "lead"
@@ -615,6 +696,53 @@ export class ProjectManager {
             link.isolated === true,
             link.unreported === true,
           );
+    if (workspace.task) {
+      const lead = link.role === "lead";
+      if (lead && project.leadWorkspaceId !== workspace.id) return null;
+      return restrictedProjectTools(tools, {
+        name: project.name,
+        check: () => {
+          checkToolAccess();
+          if (
+            workspace.projectLink !== link ||
+            this.host.workspace(workspace.id) !== workspace ||
+            workspace.isArchived ||
+            this.store.get(project.id) !== project ||
+            project.archivedAt
+          )
+            throw Error("Task permissions changed");
+        },
+        notes: link.isolated ? undefined : this.store.notes(project.id, !link.unreported),
+        list: () =>
+          JSON.stringify(
+            this.workers(project.id)
+              .filter((w) => w.task && !w.projectLink?.unreported)
+              .map((w) => ({
+                id: w.id,
+                name: w.name,
+                state: sessionState(w),
+                device: w.hostId,
+              })),
+          ),
+        devices: () =>
+          JSON.stringify(
+            this.taskDevices(project).map(({ id, label }) => ({
+              id,
+              label,
+              ...(id === workspace.hostId && { own: true }),
+            })),
+          ),
+        start: lead
+          ? (name, prompt, hostId = workspace.hostId) => {
+              const model = workspace.resolveAgent()?.info.model;
+              const worker = this.createTask({ name, hostId, model, projectId: project.id }, true);
+              this.spaceStart(worker);
+              this.deliver(worker, prompt, ...this.fromLead(project.id, prompt));
+              return "Started task " + worker.id;
+            }
+          : undefined,
+      });
+    }
     if (!link.isolated && !link.unreported) {
       tools.tools.push(
         sendFileTool((id, file) => this.sendFile(workspace, link, project, id, file)),
@@ -1255,7 +1383,7 @@ export class ProjectManager {
   // Any session, by its id: one is only known from a search or a message.
   private readable(sessionId: string): Workspace {
     const w = this.host.workspace(sessionId);
-    if (!w) throw new Error(`No session ${sessionId}`);
+    if (!w || w.task) throw new Error(`No session ${sessionId}`);
     return w;
   }
 
@@ -1270,7 +1398,11 @@ export class ProjectManager {
     const inside = (cwd: string) => roots.some((r) => insideFolder(r, cwd));
     return [...this.host.workspaces()].filter(
       (w) =>
-        w.isArchived && !w.projectLink && w.hostId === (project.hostId ?? "local") && inside(w.cwd),
+        w.isArchived &&
+        !w.task &&
+        !w.projectLink &&
+        w.hostId === (project.hostId ?? "local") &&
+        inside(w.cwd),
     );
   }
 
@@ -1279,7 +1411,7 @@ export class ProjectManager {
   private target(projectId: string, project?: string): Project | null {
     if (project === undefined) return this.require(projectId);
     if (project === "*") return null;
-    const all = this.store.list();
+    const all = this.store.list().filter((p) => !p.taskProject);
     const byId = all.find((p) => p.id === project);
     if (byId) return byId;
     const named = all.filter((p) => p.name.toLowerCase() === project.toLowerCase());
@@ -1300,7 +1432,7 @@ export class ProjectManager {
     const sessions = target
       ? [...new Set([...this.members(target.id), ...(await this.history(target.id))])]
       : [...this.host.workspaces()];
-    return sessions.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    return sessions.filter((w) => !w.task).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   }
 
   private async searchHistory(projectId: string, a: HistorySearch): Promise<string> {
@@ -1499,7 +1631,7 @@ export class ProjectManager {
   }
 
   private listProjects(projectId: string): string {
-    const others = this.store.list().filter((p) => p.id !== projectId);
+    const others = this.store.list().filter((p) => !p.taskProject && p.id !== projectId);
     if (others.length === 0) return "(no other projects)";
     return others
       .map((p) => {
@@ -1513,6 +1645,7 @@ export class ProjectManager {
     if (targetId === projectId) throw new Error("That is this project; use message_session");
     const self = this.require(projectId);
     const other = this.require(targetId);
+    if (other.taskProject || self.taskProject) throw Error("Project not available");
     const lead = this.leadOf(targetId);
     if (!lead) throw new Error(`Project "${other.name}" has no lead`);
     const pair = [projectId, targetId].sort().join(" ");

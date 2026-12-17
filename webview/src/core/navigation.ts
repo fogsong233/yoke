@@ -30,6 +30,8 @@ export interface Route {
   drawer?: boolean;
   look?: boolean;
   create?: boolean;
+  start?: "choose" | "project" | "conversation";
+  devices?: boolean;
   add?: string;
   maximized?: boolean;
 }
@@ -39,7 +41,9 @@ const encodePath = (s: string) => s.split("/").map(enc).join("/");
 export function routeHash(route: Route) {
   const { workspace, settings, board, agents, panel, file } = route;
   if (settings) return "#/settings/" + enc(settings.toLowerCase());
+  if (route.start) return route.start === "choose" ? "#/start" : "#/start/" + route.start;
   if (route.create) return "#/new";
+  if (route.devices) return "#/devices";
   if (board) return "#/project/" + enc(board) + "/board";
   const root = workspace ? "#/workspace/" + enc(workspace) : "#";
   if (route.look) return root + "/appearance";
@@ -76,7 +80,10 @@ export function parseRoute(hash: string): Route {
     if (scope === "settings")
       return { settings: settingsTabs.find((tab) => tab.toLowerCase() === id) ?? "General" };
     if (scope === "project" && id && view === "board") return { board: id };
+    if (scope === "start")
+      return { start: id === "project" || id === "conversation" ? id : "choose" };
     if (scope === "new") return { create: true };
+    if (scope === "devices") return { devices: true };
     if (scope === "drawer") return { drawer: true };
     if (scope === "appearance") return { look: true };
     if (scope !== "workspace" || !id) return {};
@@ -317,7 +324,7 @@ export function useTransient(onClose: () => void, active = true) {
     };
   }, [nav, active]);
 }
-export function useFlag(nav: Navigation, key: "drawer" | "look" | "create" | "sent") {
+export function useFlag(nav: Navigation, key: "drawer" | "look" | "create" | "sent" | "devices") {
   return useCallback(
     (value: boolean) => nav.patch({ [key]: value || undefined }, value ? "push" : "close"),
     [nav, key],

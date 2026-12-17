@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { setupProjects } from "./projectHarness";
 
@@ -121,6 +121,7 @@ it.each(["source grant", "recipient grant", "agent", "removed", "archive", "devi
     await expect(send(worker, peer)).rejects.toThrow(/permission|unavailable/i);
     expect(operations).toEqual(["open", "create", "read", "write", "cancel"]);
     expect(existsSync(file)).toBe(false);
+    expect(existsSync(dirname(file))).toBe(false);
     expect(peer.getMessages().some((m) => m.content.includes("File received"))).toBe(false);
     if (change === "source grant" || change === "agent")
       await expect(previous.handler({ session_id: peer.id, path: "report.txt" })).rejects.toThrow(

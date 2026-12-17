@@ -1,3 +1,4 @@
+import type { FileTarget } from "../../../service/src/protocol/shares";
 import { connectClient } from "../../../service/src/transport/client";
 import type { RtcFactory } from "../../../service/src/transport/peer";
 import {
@@ -94,7 +95,7 @@ export function peerTransfer(
   id: string,
   signal: AbortSignal,
   changed: StatusCallback,
-  target?: { ws: string; hostId?: string },
+  target?: { ws: FileTarget; hostId?: string },
 ) {
   const single = () => legacyPeerTransfer(url, id, signal, changed);
   if (!target) return single();

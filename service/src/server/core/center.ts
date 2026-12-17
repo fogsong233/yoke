@@ -72,7 +72,8 @@ export class ServerCore {
     if (!scanner) {
       const { workspaces, publishGit } = this.center;
       scanner = new FolderScanner<Workspace>(
-        () => [...workspaces.values()].filter((w) => !w.isArchived && w.hostId === host.id),
+        () =>
+          [...workspaces.values()].filter((w) => !w.task && !w.isArchived && w.hostId === host.id),
         (w) => {
           if (host.connected && workspaces.get(w.id) === w && !w.isArchived) publishGit(w);
         },

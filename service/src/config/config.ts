@@ -1,6 +1,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import TOML from "@iarna/toml";
+import { z } from "zod";
+import { shareId } from "../protocol/shares";
 
 export interface ServerConfig {
   remote_uploads_url?: string;
@@ -65,7 +67,22 @@ export interface BrowserConfig {
   idle_timeout?: string;
 }
 
+const configuredShares = z
+  .record(
+    shareId,
+    z
+      .object({
+        label: z.string().trim().min(1).max(128).optional(),
+        path: z
+          .string()
+          .min(1)
+          .refine((p) => path.isAbsolute(p) && !p.includes("\0")),
+      })
+      .strict(),
+  )
+  .refine((items) => Object.keys(items).length <= 64);
 export interface NodeConfig {
+  shares?: z.infer<typeof configuredShares>;
   enabled: boolean;
   portable?: boolean;
   proxy?: string;
@@ -252,6 +269,7 @@ export function parseConfig(raw: string): AppConfig {
     enabled: flag(n?.enabled),
     portable: n?.portable !== undefined && flag(n.portable),
     proxy: nodeProxy(n?.proxy),
+    ...(n?.shares !== undefined ? { shares: configuredShares.parse(n.shares) } : {}),
     id: typeof n?.id === "string" ? n.id : "local",
     url: typeof n?.url === "string" ? n.url : "",
     token: typeof n?.token === "string" ? n.token : "",

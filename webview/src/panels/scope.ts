@@ -1,6 +1,6 @@
 import type { Objective, ObjectiveTask, Project, Workspace } from "../state/useServer";
 import { agentState } from "../workspace/agents";
-import type { FileRoot } from "./FilesPanel";
+import type { FileRoot } from "./file-target";
 
 // What the side panels cover: every session of the active workspace's
 // project (lead first, then the most recently active), or the workspace on
@@ -100,7 +100,7 @@ export const DEFAULT_BRANCH = /^(main|master)$/;
 // The folders the Files panel offers: each live session's working directory
 // (a project's repository and its worktrees), once each.
 export function fileRoots(sessions: Workspace[]): FileRoot[] {
-  const live = sessions.filter((w) => w.archivedAt == null);
+  const live = sessions.filter((w) => w.archivedAt == null && !w.task && w.cwd);
   const multipleHosts = new Set(live.map((w) => w.hostId)).size > 1;
   const seen = new Set<string>();
   const out: FileRoot[] = [];

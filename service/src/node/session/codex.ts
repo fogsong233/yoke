@@ -13,6 +13,8 @@ import { EventEmitter } from "events";
 import * as os from "os";
 import { z } from "zod";
 import { PanelMcpSocket } from "./panel-mcp";
+import { allowedInTask } from "../../protocol/task-tools";
+import { checkTaskPolicy, loginTask, taskLogin, taskProcess, taskProfile } from "./codex-task";
 import { fenced, formatToolUse } from "./claude";
 import {
   AppServerClient,
@@ -73,6 +75,7 @@ export class CodexSession extends EventEmitter {
   // played back, an in-memory server) instead of a real app-server.
   static hooks: {
     transport?: (session: CodexSession) => Transport;
+    loginTransport?: () => Transport;
     capacityRetryDelaysMs?: number[];
   } | null = null;
 
@@ -180,8 +183,12 @@ export class CodexSession extends EventEmitter {
 
   // Revocation applies even to calls from a turn already in progress.
   setPanelTools(tools: PanelToolset | null): void {
+    if (this.config.task && tools) {
+      const permitted = tools.tools.filter((t) => allowedInTask(t.name));
+      tools = permitted.length ? { ...tools, tools: permitted } : null;
+    }
     this.panelTools = tools;
-    if (this.bridge && !tools?.workerReporting) this.bridge.revoked = true;
+    if (this.bridge && (this.config.task || !tools?.workerReporting)) this.bridge.revoked = true;
   }
 
   // What of the provider env is codex's: the server's carries other
@@ -227,9 +234,12 @@ export class CodexSession extends EventEmitter {
 
   private async open(): Promise<AppServerClient> {
     const key = this.launchKey();
+    const env = this.env();
     const transport =
       CodexSession.hooks?.transport?.(this) ??
-      spawnAppServer({ cwd: this.config.cwd, env: this.env() });
+      spawnAppServer(
+        this.config.task ? taskProcess(this.config.cwd, env) : { cwd: this.config.cwd, env },
+      );
     const client: AppServerClient = new AppServerClient(transport, {
       notification: (method, params) => {
         if (client === this.client) this.onNotification(method, params);
@@ -244,6 +254,11 @@ export class CodexSession extends EventEmitter {
     this.client = client;
     try {
       await client.initialize();
+      if (this.config.task) {
+        await loginTask(client, this.config.cwd, () =>
+          taskLogin(env, false, CodexSession.hooks?.loginTransport?.()),
+        );
+      }
       if (client !== this.client) throw new Error("The app-server was replaced while starting.");
       const threadId = await this.openThread(client);
       if (client !== this.client) throw new Error("The app-server was replaced while starting.");
@@ -263,7 +278,9 @@ export class CodexSession extends EventEmitter {
     return {
       cwd: this.config.cwd,
       ...(model && { model: codexModelId(model) }),
-      sandbox: "danger-full-access",
+      ...(this.config.task
+        ? { permissions: taskProfile, runtimeWorkspaceRoots: [] }
+        : { sandbox: "danger-full-access" }),
       approvalPolicy: "never",
       serviceTier: this.serviceTier(),
       ...((window || Object.keys(extra).length) && {
@@ -276,15 +293,14 @@ export class CodexSession extends EventEmitter {
     this.initialInstructions = undefined;
     this.dynamicReporting = false;
     if (this.sessionId) {
-      const extra = this.panelTools?.workerReporting
-        ? await this.workerBridge(client, this.sessionId)
-        : {};
+      const extra = this.needsBridge() ? await this.workerBridge(client, this.sessionId) : {};
       try {
-        const res = await client.request<{ thread: CodexThread }>("thread/resume", {
+        const res = await this.resume(client, {
           threadId: this.sessionId,
           ...this.threadParams(extra),
           excludeTurns: true,
         });
+        if (this.config.task) checkTaskPolicy(res);
         if (res.thread.id !== this.sessionId) throw new Error("Codex resumed a different thread.");
         return this.sessionId;
       } catch (e) {
@@ -306,29 +322,71 @@ export class CodexSession extends EventEmitter {
       }
     }
     this.context = undefined;
-    this.initialInstructions = this.panelTools?.instructions;
-    this.dynamicReporting = !!this.panelTools?.workerReporting;
+    const dynamic = this.config.task ? null : this.panelTools;
+    this.initialInstructions = dynamic?.instructions;
+    this.dynamicReporting = !!dynamic?.workerReporting;
+    const config = this.config.task && this.panelTools ? await this.workerBridge(client, null) : {};
     const res = await client.request<{ thread: CodexThread }>("thread/start", {
-      ...this.threadParams(),
-      ...(this.panelTools && {
-        developerInstructions: this.panelTools.instructions,
-        dynamicTools: [this.panelNamespace(this.panelTools)],
+      ...this.threadParams(config),
+      ...(this.config.task && {
+        environments: [],
+        developerInstructions:
+          "Work in this conversation only. No terminal, filesystem or subagents. Use only the panel tools explicitly authorized in the current turn.",
+      }),
+      ...(dynamic && {
+        developerInstructions: dynamic.instructions,
+        dynamicTools: [this.panelNamespace(dynamic)],
       }),
     });
+    if (this.config.task) checkTaskPolicy(res);
     return res.thread.id;
+  }
+
+  private async resume(client: AppServerClient, params: Record<string, unknown>) {
+    // A retiring app-server can still hold the rollout lock when task permissions change.
+    const backoff = [50, 150, 300, 500, 1000];
+    for (;;) {
+      try {
+        return await client.request<{ thread: CodexThread }>("thread/resume", params);
+      } catch (e) {
+        const wait = backoff.shift();
+        if (
+          !this.config.task ||
+          !wait ||
+          !(e instanceof RpcRequestError) ||
+          e.error.code !== -32600 ||
+          e.message !== `thread ${this.sessionId} already has an active writer`
+        )
+          throw e;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        if (client !== this.client) throw e;
+      }
+    }
+  }
+
+  private needsBridge() {
+    return this.config.task
+      ? !!this.panelTools
+      : !!this.panelTools?.workerReporting && !this.dynamicReporting;
   }
 
   // 0.177.3 restores the original dynamic tools and cannot replace them.
   // A resumed worker may have started read-only. The MCP namespace is
   // stable across resumes so the application context stays unchanged.
-  private async workerBridge(client: AppServerClient, threadId: string) {
-    const name = "agent_team_" + createHash("sha256").update(threadId).digest("hex").slice(0, 16);
-    const socket = PanelMcpSocket.forCodex(threadId, () =>
+  private async workerBridge(client: AppServerClient, threadId: string | null) {
+    const name = this.config.task
+      ? "panel"
+      : "agent_team_" +
+        createHash("sha256")
+          .update(threadId ?? "")
+          .digest("hex")
+          .slice(0, 16);
+    const socket = PanelMcpSocket.forCodex(threadId ?? (() => this.sessionId), () =>
       client === this.client &&
-      threadId === this.sessionId &&
+      (!threadId || threadId === this.sessionId) &&
       this.bridge &&
       !this.bridge.revoked &&
-      this.panelTools?.workerReporting
+      (this.config.task || this.panelTools?.workerReporting)
         ? this.panelTools
         : null,
     );
@@ -392,7 +450,7 @@ export class CodexSession extends EventEmitter {
           await client.request("thread/compact/start", { threadId: this.sessionId });
           return;
         }
-        const needBridge = !!this.panelTools?.workerReporting && !this.dynamicReporting;
+        const needBridge = this.needsBridge();
         if (!this.bridge?.revoked && needBridge === !!this.bridge) {
           await this.startTurn(client, message, generation);
           return;
@@ -411,8 +469,9 @@ export class CodexSession extends EventEmitter {
     const tools = this.panelTools;
     const worker = tools?.workerReporting;
     if (tools?.instructions !== this.initialInstructions) this.initialInstructions = undefined;
-    const context =
-      !this.initialInstructions && worker !== undefined && tools
+    const context = this.config.task
+      ? tools?.instructions || "No panel actions are authorized this turn."
+      : !this.initialInstructions && worker !== undefined && tools
         ? [
             "These current panel instructions supersede any earlier project role and tool permissions.",
             tools.instructions,
@@ -424,6 +483,7 @@ export class CodexSession extends EventEmitter {
     const res = await client.request<{ turn: CodexTurn }>("turn/start", {
       threadId: this.sessionId,
       input: [{ type: "text", text, text_elements: [] }],
+      ...(this.config.task && { environments: [] }),
       ...(context && { additionalContext: { panel: { kind: "application", value: context } } }),
       ...this.turnParams(),
     });
@@ -679,9 +739,25 @@ export class CodexSession extends EventEmitter {
   }
 
   private onRequest(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (this.config.task) {
+      if (method === "account/chatgptAuthTokens/refresh")
+        return this.refreshTaskLogin(params.previousAccountId);
+      return Promise.reject(new Error("Not available in a restricted conversation"));
+    }
     if (method === "item/tool/call")
       return this.callTool(params as unknown as DynamicToolCallParams);
     return Promise.reject(new Error(`agent-team does not answer ${method}`));
+  }
+
+  private async refreshTaskLogin(previous: unknown) {
+    const login = await taskLogin(this.env(), true, CodexSession.hooks?.loginTransport?.());
+    if (login.type !== "chatgptAuthTokens" || (previous && previous !== login.chatgptAccountId))
+      throw Error("Codex login changed. Reopen this conversation.");
+    return {
+      accessToken: login.accessToken,
+      chatgptAccountId: login.chatgptAccountId,
+      chatgptPlanType: login.chatgptPlanType,
+    };
   }
 
   private async callTool(call: DynamicToolCallParams): Promise<DynamicToolCallResponse> {

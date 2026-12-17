@@ -32,6 +32,48 @@ it("resolves identical paths and ignores late completions from another device", 
   fireEvent.click(screen.getByText("Create"));
   expect(create).toHaveBeenCalledWith("repo", "/repo", "right", undefined);
 });
+it.each([true, false])(
+  "warns only for the selected device's active folder without blocking creation (project %s)",
+  (projectOnly) => {
+    const create = vi.fn();
+    const busy = {
+      id: "a",
+      name: "Alice",
+      model: "claude",
+      avatar: "A",
+      color: "#444",
+      isDefault: true,
+      busy: true,
+    };
+    render(
+      <CreateWorkspaceDialog
+        hosts={hosts}
+        onClose={() => {}}
+        onListDirs={() => {}}
+        onCreate={create}
+        projectOnly={projectOnly}
+        initialPath="/repo"
+        dirSuggestions={{ prefix: "", dirs: [] }}
+        workspaces={[{ hostId: "left", cwd: "/repo", id: "left-1", name: "Paper", agents: [busy] }]}
+      />,
+    );
+    const hint = () => document.querySelector(".dialog .folder-activity")?.textContent;
+    expect(hint()).toContain("Paper");
+    const path = screen.getByPlaceholderText("~/workspace/...");
+    fireEvent.change(path, { target: { value: "/repo/another" } });
+    expect(hint()).toBeUndefined();
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "right" } });
+    fireEvent.change(path, { target: { value: "/repo" } });
+    expect(hint()).toBeUndefined();
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "left" } });
+    fireEvent.change(path, { target: { value: "/repo/" } });
+    expect(hint()).toContain("Paper");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Next" } });
+    fireEvent.click(screen.getByText("Create"));
+    expect(create).toHaveBeenCalledWith("Next", "/repo/", "left", undefined);
+  },
+);
+
 it("keeps login at the center and saves project defaults to the chosen node", async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()

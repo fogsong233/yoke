@@ -1007,6 +1007,26 @@ button {
   white-space: nowrap;
 }
 
+.folder-activity {
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 4px;
+  color: var(--warning);
+  font-size: calc(var(--font-size) * 12 / 13);
+  display: flex;
+  gap: 0.3em;
+  white-space: nowrap;
+}
+.folder-activity bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dialog .folder-activity {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+
 .archived-banner {
   display: flex;
   align-items: center;
@@ -5885,4 +5905,25 @@ button.action-target:hover {
     font-size: var(--fs-tag);
     line-height: normal;
   }
+}
+.task-access {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  font-size: var(--fs-small, 12px);
+  padding: 6px 12px;
+  overflow-wrap: anywhere;
+}
+.ws-upgrade-btn {
+  margin-inline-start: auto;
+  border-radius: 24px;
+  font-size: var(--fs-small, 12px);
+  padding: 6px 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  min-width: 0;
 }

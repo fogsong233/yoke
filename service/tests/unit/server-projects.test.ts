@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import WebSocket from "ws";
+import { FakeHost } from "./fakes";
 import type { Message, WorkspaceState, AgentState } from "../../src/workspace/workspace";
 import type { Project } from "../../src/project/store";
 import type { Objective } from "../../src/project/objectives";
@@ -37,6 +38,7 @@ interface Launch {
   effort?: string;
   panel?: { instructions: string; tools: FakeTool[] };
   env?: Record<string, string | undefined>;
+  options: Record<string, unknown>;
   prompts: string[];
   emit: (frame: unknown) => void;
 }
@@ -69,6 +71,7 @@ beforeEach(() => {
         effort: options.effort as string | undefined,
         panel: servers?.panel,
         env: options.env as Launch["env"],
+        options,
         prompts: [],
         emit: (frame) => {
           frames.push(frame);
@@ -311,7 +314,335 @@ const readState = (base: string, id: string): WorkspaceState => {
   return { ...meta, messages };
 };
 
+describe("conversation tasks", () => {
+  it("routes workers both ways and keeps reporting private until granted", async () => {
+    const { base, web } = seed();
+    const { server, frames, send, stop } = await start(base, web);
+    const register = (id: string, connected: boolean, taskChat: boolean) => {
+      const host = new FakeHost();
+      Object.defineProperties(host, { id: { value: id }, connected: { value: connected } });
+      vi.spyOn(host, "getInfo").mockReturnValue({
+        id,
+        label: id,
+        type: "local",
+        connected,
+        taskChat,
+      });
+      server["hostRegistry"].register(host);
+      return host;
+    };
+    const desk = register("desk", true, true);
+    register("gone", false, true);
+    register("plain", true, false);
+    const create = { type: "create_task", hostId: "local", model: "claude-opus-5-5" };
+    const rows = () =>
+      frames
+        .filter((f) => f.type === "workspace_created")
+        .map((f) => f.workspace as WorkspaceState);
+    const errors = () => frames.filter((f) => f.type === "error").map((f) => f.message);
+    const promote = async (hostId: string, name: string) => {
+      const index = rows().length;
+      send({ ...create, hostId, name });
+      await until(() => rows().length > index, name);
+      const workspaceId = rows()[index].id;
+      send({ type: "promote_task", workspaceId, name });
+      const project = () =>
+        frames.find((f) => f.type === "project_updated" && (f.project as Project).name === name)
+          ?.project as Project | undefined;
+      await until(() => !!project(), "promotion");
+      return project()!;
+    };
+    try {
+      const project = await promote("local", "Study");
+      const projectId = project.id;
+      const request = { ...create, hostId: "desk", name: "Helper", projectId };
+      send(request);
+      await until(() => rows().length === 2, "desk worker");
+      expect(rows()[1]).toMatchObject({
+        task: true,
+        cwd: "",
+        hostId: "desk",
+        projectLink: { projectId, role: "worker", unreported: true },
+      });
+      expect(rows()[1].messages?.filter((m) => m.kind !== "system")).toEqual([]);
+      const helper = desk.lastSession!.panelTools!;
+      expect(helper.workerReporting).toBe(false);
+      for (const name of ["report_progress", "start_task", "list_devices"])
+        expect(helper.tools.map((t) => t.name)).not.toContain(name);
+      const invalid = ["mars", "gone", "plain"];
+      for (const hostId of invalid) send({ ...request, hostId });
+      send({ ...request, projectId: "proj-1" });
+      await until(() => errors().length === 4, "device and project refusals");
+      expect(errors()).toEqual([
+        ...invalid.map(() => "Conversation device unavailable"),
+        "This project cannot add a task on that device",
+      ]);
+      const lead = server["workspaces"].get(project.leadWorkspaceId!)!;
+      const tools = server["projects"].toolsFor(lead)!.tools;
+      const tool = (name: string) => tools.find((t) => t.name === name)!;
+      const devices = JSON.parse(await tool("list_devices").handler({})) as { id: string }[];
+      expect(devices.map((d) => d.id)).toEqual(["local", "desk"]);
+      const delegate = (host_id: string) =>
+        tool("start_task").handler({ name: "DeskWork", prompt: "On the desk", host_id });
+      for (const id of [...invalid, ""]) await expect(delegate(id)).rejects.toThrow();
+      expect(rows()).toHaveLength(2);
+      await delegate("desk");
+      await until(() => rows().length === 3 && !!desk.lastSession?.sent.length, "desk assignment");
+      const worker = rows()[2];
+      expect(worker.projectLink).toEqual({ projectId, role: "worker" });
+      expect(desk.lastSession!.sent).toEqual(["[From the project lead]\n\nOn the desk"]);
+      const listed = JSON.parse(await tool("list_tasks").handler({})) as unknown;
+      expect(listed).toEqual([expect.objectContaining({ id: worker.id, device: "desk" })]);
+      const report = desk.lastSession!.panelTools!.tools.find((t) => t.name === "report_progress")!;
+      expect(await report.handler({ text: "scope changed" })).toBe("Sent to the lead.");
+      expect(
+        lead.messages.some(
+          (m) => m.from?.workspaceId === worker.id && m.content.includes("scope changed"),
+        ),
+      ).toBe(true);
+      server["projects"].setReporting(worker.id, false);
+      await expect(report.handler({ text: "late" })).rejects.toThrow("Task permissions changed");
+      const remote = await promote("desk", "Remote");
+      send({ ...create, name: "Nearby", projectId: remote.id });
+      await until(() => rows().length === 5, "reverse assignment");
+      expect(rows()[4]).toMatchObject({
+        hostId: "local",
+        projectLink: { projectId: remote.id, role: "worker", unreported: true },
+      });
+      send({ type: "archive_project", projectId: remote.id });
+      send({ ...create, name: "Late", projectId: remote.id });
+      await until(() => errors().length === 5, "archived project refusal");
+      expect(errors()[4]).toBe("This project cannot add a task on that device");
+      expect(rows()).toHaveLength(5);
+    } finally {
+      stop();
+      await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 20000);
+
+  it("resumes a private conversation, promotes it in place and restricts project tools", async () => {
+    const { base, web } = seed();
+    const model = "claude-opus-5-5";
+    const create = { type: "create_task", hostId: "local", model, name: "Personal" };
+    let s = await start(base, web);
+    const rows = () =>
+      s.frames
+        .filter((f) => f.type === "workspace_created")
+        .map((f) => f.workspace as WorkspaceState);
+    const init = () => s.frames.find((f) => f.type === "init")!;
+    try {
+      expect(init().hosts).toContainEqual(expect.objectContaining({ id: "local", taskChat: true }));
+      s.send({ ...create, model: "codex" });
+      s.send({ ...create, effort: "unsupported" });
+      s.send({ ...create, hostId: "other" });
+      s.send({ ...create, effort: "low" });
+      await until(() => rows().length === 1, "task");
+      expect(rows()).toHaveLength(1);
+      expect(s.frames.filter((f) => f.type === "error")).toHaveLength(3);
+      const [{ id, agents }] = rows();
+      expect(rows()[0]).toMatchObject({ task: true, cwd: "", hostId: "local" });
+      expect(rows()[0].projectLink).toBeUndefined();
+      const who = agents[0].id;
+      s.send({
+        type: "add_agent",
+        workspaceId: id,
+        name: "Friend",
+        avatar: "f",
+        color: "blue",
+        model,
+      });
+      await until(
+        () => s.frames.some((f) => f.type === "agent_added" && f.workspaceId === id),
+        "peer",
+      );
+      for (const suffix of ["file", "file/raw", "diff"]) {
+        const res = await fetch(
+          "http://127.0.0.1:" + s.port + "/api/" + suffix + "?ws=" + id + "&path=.",
+        );
+        expect(res.status).toBe(404);
+      }
+      s.send({ type: "send_message", workspaceId: id, content: "private @one.txt" });
+      await until(
+        () => launches.some((l) => l.prompts.some((p) => p.includes("private"))),
+        "private prompt",
+      );
+      const first = launches.find((l) => l.prompts.some((p) => p.includes("private")))!;
+      expect(first.prompts.join("")).toContain("@one.txt");
+      expect(first.cwd).toContain(path.join(base, ".agent-team", "tasks"));
+      expect(first.options).toMatchObject({
+        effort: "low",
+        tools: [],
+        mcpServers: {},
+        permissionMode: "dontAsk",
+        settingSources: [],
+      });
+      s.stop();
+      const saved = readState(base, id);
+      expect(saved.agents[0].session.config).toMatchObject({
+        effort: "low",
+        task: true,
+        cwd: "",
+        backend: "claude",
+      });
+      saved.agents[0].session.sessionId = "original-thread";
+      saveWorkspace(base, saved);
+      closeHistory(base);
+      s = await start(base, web);
+      expect(
+        (init().workspaces as WorkspaceState[]).find((w) => w.id === id)?.projectLink,
+      ).toBeUndefined();
+      const promote = { type: "promote_task", workspaceId: id, name: "Study" };
+      s.send(promote);
+      s.send(promote);
+      await until(
+        () =>
+          s.frames.some((f) => f.type === "project_updated" && (f.project as Project).taskProject),
+        "promotion",
+      );
+      const project = s.frames.find(
+        (f) => f.type === "project_updated" && (f.project as Project).taskProject,
+      )!.project as Project;
+      expect(project.leadWorkspaceId).toBe(id);
+      expect(rows()).toEqual([]);
+      s.send({ ...create, name: "Manual", projectId: project.id });
+      await until(() => rows().length === 1, "manual worker");
+      expect(rows()[0].projectLink).toMatchObject({
+        role: "worker",
+        projectId: project.id,
+        unreported: true,
+      });
+      s.send({ type: "send_message", workspaceId: id, content: "lead prompt" });
+      await until(
+        () => launches.some((l) => l.prompts.some((p) => p.includes("lead prompt"))),
+        "leader prompt",
+      );
+      const lead = launches.find((l) => l.prompts.some((p) => p.includes("lead prompt")))!;
+      expect(lead.options).toMatchObject({
+        resume: "original-thread",
+        cwd: first.cwd,
+        tools: [],
+        permissionMode: "dontAsk",
+      });
+      const tools = lead.panel!.tools;
+      expect(tools.map((t) => t.name)).toContain("start_task");
+      expect(tools.map((t) => t.name)).toContain("list_devices");
+      expect(lead.options.allowedTools).toContain("mcp__panel__list_devices");
+      expect(tools.map((t) => t.name)).not.toEqual(expect.arrayContaining(["read_session"]));
+      expect(
+        tools.some((t) =>
+          ["send_file", "query_history", "search_history", "start_session"].includes(t.name),
+        ),
+      ).toBe(false);
+      const note = tools.find((t) => t.name === "project_notes")!;
+      await note.handler({ file: "shared/tip.md", content: "The shared note" });
+      const view = (ref: string, raw = false) =>
+        fetch(
+          `http://127.0.0.1:${s.port}/api/file${raw ? "/raw" : ""}?project=${project.id}&path=${encodeURIComponent(ref)}`,
+        );
+      expect(await (await view("notes")).json()).toMatchObject({
+        kind: "dir",
+        entries: [{ name: "shared", dir: true, size: 0 }],
+      });
+      expect(await (await view("notes/shared/tip.md")).json()).toMatchObject({
+        kind: "text",
+        content: "The shared note",
+      });
+      for (const ref of [
+        ".",
+        "config.toml",
+        "notes/../project.json",
+        "notes/shared/../../project.json",
+      ])
+        expect((await view(ref)).ok).toBe(false);
+      expect((await view("notes/shared/tip.md", true)).ok).toBe(false);
+      const result = await tools
+        .find((t) => t.name === "start_task")!
+        .handler({ name: "Automatic", prompt: "Just the assignment" });
+      expect(result.content[0].text).toContain("Started task");
+      await until(() => rows().length === 2, "lead worker");
+      expect(rows()[1].projectLink).toEqual({ role: "worker", projectId: project.id });
+      s.stop();
+      const state = readState(base, id);
+      expect(state.agents.map((a) => a.id)).toEqual([who, expect.any(String)]);
+      expect(state.messages?.some((m) => m.content === "private @one.txt")).toBe(true);
+      s = await start(base, web);
+      expect((init().projects as Project[]).filter((p) => p.taskProject)).toMatchObject([
+        { id: project.id, leadWorkspaceId: id },
+      ]);
+      expect((init().workspaces as WorkspaceState[]).filter((w) => w.task)).toHaveLength(3);
+      s.send({ type: "delete_project", projectId: project.id });
+      await until(() => s.frames.some((f) => f.type === "project_deleted"), "remove project");
+      s.stop();
+      expect(readState(base, id).projectLink).toBeUndefined();
+      expect(readState(base, id).messages?.some((m) => m.content === "private @one.txt")).toBe(
+        true,
+      );
+      s = await start(base, web);
+      expect(
+        (init().workspaces as WorkspaceState[]).filter((w) => w.task && !w.projectLink),
+      ).toHaveLength(3);
+    } finally {
+      s.stop();
+      await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 20000);
+});
+
 describe("server restart with projects", () => {
+  it("retains a legacy worker's thread, archive, attachment and paused queue across two restarts", async () => {
+    const { base, web } = seed({ livePaused: 3600_000, liveQueued: true });
+    const image = { name: "legacy.png", url: "uploads/legacy.png" };
+    const bytes = Buffer.from("legacy attachment");
+    const archived = readState(base, "ws-w");
+    const live = readState(base, "ws-live");
+    try {
+      fs.mkdirSync(path.join(base, "uploads"), { recursive: true });
+      fs.writeFileSync(path.join(base, image.url), bytes);
+      archived.messages![0].images = [image];
+      archived.agents[0].session.sessionId = "existing-thread";
+      archived.projectLink!.unreported = true;
+      saveWorkspace(base, archived);
+      closeHistory(base);
+
+      for (let restart = 0; restart < 2; restart++) {
+        const { frames, send, stop, port } = await start(base, web);
+        try {
+          const init = frames.find((f) => f.type === "init")!;
+          expect(init.projects).toMatchObject([
+            {
+              id: "proj-1",
+              leadWorkspaceId: "ws-lead",
+              objectives: [{ id: "core/o", sessions: ["ws-w", "ws-live"] }],
+            },
+          ]);
+          expect(init.workspaces).toContainEqual(
+            expect.objectContaining({
+              id: archived.id,
+              projectLink: archived.projectLink,
+              archivedAt: archived.archivedAt,
+            }),
+          );
+          send({ type: "load_messages", workspaceId: archived.id });
+          const page = () =>
+            frames.find((f) => f.type === "workspace_messages" && f.workspaceId === archived.id);
+          await until(() => !!page(), "archived page");
+          expect(page()!.messages).toMatchObject(archived.messages!);
+          const response = await fetch(`http://127.0.0.1:${port}/${image.url}`);
+          expect(response.status).toBe(200);
+          expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+          expect(launches).toHaveLength(0);
+        } finally {
+          stop();
+        }
+        expect(readState(base, archived.id).agents[0].session.sessionId).toBe("existing-thread");
+        expect(readState(base, live.id).messages).toEqual(live.messages);
+      }
+    } finally {
+      closeHistory(base);
+      await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("re-attaches the panel tools and delivers to an archived worker without losing its history", async () => {
     const { base, root, web } = seed();
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -576,7 +907,8 @@ describe("server restart with projects", () => {
     const archived = () =>
       frames.filter((f) => f.type === "workspace_archived").map((f) => f.workspaceId);
     const project = () =>
-      frames.filter((f) => f.type === "project_updated").at(-1)?.project as { archivedAt?: number };
+      frames.filter((f) => f.type === "project_updated").at(-1)?.project as
+        { archivedAt?: number | null } | undefined;
     try {
       send({ type: "archive_workspace", workspaceId: "ws-lead" });
       await until(() => frames.some((f) => f.type === "error"), "the refusal");
@@ -586,16 +918,21 @@ describe("server restart with projects", () => {
       expect(archived()).toEqual([]);
 
       send({ type: "archive_project", projectId: "proj-1", archived: true });
-      await until(() => archived().length === 2, "the project's sessions archived");
+      await until(
+        () => archived().length === 2 && project() !== undefined,
+        "project and sessions archived",
+      );
       expect(archived().sort()).toEqual(["ws-lead", "ws-live"]);
-      expect(project().archivedAt).toBeGreaterThan(0);
+      expect(project()?.archivedAt).toBeGreaterThan(0);
 
       send({ type: "unarchive_workspace", workspaceId: "ws-w" });
-      await until(() => project().archivedAt === null, "the project back");
-      const unarchived = frames
-        .filter((f) => f.type === "workspace_unarchived")
-        .map((f) => f.workspaceId);
-      expect(unarchived.sort()).toEqual(["ws-lead", "ws-w"]);
+      const unarchived = () =>
+        frames.filter((f) => f.type === "workspace_unarchived").map((f) => f.workspaceId);
+      await until(
+        () => project()?.archivedAt === null && unarchived().length === 2,
+        "project and sessions restored",
+      );
+      expect(unarchived().sort()).toEqual(["ws-lead", "ws-w"]);
     } finally {
       stop();
       log.mockRestore();

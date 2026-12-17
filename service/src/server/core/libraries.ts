@@ -320,7 +320,8 @@ export class Libraries {
     const parsed = fields.safeParse(raw);
     if (!parsed.success) return;
     const { type, workspaceId, projectId, hostId } = parsed.data;
-    const creating = type === "create_workspace" || type === "create_project";
+    const creating =
+      type === "create_task" || type === "create_workspace" || type === "create_project";
     const o = creating
       ? this.owners.get(hostId ?? "")
       : workspaceId
@@ -330,6 +331,8 @@ export class Libraries {
           : undefined;
     if (!o) return;
     const body = record.parse(raw);
+    if (type === "create_task" && projectId && this.owner(projectId, true) !== o)
+      throw Error("Project belongs to another device");
     if (creating) body.hostId = "local";
     return this.execute(o, body, send);
   }

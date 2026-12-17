@@ -139,6 +139,7 @@ export interface UsageStats {
 }
 
 export interface SessionConfig {
+  task?: true;
   cwd: string;
   backend?: Backend;
   model?: string;

@@ -8,7 +8,12 @@ import { copyFile } from "../../src/workspace/transfer";
 import { ExecutionNode } from "../../src/node/execution";
 import { Server } from "../../src/server/local/server";
 import { FakeHost } from "./fakes";
-import { checkFileTransfer, pooledPost, pooledProbe } from "./transfer-probe";
+import {
+  checkExternalDownload,
+  checkFileTransfer,
+  pooledPost,
+  pooledProbe,
+} from "./transfer-probe";
 import { TRANSFER_CHUNK, transferReply } from "../../src/protocol/transfer";
 import { LinkLost } from "../../src/transport/route";
 import { BrowserPeers } from "../../src/server/core/browser-peers";
@@ -175,6 +180,101 @@ it.each(["local", "remote", "portable"])(
   },
 );
 
+it.each([
+  ["C:\\Work", "D:/Books/sub/test.pdf", "D:/"],
+  ["\\\\nas\\share\\work", "//NAS/share/Books/sub/test.pdf", "//nas/share/"],
+  ["/repo", "/Books/sub/test.pdf", "/"],
+])(
+  "keeps the read grant for %s on its volume through legacy RTC and revocation",
+  async (cwd, path, root) => {
+    const id = randomUUID();
+    const session = { id: "user", allowed: () => true };
+    const access = { session, page: randomUUID() };
+    const ops: string[] = [];
+    const device = {};
+    const endpoint = (dir: string) => {
+      const call: TransferEndpoint = (q) => {
+        ops.push(dir + q.op);
+        if (q.op === "cancel") return Promise.resolve({ op: "cancel" } as const);
+        expect(q).toEqual({ op: "open", path: "Books/sub/test.pdf" });
+        return Promise.resolve({ op: "open", size: 23, id, rtc: true } as const);
+      };
+      call.peer = {
+        device,
+        ice: () => Promise.resolve([]),
+        command: (q) => {
+          ops.push(dir + q.op);
+          return Promise.resolve({ op: "description", sdp: "offer" });
+        },
+      };
+      return call;
+    };
+    const peers = new BrowserPeers(() => ({
+      cwd,
+      hostId: "node",
+      endpoint: endpoint(cwd),
+      downloadAt: endpoint,
+    }));
+    try {
+      const open = { op: "open", path } as const;
+      await expect(peers.filesAt("a", { session })!(open)).rejects.toThrow(/revoked/);
+      const files = peers.filesAt("a", access)!;
+      await expect(files({ op: "open", path: "//unrelated/share/test.pdf" })).rejects.toThrow();
+      await files(open);
+      await files.peer!.command({ op: "offer", id, route: "direct", servers: [] });
+      await peers.revoke(session.id);
+      expect(ops).toEqual([root + "open", root + "offer", root + "cancel"]);
+    } finally {
+      peers.close();
+    }
+  },
+);
+
+it("isolates browser downloads outside the workspace by page and workspace", async () => {
+  const base = mkdtempSync(join(tmpdir(), "browser-download-"));
+  const dir = join(base, "work");
+  mkdirSync(dir);
+  writeFileSync(join(base, "config.toml"), "[server]\nenabled=true\n");
+  const path = join(base, "external.txt").replaceAll("\\", "/");
+  writeFileSync(path, "abc");
+  const server = new Server(0, base, base, { AGENT_TEAM_STUN: "" });
+  try {
+    const origin = "http://127.0.0.1:" + (await server.listening);
+    const a = server["makeWorkspace"]("A", dir, "local");
+    const b = server["makeWorkspace"]("B", dir, "local");
+    const post = pooledPost(origin, {});
+    const other = pooledPost(origin, {});
+    const local = localEndpoint(base, dir);
+    await expect(local({ op: "open", path })).rejects.toThrow();
+    await expect(copyFile(local, local, path, () => {})).rejects.toThrow(/workspace-relative/);
+    for (const invalid of [
+      "../external.txt",
+      path.replace("external.txt", "work/../external.txt"),
+      path.replace("external.txt", "config.toml"),
+      path.replace("external.txt", ".ssh/id_rsa"),
+    ]) {
+      expect(
+        (await post("transfer", a.id, { op: "open", path: invalid })).status,
+      ).toBeGreaterThanOrEqual(400);
+    }
+    const opened = transferReply.parse(
+      await (await post("transfer", a.id, { op: "open", path })).json(),
+    );
+    if (opened.op !== "open") throw Error("Expected download");
+    const read = { op: "read", id: opened.id, offset: 0 };
+    expect((await other("transfer", a.id, read)).status).toBe(410);
+    expect((await post("transfer", b.id, read)).status).toBe(410);
+    expect(await (await post("transfer", a.id, read)).json()).toMatchObject({
+      op: "read",
+      data: "YWJj",
+    });
+    expect((await post("transfer", a.id, read)).status).toBe(410);
+  } finally {
+    server.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 it("isolates handles in a shared directory and closes local files with the center", async () => {
   const base = mkdtempSync(join(tmpdir(), "transfer-scope-"));
   writeFileSync(join(base, "config.toml"), "[server]\nenabled=true\n");
@@ -242,6 +342,7 @@ it.each(["login", "open"])(
       const a = app["makeWorkspace"]("A", base, "local");
       const b = app["makeWorkspace"]("B", base, "local");
       probe = await pooledProbe(post, a.id);
+      await checkExternalDownload(post, probe, a.id);
       const replies = await Promise.all([
         post("transfer", a.id, { op: "open", path: "file.bin" }),
         post("transfer", b.id, { op: "create", dir: ".", name: "copy.bin", size: data.length }),

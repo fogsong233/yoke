@@ -1,3 +1,5 @@
+import { allowedInTask } from "../../protocol/task-tools";
+import { taskOptions } from "./task-options";
 import type {
   BackgroundTask,
   CommandInfo,
@@ -1838,7 +1840,9 @@ export class ClaudeSession extends EventEmitter {
         CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: String(MCP_TEXT_LIMIT),
       };
     }
-    if (this.panelTools && sdk.createSdkMcpServer && sdk.tool) {
+    const panelTools =
+      this.panelTools?.tools.filter((t) => !this.config.task || allowedInTask(t.name)) ?? [];
+    if (this.panelTools && panelTools.length && sdk.createSdkMcpServer && sdk.tool) {
       const { createSdkMcpServer, tool } = sdk;
       opts.mcpServers = {
         panel: createSdkMcpServer({
@@ -1850,7 +1854,7 @@ export class ClaudeSession extends EventEmitter {
           // Always in the prompt: deferred behind tool search, a lead would
           // not know it can start sessions.
           alwaysLoad: true,
-          tools: this.panelTools.tools.map((t) =>
+          tools: panelTools.map((t) =>
             tool(t.name, t.description, t.shape, async (args: Record<string, unknown>) => {
               try {
                 return { content: [{ type: "text" as const, text: await t.handler(args) }] };
@@ -1890,7 +1894,13 @@ export class ClaudeSession extends EventEmitter {
       opts.hooks = { PreToolUse: [{ matcher: [...refused.keys()].join("|"), hooks: [refuse] }] };
     }
 
-    return opts;
+    return this.config.task
+      ? taskOptions(
+          opts,
+          this.config.cwd,
+          panelTools.map((t) => t.name),
+        )
+      : opts;
   }
 }
 

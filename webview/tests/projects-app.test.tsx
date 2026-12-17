@@ -1,6 +1,6 @@
 import "./loadThemes";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, act, fireEvent } from "@testing-library/react";
+import { render, act, fireEvent, cleanup } from "@testing-library/react";
 import { startAppearance, updateAppearance } from "../src/appearance";
 import { App } from "../src/App";
 import type { Message, Project, Workspace } from "../src/state/useServer";
@@ -180,6 +180,71 @@ describe("purging archived workspaces", () => {
   });
 });
 
+describe("parallel work in a shared folder", () => {
+  const active = {
+    id: "a",
+    name: "Alice",
+    model: "claude",
+    avatar: "A",
+    color: "#666",
+    isDefault: true,
+    busy: true,
+  };
+  const hint = () => document.querySelector(".panel-header .folder-activity")?.textContent;
+  it("uses the execution device, exact folder and live agent state without submitting anything", () => {
+    const here = { ...lead, cwd: "D:\\Code\\Book", agents: [active] };
+    const other = { ...worker, cwd: "d:/code/book/", agents: [{ ...active, busy: false }] };
+    const { sock, recv } = boot(
+      [
+        here,
+        other,
+        ws("remote", { hostId: "remote", cwd: here.cwd, agents: [active] }),
+        ws("nested", { cwd: "D:/Code/Book/wt", agents: [active] }),
+        ws("sibling", { cwd: "D:/Code/Books", agents: [active] }),
+        ws("archived", { cwd: here.cwd, archivedAt: NOW, agents: [active] }),
+      ],
+      [project()],
+      here.id,
+    );
+    expect(hint()).toBeUndefined();
+    const state = (state: string) =>
+      recv({ type: "agent_state", agentId: "a", workspaceId: worker.id, state });
+    state("working");
+    expect(hint()).toBe("Active in this folder · modules");
+    state("waiting");
+    expect(hint()).toContain("modules");
+    state("idle");
+    expect(hint()).toBeUndefined();
+    expect(sock.frames().some((f) => f.type === "send_message")).toBe(false);
+  });
+
+  it("keeps Linux path case, handles network paths and ignores a disconnected host", () => {
+    const other = { ...worker, cwd: "/repo/CLICE", agents: [active] };
+    const { recv } = boot([lead, other], [project()], lead.id);
+    expect(hint()).toBeUndefined();
+    recv({ type: "workspace_updated", workspace: { ...lead, cwd: "\\\\Media\\Shared\\book" } });
+    recv({ type: "workspace_updated", workspace: { ...other, cwd: "//media/shared/book/" } });
+    expect(hint()).toContain("modules");
+    recv({
+      type: "hosts_update",
+      hosts: [{ id: "local", type: "local", label: "PC", connected: false }],
+    });
+    expect(hint()).toBeUndefined();
+  });
+
+  it("reports simultaneous agents in the current conversation only while both are active", () => {
+    const { recv } = boot(
+      [{ ...lead, agents: [active, { ...active, id: "b", name: "Isla", isDefault: false }] }],
+      [project()],
+      lead.id,
+    );
+    expect(hint()).toContain("Alice");
+    expect(hint()).toContain("Isla");
+    recv({ type: "agent_state", agentId: "b", workspaceId: lead.id, state: "sleeping" });
+    expect(hint()).toBeUndefined();
+  });
+});
+
 describe("deleting a project", () => {
   it("mentions the sessions it keeps only when there are some", () => {
     boot([lead], [project()], "lead");
@@ -248,6 +313,9 @@ it.each([true, false])(
       const submit = document.querySelector<HTMLButtonElement>('.dialog button[type="submit"]')!;
       expect(path.value).toBe("/repo/clice");
       expect(host.value).toBe("wsl");
+      expect(document.querySelector(".dialog-title")?.textContent).toBe(
+        isProject ? "New Worker task" : "New Workspace",
+      );
       recv({ type: "hosts_update", hosts: [hosts[0], { ...hosts[1], connected: false }] });
       expect(host.value).toBe("wsl");
       expect(submit.disabled).toBe(true);
@@ -686,6 +754,86 @@ describe("files named in a delivered message", () => {
   });
 });
 
+it("opens only the two start choices and creates a named project without an extra worker", () => {
+  const { sock, recv } = boot([], [], "");
+  recv({
+    type: "hosts_update",
+    hosts: [{ id: "desk", label: "Desk", type: "remote", connected: true }],
+  });
+  const entries = document.querySelectorAll(".start-entry");
+  expect(Array.from(entries, (el) => el.querySelector(".start-label")?.textContent)).toEqual([
+    "New conversation",
+    "New project",
+  ]);
+  fireEvent.click(entries[1]);
+  expect(location.hash).toBe("#/start/project");
+  expect(document.querySelector(".dialog-title")?.textContent).toBe("New project");
+  expect(document.querySelectorAll(".dialog input")).toHaveLength(2);
+  fireEvent.change(document.querySelector('[placeholder="Project name"]')!, {
+    target: { value: "Books" },
+  });
+  fireEvent.change(document.querySelector(".path-field input")!, { target: { value: "/books" } });
+  fireEvent.submit(document.querySelector("form.dialog")!);
+  expect(sock.frames().filter((f) => String(f.type).startsWith("create_"))).toEqual([
+    { type: "create_project", name: "Books", path: "/books", hostId: "desk" },
+  ]);
+});
+
+it("offers both choices from an existing conversation and never sends a legacy folder request for a task", () => {
+  const { sock, recv } = boot([lead], [project()], "lead");
+  recv({
+    type: "hosts_update",
+    hosts: [{ id: "desk", label: "Desk", type: "remote", connected: true }],
+  });
+  fireEvent.click(document.querySelector('[title="New workspace"]')!);
+  expect(document.querySelectorAll(".start-entry")).toHaveLength(2);
+  fireEvent.click(document.querySelector(".start-entry")!);
+  expect(location.hash).toBe("#/start/conversation");
+  expect(document.querySelector(".dialog [role=status]")?.textContent).toContain(
+    "Temporary conversations are unavailable on this server.",
+  );
+  expect(document.querySelector<HTMLButtonElement>(".dialog [type=submit]")!.disabled).toBe(true);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(document.querySelector(".dialog")).toBeNull();
+  expect(sock.frames().some((f) => String(f.type).startsWith("create_"))).toBe(false);
+});
+
+it("opens a device with no workspaces and discards a preview when its sharing grant changes", async () => {
+  const folder = { id: "books", label: "Courses", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
+  const host = { id: "desktop", label: "Home", type: "remote", connected: true, shares: [folder] };
+  const fetchFile = vi.fn(() =>
+    Promise.resolve(
+      Response.json({
+        kind: "text",
+        path: "page.txt",
+        content: "device only",
+        size: 11,
+        truncated: false,
+      }),
+    ),
+  );
+  vi.stubGlobal("fetch", fetchFile);
+  const { sock, recv } = boot([], [], "");
+  recv({ type: "hosts_update", hosts: [host] });
+  fireEvent.click(document.querySelector('[aria-label="Devices"]')!);
+  expect(location.hash).toBe("#/devices");
+  fireEvent.click(document.querySelector(".device-share")!);
+  await act(async () => {});
+  expect(document.querySelector(".files-panel")?.textContent).toContain("device only");
+  expect(fetchFile).toHaveBeenCalledWith(
+    "api/file?device=desktop&share=books&version=" + folder.version + "&path=.",
+  );
+  recv({
+    type: "hosts_update",
+    hosts: [{ ...host, shares: [{ ...folder, version: "different" }] }],
+  });
+  expect(document.querySelector(".files-panel")).toBeNull();
+  expect(document.querySelector(".dialog-device-files")?.textContent).toContain("unavailable");
+  expect(sock.frames().map((f) => f.type)).not.toContain("create_workspace");
+  expect(sock.frames().map((f) => f.type)).not.toContain("create_project");
+  expect(sock.frames().map((f) => f.type)).not.toContain("send_message");
+});
+
 describe("Bloom device routing", () => {
   it.each([false, true])("creates in the selected remote group, project=%s", (isProject) => {
     vi.stubGlobal("matchMedia", (query: string) =>
@@ -772,4 +920,109 @@ it("does not offer another device's accounts or quota when a workspace loses its
   recv({ type: "hosts_update", hosts: [windows] });
   expect(document.querySelector('[aria-label="Account"]')).toBeNull();
   expect(document.querySelector(".sidebar")?.textContent).not.toContain("Codex");
+});
+
+it.each(["project-first", "task-first"])(
+  "keeps the open chat in place when it becomes the project leader (%s)",
+  (order) => {
+    const original = location.href;
+    const peers = ["Alice", "Isla"].map((name, i) => ({
+      id: "agent-" + i,
+      name,
+      model: "claude",
+      avatar: name[0],
+      color: "#444",
+      isDefault: !i,
+    }));
+    const chat = ws("task", { name: "Reading", agents: peers });
+    const quote = { id: "m1", agentId: null, content: "Keep these notes" };
+    localStorage.setItem("agent-team.draft.task", "Next question");
+    localStorage.setItem("agent-team.draft.quote.task", JSON.stringify(quote));
+    history.replaceState(null, "", "#/workspace/task");
+    try {
+      const { sock, recv } = boot([chat], [], chat.id);
+      recv({
+        type: "workspace_messages",
+        workspaceId: chat.id,
+        messages: [{ ...fromMsg(undefined), ...quote }],
+        hasMore: false,
+      });
+      frame();
+      const input = document.querySelector("textarea");
+      expect(input?.value).toBe("Next question");
+      expect(document.querySelector(".ws-archive-btn")).not.toBeNull();
+      const before = sock.frames().filter((f) => f.type === "load_messages");
+      const board = {
+        type: "project_updated",
+        project: project({ leadWorkspaceId: chat.id, root: chat.cwd, name: "Study" }),
+      };
+      const promoted = {
+        type: "workspace_updated",
+        workspace: { ...chat, projectLink: { role: "lead", projectId: "p1" } },
+      };
+      for (const event of order === "project-first" ? [board, promoted] : [promoted, board]) {
+        recv(event);
+        frame();
+        expect(document.querySelector("textarea")).toBe(input);
+        expect(input?.value).toBe("Next question");
+        expect(document.querySelector(".quote-bar-preview")?.textContent).toBe(quote.content);
+        expect(document.querySelector(".messages")?.textContent).toContain(quote.content);
+        expect(location.hash).toBe("#/workspace/task");
+      }
+      expect(document.querySelector(".ws-archive-btn")).toBeNull();
+      expect(document.querySelectorAll(".ws-group-project")).toHaveLength(1);
+      expect(sock.frames().filter((f) => f.type === "load_messages")).toEqual(before);
+      expect(
+        sock
+          .frames()
+          .filter((f) =>
+            ["create_project", "create_workspace", "send_message", "set_reporting"].includes(
+              String(f.type),
+            ),
+          ),
+      ).toEqual([]);
+    } finally {
+      history.replaceState(null, "", original);
+    }
+  },
+);
+
+it("keeps the legacy worker link, draft and report choice across remounts", () => {
+  const url = location.href;
+  const legacy: Workspace = {
+    ...worker,
+    projectLink: { projectId: "p1", role: "worker", unreported: true },
+  };
+  const quote = { id: "m1", agentId: null, content: "original message" };
+  localStorage.setItem("agent-team.draft.w1", "unsent reply");
+  localStorage.setItem("agent-team.draft.quote.w1", JSON.stringify(quote));
+  history.replaceState(null, "", "#/workspace/w1/message/m1");
+  const verify = (sock: FakeSocket) => {
+    const frames = sock.frames();
+    expect(frames).toContainEqual(
+      expect.objectContaining({ type: "load_messages", workspaceId: "w1" }),
+    );
+    expect(document.querySelector("textarea")?.value).toBe("unsent reply");
+    expect(document.querySelector(".quote-bar-preview")?.textContent).toBe(quote.content);
+    expect(document.querySelector(".ws-report-btn")?.getAttribute("aria-pressed")).toBe("false");
+    for (const type of ["set_reporting", "create_workspace", "send_message"])
+      expect(frames.map((f) => f.type)).not.toContain(type);
+  };
+  const mount = () => {
+    const { sock, recv } = boot([lead, legacy], [project()], "lead");
+    recv({
+      type: "workspace_messages",
+      workspaceId: "w1",
+      messages: [{ ...fromMsg(undefined), ...quote }],
+    });
+    frame();
+    return sock;
+  };
+  try {
+    verify(mount());
+    cleanup();
+    verify(mount());
+  } finally {
+    history.replaceState(null, "", url);
+  }
 });

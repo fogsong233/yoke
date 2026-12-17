@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, lstatSync, chmodSync } from "node:fs";
+import { join } from "node:path";
+import { taskConfig } from "../../workspace/tasks";
+import { windowsPermissions } from "../platform/windows-permissions";
 import type { Host, HostInfo, HostSessionHandle } from "../../protocol/host";
 import { ClaudeSession } from "./claude";
 import type { SessionConfig, SessionState } from "../../protocol/session";
@@ -16,16 +21,29 @@ export class LocalHost implements Host {
     ClaudeSession | CodexSession | CursorSession | AgySession | QoderSession
   >();
 
-  constructor(id: string, label: string) {
+  constructor(
+    id: string,
+    label: string,
+    private readonly shares?: () => HostInfo["shares"],
+    private readonly base?: string,
+  ) {
     this.id = id;
     this.label = label;
   }
 
   getInfo(): HostInfo {
-    return { id: this.id, label: this.label, type: this.type, connected: this.connected };
+    return {
+      id: this.id,
+      label: this.label,
+      type: this.type,
+      connected: this.connected,
+      ...(this.base && { taskChat: true }),
+      ...(this.shares && { shares: this.shares() }),
+    };
   }
 
   createSession(agentId: string, config: SessionConfig): HostSessionHandle {
+    if (config.task) config = this.restricted(agentId, config);
     const session =
       config.backend === "codex"
         ? new CodexSession(config)
@@ -40,6 +58,23 @@ export class LocalHost implements Host {
     return session;
   }
 
+  private restrictDir?: ReturnType<typeof windowsPermissions>;
+  private restricted(id: string, config: SessionConfig) {
+    if (!this.base) throw Error("Conversation directory unavailable");
+    const safe = taskConfig(config.model ?? "", config);
+    let dir = this.base;
+    for (const segment of [".agent-team", "tasks", createHash("sha256").update(id).digest("hex")]) {
+      dir = join(dir, segment);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (!lstatSync(dir).isDirectory()) throw Error("Invalid task directory");
+      if (segment !== ".agent-team") {
+        if (process.platform === "win32") (this.restrictDir ??= windowsPermissions())(dir, true);
+        else chmodSync(dir, 0o700);
+      }
+    }
+    return { ...safe, cwd: dir };
+  }
+
   destroySession(agentId: string): void {
     const s = this.sessions.get(agentId);
     if (s) {
@@ -49,6 +84,7 @@ export class LocalHost implements Host {
   }
 
   restoreSession(agentId: string, state: SessionState): HostSessionHandle {
+    if (state.config.task) state = { ...state, config: this.restricted(agentId, state.config) };
     const session =
       state.config.backend === "codex"
         ? CodexSession.fromState(state)

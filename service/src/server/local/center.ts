@@ -1,8 +1,11 @@
+import { TaskSearches } from "../core/task-search";
 import { DeviceUnavailable } from "../../protocol/channel";
 import { remoteEndpoint } from "../../workspace/transfer";
 import { iceProvider, type IceOptions } from "../../transport/ice";
 import type { IceProvider } from "../../transport/signal";
 import type { localEndpoint } from "../../node/transfer";
+import type { DeviceShares } from "../../node/shares";
+import { sharedDevice } from "../core/files";
 import { ServerCore } from "../core/center";
 import { BrowserPeers, browserPrincipal, peerResourcesChanged } from "../core/browser-peers";
 import { localUploads } from "./uploads";
@@ -48,9 +51,11 @@ export class LocalCenter extends LocalWorkspaces {
   private alive = new WeakSet<WebSocket>();
   private readonly auth: Auth;
   private readonly peers: BrowserPeers;
+  private readonly shares?: DeviceShares;
   private readonly http: HttpHandler;
   private readonly quota?: QuotaMonitor;
   private system = new SystemMonitor();
+  private readonly searches: TaskSearches;
   private readonly core: ServerCore;
   private readonly ice: IceProvider;
   private readonly browser?: BrowserController;
@@ -61,6 +66,7 @@ export class LocalCenter extends LocalWorkspaces {
     webDir: string,
     execution?: {
       localEndpoint: typeof localEndpoint;
+      DeviceShares: typeof DeviceShares;
       LocalHost: typeof LocalHost;
       QuotaMonitor: typeof QuotaMonitor;
       BrowserController: typeof BrowserController;
@@ -71,6 +77,8 @@ export class LocalCenter extends LocalWorkspaces {
     this.ice = iceProvider(ice);
     if (this.config.node.enabled) {
       if (!execution) throw Error("Local execution requires the combined build");
+      const shares = (this.shares = new execution.DeviceShares(baseDir));
+      shares.configure(this.config.node.shares, this.transferScope.signal);
       this.localFiles = (cwd, id, principal) =>
         execution.localEndpoint(
           baseDir,
@@ -82,7 +90,9 @@ export class LocalCenter extends LocalWorkspaces {
           true,
         );
       for (const [id, cfg] of Object.entries(this.config.hosts))
-        this.hostRegistry.register(new execution.LocalHost(id, cfg.label));
+        this.hostRegistry.register(
+          new execution.LocalHost(id, cfg.label, () => shares.list(), baseDir),
+        );
       this.quota = new execution.QuotaMonitor(
         () => this.config.accounts,
         undefined,
@@ -97,6 +107,13 @@ export class LocalCenter extends LocalWorkspaces {
         console.error("[browser] setup failed:", e instanceof Error ? e.message : String(e));
       });
     }
+    this.searches = new TaskSearches({
+      projects: this.projects,
+      tasks: this.workspaces,
+      remote: (id) => this.remote(id),
+      local: (id) => (this.hostRegistry.get(id)?.type === "local" ? this.shares : undefined),
+      library: () => this.libraries,
+    });
     this.initHosts();
     this.core = new ServerCore({
       workspaces: this.workspaces,
@@ -109,21 +126,37 @@ export class LocalCenter extends LocalWorkspaces {
     this.peers = new BrowserPeers(
       (id, access) => {
         const w = this.workspaces.get(id) ?? this.libraries?.resource(id, false);
-        if (!w) return;
+        if (!w?.cwd) return;
         const { cwd, hostId, archivedAt } = w;
         const host = this.hostRegistry.get(hostId);
         if (!host?.connected) throw new DeviceUnavailable(503);
         const principal = browserPrincipal(access, hostId);
-        const endpoint =
-          host instanceof RemoteHost
-            ? remoteEndpoint(host, cwd, id, principal)
-            : host.type === "local"
-              ? this.localFiles?.(cwd, id, principal)
-              : undefined;
-        if (!endpoint) throw new DeviceUnavailable(503);
-        return { cwd, hostId, archivedAt, endpoint };
+        const filesAt = (root: string) => {
+          const endpoint =
+            host instanceof RemoteHost
+              ? remoteEndpoint(host, root, id, principal)
+              : host.type === "local"
+                ? this.localFiles?.(root, id, principal)
+                : undefined;
+          if (!endpoint) throw new DeviceUnavailable(503);
+          return endpoint;
+        };
+        return { cwd, hostId, archivedAt, endpoint: filesAt(cwd), downloadAt: filesAt };
       },
       (hostId) => !!this.hostRegistry.get(hostId)?.connected,
+      (target) => {
+        const host = this.hostRegistry.get(target.device);
+        if (!host?.connected) return;
+        const local = this.shares;
+        if (host.type === "local" && local)
+          return sharedDevice(target, undefined, {
+            shares: local.list(),
+            read: (q) => local.read(q),
+            endpoint: (ref, principal) =>
+              local.endpoint(ref, principal, this.transferScope.signal, this.ice),
+          });
+        return sharedDevice(target, this.remote(target.device));
+      },
     );
     this.watchConfig();
 
@@ -230,10 +263,12 @@ export class LocalCenter extends LocalWorkspaces {
   }
   private newRemote(id: string, label: string) {
     const h = new RemoteHost(id, label, localUploads(this.uploadsDir), () => {
+      this.searches.changed(h);
       this.libraries?.changed(h);
       this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
       this.core.connectionChanged(h);
     });
+    this.searches.attach(h);
     h.ice = this.ice;
     return h;
   }
@@ -266,6 +301,7 @@ export class LocalCenter extends LocalWorkspaces {
     this.libraries.attach(h);
   }
   protected refreshPr(w: Workspace) {
+    if (w.task) return;
     const host = this.remote(w.hostId);
     if (host) this.core.requestPrRefresh(host, w.cwd);
     else this.git.requestPrRefresh(w.cwd);
@@ -369,6 +405,7 @@ export class LocalCenter extends LocalWorkspaces {
             : Buffer.from(raw);
         const msg = JSON.parse(buf.toString()) as Record<string, unknown>;
         const reply: Reply = (body) => this.sendJson(ws, body);
+        if (this.searches.route(ws, msg, reply)) return;
         const routed = this.libraries?.route(msg, reply);
         if (routed) void this.route(reply, () => routed);
         else void this.handleMessage(reply, msg);
@@ -378,6 +415,7 @@ export class LocalCenter extends LocalWorkspaces {
     });
 
     ws.on("close", () => {
+      this.searches.close(ws);
       this.uiClients.delete(ws);
       if (this.uiClients.size === 0) this.stopClientPolling();
     });
@@ -493,8 +531,11 @@ export class LocalCenter extends LocalWorkspaces {
           if (!this.config.nodes[id]) this.attachLibrary(this.remote(id)!);
         }
         this.config = next;
+        this.shares?.configure(next.node.shares, this.transferScope.signal);
         this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
       } catch (e) {
+        this.shares?.configure(undefined, this.transferScope.signal);
+        this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
         this.broadcastUI({
           type: "error",
           message: "config.toml reload failed. Check the configuration on the center.",
@@ -563,6 +604,7 @@ systemctl --user restart agent-team-server
 
   close(): void {
     this.stopClientPolling();
+    this.searches.close();
     this.peers.close();
     for (const h of this.hostRegistry.getAll()) if (h instanceof RemoteHost) h.channel.close();
     this.browser?.close();

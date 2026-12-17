@@ -1,6 +1,7 @@
 import type { IceProvider } from "../../transport/signal";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
+import { sharedFolders } from "../../protocol/shares";
 import type { Host, HostSessionHandle } from "../../protocol/host";
 import type { SessionConfig, SessionState, StreamEvent } from "../../protocol/session";
 import type { PanelToolset } from "../../project/tools";
@@ -22,6 +23,7 @@ import { Channel, DeviceUnavailable } from "../../protocol/channel";
 export class RemoteHost implements Host, RemoteDevice {
   ice?: IceProvider;
   libraryId?: string;
+  onTaskSearch?: (raw: unknown) => Promise<string> | void;
   onLibrary?: (payload: unknown) => boolean;
   private ready = false;
   commands = mergeLocalCommands([]);
@@ -38,6 +40,7 @@ export class RemoteHost implements Host, RemoteDevice {
   ) {
     this.channel = new Channel(
       (method, payload) => {
+        if (method === "use_search" && this.onTaskSearch) return this.onTaskSearch(payload);
         if (method === "library_event") {
           if (
             this.channel.connected &&
@@ -56,7 +59,10 @@ export class RemoteHost implements Host, RemoteDevice {
           const subscribe =
             libraryId && this.onLibrary && (!this.ready || libraryId !== this.libraryId);
           this.settings = {
+            pdfImages: data.pdfImages === true ? true : undefined,
+            taskChat: data.taskChat === true ? true : undefined,
             peerPool: data.peerPool === 1 ? 1 : undefined,
+            shares: sharedFolders.safeParse(data.shares).data,
             metrics: metrics.safeParse(data.metrics).data,
             accounts: z.array(z.string()).parse(data.accounts),
             defaultAccount: z.string().nullable().parse(data.defaultAccount),
@@ -209,7 +215,11 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     this.sending = false;
     this.emit("activity", null);
     this.emit("runState", "idle");
-    this.host.channel.notify("restore", { id: this.id, state: this.state, account: this.account });
+    this.host.channel.notify(this.state.config.task ? "restore_task" : "restore", {
+      id: this.id,
+      state: this.state,
+      account: this.account,
+    });
     if (this.tools) this.setPanelTools(this.tools);
     if (uncertain)
       this.emit("event", {

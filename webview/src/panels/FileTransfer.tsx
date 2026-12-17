@@ -4,6 +4,8 @@ import type { TransferRequest, TransferReply } from "../../../service/src/protoc
 import { RAW_LIMIT } from "../../../service/src/protocol/files";
 import { hasReadyPeer, peerClientHeaders, peerTransfer } from "./peer-transfer";
 import type { ConnectionStatus, Route } from "../../../service/src/transport/route";
+import type { FileTarget } from "../../../service/src/protocol/shares";
+import { fileQuery } from "./file-target";
 import { recordTransfer } from "../state/peerStatus";
 import { formatSize } from "../format";
 import { Icon } from "./Icon";
@@ -50,9 +52,9 @@ export function saveBlob(parts: BlobPart[], name: string) {
   }
 }
 
-type Download = { size: number; raw: string; inWorkspace: boolean };
+type Download = { size: number; raw: string };
 
-async function downloadRaw(ws: string, download: Download, name: string, signal: AbortSignal) {
+async function downloadRaw(ws: FileTarget, download: Download, name: string, signal: AbortSignal) {
   const started = performance.now();
   const res = await fetch(download.raw, { mode: "same-origin", redirect: "error", signal });
   if (res.status === 413) throw Error("The file grew. Reopen it to download over P2P.");
@@ -71,7 +73,7 @@ async function downloadRaw(ws: string, download: Download, name: string, signal:
 }
 
 async function transfer(
-  ws: string,
+  ws: FileTarget,
   hostId: string | undefined,
   path: string,
   file: File | undefined,
@@ -79,7 +81,7 @@ async function transfer(
   progress: (value: Progress) => void,
 ) {
   const name = file?.name ?? path.split("/").at(-1)!;
-  const url = "api/transfer?ws=" + encodeURIComponent(ws);
+  const url = "api/transfer?" + fileQuery(ws);
   async function call<T extends TransferRequest>(request: T) {
     const res = await fetch(url, {
       method: "POST",
@@ -244,7 +246,7 @@ export function FileTransfer({
   download,
   refresh,
 }: {
-  ws: string;
+  ws: FileTarget;
   hostId?: string;
   path: string;
   download?: Download;
@@ -268,14 +270,9 @@ export function FileTransfer({
     setProgress({ offset: 0, name: file?.name ?? path.split("/").at(-1)! });
     setError("");
     try {
-      if (download) {
-        const ready = download.inWorkspace && hasReadyPeer(ws, hostId);
-        if (!ready && download.size < RAW_LIMIT) {
-          await downloadRaw(ws, download, path.split("/").at(-1)!, controller.signal);
-          return;
-        }
-        if (!download.inWorkspace)
-          throw Error("Open this file in its own workspace to download over P2P.");
+      if (download && !hasReadyPeer(ws, hostId) && download.size < RAW_LIMIT) {
+        await downloadRaw(ws, download, path.split("/").at(-1)!, controller.signal);
+        return;
       }
       await transfer(ws, hostId, path, file, controller.signal, setProgress);
       if (file && !controller.signal.aborted) refresh();

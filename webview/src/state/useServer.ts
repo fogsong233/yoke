@@ -1,3 +1,4 @@
+import type { SearchGrant, SearchRun } from "../../../service/src/protocol/task-search";
 import { Outbox, isExpired } from "./outbox";
 import { Delivery } from "./delivery";
 import { useState, useEffect, useRef, useCallback } from "react";
@@ -245,6 +246,7 @@ export interface Project {
   // Filed away: listed apart in the sidebar.
   archivedAt?: number | null;
   objectives: Array<Objective | BrokenObjective>;
+  taskProject?: true;
 }
 
 export interface Message {
@@ -314,6 +316,7 @@ export interface BackgroundTask {
 }
 
 export interface HostInfo {
+  shares?: import("../../../service/src/protocol/shares").ShareInfo[];
   metrics?: DeviceMetrics;
   commands?: CommandInfo[];
   accounts?: string[];
@@ -324,6 +327,8 @@ export interface HostInfo {
   type: "local" | "remote";
   connected: boolean;
   reconnects?: number;
+  taskChat?: boolean;
+  pdfImages?: boolean;
 }
 
 export interface HostConfig {
@@ -352,6 +357,7 @@ export interface Workspace {
   projectLink?: ProjectLink;
   // A worker stopped on the user's reply (its task asked them something).
   awaitsUser?: boolean;
+  task?: true;
   // Messages since any client last showed the session (the server counts).
   unread?: number;
   // Client only: bumped each time a client marks the session seen.
@@ -434,6 +440,20 @@ function resolveWsUrl(): string {
   return `${proto}//${loc.host}${loc.pathname}`;
 }
 
+export type TaskSearch = {
+  pdf?: {
+    state: "sending" | "extracting" | "done" | "failed";
+    destination: string;
+    result?: import("../../../service/src/protocol/task-pdf").PdfResult;
+  };
+  workspaceId: string;
+  agentId: string;
+  requestId: number;
+  targets: SearchGrant["targets"];
+  runs: (SearchRun & { retained?: boolean })[];
+  state: "ready" | "searching" | "done" | "requesting";
+};
+
 export function useServer() {
   const managedCenter = import.meta.env.MODE === "cloudflare";
   const signingOut = useRef(false);
@@ -456,6 +476,8 @@ export function useServer() {
     SystemStatus | Pick<SystemStatus, "quota"> | null
   >(null);
   const [archiveAfterDays, setArchiveAfterDays] = useState<number>(0);
+  const [taskSearch, setTaskSearch] = useState<TaskSearch | null>(null);
+  const nextSearch = useRef(0);
   const [lastError, setLastError] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<{ query: string; hits: SearchHit[] }>({
     query: "",
@@ -536,7 +558,54 @@ export function useServer() {
   const handleServerMessage = useCallback(
     (msg: Record<string, unknown>) => {
       switch (msg.type) {
+        case "task_pdf_status": {
+          if (
+            msg.state === "failed" ||
+            msg.state === "sending" ||
+            msg.state === "extracting" ||
+            msg.state === "done"
+          ) {
+            setTaskSearch((prev) =>
+              prev && prev.requestId === msg.requestId && prev.pdf?.destination === msg.destination
+                ? { ...prev, pdf: msg as TaskSearch["pdf"] }
+                : prev,
+            );
+          }
+          break;
+        }
+        case "task_search_status": {
+          if (msg.state === "failed")
+            setLastError(
+              typeof msg.error === "string" ? msg.error : "Search permission unavailable",
+            );
+          setTaskSearch((prev) => {
+            if (
+              !prev ||
+              prev.workspaceId !== msg.workspaceId ||
+              prev.agentId !== msg.agentId ||
+              prev.requestId !== msg.requestId
+            )
+              return prev;
+            if (msg.state === "ready" || msg.state === "searching" || msg.state === "done") {
+              const update = (msg.runs ?? []) as SearchRun[];
+              return {
+                ...prev,
+                state: msg.state,
+                runs: prev.targets.flatMap(
+                  (target) =>
+                    update.find((run) => run.device === target.device) ??
+                    prev.runs.find((run) => run.device === target.device) ??
+                    [],
+                ),
+              };
+            }
+            if (msg.state === "closed" && prev.state === "done") return prev;
+            return null;
+          });
+          break;
+        }
         case "init": {
+          setTaskSearch(null);
           setInitialized(true);
           const buildId = msg.buildId as string | undefined;
           if (buildId && buildIdRef.current && buildIdRef.current !== buildId) {
@@ -1053,6 +1122,7 @@ export function useServer() {
   }, [workspaces, flushDetailRefetches]);
 
   const markDisconnected = useCallback(() => {
+    setTaskSearch(null);
     setConnected(false);
     setSystemStatus((prev) => prev && { quota: prev.quota });
     setHosts((prev) =>
@@ -1274,6 +1344,76 @@ export function useServer() {
     createWorkspace: useCallback(
       (name: string, path: string, hostId?: string, projectName?: string) =>
         send({ type: "create_workspace", name, path, hostId, projectName }),
+      [send],
+    ),
+    createProject: useCallback(
+      (name: string, path: string, hostId?: string) =>
+        send({ type: "create_project", name, path, hostId }),
+      [send],
+    ),
+    taskSearch,
+    extractImages: useCallback(
+      (search: TaskSearch, device: string, revision: string, destination: string) => {
+        const { workspaceId, agentId, requestId } = search;
+        if (
+          send({
+            type: "extract_images",
+            workspaceId,
+            agentId,
+            requestId,
+            device,
+            revision,
+            destination,
+            allowRead: true,
+            allowExtract: true,
+          })
+        ) {
+          setTaskSearch((prev) =>
+            prev?.requestId === requestId
+              ? { ...prev, pdf: { state: "sending", destination } }
+              : prev,
+          );
+        }
+      },
+      [send],
+    ),
+    grantTaskSearch: useCallback(
+      (workspaceId: string, agentId: string, targets: SearchGrant["targets"], retry = false) => {
+        const requestId = ++nextSearch.current;
+        if (send({ type: "grant_task_search", workspaceId, agentId, targets, requestId }))
+          setTaskSearch((prev) => {
+            const keep =
+              retry && prev?.workspaceId === workspaceId && prev.agentId === agentId
+                ? prev.runs.filter(
+                    (r) => r.status === "done" && !targets.some((t) => t.device === r.device),
+                  )
+                : [];
+            const saved =
+              prev?.targets.filter((t) => keep.some((r) => r.device === t.device)) ?? [];
+            return {
+              workspaceId,
+              agentId,
+              requestId,
+              targets: [...saved, ...targets],
+              state: "requesting",
+              runs: keep.map((run) => ({ ...run, retained: true })),
+            };
+          });
+        else setLastError("Reconnect to allow a search.");
+      },
+      [send],
+    ),
+    cancelTaskSearch: useCallback(() => {
+      setTaskSearch(null);
+      send({ type: "cancel_task_search" });
+    }, [send]),
+    createTask: useCallback(
+      (name: string, hostId: string, model: string, projectId?: string, effort?: string) =>
+        send({ type: "create_task", name, hostId, model, projectId, effort }),
+      [send],
+    ),
+    promoteTask: useCallback(
+      (workspaceId: string, name: string) => send({ type: "promote_task", workspaceId, name }),
       [send],
     ),
     renameProject: useCallback(

@@ -21,7 +21,12 @@ export function subscribeTransfers(listener: () => void) {
   };
 }
 
-export function recordTransfer(workspace: string, sample: TransferResult) {
+export function recordTransfer(
+  target: import("../../../service/src/protocol/shares").FileTarget,
+  sample: TransferResult,
+) {
+  const workspace =
+    typeof target === "string" ? target : JSON.stringify([target.device, target.share]);
   transfers.delete(workspace);
   transfers.set(workspace, sample);
   if (transfers.size > 32) transfers.delete(transfers.keys().next().value!);

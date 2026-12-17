@@ -51,9 +51,11 @@ export function groupWorkspaces(
     const folder = ws.cwd || "(no path)";
     const key = project
       ? `project:${project.id}`
-      : ws.hostId && ws.hostId !== "local"
-        ? JSON.stringify([ws.hostId, folder])
-        : folder;
+      : ws.task
+        ? "tasks"
+        : ws.hostId && ws.hostId !== "local"
+          ? JSON.stringify([ws.hostId, folder])
+          : folder;
     let entry = byKey.get(key);
     if (!entry) byKey.set(key, (entry = { live: [], archived: [] }));
     (isArchived(ws) ? entry.archived : entry.live).push(ws);
@@ -69,8 +71,9 @@ export function groupWorkspaces(
       key,
       label:
         project?.name ??
-        live[0]?.cwd.split(/[\\/]/).filter(Boolean).pop() ??
-        (live[0]?.cwd || "(no path)"),
+        (key === "tasks"
+          ? "Temporary"
+          : (live[0]?.cwd.split(/[\\/]/).filter(Boolean).pop() ?? (live[0]?.cwd || "(no path)"))),
       ...(project && { project }),
       workspaces: live,
       archived,

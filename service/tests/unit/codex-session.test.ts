@@ -12,6 +12,8 @@ import * as readline from "node:readline";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { z } from "zod";
 import { CodexSession } from "../../src/node/session/codex";
+import { taskProcess } from "../../src/node/session/codex-task";
+import { taskConfig } from "../../src/workspace/tasks";
 import { type RpcMessage, type Transport } from "../../src/node/session/codex-rpc";
 import { codexBinary } from "../../src/node/platform/executables";
 import type { StreamEvent } from "../../src/protocol/session";
@@ -214,6 +216,213 @@ async function rpc(path: string, method: string, params: unknown) {
     s.destroy();
   }
 }
+
+describe("Codex task conversations", () => {
+  const policy = {
+    thread: { id: "thr_1" },
+    activePermissionProfile: { id: "agent_team_conversation", extends: null },
+    sandbox: { type: "readOnly", networkAccess: false },
+    approvalPolicy: "never",
+  };
+  const config = { ...taskConfig("gpt-6.2-sol", { effort: "max" }), cwd: "/private/test" };
+  let auth: FakeServer;
+  beforeEach(() => {
+    vi.stubEnv("CODEX_API_KEY", undefined);
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    auth = new FakeServer();
+    auth.handlers.getAuthStatus = () => ({ authToken: "in-memory-login", authMethod: "chatgpt" });
+    auth.handlers["account/read"] = () => ({
+      workspaceRouting: { chatgptAccountId: "acct" },
+      account: { planType: "plus" },
+    });
+    CodexSession.hooks = {
+      transport: () => server.transport(),
+      loginTransport: () => auth.transport(),
+    };
+    server.handlers["config/read"] = () => ({
+      config: { cli_auth_credentials_store: "ephemeral" },
+    });
+    server.handlers["account/login/start"] = (p) => ({ type: p.type });
+    server.handlers["thread/start"] = () => policy;
+    server.handlers["thread/resume"] = () => policy;
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("isolates the device login and never inherits another provider, home or workspace", () => {
+    expect(
+      taskConfig("gpt-6.2-sol", {
+        systemPrompt: "project",
+        permissionMode: "bypassPermissions",
+        cwd: "repo",
+      }),
+    ).toMatchObject({ task: true, cwd: "", backend: "codex" });
+    expect(() => taskConfig("gpt-6.2-sol", { backend: "claude" })).toThrow();
+    expect(() => taskConfig("claude-opus-5-5", { backend: "codex" })).toThrow();
+    expect(() => taskConfig("not-a-model", {})).toThrow();
+    const options = taskProcess(config.cwd, {
+      HOME: "project",
+      USERPROFILE: "project",
+      CODEX_HOME: "project",
+      CODEX_SQLITE_HOME: "project",
+      ANTHROPIC_AUTH_TOKEN: "secret",
+      CODEX_API_KEY: "key",
+      HTTPS_PROXY: "test",
+    });
+    expect(options.env).toEqual({
+      HOME: config.cwd,
+      USERPROFILE: config.cwd,
+      CODEX_HOME: config.cwd,
+      CODEX_SQLITE_HOME: config.cwd,
+      HTTPS_PROXY: "test",
+    });
+    for (const option of [
+      'cli_auth_credentials_store="ephemeral"',
+      "features.hooks=false",
+      "features.shell_tool=false",
+      "features.plugins=false",
+      "agents.max_threads=1",
+      "project_doc_max_bytes=0",
+    ])
+      expect(options.args).toContain(option);
+    expect(options.args.join(" ")).toContain('filesystem={":root"="deny"}');
+  });
+
+  it("keeps the thread, restrictions and selected effort after restart and refreshes only the same account", async () => {
+    const { session } = makeSession(config);
+    await session.send("@one.txt");
+    expect(server.sent("account/login/start")[0]).toMatchObject({
+      type: "chatgptAuthTokens",
+      chatgptAccountId: "acct",
+      accessToken: "in-memory-login",
+    });
+    expect(auth.sent("thread/start")).toHaveLength(0);
+    expect(server.sent("thread/start")[0]).toMatchObject({
+      environments: [],
+      permissions: "agent_team_conversation",
+      approvalPolicy: "never",
+    });
+    expect(server.sent("thread/start")[0]).not.toHaveProperty("dynamicTools");
+    server.completeTurn();
+    const state = session.getState();
+    expect(JSON.stringify(state)).not.toContain("in-memory-login");
+    session.abort();
+    const resumed = CodexSession.fromState(state);
+    await resumed.send("again");
+    expect(server.sent("thread/resume")[0]).toMatchObject({
+      threadId: "thr_1",
+      permissions: "agent_team_conversation",
+    });
+    expect(server.sent("turn/start")).toHaveLength(2);
+    for (const turn of server.sent("turn/start"))
+      expect(turn).toMatchObject({
+        threadId: "thr_1",
+        environments: [],
+        model: "gpt-6.2-sol",
+        effort: "max",
+      });
+    expect(
+      await server.request("account/chatgptAuthTokens/refresh", { previousAccountId: "acct" }),
+    ).toMatchObject({ accessToken: "in-memory-login", chatgptAccountId: "acct" });
+    expect(auth.sent("getAuthStatus").at(-1)?.refreshToken).toBe(true);
+    expect(
+      await server.request("account/chatgptAuthTokens/refresh", { previousAccountId: "other" }),
+    ).not.toHaveProperty("accessToken");
+    resumed.abort();
+  });
+
+  it("retries just the original thread lock without resending the prompt", async () => {
+    const { error } = JSON.parse(readFileSync(__dirname + "/codex-task-resume.jsonl", "utf8")) as {
+      error: { message: string; code: number };
+    };
+    expect(error.code).toBe(-32600);
+    const { session } = makeSession(config);
+    const id = error.message.split(" ")[1];
+    session.sessionId = id;
+    server.handlers["thread/resume"] = () => {
+      if (server.sent("thread/resume").length === 1) throw Error(error.message);
+      return { ...policy, thread: { id } };
+    };
+    await session.send("once");
+    expect(server.sent("thread/resume").map((p) => p.threadId)).toEqual([id, id]);
+    expect(server.sent("thread/start")).toEqual([]);
+    expect(server.turns()).toBe(1);
+    session.abort();
+    server.handlers["thread/resume"] = () => {
+      throw Error(error.message.replace(id, "other"));
+    };
+    await session.send("no retry");
+    expect(server.sent("thread/resume")).toHaveLength(3);
+    expect(server.turns()).toBe(1);
+    session.abort();
+  });
+
+  it("refuses an inherited MCP server before login and refuses unconfirmed permissions before either turn", async () => {
+    server.handlers["config/read"] = () => ({
+      config: { cli_auth_credentials_store: "ephemeral", mcp_servers: { extra: {} } },
+    });
+    const { session, events } = makeSession(config);
+    await session.send("private");
+    expect(server.sent("account/login/start")).toHaveLength(0);
+    expect(events.at(-1)).toMatchObject({ kind: "error" });
+    server.handlers["config/read"] = () => ({
+      config: { cli_auth_credentials_store: "ephemeral" },
+    });
+    server.handlers["thread/start"] = () => ({ ...policy, sandbox: { type: "dangerFullAccess" } });
+    await session.send("private");
+    expect(session.sessionId).toBeNull();
+    server.handlers["thread/resume"] = () => ({ ...policy, activePermissionProfile: null });
+    session.sessionId = "thr_1";
+    await session.send("private");
+    expect(server.turns()).toBe(0);
+    expect(events.filter((e) => e.kind === "error")).toHaveLength(3);
+    session.abort();
+  });
+
+  it("allows a granted search only on its main thread, then replaces it with leader tools after promotion", async () => {
+    const { session } = makeSession(config);
+    try {
+      const handler = vi.fn(() => Promise.resolve("ok"));
+      const tool = (name: string) => ({ name, description: name, shape: {}, handler });
+      session.setPanelTools({
+        instructions: "one search",
+        tools: [tool("find_files"), tool("send_file")],
+      });
+      await session.send("find");
+      const initial = server.sent("thread/start")[0].config as {
+        mcp_servers: { panel: { args: string[] } };
+      };
+      const path = initial.mcp_servers.panel.args.at(-1)!;
+      const call = (threadId: string, name: string) =>
+        rpc(path, "tools/call", { _meta: { threadId }, name, arguments: {} });
+      expect((await rpc(path, "tools/list", {})).tools?.map((t) => t.name)).toEqual(["find_files"]);
+      expect((await call("other", "find_files")).isError).toBe(true);
+      expect((await call("thr_1", "send_file")).isError).toBe(true);
+      expect((await call("thr_1", "find_files")).isError).not.toBe(true);
+      session.setPanelTools(null);
+      expect((await call("thr_1", "find_files")).isError).toBe(true);
+      expect(handler).toHaveBeenCalledTimes(1);
+      server.completeTurn();
+      session.setPanelTools({
+        instructions: "lead",
+        tools: [tool("start_task"), tool("list_devices"), tool("send_file")],
+      });
+      await session.send("delegate");
+      const lead = bridge();
+      expect((await rpc(lead.path, "tools/list", {})).tools?.map((t) => t.name)).toEqual([
+        "start_task",
+        "list_devices",
+      ]);
+      expect(server.sent("turn/start")[1]).toMatchObject({
+        additionalContext: { panel: { value: "lead" } },
+      });
+      expect(server.sent("thread/start")).toHaveLength(1);
+    } finally {
+      session.abort();
+    }
+  });
+});
 
 describe("Codex worker reporting", () => {
   it("restores remote reporting on the original read-only thread and revokes its old bridge", async () => {

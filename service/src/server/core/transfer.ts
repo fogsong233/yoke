@@ -1,3 +1,4 @@
+import { shareId, shareRef, type FileTarget, type ShareTarget } from "../../protocol/shares";
 import { negotiation } from "../../transport/signal";
 import { negotiate, RelayDenied } from "../../transport/center";
 import { LinkLost } from "../../transport/route";
@@ -28,11 +29,35 @@ const errors = new Map<string, number>([
   ["Expected an unlinked regular file", 400],
   ["Invalid or private transfer name", 400],
   ["Private device configuration", 403],
+  ["Search result changed. Search again.", 409],
   ["Linked or invalid transfer directory", 403],
   ["Private or linked workspace", 403],
 ]);
 
-export function transferWorkspace(url: URL) {
+export function shareRequest(url: URL) {
+  return ["device", "share", "version"].some((key) => url.searchParams.has(key));
+}
+
+export function shareTarget(url: URL, preview = false): ShareTarget | undefined {
+  const keys = preview ? ["device", "share", "version", "path"] : ["device", "share", "version"];
+  const params = url.searchParams;
+  if (params.has("revision")) keys.push("revision");
+  if (
+    [...params.keys()].some((k) => !keys.includes(k)) ||
+    keys.some((k) => params.getAll(k).length !== 1)
+  )
+    return;
+  const device = shareId.safeParse(params.get("device"));
+  const ref = shareRef.safeParse({
+    share: params.get("share"),
+    version: params.get("version"),
+    ...(params.has("revision") && { revision: params.get("revision") }),
+  });
+  if (device.success && ref.success) return { device: device.data, ...ref.data };
+}
+
+export function transferTarget(url: URL): FileTarget | undefined {
+  if (shareRequest(url)) return shareTarget(url);
   const ids = url.searchParams.getAll("ws");
   if (ids.length === 1 && ids[0] && [...url.searchParams.keys()].every((k) => k === "ws"))
     return ids[0];
@@ -54,9 +79,9 @@ export function transferError(e: unknown) {
 export async function handleTransfer(
   url: URL,
   raw: Buffer,
-  resolve: (workspace: string) => TransferEndpoint | undefined,
+  resolve: (workspace: FileTarget) => TransferEndpoint | undefined,
 ) {
-  const ws = transferWorkspace(url);
+  const ws = transferTarget(url);
   if (!ws) return { status: 400, body: { error: "Select one workspace." } };
   try {
     const body: unknown = JSON.parse(raw.toString("utf8"));

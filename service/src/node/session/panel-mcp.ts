@@ -73,11 +73,11 @@ export class PanelMcpSocket {
   private server = net.createServer((socket) => this.serve(socket));
   private sockets = new Set<net.Socket>();
   private closed = false;
-  private codexThreadId?: string;
+  private codexThreadId?: () => string | null;
 
-  static forCodex(threadId: string, tools: () => PanelToolset | null) {
+  static forCodex(threadId: string | (() => string | null), tools: () => PanelToolset | null) {
     const socket = new PanelMcpSocket(tools);
-    socket.codexThreadId = threadId;
+    socket.codexThreadId = typeof threadId === "string" ? () => threadId : threadId;
     socket.alwaysLoad = false;
     return socket;
   }
@@ -203,9 +203,10 @@ export class PanelMcpSocket {
       this.onAnswer?.(String(params.name), params.arguments, t, isError);
       return { content: [{ type: "text", text: t }], ...(isError && { isError: true }) };
     };
+    const threadId = this.codexThreadId?.();
     if (
-      this.codexThreadId !== undefined &&
-      (params._meta as { threadId?: unknown } | undefined)?.threadId !== this.codexThreadId
+      this.codexThreadId &&
+      (!threadId || (params._meta as { threadId?: unknown } | undefined)?.threadId !== threadId)
     ) {
       return text("Unavailable outside the main thread.", true);
     }

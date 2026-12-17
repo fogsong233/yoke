@@ -16,10 +16,15 @@ export function remoteEndpoint(
   cwd: string,
   id?: string,
   principal?: string,
+  ref?: import("../protocol/shares").ShareRef,
 ): TransferEndpoint {
-  const location = { id, cwd, principal: remote.settings?.peerPool === 1 ? principal : undefined };
+  const location = ref
+    ? { ref, principal }
+    : { id, cwd, principal: remote.settings?.peerPool === 1 ? principal : undefined };
   const call: TransferEndpoint = async (request) => {
-    const result = transferReply.parse(await remote.request("transfer", { ...location, request }));
+    const result = transferReply.parse(
+      await remote.request(ref ? "shared_transfer" : "transfer", { ...location, request }),
+    );
     if (result.op !== request.op) throw Error("Unexpected file transfer response");
     return result;
   };
@@ -27,11 +32,17 @@ export function remoteEndpoint(
     device: remote,
     ice: remote.ice ?? iceProvider({}),
     command: async (command) =>
-      rtcResponse.parse(await remote.request("rtc", { ...location, command })),
+      rtcResponse.parse(await remote.request(ref ? "shared_rtc" : "rtc", { ...location, command })),
     pool:
       remote.settings?.peerPool === 1
         ? async (owner, command) =>
-            rtcResponse.parse(await remote.request("peer_pool", { ...location, owner, command }))
+            rtcResponse.parse(
+              await remote.request(ref ? "shared_peer_pool" : "peer_pool", {
+                ...location,
+                owner,
+                command,
+              }),
+            )
         : undefined,
   };
   return call;

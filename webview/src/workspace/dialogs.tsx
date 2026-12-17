@@ -1,3 +1,4 @@
+import { deviceLabel } from "../core/device-label";
 import { useTransient } from "../core/navigation";
 import { ThemeSprite } from "../ui/widgets";
 import { SheetHandle, useSheetDismiss } from "../ui/Sheet";
@@ -6,6 +7,7 @@ import { EffortSelect, effortOf } from "./EffortSelect";
 import { ModelPicker, defaultModelId } from "./ModelPicker";
 import type { AgentPreset, ModelOption, HostInfo } from "../state/useServer";
 import { isImageAvatar } from "./avatar";
+import { FolderActivity, type FolderSession } from "./FolderActivity";
 
 // Only dismiss on clicks that started on the backdrop itself (never after a
 // drag out of an input or a click that first closes a nested popover).
@@ -309,6 +311,8 @@ export function CreateWorkspaceDialog({
   initialPath,
   projectFolders = [],
   initialHost,
+  projectOnly = false,
+  workspaces = [],
 }: {
   hosts: HostInfo[];
   onClose: () => void;
@@ -320,6 +324,8 @@ export function CreateWorkspaceDialog({
   // outside them all starts a project, which can be named here.
   projectFolders?: (string | { hostId: string; cwd: string })[];
   initialHost?: string;
+  projectOnly?: boolean;
+  workspaces?: readonly FolderSession[];
 }) {
   const [name, setName] = useState("");
   const [projectName, setProjectName] = useState("");
@@ -398,18 +404,16 @@ export function CreateWorkspaceDialog({
   );
   const overlay = useOverlayDismiss(onClose);
 
-  const canSubmit = online && dirPath.trim().length > 0;
+  const canSubmit = online && dirPath.trim().length > 0 && (!projectOnly || !!name.trim());
   const defaultName = dirPath.split(/[\\/]/).filter(Boolean).pop() ?? "";
   const folder = dirPath.trim().replaceAll("\\", "/").replace(/\/+$/, "");
-  const newProject =
-    defaultName !== "" &&
-    defaultName !== "~" &&
-    !projectFolders.some((v) => {
-      if (typeof v !== "string" && v.hostId !== hostId) return false;
-      const f = (typeof v === "string" ? v : v.cwd).replaceAll("\\", "/");
-      return folder === f || folder.startsWith(f + "/");
-    });
+  const projectFolder = projectFolders.some((v) => {
+    if (typeof v !== "string" && v.hostId !== hostId) return false;
+    const f = (typeof v === "string" ? v : v.cwd).replaceAll("\\", "/");
+    return folder === f || folder.startsWith(f + "/");
+  });
 
+  const newProject = defaultName !== "" && defaultName !== "~" && !projectFolder;
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
@@ -422,14 +426,16 @@ export function CreateWorkspaceDialog({
   return (
     <div className="dialog-overlay" {...overlay}>
       <form className="dialog" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
-        <div className="dialog-title">New Workspace</div>
+        <div className="dialog-title">
+          {projectOnly ? "New project" : projectFolder ? "New Worker task" : "New Workspace"}
+        </div>
         <label className="dialog-field">
           <span>Name</span>
           <input
             ref={nameRef}
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder={defaultName || "Workspace name..."}
+            placeholder={projectOnly ? "Project name" : defaultName || "Workspace name..."}
           />
         </label>
         <label className="dialog-field path-field">
@@ -472,7 +478,10 @@ export function CreateWorkspaceDialog({
             </div>
           )}
         </label>
-        {newProject && (
+        {online && hostId && (
+          <FolderActivity workspaces={workspaces} hostId={hostId} cwd={dirPath.trim()} />
+        )}
+        {!projectOnly && newProject && (
           <label className="dialog-field">
             <span>Project</span>
             <input
@@ -503,7 +512,7 @@ export function CreateWorkspaceDialog({
               )}
               {hosts.map((h) => (
                 <option key={h.id} value={h.id} disabled={!h.connected}>
-                  {h.label}
+                  {deviceLabel(h, hosts)}
                   {h.connected ? " · online" : " · offline"}
                 </option>
               ))}

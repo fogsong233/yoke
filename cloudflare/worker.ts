@@ -16,6 +16,7 @@ import { z } from "zod";
 import { RemoteHost } from "../service/src/server/core/remote";
 import { BrowserPeers, browserPrincipal } from "../service/src/server/core/browser-peers";
 import { DeviceUnavailable } from "../service/src/protocol/channel";
+import { sharedDevice } from "../service/src/server/core/files";
 import { remoteEndpoint } from "../service/src/workspace/transfer";
 import { binary, resources } from "./http";
 import { Panel } from "./panel";
@@ -127,7 +128,8 @@ export default {
     } else if (upgrade || !installFiles.has(url.pathname)) {
       const grant = await browserAccess(request, env.PANEL_TOKEN, env.CENTER.getByName("panel"));
       if (typeof grant !== "string") return grant;
-      if (grant && (upgrade || transfer)) forwarded.set(SESSION_HEADER, grant);
+      if (grant && (upgrade || transfer || url.searchParams.has("share")))
+        forwarded.set(SESSION_HEADER, grant);
       if (upgrade && (url.pathname !== "/" || headers.get("origin") !== url.origin))
         return new Response("Forbidden", { status: 403 });
     }
@@ -189,15 +191,15 @@ export class Center {
     this.peers = new BrowserPeers(
       (id, access) => {
         const place = this.panel.resource(id, false);
-        if (!place) return;
+        if (!place?.cwd) return;
         const host = this.panel.hosts.get(place.hostId);
         if (!host?.connected) throw new DeviceUnavailable(503);
-        return {
-          ...place,
-          endpoint: remoteEndpoint(host, place.cwd, id, browserPrincipal(access, place.hostId)),
-        };
+        const principal = browserPrincipal(access, place.hostId);
+        const filesAt = (root: string) => remoteEndpoint(host, root, id, principal);
+        return { ...place, endpoint: filesAt(place.cwd), downloadAt: filesAt };
       },
       (hostId) => !!this.panel.hosts.get(hostId)?.connected,
+      (target) => sharedDevice(target, this.panel.hosts.get(target.device)),
     );
     this.uploads = new Uploads(state);
     state.setWebSocketAutoResponse(

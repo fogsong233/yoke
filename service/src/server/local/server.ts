@@ -1,5 +1,6 @@
 import type { IceOptions } from "../../transport/ice";
 import { localEndpoint } from "../../node/transfer";
+import { DeviceShares } from "../../node/shares";
 import { LocalHost } from "../../node/session/host";
 import { BrowserController } from "../../node/browser/setup";
 import { QuotaMonitor } from "../../node/quota";
@@ -11,7 +12,7 @@ export class Server extends LocalCenter {
       port,
       baseDir,
       webDir,
-      { LocalHost, BrowserController, QuotaMonitor, localEndpoint },
+      { LocalHost, BrowserController, QuotaMonitor, localEndpoint, DeviceShares },
       ice,
     );
   }

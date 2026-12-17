@@ -13,6 +13,7 @@ import { fromMsysPath } from "../node/platform/paths";
 //   .agent-team/projects/<id>/notes/*.md
 
 export interface Project {
+  taskProject?: true;
   hostId?: string;
   id: string;
   name: string;
@@ -28,7 +29,10 @@ export class ProjectStore {
   private dir: string;
   private projects = new Map<string, Project>();
 
-  constructor(baseDir: string, include?: (project: Project) => boolean) {
+  constructor(
+    protected readonly baseDir: string,
+    include?: (project: Project) => boolean,
+  ) {
     this.dir = path.join(baseDir, ".agent-team", "projects");
     if (!fs.existsSync(this.dir)) return;
     for (const id of fs.readdirSync(this.dir)) {

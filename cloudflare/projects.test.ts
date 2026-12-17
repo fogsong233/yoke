@@ -26,11 +26,19 @@ type Frame = {
     id: string;
     hostId: string;
     name: string;
+    task?: true;
     agents: { id: string; name: string }[];
     archivedAt?: number | null;
     projectLink?: { role: string; projectId: string; unreported?: boolean };
   };
-  hosts?: { connected: boolean }[];
+  hosts?: { id: string; connected: boolean; shares?: { id: string; version: string }[] }[];
+  state?: string;
+  requestId?: number;
+  runs?: {
+    device: string;
+    status: string;
+    result: { files: { path: string; revision: string }[] };
+  }[];
   workspaceId?: string;
   workspaces?: NonNullable<Frame["workspace"]>[];
   projects?: {
@@ -133,7 +141,7 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   };
   const send = (type: string, body: object) => ui.send(JSON.stringify({ type, ...body }));
   await once(ui, "open");
-  const attach = async (id: keyof typeof tokens) => {
+  const attach = async (id: keyof typeof tokens, books?: string) => {
     const dir = join(root, id);
     await mkdir(dir, { recursive: true });
     await writeFile(
@@ -144,9 +152,13 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
         address +
         '/api/node"\ntoken="' +
         tokens[id] +
-        '"\n',
+        '"\n' +
+        (books ? "[node.shares.books]\npath=" + JSON.stringify(books) : ""),
     );
     class TrackedHost extends FakeHost {
+      override getInfo() {
+        return { ...super.getInfo(), taskChat: true };
+      }
       readonly sessions = new Map<string, FakeSession>();
       override restoreSession(...args: Parameters<FakeHost["restoreSession"]>) {
         const result = super.restoreSession(...args);
@@ -449,6 +461,186 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
     frames.filter((f) => f.type === "error"),
     [],
   );
+  await t.test(
+    "preserves promoted tasks and cross-device workers across a cold start",
+    async () => {
+      const device = await attach("alpha");
+      await wait(() => frames.some((f) => f.hosts?.some((h) => h.connected)));
+      const create = {
+        hostId: "alpha",
+        name: "Conversation",
+        model: "claude-opus-5-5",
+        effort: "medium",
+      };
+      send("create_task", create);
+      await wait(() => frames.some((f) => f.workspace?.name === create.name));
+      const task = frames.find((f) => f.workspace?.name === create.name)!.workspace!;
+      assert.equal(task.task, true);
+      assert.equal(task.projectLink, undefined);
+      await wait(() => device.sessions.has(task.agents[0].id));
+      const agent = device.sessions.get(task.agents[0].id)!;
+      assert.equal(agent.getState().config.task, true);
+      assert.equal(agent.getState().config.effort, "medium");
+      assert.equal(Boolean(agent.panelTools), false);
+      const promotion = { workspaceId: task.id, name: "Study" };
+      send("promote_task", promotion);
+      send("promote_task", promotion);
+      await wait(() => frames.some((f) => f.project?.name === "Study") && !!agent.panelTools);
+      const project = frames.find((f) => f.project?.name === "Study")!.project!;
+      assert.ok(agent.panelTools?.tools.some((t) => t.name === "start_task"));
+      assert.ok(!agent.panelTools?.tools.some((t) => t.name === "search_history"));
+      await call(agent, "project_notes", { file: "readme.md", content: "Shared task note" });
+      const taskFile = (path: string) =>
+        fetch(
+          "http://" +
+            address +
+            "/api/file?project=" +
+            project.id +
+            "&path=" +
+            encodeURIComponent(path),
+          { headers },
+        );
+      assert.equal((await taskFile(".")).status, 404);
+      assert.equal((await taskFile("notes/../config.toml")).status, 404);
+      send("create_task", { ...create, name: "Worker", projectId: project.id });
+      await wait(() => frames.some((f) => f.workspace?.name === "Worker"));
+      await assert.rejects(
+        call(agent, "start_task", { name: "Offline", prompt: "Only on beta", host_id: "beta" }),
+      );
+      assert.ok(!frames.some((f) => f.workspace?.name === "Offline"));
+      const remote = await attach("beta");
+      await wait(() => frames.some((f) => f.hosts?.some((h) => h.id === "beta" && h.connected)));
+      assert.match(await call(agent, "list_devices"), /beta/);
+      const remoteWorker = async (name: string) => {
+        const find = () => frames.find((f) => f.workspace?.name === name)?.workspace;
+        await wait(() => !!find() || frames.some((f) => f.type === "error"));
+        assert.deepEqual(
+          frames.filter((f) => f.type === "error"),
+          [],
+        );
+        const workspace = find()!;
+        assert.equal(workspace.hostId, "beta");
+        assert.equal(workspace.projectLink?.projectId, project.id);
+        const id = workspace.agents[0].id;
+        await wait(() => !!remote.sessions.get(id)?.panelTools);
+        assert.ok(!device.sessions.has(id));
+        const session = remote.sessions.get(id)!;
+        assert.equal(session.getState().config.task, true);
+        for (const toolName of [
+          "start_session",
+          "start_task",
+          "list_devices",
+          "send_file",
+          "read_session",
+        ])
+          assert.equal(tool(session, toolName), undefined);
+        return { workspace, session };
+      };
+      send("create_task", { ...create, name: "Private", hostId: "beta", projectId: project.id });
+      const manual = await remoteWorker("Private");
+      assert.equal(manual.workspace.projectLink?.unreported, true);
+      assert.equal(tool(manual.session, "report_progress"), undefined);
+      assert.deepEqual(manual.session.sent, []);
+      await call(agent, "start_task", {
+        name: "Delegated",
+        prompt: "Only the assignment",
+        host_id: "beta",
+      });
+      const delegated = await remoteWorker("Delegated");
+      await wait(() => !!delegated.session.sent.length);
+      assert.deepEqual(delegated.session.sent, ["[From the project lead]\n\nOnly the assignment"]);
+      assert.equal(delegated.session.panelTools?.workerReporting, true);
+      assert.ok(tool(delegated.session, "report_progress"));
+      const listing = await call(agent, "list_tasks");
+      assert.match(listing, /Delegated/);
+      assert.match(listing, /beta/);
+      assert.doesNotMatch(listing, /Private/);
+      await restart();
+      assert.equal(frames[0].projects!.length, 1);
+      assert.equal(frames[0].projects![0].leadWorkspaceId, task.id);
+      assert.equal(
+        ((await (await taskFile("notes/readme.md")).json()) as { content: string }).content,
+        "Shared task note",
+      );
+      const tasks = frames[0].workspaces!.filter((w) => w.task);
+      assert.equal(tasks.length, 4);
+      for (const { workspace } of [manual, delegated]) {
+        const restored = tasks.find((w) => w.id === workspace.id)!;
+        assert.equal(restored.hostId, "beta");
+        assert.deepEqual(restored.projectLink, workspace.projectLink);
+      }
+      assert.deepEqual(tasks.find((w) => w.id === task.id)?.projectLink, {
+        role: "lead",
+        projectId: project.id,
+      });
+      assert.deepEqual(tasks.find((w) => w.name === "Worker")?.projectLink, {
+        role: "worker",
+        projectId: project.id,
+        unreported: true,
+      });
+    },
+  );
+
+  await t.test(
+    "authorizes one metadata search on a second device through the browser socket",
+    async () => {
+      const folder = join(root, "shelf");
+      await mkdir(folder);
+      await writeFile(join(folder, "guide.pdf"), "private book text");
+      const sender = await attach("alpha");
+      const recipient = await attach("beta", folder);
+      const share = () =>
+        frames.flatMap((f) => f.hosts ?? []).find((h) => h.id === "beta" && h.shares?.length)
+          ?.shares?.[0];
+      await wait(() => !!share());
+      send("create_task", { hostId: "alpha", model: "claude-opus-5-5", name: "Find a book" });
+      const created = () => frames.find((f) => f.workspace?.name === "Find a book")?.workspace;
+      await wait(() => !!created() && sender.sessions.has(created()!.agents[0].id));
+      const { id: workspaceId, agents } = created()!;
+      const agentId = agents[0].id;
+      const session = sender.sessions.get(agentId)!;
+      const restored = frames[0]
+        .workspaces!.filter((w) => w.hostId === "beta" && !w.archivedAt)
+        .flatMap((w) => w.agents.map((a) => a.id));
+      await wait(() => restored.every((id) => recipient.sessions.has(id)));
+      const before = recipient.lastSession;
+      const progress = () =>
+        frames.filter((f) => f.type === "task_search_status" && f.requestId === 7);
+      send("grant_task_search", {
+        requestId: 7,
+        workspaceId,
+        agentId,
+        targets: [{ device: "beta", share: "books", version: share()!.version }],
+      });
+      await wait(
+        () => progress().some((f) => f.state === "ready") && !!tool(session, "find_files"),
+      );
+      const find = tool(session, "find_files")!;
+      send("send_message", { workspaceId, content: "Find a guide" });
+      await wait(() => session.isRunning);
+      const response = await find.handler({ name: "guide" });
+      assert.match(response, /guide\.pdf/);
+      assert.doesNotMatch(response, /revision|private book text|shelf/);
+      await wait(() => progress().some((f) => f.state === "done"));
+      const runs = progress().find((f) => f.state === "done")!.runs!;
+      assert.equal(runs.length, 1);
+      assert.equal(runs[0].device, "beta");
+      assert.equal(runs[0].result.files[0].path, "guide.pdf");
+      assert.match(runs[0].result.files[0].revision, /^[0-9a-f]{64}$/);
+      assert.equal(recipient.lastSession, before);
+      assert.deepEqual([...recipient.sessions.keys()].sort(), restored.sort());
+      for (const existing of recipient.sessions.values()) assert.deepEqual(existing.sent, []);
+      await assert.rejects(async () => find.handler({ name: "guide" }));
+      send("cancel_task_search", {});
+      await wait(
+        () => !tool(session, "find_files") && progress().some((f) => f.state === "closed"),
+      );
+      assert.deepEqual(
+        progress().map((f) => f.state),
+        ["ready", "searching", "done", "closed"],
+      );
+    },
+  );
 });
 
 function database(t: TestContext) {
@@ -482,6 +674,29 @@ function database(t: TestContext) {
   } as unknown as DurableObjectState;
   return { db, state };
 }
+
+void test("does not route a promoted project into another device's empty portable library", async (t) => {
+  const { state } = database(t);
+  const devices = ["alpha", "beta"].map((id) => {
+    const host = new RemoteHost(id, id, undefined, () => {});
+    Object.defineProperty(host, "connected", { value: true });
+    host.settings.taskChat = true;
+    return host;
+  });
+  const panel = new Panel(new Map(devices.map((host) => [host.id, host])), new Store(state));
+  const { manager } = panel.projects;
+  const task = { name: "Study", model: "gpt-6.2-sol", hostId: "alpha" };
+  const lead = manager.createTask(task);
+  const project = manager.promoteTask(lead.id, "Notes");
+  const tools = manager.toolsFor(lead)!.tools;
+  const list = tools.find((t) => t.name === "list_devices")!;
+  const start = tools.find((t) => t.name === "start_task")!;
+  assert.match(await list.handler({}), /beta/);
+  devices[1].libraryId = crypto.randomUUID();
+  assert.doesNotMatch(await list.handler({}), /beta/);
+  assert.throws(() => manager.createTask({ ...task, hostId: "beta", projectId: project.id }));
+  await assert.rejects(start.handler({ name: "Worker", prompt: "Study", host_id: "beta" }));
+});
 
 void test("interrupted project deletion preserves its lead and other projects across restart", (t) => {
   const { db, state } = database(t);

@@ -12,7 +12,10 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { highlightTree } from "../chat/highlight";
 import { copyText } from "../chat/clipboard";
 import { MdBlock } from "../chat/markdown";
-import { DRIVE, FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
+import { FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
+import { DRIVE, folderPath } from "../core/file-path";
+import type { ShareTarget } from "../../../service/src/protocol/shares";
+import { fileQuery, resolveFileTarget, type FileRoot } from "./file-target";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
 import { RAW_LIMIT } from "../../../service/src/protocol/files";
@@ -27,6 +30,8 @@ import {
   type FileDiff,
 } from "./ChangesView";
 import { pickLines, textOffset, useSelectedLines, type PickedLines } from "./selection";
+
+export type { FileRoot } from "./file-target";
 
 // Lines picked out of a file or a diff, to ask about in the chat.
 export interface CodeQuote extends PickedLines {
@@ -132,11 +137,6 @@ function parentOf(path: string): string {
     return trimmed === "." ? ".." : `${trimmed}/..`;
   const cut = trimmed.lastIndexOf("/");
   return cut <= 0 ? "/" : trimmed.slice(0, cut);
-}
-
-function folderPath(path: string) {
-  if (DRIVE.test(path)) return path[0].toUpperCase() + path.slice(1).replaceAll("\\", "/");
-  return path.startsWith("\\\\") ? path.replaceAll("\\", "/") : path;
 }
 
 // Within a root, the path from it: after the root picker, or after the
@@ -263,31 +263,13 @@ function DirView({
   );
 }
 
-// A folder to start browsing from: the workspace's, or for a project each
-// session's (the repository and its worktrees).
-export interface FileRoot {
-  label: string;
-  path: string;
-  hostId?: string;
-  wsId?: string;
-}
-
 // Preview of a file or folder, in the Files panel: code with line
 // numbers (jumping to the referenced line), rendered markdown, images,
 // folder listings; and the branch's changes against its base, file by
 // file. Lines selected in a file or a diff can be asked about in the chat.
 // Relative paths resolve against `wsId`'s folder; the parent remounts it
 // (a new key) for each file opened from the chat.
-export function FilesPanel({
-  wsId,
-  hostId,
-  target,
-  roots,
-  onAsk,
-  onOpen,
-  changesOnly,
-  openFile,
-}: {
+type WorkspaceFiles = {
   wsId: string;
   hostId?: string;
   target: FileRef;
@@ -298,7 +280,34 @@ export function FilesPanel({
   // Only the changes of `target`'s folder, a changed file opened elsewhere.
   changesOnly?: boolean;
   openFile?: (path: string) => void;
-}) {
+};
+
+export function FilesPanel(props: WorkspaceFiles | { device: ShareTarget; initialPath?: string }) {
+  if ("device" in props)
+    return (
+      <FileBrowser
+        key={fileQuery(props.device)}
+        wsId={props.device}
+        target={{ path: props.initialPath ?? "." }}
+        roots={[]}
+        hostId={props.device.device}
+      />
+    );
+  return <FileBrowser {...props} />;
+}
+
+function FileBrowser({
+  wsId,
+  hostId,
+  target,
+  roots,
+  onAsk,
+  onOpen,
+  changesOnly,
+  openFile,
+}: Omit<WorkspaceFiles, "wsId"> & { wsId: string | ShareTarget }) {
+  const shared = typeof wsId !== "string";
+  const location = fileQuery(wsId);
   const [ref, setRef] = useState(target);
   const [load, setLoad] = useState<Load>({ loading: true });
   const [revision, refresh] = useState(0);
@@ -341,7 +350,7 @@ export function FilesPanel({
     if (changesOnly) return;
     let cancelled = false;
     setLoad({ loading: true });
-    const query = `ws=${encodeURIComponent(wsId)}&path=${encodeURIComponent(ref.path)}`;
+    const query = `${location}&path=${encodeURIComponent(ref.path)}`;
     fetch(`api/file?${query}`)
       .then(async (res) => {
         const body = (await res.json()) as FileView & { error?: string };
@@ -354,18 +363,19 @@ export function FilesPanel({
     return () => {
       cancelled = true;
     };
-  }, [wsId, ref.path, changesOnly, revision]);
+  }, [location, ref.path, changesOnly, revision]);
 
   const view = "view" in load ? load.view : null;
   const path = view?.path ?? ("path" in load && load.path ? load.path : ref.path);
-  const raw = `api/file/raw?ws=${encodeURIComponent(wsId)}&path=${encodeURIComponent(path)}`;
+  const raw = `api/file/raw?${location}&path=${encodeURIComponent(path)}`;
+  const parent = shared ? path.split("/").slice(0, -1).join("/") || "." : parentOf(path);
   const isMarkdown = view?.kind === "text" && languageFor(path) === "markdown";
   const go = (next: FileRef, owner = wsId) => {
     setSource(!!next.line);
     setRef(next);
-    onOpen?.(next, owner);
+    if (typeof owner === "string") onOpen?.(next, owner);
   };
-  const open = (p: string) => go({ path: p });
+  const open = (p: string) => go({ path: shared && p.startsWith("./") ? p.slice(2) : p });
   // A note reads paths as the board does: notes/... in the project's notes,
   // ./ and ../ from the note, the rest from the session's folder.
   const noteRef = (p: string): string => {
@@ -375,29 +385,23 @@ export function FilesPanel({
   };
   const openRef = (r: string) => {
     const parsed = fileTarget(r);
+    if (shared) {
+      if (DRIVE.test(parsed.path) || parsed.path.startsWith("/") || parsed.path.startsWith("~"))
+        return;
+      const local = resolveFrom(parent === "." ? "/" : "/" + parent, parsed.path).slice(1);
+      return go({ ...parsed, path: local || "." });
+    }
     go({
       ...parsed,
       path: view?.ref ? noteRef(parsed.path) : resolveFrom(parentOf(path), parsed.path),
     });
   };
-  // Worktrees usually live inside the repository: the deepest folder wins.
-  const full = folderPath(path);
-  const root = roots
-    .filter((r) => {
-      if (r.hostId !== hostId) return false;
-      const folder = folderPath(r.path);
-      return full === folder || full.startsWith(folder.endsWith("/") ? folder : folder + "/");
-    })
-    .reduce<FileRoot | undefined>(
-      (a, r) => (a && a.path.length >= r.path.length ? a : r),
-      undefined,
-    );
-
-  const dir = root?.path ?? ".";
-  const relative = full.slice(folderPath(dir).length).replace(/^\//, "");
-  const inWorkspace = !!root && !relative.split("/").some((part) => part === ".." || part === ".");
+  const selection = shared
+    ? { root: undefined, dir: ".", ws: wsId, path, canUpload: false }
+    : resolveFileTarget({ path, roots, hostId, wsId });
+  const { root, dir } = selection;
   const name = path.replaceAll("\\", "/").split("/").at(-1)!;
-  const repo = `ws=${encodeURIComponent(wsId)}&dir=${encodeURIComponent(dir)}`;
+  const repo = `${location}&dir=${encodeURIComponent(dir)}`;
   useEffect(
     () => (changesOn ? fetchJson<Changes>(`api/diff?${repo}`, setChanges) : undefined),
     [changesOn, repo],
@@ -484,7 +488,12 @@ export function FilesPanel({
   return (
     <div className="files-panel">
       <div className="fp-bar">
-        <button className="fp-btn fp-up" title="Parent folder" onClick={() => open(parentOf(path))}>
+        <button
+          className="fp-btn fp-up"
+          title="Parent folder"
+          disabled={shared && path === "."}
+          onClick={() => open(parent)}
+        >
           <Icon name="up" />
         </button>
         {roots.length > 1 && (
@@ -528,24 +537,26 @@ export function FilesPanel({
         </button>
         {view && view.kind === "text" && view.path === view.ref && !view.truncated ? (
           <DownloadAction onClick={() => saveBlob([view.content], name)} />
-        ) : view && (inWorkspace || view.kind !== "dir") ? (
+        ) : view && (selection.canUpload || view.kind !== "dir") ? (
           <FileTransfer
             key={JSON.stringify([wsId, root?.wsId, path])}
-            ws={root?.wsId ?? wsId}
+            ws={selection.ws}
             hostId={hostId}
-            path={inWorkspace ? relative || "." : name}
-            download={view.kind === "dir" ? undefined : { size: view.size, raw, inWorkspace }}
+            path={selection.path}
+            download={view.kind === "dir" ? undefined : { size: view.size, raw }}
             refresh={() => refresh((n) => n + 1)}
           />
         ) : null}
-        <button
-          className="fp-btn fp-toggle"
-          title="Changes against the base branch"
-          aria-pressed="false"
-          onClick={() => setChangesOn(true)}
-        >
-          <Icon name="changes" />
-        </button>
+        {!shared && (
+          <button
+            className="fp-btn fp-toggle"
+            title="Changes against the base branch"
+            aria-pressed="false"
+            onClick={() => setChangesOn(true)}
+          >
+            <Icon name="changes" />
+          </button>
+        )}
       </div>
       <div className="fp-body">
         {"loading" in load && <div className="file-note">Loading…</div>}

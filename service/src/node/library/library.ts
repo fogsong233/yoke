@@ -1,3 +1,5 @@
+import { bindSearch } from "../../project/task-search";
+import type { SearchFilter, SearchBinding } from "../../protocol/task-search";
 import { localEndpoint } from "../transfer";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "fs";
@@ -10,6 +12,8 @@ import { Host } from "../../protocol/host";
 
 import { LocalWorkspaces } from "../../workspace/local";
 export const libraryWrites = new Set([
+  "create_task",
+  "promote_task",
   "create_workspace",
   "create_project",
   "rename_project",
@@ -40,7 +44,7 @@ export class Library extends LocalWorkspaces {
   constructor(
     base: string,
     private readonly publish: (frame: Record<string, unknown>) => void,
-    host: Host = new LocalHost("local", "Local"),
+    host: Host = new LocalHost("local", "Local", undefined, base),
     pollGit = true,
     noteQuota?: WorkspaceCallbacks["onCodexQuota"],
   ) {
@@ -65,7 +69,7 @@ export class Library extends LocalWorkspaces {
     return undefined;
   }
   protected refreshPr(w: Workspace) {
-    this.git.requestPrRefresh(w.cwd);
+    if (!w.task) this.git.requestPrRefresh(w.cwd);
   }
   protected broadcastUI(msg: unknown) {
     if (!this.closed) this.publish(msg as Record<string, unknown>);
@@ -82,6 +86,14 @@ export class Library extends LocalWorkspaces {
     }
   }
 
+  bindSearch(
+    binding: SearchBinding,
+    invoke: (filter: SearchFilter) => Promise<string>,
+    end: () => void,
+  ) {
+    if (this.closed) throw Error("Library closed");
+    return bindSearch(this.projects, (id) => this.workspaces.get(id), binding, invoke, end);
+  }
   snapshot() {
     if (this.closed) throw Error("Library closed");
     return {
@@ -135,6 +147,8 @@ export class Library extends LocalWorkspaces {
     const content = msg.content;
     const target = msg.target as string | undefined;
     const quote = msg.quote as Parameters<Workspace["sendMessage"]>[3];
+    if (w.task && Array.isArray(msg.images) && msg.images.length)
+      throw Error("Attachments are disabled for this conversation");
     const images = (msg.images as { name: string; url: string }[] | undefined)?.map(
       ({ name, url }) => {
         const file = path.join(this.uploadsDir, path.basename(url));
@@ -181,7 +195,9 @@ export class Library extends LocalWorkspaces {
       for (const key of names)
         if (typeof body[key] !== "string" || !body[key]) throw Error("Missing " + key);
     };
-    if (type === "create_project" || type === "create_workspace") required("name", "path");
+    if (type === "create_task") required("name", "hostId", "model");
+    else if (type === "promote_task") required("workspaceId", "name");
+    else if (type === "create_project" || type === "create_workspace") required("name", "path");
     else if (projectActions.has(type)) {
       required("projectId");
       if (type === "rename_project") required("name");

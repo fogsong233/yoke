@@ -1,4 +1,5 @@
 import { nodeRtc } from "./rtc";
+import { checkName, privateName, sameFile } from "./scoped-folder";
 import { FilePeer } from "./file-peer";
 import { iceProvider } from "../transport/ice";
 import type { IceProvider } from "../transport/signal";
@@ -21,35 +22,30 @@ import {
 } from "../protocol/transfer";
 
 const inbox = /^\.agent-team\/inbox\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-const privateName = /^(?:\.git|\.agent-team|\.ssh|\.gnupg|\.aws|\.env(?:\..*)?|\.transfer-.*)$/i;
-
-function checkName(name: string) {
-  if (
-    !name ||
-    name.trim() !== name ||
-    /[. ]$|[<>:"/\\|?*\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(name) ||
-    /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(name) ||
-    privateName.test(name) ||
-    Buffer.byteLength(name) > 255
-  )
-    throw Error("Invalid or private transfer name");
-}
-
 async function directory(root: string, dir: string, create: boolean) {
-  if (dir === ".") return root;
+  if (dir === ".") return { folder: root, created: undefined };
   const delivery = inbox.test(dir);
   let folder = root;
-  for (const [index, name] of dir.split("/").entries()) {
+  let created: BigIntStats | undefined;
+  const names = dir.split("/");
+  for (const [index, name] of names.entries()) {
     if (!(delivery && index === 0)) checkName(name);
     folder = path.join(folder, name);
-    if (delivery && create)
-      await fs.mkdir(folder, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
-        if (e.code !== "EEXIST") throw e;
-      });
-    if (!(await fs.lstat(folder)).isDirectory() || path.relative(folder, await fs.realpath(folder)))
+    let made = false;
+    if (delivery && create) {
+      try {
+        await fs.mkdir(folder, { mode: 0o700 });
+        made = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    const stat = await fs.lstat(folder, { bigint: true });
+    if (!stat.isDirectory() || path.relative(folder, await fs.realpath(folder)))
       throw Error("Linked or invalid transfer directory");
+    if (made && index === names.length - 1) created = stat;
   }
-  return folder;
+  return { folder, created };
 }
 
 type Transfer = {
@@ -60,7 +56,7 @@ type Transfer = {
   size: number;
   offset: number;
   hash: Hash;
-  target?: { dir: string; name: string; tmp: string };
+  target?: { dir: string; name: string; tmp: string; created?: BigIntStats };
   timer?: NodeJS.Timeout;
   pending?: Promise<unknown>;
   cancelled?: boolean;
@@ -71,6 +67,7 @@ type Transfer = {
   pooled?: boolean;
   binding?: ChannelLease;
   scope?: AbortSignal;
+  verify?: () => Promise<void>;
   detach?: () => void;
 };
 const active = new Map<string, Transfer>();
@@ -78,13 +75,25 @@ const pools = new WeakMap<AbortSignal, DevicePool>();
 let restrict: ReturnType<typeof windowsPermissions> | undefined;
 let starting = 0;
 
-function same(a: BigIntStats, b: BigIntStats) {
-  return a.dev === b.dev && a.ino === b.ino;
+async function removeEmptyInbox(folder: string, created: BigIntStats) {
+  try {
+    const current = await fs.lstat(folder, { bigint: true });
+    if (
+      !current.isDirectory() ||
+      !sameFile(current, created) ||
+      path.relative(folder, await fs.realpath(folder))
+    )
+      return;
+    await fs.rmdir(folder);
+  } catch (error) {
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? ""))
+      throw error;
+  }
 }
 
 function unchanged(a: BigIntStats, b: BigIntStats) {
   return (
-    same(a, b) &&
+    sameFile(a, b) &&
     a.size === b.size &&
     a.ctimeNs === b.ctimeNs &&
     a.mtimeNs === b.mtimeNs &&
@@ -101,9 +110,11 @@ async function cleanup(id: string, t: Transfer) {
   if (t.target) {
     const { tmp } = t.target;
     const current = await fs.lstat(tmp, { bigint: true }).catch(() => null);
-    if (current && same(current, t.stat)) {
+    if (current && sameFile(current, t.stat)) {
       await fs.unlink(tmp);
       await fs.rmdir(path.dirname(tmp));
+      if (t.target.created)
+        await removeEmptyInbox(path.dirname(path.dirname(tmp)), t.target.created);
     }
   }
 }
@@ -122,76 +133,85 @@ async function start(
   scope?: AbortSignal,
   owner?: string,
   principal?: string,
+  verify?: () => Promise<void>,
 ): Promise<TransferReply> {
   const id = randomUUID();
   const name = q.op === "create" ? q.name : q.path.split("/").pop()!;
   const dir =
     q.op === "create" ? q.dir : q.path.includes("/") ? q.path.slice(0, -name.length - 1) : ".";
   checkName(name);
-  const folder = await directory(root, dir, q.op === "create");
-  const dest = path.join(folder, name);
-  const config = path.join(base, "config.toml");
-  if (!path.relative(config, dest)) throw Error("Private device configuration");
-  const existing = await fs.lstat(dest, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== "ENOENT") throw e;
-    return null;
-  });
-  const rtc = await nodeRtc().then(
-    () => true as const,
-    () => undefined,
-  );
-  const state = { root, base, offset: 0, hash: createHash("sha256"), rtc, owner, principal };
+  if (scope?.aborted) throw Error("Transfer cancelled");
+  const { folder, created } = await directory(root, dir, q.op === "create");
   let t: Transfer;
-  if (q.op === "create") {
-    if (existing) throw Error("File already exists");
-    const staging = await fs.mkdtemp(path.join(folder, ".transfer-"));
-    const tmp = path.join(staging, "data");
-    let file: fs.FileHandle | undefined;
-    try {
-      if (process.platform === "win32") (restrict ??= windowsPermissions())(staging, true);
-      file = await fs.open(tmp, "wx", 0o600);
-      restrict?.(tmp, false);
-      t = {
-        ...state,
-        size: q.size,
-        file,
-        stat: await file.stat({ bigint: true }),
-        target: { dir, name, tmp },
-      };
-    } catch (e) {
-      if (file) {
-        await file.close();
-        await fs.unlink(tmp);
-      }
-      await fs.rmdir(staging);
-      throw e;
-    }
-  } else {
-    if (
-      !existing?.isFile() ||
-      existing.nlink !== 1n ||
-      path.relative(dest, await fs.realpath(dest))
-    )
-      throw Error("Expected an unlinked regular file");
-    if (existing.size > TRANSFER_LIMIT) throw Error("File exceeds transfer limit");
-    const secret = await fs.stat(config, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
+  try {
+    const dest = path.join(folder, name);
+    const config = path.join(base, "config.toml");
+    if (!path.relative(config, dest)) throw Error("Private device configuration");
+    const existing = await fs.lstat(dest, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
       if (e.code !== "ENOENT") throw e;
       return null;
     });
-    if (secret && same(secret, existing)) throw Error("Private device configuration");
-    const file = await fs.open(
-      dest,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    const rtc = await nodeRtc().then(
+      () => true as const,
+      () => undefined,
     );
-    try {
-      const stat = await file.stat({ bigint: true });
-      if (!same(stat, existing) || stat.size !== existing.size) throw Error("Source changed");
-      t = { ...state, file, stat, size: Number(stat.size) };
-    } catch (e) {
-      await file.close();
-      throw e;
+    const state = { root, base, offset: 0, hash: createHash("sha256"), rtc, owner, principal };
+    if (scope?.aborted) throw Error("Transfer cancelled");
+    if (q.op === "create") {
+      if (existing) throw Error("File already exists");
+      const staging = await fs.mkdtemp(path.join(folder, ".transfer-"));
+      const tmp = path.join(staging, "data");
+      let file: fs.FileHandle | undefined;
+      try {
+        if (process.platform === "win32") (restrict ??= windowsPermissions())(staging, true);
+        file = await fs.open(tmp, "wx", 0o600);
+        restrict?.(tmp, false);
+        t = {
+          ...state,
+          size: q.size,
+          file,
+          stat: await file.stat({ bigint: true }),
+          target: { dir, name, tmp, created },
+        };
+      } catch (e) {
+        if (file) {
+          await file.close();
+          await fs.unlink(tmp);
+        }
+        await fs.rmdir(staging);
+        throw e;
+      }
+    } else {
+      if (
+        !existing?.isFile() ||
+        existing.nlink !== 1n ||
+        path.relative(dest, await fs.realpath(dest))
+      )
+        throw Error("Expected an unlinked regular file");
+      if (existing.size > TRANSFER_LIMIT) throw Error("File exceeds transfer limit");
+      const secret = await fs.stat(config, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
+        if (e.code !== "ENOENT") throw e;
+        return null;
+      });
+      if (secret && sameFile(secret, existing)) throw Error("Private device configuration");
+      const file = await fs.open(
+        dest,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      try {
+        const stat = await file.stat({ bigint: true });
+        if (!sameFile(stat, existing) || stat.size !== existing.size) throw Error("Source changed");
+        t = { ...state, file, stat, size: Number(stat.size) };
+      } catch (e) {
+        await file.close();
+        throw e;
+      }
     }
+  } catch (error) {
+    if (created) await removeEmptyInbox(folder, created);
+    throw error;
   }
+  t.verify = verify;
   active.set(id, t);
   t.scope = scope;
   if (scope) {
@@ -206,6 +226,7 @@ async function start(
     }
   }
   expire(id, t);
+  const { rtc } = t;
   return q.op === "open"
     ? { op: "open", id, size: t.size, ...(rtc && { rtc }) }
     : { op: "create", id, ...(rtc && { rtc }) };
@@ -217,6 +238,7 @@ async function readBlock(t: Transfer, offset: number) {
   const bytes = Buffer.alloc(Math.min(size - offset, TRANSFER_CHUNK));
   const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
   const stat = await file.stat({ bigint: true });
+  if (t.verify) await t.verify();
   if (bytesRead !== bytes.length || !unchanged(stat, t.stat)) throw Error("Source changed");
   hash.update(bytes);
   t.offset += bytesRead;
@@ -262,7 +284,7 @@ async function advance(
     const sha256 = hash.digest("hex");
     if (q.sha256 && q.sha256 !== sha256) throw Error("Transfer checksum mismatch");
     await file.sync();
-    const folder = await directory(t.root, dir, false);
+    const { folder } = await directory(t.root, dir, false);
     if (!(await fs.lstat(path.dirname(tmp))).isDirectory())
       throw Error("Invalid staging directory");
     const staged = await fs.lstat(tmp, { bigint: true });
@@ -270,6 +292,7 @@ async function advance(
       throw Error("Upload changed or cancelled");
     // link publishes the complete file atomically and fails if a concurrent writer won.
     await fs.link(tmp, path.join(folder, name));
+    target.created = undefined;
     return { op: "commit", path: path.posix.join(dir, name), size, sha256 };
   }
   throw Error("Unexpected transfer operation");
@@ -314,14 +337,17 @@ export function localEndpoint(
   owner?: string,
   principal?: string,
   pooled = false,
+  share?: { scope: AbortSignal; verify: (path: string) => Promise<void>; delivery?: boolean },
+  deliveryScope?: AbortSignal,
 ): TransferEndpoint {
   const base = path.resolve(baseDir);
+  const fileScope = share?.scope ?? deliveryScope ?? scope;
   function find(id: string, root: string) {
     const t = active.get(id);
     if (
       t?.base === base &&
       t.root === root &&
-      scope === t.scope &&
+      fileScope === t.scope &&
       owner === t.owner &&
       principal === t.principal
     )
@@ -329,6 +355,8 @@ export function localEndpoint(
   }
   const call: TransferEndpoint = async (request) => {
     const q = transferRequest.parse(request);
+    if (share && q.op !== "open" && q.op !== "read" && q.op !== "cancel")
+      throw Error("Transfer access revoked");
     if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
     const root = await fs.realpath(cwd);
     if (
@@ -340,7 +368,9 @@ export function localEndpoint(
       if (starting + active.size >= 64) throw Error("Too many transfers");
       starting++;
       try {
-        return await start(base, root, q, scope, owner, principal);
+        const verify = share && q.op === "open" ? () => share.verify(q.path) : undefined;
+        if (verify) await verify();
+        return await start(base, root, q, fileScope, owner, principal, verify);
       } finally {
         starting--;
       }
@@ -382,6 +412,7 @@ export function localEndpoint(
       if (!t || t.cancelled || t.pending || t.pooled) throw Error("Unknown or expired transfer");
       if (!t.rtc && q.op !== "local") throw Error("WebRTC unavailable");
       let target: FilePeer | undefined;
+      if (share && (q.op === "local" || q.op === "push")) throw Error("Transfer access revoked");
       if (q.op === "local") {
         const dest = active.get(q.target);
         if (
@@ -414,6 +445,11 @@ export function localEndpoint(
     call.peer.pool = async (namespace, q) => {
       let link: DeviceLink | undefined;
       try {
+        if (
+          share &&
+          (share.delivery ? !namespace.startsWith("device:") : namespace !== "browser:" + principal)
+        )
+          throw Error("Transfer access revoked");
         if (q.op === "drop") {
           registry.drop(q.link, namespace);
           return { op: "ok" };

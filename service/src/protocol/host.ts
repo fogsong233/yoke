@@ -46,6 +46,8 @@ export interface HostSessionHandle extends EventEmitter {
 }
 
 export interface HostInfo {
+  taskChat?: boolean;
+  shares?: import("./shares").ShareInfo[];
   id: string;
   label: string;
   type: "local" | "remote";

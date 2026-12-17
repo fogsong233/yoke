@@ -108,6 +108,36 @@ it("cleans up rejected, incomplete, corrupted and cancelled uploads", async () =
   await call({ op: "cancel", id });
   expect(fs.readdirSync(root)).toEqual([]);
 });
+it("cleans up only a failed delivery's own empty inbox directory", async () => {
+  const inbox = () => ".agent-team/inbox/" + randomUUID();
+  const empty = inbox();
+  const incomplete = await create("book", 10, empty);
+  await expect(call({ op: "commit", id: incomplete })).rejects.toThrow(/Incomplete/);
+  expect(fs.existsSync(path.join(root, empty))).toBe(false);
+
+  const previous = inbox();
+  fs.mkdirSync(path.join(root, previous), { recursive: true });
+  const old = await create("book", 0, previous);
+  await call({ op: "cancel", id: old });
+  expect(fs.readdirSync(path.join(root, previous))).toEqual([]);
+
+  const occupied = inbox();
+  const pending = await create("book", 0, occupied);
+  fs.writeFileSync(path.join(root, occupied, "other"), "keep");
+  await call({ op: "cancel", id: pending });
+  expect(fs.readdirSync(path.join(root, occupied))).toEqual(["other"]);
+});
+
+it("checks an expired grant before creating any inbox path", async () => {
+  const grant = new AbortController();
+  const dest = localEndpoint(base, root, grant.signal);
+  grant.abort();
+  await expect(
+    dest({ op: "create", dir: ".agent-team/inbox/" + randomUUID(), name: "book", size: 1 }),
+  ).rejects.toThrow(/cancelled/);
+  expect(fs.readdirSync(root)).toEqual([]);
+});
+
 it("expires abandoned transfers after disconnect", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const id = await create();

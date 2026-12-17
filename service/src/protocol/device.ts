@@ -73,6 +73,9 @@ export const metrics = z
   })
   .refine((m) => m.memUsed <= m.memTotal);
 export type DeviceSettings = {
+  taskChat?: true;
+  pdfImages?: true;
+  shares?: import("./shares").ShareInfo[];
   peerPool?: 1;
   metrics?: z.infer<typeof metrics>;
   accounts: string[];

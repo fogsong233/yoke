@@ -1,4 +1,11 @@
-import { checkFileTransfer, pooledPost, pooledProbe } from "../service/tests/unit/transfer-probe";
+import {
+  checkExternalDownload,
+  checkSharedDownload,
+  checkDeviceRouting,
+  checkFileTransfer,
+  pooledPost,
+  pooledProbe,
+} from "../service/tests/unit/transfer-probe";
 import { transferReply } from "../service/src/protocol/transfer";
 import { LinkLost } from "../service/src/transport/route";
 import assert from "node:assert/strict";
@@ -37,7 +44,7 @@ type Frame = {
   agent?: { id: string };
   hasMore?: boolean;
   messageId?: string;
-  hosts?: { id: string; connected: boolean }[];
+  hosts?: { id: string; connected: boolean; shares?: { id: string; version: string }[] }[];
   message?: { status: string; id: string; content: string };
   content?: string;
   messages?: { content: string; status: string; timestamp: number; id: string }[];
@@ -59,10 +66,14 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   const token = key(),
     password = key();
   const providerKey = key();
+  const twin = key();
   const vars = {
     PANEL_TOKEN: password,
     AGENT_TEAM_STUN: "",
-    NODE_HASHES: JSON.stringify({ desktop: createHash("sha256").update(token).digest("hex") }),
+    NODE_HASHES: JSON.stringify({
+      desktop: createHash("sha256").update(token).digest("hex"),
+      twin: createHash("sha256").update(twin).digest("hex"),
+    }),
   };
   const persistTo = join(root, "storage");
   const start = () =>
@@ -186,7 +197,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   const attach = async (host: FakeHost) => {
     await writeFile(
       join(root, "config.toml"),
-      `[server]\nenabled=false\n[node]\nid="desktop"\nurl="${ws}/api/node"\ntoken="${token}"\n`,
+      `[server]\nenabled=false\n[node]\nid="desktop"\nurl="${ws}/api/node"\ntoken="${token}"\n[node.shares.books]\npath=${JSON.stringify(root)}\n`,
     );
     const node = new ExecutionNode(root, host);
     nodes.push(node);
@@ -203,6 +214,34 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   }
   const host = new Sessions();
   const node = await attach(host);
+  const share = frames
+    .find((f) => f.hosts?.[0]?.connected)
+    ?.hosts?.[0]?.shares?.find((s) => s.id === "books");
+  assert.ok(share);
+  assert.deepEqual(frames.at(0)?.workspaces, []);
+  await checkDeviceRouting(
+    origin,
+    headers,
+    { device: "desktop", version: share.version, root },
+    twin,
+    () =>
+      frames
+        .slice()
+        .reverse()
+        .find((f) => f.hosts)
+        ?.hosts?.find((h) => h.id === "twin" && h.connected)?.shares?.[0]?.version,
+  );
+  await checkSharedDownload(origin, headers, "desktop", share.version, root, async () => {
+    await writeFile(
+      join(root, "config.toml"),
+      `[server]\nenabled=false\n[node]\nid="desktop"\nurl="${ws}/api/node"\ntoken="${token}"\n`,
+    );
+    await wait(() =>
+      frames.some((f) => f.hosts?.[0]?.connected && f.hosts[0].shares?.length === 0),
+    );
+  });
+  assert.equal(host.lastSession, null);
+  assert.ok(!frames.some((f) => f.type === "workspace_created"));
   send("ping");
   await wait(() => frames.some((f) => f.type === "pong"));
   send("list_dirs", { hostId: "desktop", prefix: root });
@@ -289,6 +328,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   const browser = await pooledProbe(peerPost, workspaceId);
   const basic = await pooledProbe(basicPost, workspaceId);
   try {
+    await checkExternalDownload(peerPost, browser, workspaceId);
     const created = transferReply.parse(
       await (
         await peerPost("transfer", workspaceId, {

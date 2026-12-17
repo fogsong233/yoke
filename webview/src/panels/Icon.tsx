@@ -5,6 +5,7 @@ import table from "./vscode-icons.json";
 export const ICONS = {
   settings:
     "M2 4h2m3 0h7M2 8h7m3 0h2M2 12h3m3 0h6M7 4a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M12 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M8 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+  search: "M10.8 10.8 14 14M12 7a5 5 0 1 1-10 0 5 5 0 0 1 10 0",
   board: "M2.5 3.5h11v9h-11zM6.2 3.5v9M9.8 3.5v9",
   files: "M4 2.5h5l3 3v8H4zM9 2.5v3h3",
   maximize: "M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10",

@@ -70,9 +70,10 @@ export interface SidebarProps {
   onCreate: () => void;
   // Create a workspace in a group's folder (the "+" on the group header).
   hosts?: HostInfo[];
-  onCreateIn: (cwd: string, hostId?: string) => void;
+  onCreateIn: (cwd: string, hostId?: string, taskProjectId?: string) => void;
   onReplayDemo: () => void;
   onSettings?: () => void;
+  onDevices?: () => void;
   onAppearance?: () => void;
   onCloseDrawer?: () => void;
   // Save a layout snapshot on the server (see debugSnapshot.ts).
@@ -329,10 +330,14 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     const source = device(hostId);
     const add = {
       title:
-        (g.project ? `New session in ${g.label}` : `New workspace in ${root}`) +
-        (source ? " · " + source : ""),
+        (g.project
+          ? `New session in ${g.label}`
+          : root
+            ? `New workspace in ${root}`
+            : "New conversation") + (source ? " · " + source : ""),
       onClick: () => {
-        if (hostId === "local" && singleLocal) p.onCreateIn(root);
+        if (g.project?.taskProject) p.onCreateIn(root, hostId, g.project.id);
+        else if (hostId === "local" && singleLocal) p.onCreateIn(root);
         else p.onCreateIn(root, hostId);
       },
     };
@@ -590,6 +595,25 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           Workspaces {!p.connected && <span className="disconnected">offline</span>}
         </span>
         <span className="sidebar-actions">
+          {p.onDevices && (
+            <button title="Devices" aria-label="Devices" onClick={p.onDevices}>
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M11 16H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v1M8 16v4m-3 0h6" />
+                <rect x="14" y="10" width="8" height="11" rx="2" />
+                <path d="M17.5 18.5h1" />
+              </svg>
+            </button>
+          )}
           {p.onSettings && (
             <button title="Settings" aria-label="Settings" onClick={p.onSettings}>
               {expressive ? <ThemeIcon name="settings" /> : <Icon name="settings" />}

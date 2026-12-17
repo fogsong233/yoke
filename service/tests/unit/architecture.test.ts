@@ -20,6 +20,27 @@ function graph(entry: string) {
   };
 }
 
+it("keeps file target selection independent of React and runtime adapters", () => {
+  const { files, external } = graph("webview/src/panels/file-target.ts");
+  expect(external).toEqual([]);
+  expect(files.filter((file) => !file.startsWith("webview/src/") || file.endsWith(".tsx"))).toEqual(
+    [],
+  );
+});
+
+it("keeps search coordination out of device files and metadata lookup out of browser grants", () => {
+  const coordinator = graph("service/src/server/core/device-search.ts");
+  expect(coordinator.files.filter((f) => !f.startsWith("service/src/server/core/"))).toEqual([]);
+  expect(coordinator.external).toEqual([]);
+  const local = graph("service/src/node/metadata-search.ts");
+  expect(local.files.filter((f) => !f.startsWith("service/src/node/"))).toEqual([]);
+  expect(local.files).not.toContain("service/src/node/shares.ts");
+  expect(local.files).not.toContain("service/src/node/transfer.ts");
+  expect(
+    local.external.filter((id) => !["node:fs", "node:fs/promises", "node:path"].includes(id)),
+  ).toEqual([]);
+});
+
 it("keeps the transport module independent of app and host runtimes", () => {
   for (const entry of ["center", "client", "session", "ice"]) {
     const { files, external } = graph("service/src/transport/" + entry + ".ts");

@@ -7,8 +7,17 @@ import * as path from "path";
 // point at files outside their workspace (/tmp reports, other checkouts).
 
 export const TEXT_LIMIT = 1024 * 1024;
-const DIR_LIMIT = 2000;
-const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]);
+export const DIR_LIMIT = 2000;
+export const IMAGE_EXTS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".svg",
+  ".bmp",
+  ".ico",
+]);
 
 export interface DirEntry {
   name: string;
@@ -28,7 +37,7 @@ export function resolveFilePath(cwd: string, input: string): string {
   return path.resolve(cwd, p);
 }
 
-function looksBinary(head: Buffer): boolean {
+export function looksBinary(head: Buffer): boolean {
   if (head.includes(0)) return true;
   // Mostly control bytes (other than whitespace) is not text either.
   let control = 0;
