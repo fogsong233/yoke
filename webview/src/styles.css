@@ -2192,6 +2192,14 @@ button.action-target:hover {
   padding: 32px;
   line-height: 1.6;
 }
+.workspace-loading {
+  gap: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-loading .spinner {
+    animation: none;
+  }
+}
 .history-hint {
   padding: 6px 16px 10px;
   color: var(--text-muted);

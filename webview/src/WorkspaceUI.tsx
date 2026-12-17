@@ -970,6 +970,12 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   const closeStart = () => nav.patch({ start: undefined, workerProject: undefined }, "close");
   const start = nav.route.start;
   const workerProject = nav.route.workerProject;
+  const startupStatus = !server.initialized && (
+    <div className="empty-state workspace-loading" role="status">
+      <span className="spinner" aria-hidden="true" />
+      {connected ? "Loading workspaces…" : "Connecting to center…"}
+    </div>
+  );
   const startPage = (
     <StartPage
       disabled={!connected}
@@ -2610,7 +2616,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
                 </button>
                 <span>Agent Team</span>
               </div>
-              {start === "choose" ? null : startPage}
+              {start === "choose" ? null : startupStatus || startPage}
             </>
           )}
         </div>
@@ -2682,8 +2688,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
         {nav.route.devices && (
           <DeviceBrowser hosts={hosts} connected={connected} onClose={() => setDevices(false)} />
         )}
-        {start === "choose" && <StartDialog onClose={closeStart}>{startPage}</StartDialog>}
-        {start === "conversation" && (
+        {start === "choose" && (
+          <StartDialog onClose={closeStart}>{startupStatus || startPage}</StartDialog>
+        )}
+        {server.initialized && start === "conversation" && (
           <TaskDialog
             key={workerProject ? "worker:" + workerProject : "conversation"}
             worker={!!workerProject}
@@ -2727,7 +2735,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
             onClose={() => setUpgradeTask(undefined)}
           />
         )}
-        {start === "project" && (
+        {server.initialized && start === "project" && (
           <CreateWorkspaceDialog
             workspaces={workspaces}
             projectOnly

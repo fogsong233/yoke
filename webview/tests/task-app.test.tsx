@@ -92,6 +92,32 @@ afterEach(() => {
 });
 
 describe("temporary conversations", () => {
+  it("shows progress before the workspace list arrives and then reveals the start page", () => {
+    const previous = location.href;
+    history.replaceState(null, "", "#/");
+    try {
+      const ui = render(<App />);
+      const sock = FakeSocket.instances.at(-1)!;
+      expect(ui.getByText("Connecting to center…", { selector: "[role=status]" })).toBeTruthy();
+      expect(ui.queryByRole("button", { name: /New conversation/ })).toBeNull();
+      act(() => sock.open());
+      expect(ui.getByText("Loading workspaces…", { selector: "[role=status]" })).toBeTruthy();
+      act(() =>
+        sock.receive({
+          type: "init",
+          workspaces: [],
+          config: { presets: [], models, commands: [], hosts: {} },
+          hosts,
+          projects: [],
+        }),
+      );
+      expect(ui.queryByText("Loading workspaces…")).toBeNull();
+      expect(ui.getByRole("button", { name: /New conversation/ })).toBeTruthy();
+    } finally {
+      history.replaceState(null, "", previous);
+    }
+  });
+
   it("keep a task to pure chat and upgrade it to a project by name", () => {
     const t = task("t1", { git: { branch: "main", dirty: 1, ahead: 0, behind: 0 } });
     const { sock, recv } = boot([t], [], "t1");
