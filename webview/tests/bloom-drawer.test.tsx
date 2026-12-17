@@ -53,6 +53,10 @@ it("gives all four resets the same target, icon and disabled state in both appea
   }
 });
 
+it("clips the Bloom title before it can overlap the device button in a narrow drawer", () => {
+  expect(drawer).toMatch(/\.sidebar-title\s*\{[^}]*overflow: hidden;\s*text-overflow: ellipsis;/);
+});
+
 function props(): SidebarProps {
   const base = {
     project: "sample",
