@@ -109,7 +109,7 @@ export function TaskDialog({
   return (
     <div className="dialog-overlay" {...overlay}>
       <form
-        className="dialog"
+        className={worker ? "dialog" : "dialog start-form"}
         role="dialog"
         aria-modal="true"
         aria-label="New conversation"

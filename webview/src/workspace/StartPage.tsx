@@ -1,21 +1,43 @@
 import { Icon } from "../panels/Icon";
 import { useRef, type ReactNode } from "react";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
+import { SheetHandle, useSheetDismiss } from "../ui/Sheet";
+import { ThemeIcon } from "../ui/widgets";
 import "./start-page.css";
 
-export function StartDialog({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+export function StartDialog({
+  children,
+  onClose,
+  expressive,
+}: {
+  children: ReactNode;
+  onClose: () => void;
+  expressive?: boolean;
+}) {
   const cancel = useRef<HTMLButtonElement>(null);
-  useDialogKeys(cancel, onClose);
-  const overlay = useOverlayDismiss(onClose);
+  const sheet = useRef<HTMLDivElement>(null);
+  const close = useSheetDismiss(sheet, onClose, expressive ?? false);
+  useDialogKeys(expressive ? sheet : cancel, close);
+  const overlay = useOverlayDismiss(close);
   return (
     <div className="dialog-overlay" {...overlay}>
-      <div className="dialog start-dialog" role="dialog" aria-label="Start" aria-modal="true">
+      <div
+        className={expressive ? "dialog start-dialog ui-sheet" : "dialog start-dialog"}
+        role="dialog"
+        aria-label="Start"
+        aria-modal="true"
+        tabIndex={expressive ? -1 : undefined}
+        ref={sheet}
+      >
+        {expressive && <SheetHandle title="Create" close={close} />}
         {children}
-        <div className="dialog-actions">
-          <button type="button" className="btn-secondary" ref={cancel} onClick={onClose}>
-            Cancel
-          </button>
-        </div>
+        {!expressive && (
+          <div className="dialog-actions">
+            <button type="button" className="btn-secondary" ref={cancel} onClick={onClose}>
+              Cancel
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -25,7 +47,9 @@ export function StartPage({
   onTask,
   onProject,
   disabled,
+  expressive,
 }: {
+  expressive?: boolean;
   onTask: () => void;
   onProject: () => void;
   disabled: boolean;
@@ -35,7 +59,7 @@ export function StartPage({
       <button type="button" className="start-entry" disabled={disabled} onClick={onTask}>
         <span className="start-head">
           <span className="start-icon">
-            <Icon name="plus" />
+            {expressive ? <ThemeIcon name="conversation" /> : <Icon name="plus" />}
           </span>
           <span className="start-label">New conversation</span>
         </span>
@@ -46,7 +70,7 @@ export function StartPage({
       <button type="button" className="start-entry" disabled={disabled} onClick={onProject}>
         <span className="start-head">
           <span className="start-icon">
-            <Icon name="board" />
+            {expressive ? <ThemeIcon name="project" /> : <Icon name="board" />}
           </span>
           <span className="start-label">New project</span>
         </span>

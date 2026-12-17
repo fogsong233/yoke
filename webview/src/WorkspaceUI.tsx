@@ -983,6 +983,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
   );
   const startPage = (
     <StartPage
+      expressive={expressive}
       disabled={!connected}
       onTask={() =>
         nav.patch(
@@ -2738,7 +2739,9 @@ export function WorkspaceUI({ nav, server, openSettings, drafts }: ThemeProps) {
           />
         )}
         {start === "choose" && (
-          <StartDialog onClose={closeStart}>{startupStatus || startPage}</StartDialog>
+          <StartDialog expressive={expressive} onClose={closeStart}>
+            {startupStatus || startPage}
+          </StartDialog>
         )}
         {server.initialized && start === "conversation" && (
           <TaskDialog

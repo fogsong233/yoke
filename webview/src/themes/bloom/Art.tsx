@@ -82,6 +82,24 @@ const shapes = {
   mark: (
     <path fill="var(--accent)" d="M12 6C8-5-5 8 6 12c-11 4 2 17 6 6 4 11 17-2 6-6 11-4-2-17-6-6Z" />
   ),
+  conversation: (
+    <g fill="currentColor">
+      <path opacity=".36" d="M14 8h2q6 0 6 6v6.5q0 1.8-1.6 1l-3.6-2H14a5.75 5.75 0 1 1 0-11.5Z" />
+      <path
+        fillRule="evenodd"
+        d="M8.5 2.5h3a6.5 6.5 0 0 1 0 13H8l-4.4 2.7Q2 19 2 17V9a6.5 6.5 0 0 1 6.5-6.5ZM7 8a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2Z"
+      />
+    </g>
+  ),
+  project: (
+    <g fill="currentColor">
+      <path opacity=".4" d="M2 12V7q0-4 4-4h2q1.6 0 2.7 1.2L12.5 6H18q4 0 4 4v2Z" />
+      <path
+        fillRule="evenodd"
+        d="M2 9h20v7q0 5-5 5H7q-5 0-5-5Zm5 4a1 1 0 0 0 0 2h5a1 1 0 0 0 0-2Z"
+      />
+    </g>
+  ),
   devices: (
     <g fill="currentColor">
       <path d="M3 5h15v2h-1a5 5 0 0 0-5 5v3H3Z" opacity=".28" />

@@ -425,7 +425,11 @@ export function CreateWorkspaceDialog({
 
   return (
     <div className="dialog-overlay" {...overlay}>
-      <form className="dialog" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
+      <form
+        className={projectOnly ? "dialog start-form" : "dialog"}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSubmit}
+      >
         <div className="dialog-title">
           {projectOnly ? "New project" : projectFolder ? "New Worker task" : "New Workspace"}
         </div>
