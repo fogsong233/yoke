@@ -50,7 +50,6 @@ export interface Block {
 
 export class RtcLink {
   private pc: Connection;
-  private readonly candidate: RegExp;
   private closed = false;
   private gathering?: () => void;
   private disconnect?: ReturnType<typeof setTimeout>;
@@ -64,12 +63,6 @@ export class RtcLink {
   ) {
     if (route === "relay" && !servers.length)
       throw new Error("Direct connection failed. TURN is not configured.");
-    this.candidate =
-      route === "relay"
-        ? /^a=candidate:.* typ relay\b/m
-        : servers.length
-          ? /^a=candidate:.* typ srflx\b/m
-          : /^a=candidate:\S+ 1 udp .* typ host\b/im;
     this.pc = factory({
       iceTransportPolicy: route === "relay" ? "relay" : "all",
       iceServers: servers,
@@ -119,16 +112,20 @@ export class RtcLink {
         this.gathering = finish;
         const check = () => {
           if (pc.iceGatheringState === "complete") return finish();
-          // Keep nearby candidates from other interfaces without waiting for unresponsive ones.
-          if (!settle && this.candidate.test(pc.localDescription?.sdp ?? ""))
-            settle = setTimeout(finish, this.route === "relay" ? 150 : 40);
+          // Passive TCP candidates can arrive well after the first UDP address on Windows.
+          const candidate =
+            this.route === "relay"
+              ? /^a=candidate:.* typ relay\b/m
+              : /^a=candidate:.* typ srflx\b/m;
+          if (!settle && candidate.test(pc.localDescription?.sdp ?? ""))
+            settle = setTimeout(finish, this.route === "relay" ? 150 : 200);
         };
         pc.onicecandidate = pc.onicegatheringstatechange = check;
         check();
       });
     const sdp = pc.localDescription?.sdp;
     if (this.closed || !sdp || !/^a=candidate:/m.test(sdp)) throw new LinkLost();
-    if (this.route === "relay" && !this.candidate.test(sdp)) throw new LinkLost();
+    if (this.route === "relay" && !/^a=candidate:.* typ relay\b/m.test(sdp)) throw new LinkLost();
     return sdp;
   }
 

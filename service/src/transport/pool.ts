@@ -58,6 +58,7 @@ class Entry<P extends PooledPath> {
     const signal = this.controller.signal;
     const attempts = { direct: new AbortController(), relay: new AbortController() };
     let timer: ReturnType<typeof peerTimer> | undefined;
+    let restoreTimer: ReturnType<typeof peerTimer> | undefined;
     let fallback: Promise<P> | undefined;
     let selected: P | undefined;
     const opened: P[] = [];
@@ -72,20 +73,13 @@ class Entry<P extends PooledPath> {
       opened.push(path);
       return path;
     };
-    const relay = () => {
-      if (!fallback) {
-        this.setStatus("relaying");
-        fallback = attempt("relay", () => {});
-      }
-      return fallback;
-    };
+    const relay = () => (fallback ??= attempt("relay", () => {}));
     let slow = false;
     const fasterRelay = new Promise<P>((resolve) => {
       if (standby) {
-        timer = peerTimer(() => {
+        restoreTimer = peerTimer(() => {
           if (standby.available) resolve(standby);
         }, restoreBudget);
-        return;
       }
       this.accelerate = () => {
         if (!slow || !this.users || signal.aborted || fallback) return;
@@ -104,9 +98,21 @@ class Entry<P extends PooledPath> {
       selected = await Promise.race([attempt("direct", checking), fasterRelay]);
     } catch (error) {
       if (!(error instanceof LinkLost) || signal.aborted) throw error;
-      selected = standby?.available ? standby : await relay();
+      if (standby?.available) selected = standby;
+      else {
+        this.setStatus("relaying");
+        // The direct handshake may have held the last connection slot during the race.
+        selected = fallback
+          ? await fallback.catch((error: unknown) => {
+              if (!(error instanceof Error) || error.message !== "Too many peer connections")
+                throw error;
+              return attempt("relay", () => {});
+            })
+          : await relay();
+      }
     } finally {
       clearTimeout(timer);
+      clearTimeout(restoreTimer);
       this.accelerate = undefined;
       for (const route of ["direct", "relay"] as const)
         if (selected?.route !== route) attempts[route].abort(new LinkLost());

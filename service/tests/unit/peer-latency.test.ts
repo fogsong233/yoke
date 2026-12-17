@@ -65,6 +65,26 @@ it.each(["direct", "relay"] as const)(
   },
 );
 
+it.each([false, true])(
+  "keeps a passive TCP path when ICE gathers UDP first (STUN %s)",
+  async (stun) => {
+    vi.useFakeTimers();
+    const { link, pc, candidate } = rtc("direct", stun);
+    const result = link.describe();
+    await vi.advanceTimersByTimeAsync(0);
+    candidate("host");
+    if (stun) candidate("srflx");
+    await vi.advanceTimersByTimeAsync(130);
+    pc.localDescription!.sdp +=
+      "a=candidate:2 1 tcp 123 192.0.2.1 4040 typ host tcptype passive\r\n";
+    pc.onicecandidate?.();
+    pc.iceGatheringState = "complete";
+    pc.onicegatheringstatechange?.();
+    expect(await result).toContain("tcptype passive");
+    link.close();
+  },
+);
+
 it("keeps LAN candidates when STUN is silent, but never uses them for relay", async () => {
   vi.useFakeTimers();
   for (const route of ["direct", "relay"] as const) {
