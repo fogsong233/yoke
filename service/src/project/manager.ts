@@ -467,8 +467,14 @@ export class ProjectManager {
   }
 
   delete(id: string): void {
-    this.require(id);
-    for (const w of this.members(id)) {
+    const project = this.require(id);
+    const members = this.members(id);
+    if (project.taskProject)
+      members.sort(
+        (a, b) =>
+          Number(a.id === project.leadWorkspaceId) - Number(b.id === project.leadWorkspaceId),
+      );
+    for (const w of members) {
       if (!w.task && w.projectLink?.role === "lead") {
         this.host.removeWorkspace(w.id);
         continue;
@@ -720,7 +726,8 @@ export class ProjectManager {
           );
     if (workspace.task) {
       const lead = link.role === "lead";
-      if (lead && project.leadWorkspaceId !== workspace.id) return null;
+      const taskLead = this.taskLead(project);
+      if (!taskLead || (lead && taskLead !== workspace)) return null;
       return restrictedProjectTools(tools, {
         name: project.name,
         check: () => {
@@ -730,6 +737,7 @@ export class ProjectManager {
             this.host.workspace(workspace.id) !== workspace ||
             workspace.isArchived ||
             this.store.get(project.id) !== project ||
+            this.taskLead(project) !== taskLead ||
             project.archivedAt
           )
             throw Error("Task permissions changed");

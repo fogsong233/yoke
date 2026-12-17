@@ -431,6 +431,13 @@ describe("conversation tasks", () => {
       const listed = JSON.parse(await tool("list_tasks").handler({})) as unknown;
       expect(listed).toEqual([expect.objectContaining({ id: worker.id, device: "desk" })]);
       const report = desk.lastSession!.panelTools!.tools.find((t) => t.name === "report_progress")!;
+      const leadLink = lead.projectLink!;
+      lead.projectLink = undefined;
+      expect(server["projects"].toolsFor(server["workspaces"].get(worker.id)!)).toBeNull();
+      await expect(report.handler({ text: "detached" })).rejects.toThrow(
+        "Task permissions changed",
+      );
+      lead.projectLink = leadLink;
       expect(await report.handler({ text: "scope changed" })).toBe("Sent to the lead.");
       expect(
         lead.messages.some(

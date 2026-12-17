@@ -41,6 +41,7 @@ describe("FilesPanel over a device share", () => {
     views["docs/summary.md"] = {
       kind: "text",
       path: "docs/summary.md",
+      size: 31,
       content: "Study summary with `./guide.pdf`.",
       truncated: false,
     };

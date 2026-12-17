@@ -781,8 +781,8 @@ describe("task projects", () => {
     fireEvent.click(document.querySelector(".ws-group-add")!);
     const dlg = within(document.querySelector('[aria-label="New conversation"]') as HTMLElement);
     const device = dlg.getByLabelText<HTMLSelectElement>("Device");
-    expect(device.value).toBe("local");
-    expect([...device.options].map((o) => o.value)).toEqual(["", "local"]);
+    expect(device.value).toBe("");
+    expect([...device.options].map((o) => o.value)).toEqual([""]);
     expect(dlg.getByRole<HTMLButtonElement>("button", { name: "Start" }).disabled).toBe(true);
     fireEvent.click(dlg.getByRole("button", { name: "Start" }));
     expect(sock.frames().some((f) => f.type === "create_task")).toBe(false);

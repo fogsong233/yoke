@@ -50,13 +50,25 @@ export class Library extends LocalWorkspaces {
   ) {
     if (host.type !== "local" || host.id !== "local") throw Error("Local host required");
     const index = libraryIndex(base);
+    const unlinkedTasks = new Set<string>();
+    const linkedProjects = new Set<string>();
+    for (const { id, state } of index.headers) {
+      if (state?.projectLink) linkedProjects.add(state.projectLink.projectId);
+      else if (state?.task && state.id === id && (state.hostId || "local") === "local")
+        unlinkedTasks.add(id);
+    }
     super(
       base,
       noteQuota,
       (p) =>
         (p.hostId || "local") === "local" &&
         !!p.leadWorkspaceId &&
-        index.leads.get(p.id) === p.leadWorkspaceId,
+        (index.leads.get(p.id) === p.leadWorkspaceId ||
+          (p.taskProject === true &&
+            p.root === "" &&
+            !p.archivedAt &&
+            !linkedProjects.has(p.id) &&
+            unlinkedTasks.has(p.leadWorkspaceId))),
     );
     this.localFiles = (cwd, id, principal) =>
       localEndpoint(base, cwd, this.transferScope.signal, undefined, id, principal, true);

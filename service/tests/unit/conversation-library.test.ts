@@ -15,6 +15,44 @@ const create = {
   name: "Quick chat",
 };
 
+it("recovers an interrupted promotion in the portable library", async () => {
+  const base = mkdtempSync(join(tmpdir(), "arteam-pending-"));
+  writeFileSync(join(base, "config.toml"), "");
+  class Tasks extends FakeHost {
+    override getInfo() {
+      return { ...super.getInfo(), taskChat: true };
+    }
+  }
+  const device = new Tasks();
+  let source = new Source(base, () => {}, device);
+  try {
+    await source.request({ body: { ...create, hostId: "local" } });
+    const workspaceId = source.snapshot().workspaces[0].id;
+    source.close();
+    const dir = join(base, ".agent-team", "projects", "proj-interrupted");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "project.json"),
+      JSON.stringify({
+        id: "proj-interrupted",
+        hostId: "local",
+        name: "Interrupted",
+        root: "",
+        leadWorkspaceId: workspaceId,
+        taskProject: true,
+        createdAt: 1,
+      }),
+    );
+    source = new Source(base, () => {}, device);
+    expect(source.snapshot().projects).toEqual([]);
+    await source.request({ body: { type: "promote_task", workspaceId, name: "Interrupted" } });
+    expect(source.snapshot().projects.map((p) => p.id)).toEqual(["proj-interrupted"]);
+  } finally {
+    source.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 it.each(["claude-opus-5-5", "gpt-6.2-sol"])(
   "keeps the original %s task on its device through two independent centers and revokes old worker tools",
   async (model) => {
