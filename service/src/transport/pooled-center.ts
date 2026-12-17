@@ -13,7 +13,7 @@ type Path = PooledPath & { link: string; owner: string };
 const pairs = new DevicePairs<Path>();
 
 export function acquireDevicePair(source: Side, target: Side) {
-  return pairs.acquire(source.device, target.device, async (route, signal) => {
+  return pairs.acquire(source.device, target.device, async (route, signal, checking) => {
     const link = peerId();
     const owner = "device:" + (peerId() + peerId()).replaceAll("-", "");
     let available = true;
@@ -35,8 +35,11 @@ export function acquireDevicePair(source: Side, target: Side) {
       if (offer.op !== "description") throw new LinkLost();
       const answer = await send(source, { op: "answer", link, route, servers, sdp: offer.sdp });
       if (answer.op !== "description") throw new LinkLost();
+      checking();
+      signal.addEventListener("abort", close, { once: true });
       if ((await send(target, { op: "accept", link, sdp: answer.sdp })).op !== "ok")
         throw new LinkLost();
+      signal.removeEventListener("abort", close);
       return {
         link,
         owner,
@@ -47,6 +50,7 @@ export function acquireDevicePair(source: Side, target: Side) {
         },
       };
     } catch (error) {
+      signal.removeEventListener("abort", close);
       close();
       throw error;
     }

@@ -1,5 +1,5 @@
 import { LinkLost, type ConnectionStatus, type Route, type StatusCallback } from "./route";
-type Dial<P> = (route: Route, signal: AbortSignal) => Promise<P>;
+type Dial<P> = (route: Route, signal: AbortSignal, checking: () => void) => Promise<P>;
 export interface PooledPath {
   readonly route: Route;
   readonly available: boolean;
@@ -9,6 +9,8 @@ export interface PooledPath {
 export const directIdle = 10 * 60_000;
 export const relayIdle = 25_000;
 const retryDirect = 30_000;
+const directHeadStart = 900;
+const restoreBudget = 300;
 
 export function peerTimer(run: () => void, delay: number) {
   const timer = setTimeout(run, delay);
@@ -32,6 +34,7 @@ export async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): P
 class Entry<P extends PooledPath> {
   readonly controller = new AbortController();
   private pending?: Promise<P>;
+  private accelerate?: () => void;
   private path?: P;
   private timer?: ReturnType<typeof peerTimer>;
   private restoreAt = 0;
@@ -43,7 +46,7 @@ class Entry<P extends PooledPath> {
   constructor(private readonly expire: () => void) {}
 
   readyPath() {
-    return !this.pending && this.path?.available ? this.path : undefined;
+    return this.path?.available ? this.path : undefined;
   }
 
   private setStatus(next: ConnectionStatus) {
@@ -51,34 +54,75 @@ class Entry<P extends PooledPath> {
     for (const listen of this.listeners) listen(next);
   }
 
+  private async connect(dial: Dial<P>, standby?: P) {
+    const signal = this.controller.signal;
+    const attempts = { direct: new AbortController(), relay: new AbortController() };
+    let timer: ReturnType<typeof peerTimer> | undefined;
+    let fallback: Promise<P> | undefined;
+    let selected: P | undefined;
+    const opened: P[] = [];
+    const attempt = async (route: Route, checking: () => void) => {
+      const active = AbortSignal.any([signal, attempts[route].signal]);
+      active.throwIfAborted();
+      const path = await dial(route, active, checking);
+      if (active.aborted || !path.available) {
+        path.close();
+        throw new LinkLost();
+      }
+      opened.push(path);
+      return path;
+    };
+    const relay = () => {
+      if (!fallback) {
+        this.setStatus("relaying");
+        fallback = attempt("relay", () => {});
+      }
+      return fallback;
+    };
+    let slow = false;
+    const fasterRelay = new Promise<P>((resolve) => {
+      if (standby) {
+        timer = peerTimer(() => {
+          if (standby.available) resolve(standby);
+        }, restoreBudget);
+        return;
+      }
+      this.accelerate = () => {
+        if (!slow || !this.users || signal.aborted || fallback) return;
+        // A missing TURN service must not preempt a slow but viable direct connection.
+        void relay().then(resolve, () => {});
+      };
+    });
+    const checking = () => {
+      if (timer || attempts.direct.signal.aborted) return;
+      timer = peerTimer(() => {
+        slow = true;
+        this.accelerate?.();
+      }, directHeadStart);
+    };
+    try {
+      selected = await Promise.race([attempt("direct", checking), fasterRelay]);
+    } catch (error) {
+      if (!(error instanceof LinkLost) || signal.aborted) throw error;
+      selected = standby?.available ? standby : await relay();
+    } finally {
+      clearTimeout(timer);
+      this.accelerate = undefined;
+      for (const route of ["direct", "relay"] as const)
+        if (selected?.route !== route) attempts[route].abort(new LinkLost());
+      for (const path of opened) if (path !== selected) path.close();
+    }
+    if (!selected?.available) throw new LinkLost();
+    return selected;
+  }
+
   private async open(dial: Dial<P>, restore: boolean) {
     const { signal } = this.controller;
     const current = this.path;
     if (!current?.available) current?.close();
-    const dialRoute = async (route: Route) => {
-      signal.throwIfAborted();
-      const path = await dial(route, signal);
-      if (signal.aborted || !path.available) {
-        path.close();
-        throw new LinkLost();
-      }
-      return path;
-    };
-    const connecting = (async () => {
-      if (!restore) this.setStatus("connecting");
-      try {
-        return await dialRoute("direct");
-      } catch (error) {
-        if (!(error instanceof LinkLost)) throw error;
-        if (restore && current?.available && !signal.aborted) {
-          this.restoreAt = Date.now() + retryDirect;
-          return current;
-        }
-        this.setStatus("relaying");
-        return dialRoute("relay");
-      }
-    })();
-    const path = await connecting;
+    const standby = restore && current?.available ? current : undefined;
+    if (!standby) this.setStatus("connecting");
+    const path = await this.connect(dial, standby);
     if (signal.aborted) {
       path.close();
       throw new LinkLost();
@@ -86,8 +130,8 @@ class Entry<P extends PooledPath> {
     if (current !== path) {
       current?.close();
       this.path = path;
-      this.restoreAt = Date.now() + retryDirect;
     }
+    this.restoreAt = Date.now() + retryDirect;
     this.setStatus(path.route);
     return path;
   }
@@ -104,6 +148,7 @@ class Entry<P extends PooledPath> {
           this.pending = undefined;
           this.idle();
         });
+      this.accelerate?.();
       notify?.(this.state);
       return await untilAborted(this.pending ?? Promise.resolve(this.path!), signal);
     } finally {
@@ -113,7 +158,11 @@ class Entry<P extends PooledPath> {
 
   idle() {
     clearTimeout(this.timer);
-    if (this.pending || this.users || this.controller.signal.aborted) return;
+    if (this.users || this.controller.signal.aborted) return;
+    if (this.pending) {
+      if (!this.focused && !this.path?.available) this.expire();
+      return;
+    }
     if (this.path?.route === "direct" && this.path.available && this.focused) return;
     if (!this.path?.available && !this.focused) return this.expire();
     this.timer = peerTimer(

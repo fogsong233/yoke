@@ -5,6 +5,8 @@ export interface Channel {
   binaryType: string;
   readyState: string;
   bufferedAmount: number;
+  bufferedAmountLowThreshold?: number;
+  onbufferedamountlow?: (() => void) | null;
   send(frame: ArrayBuffer): void;
   close(): void;
   onmessage: ((event: { data: ArrayBuffer }) => void) | null;
@@ -21,6 +23,7 @@ interface Connection {
   localDescription: Description | null;
   iceGatheringState: string;
   iceConnectionState: string;
+  onicecandidate: (() => void) | null;
   onicegatheringstatechange: (() => void) | null;
   oniceconnectionstatechange: (() => void) | null;
   ondatachannel: ((event: { channel: Channel }) => void) | null;
@@ -33,6 +36,9 @@ export type RtcFactory = (config: {
 }) => Connection;
 
 const frameSize = 16 * 1024;
+const burst = 2;
+const initialFrames = 4;
+const initialGap = 2;
 export const blockSize = 256 * 1024;
 const echo = 0xffffffff;
 const empty = new Uint8Array(0);
@@ -44,6 +50,7 @@ export interface Block {
 
 export class RtcLink {
   private pc: Connection;
+  private readonly candidate: RegExp;
   private closed = false;
   private gathering?: () => void;
   private disconnect?: ReturnType<typeof setTimeout>;
@@ -57,6 +64,12 @@ export class RtcLink {
   ) {
     if (route === "relay" && !servers.length)
       throw new Error("Direct connection failed. TURN is not configured.");
+    this.candidate =
+      route === "relay"
+        ? /^a=candidate:.* typ relay\b/m
+        : servers.length
+          ? /^a=candidate:.* typ srflx\b/m
+          : /^a=candidate:\S+ 1 udp .* typ host\b/im;
     this.pc = factory({
       iceTransportPolicy: route === "relay" ? "relay" : "all",
       iceServers: servers,
@@ -88,25 +101,34 @@ export class RtcLink {
 
   async describe(offer?: string) {
     const pc = this.pc;
+    if (this.closed) throw new LinkLost();
     if (offer) await pc.setRemoteDescription({ type: "offer", sdp: offer });
     await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer());
+    if (this.closed) throw new LinkLost();
     if (pc.iceGatheringState !== "complete")
       await new Promise<void>((resolve) => {
+        let settle: ReturnType<typeof setTimeout> | undefined;
         const finish = () => {
           clearTimeout(timer);
+          clearTimeout(settle);
           this.gathering = undefined;
-          pc.onicegatheringstatechange = null;
+          pc.onicecandidate = pc.onicegatheringstatechange = null;
           resolve();
         };
         const timer = setTimeout(finish, this.route === "relay" ? 4000 : 1300);
         this.gathering = finish;
-        pc.onicegatheringstatechange = () => {
-          if (pc.iceGatheringState === "complete") finish();
+        const check = () => {
+          if (pc.iceGatheringState === "complete") return finish();
+          // Keep nearby candidates from other interfaces without waiting for unresponsive ones.
+          if (!settle && this.candidate.test(pc.localDescription?.sdp ?? ""))
+            settle = setTimeout(finish, this.route === "relay" ? 150 : 40);
         };
+        pc.onicecandidate = pc.onicegatheringstatechange = check;
+        check();
       });
     const sdp = pc.localDescription?.sdp;
     if (this.closed || !sdp || !/^a=candidate:/m.test(sdp)) throw new LinkLost();
-    if (this.route === "relay" && !/^a=candidate:.* typ relay\b/m.test(sdp)) throw new LinkLost();
+    if (this.route === "relay" && !this.candidate.test(sdp)) throw new LinkLost();
     return sdp;
   }
 
@@ -131,6 +153,8 @@ export class BlockChannel {
   private pending?: (msg: Block) => void;
   private reject?: (error: Error) => void;
   private partial?: Block;
+  private sending = false;
+  private cold = true;
   private received = 0;
   private responding = false;
 
@@ -181,6 +205,7 @@ export class BlockChannel {
     this.closed = true;
     this.reject?.(new LinkLost());
     this.dc.onmessage = this.dc.onclose = this.dc.onerror = this.dc.onopen = null;
+    if (this.dc.onbufferedamountlow) this.dc.onbufferedamountlow = null;
     this.partial = undefined;
     this.dc.close();
     this.ended();
@@ -189,6 +214,7 @@ export class BlockChannel {
   private send({ offset, data, tag }: Block) {
     if (
       this.closed ||
+      this.sending ||
       this.dc.readyState !== "open" ||
       data.length > blockSize ||
       this.dc.bufferedAmount > blockSize + 72
@@ -201,12 +227,54 @@ export class BlockChannel {
     view.setUint32(4, data.length);
     if (tag) new Uint8Array(header, 8).set(new TextEncoder().encode(tag));
     this.dc.send(header);
+    if (!data.length) return;
+    if (data.length <= frameSize) return this.dc.send(new Uint8Array(data).buffer);
+    const frames: ArrayBuffer[] = [];
     for (let i = 0; i < data.length; i += frameSize)
-      this.dc.send(new Uint8Array(data.subarray(i, i + frameSize)).buffer);
+      frames.push(new Uint8Array(data.subarray(i, i + frameSize)).buffer);
+    if (frames.length <= burst) {
+      for (const frame of frames) this.dc.send(frame);
+      return;
+    }
+    const dc = this.dc;
+    const started = this.cold ? performance.now() : undefined;
+    this.cold = false;
+    this.sending = true;
+    let index = 0;
+    const more = () => {
+      if (this.closed || !this.sending) return;
+      if (dc.onbufferedamountlow) dc.onbufferedamountlow = null;
+      try {
+        const end = Math.min(index + burst, frames.length);
+        for (; index < end; index++) dc.send(frames[index]);
+        if (index === frames.length) {
+          this.sending = false;
+          return;
+        }
+        if (typeof dc.bufferedAmountLowThreshold === "number" && dc.bufferedAmount > frameSize) {
+          dc.bufferedAmountLowThreshold = frameSize;
+          dc.onbufferedamountlow = more;
+          return;
+        }
+        // Native wrtc lacks a low-water event. Pace its first SCTP burst, then yield to other channels.
+        if (
+          started !== undefined &&
+          index % initialFrames === 0 &&
+          performance.now() - started < (index / initialFrames) * initialGap
+        )
+          setTimeout(more, initialGap);
+        else if (typeof setImmediate === "function") setImmediate(more);
+        else setTimeout(more, 0);
+      } catch {
+        this.close();
+      }
+    };
+    more();
   }
 
   private receive(frame: ArrayBuffer) {
-    if (this.closed || this.responding || (!this.respond && !this.pending)) throw new LinkLost();
+    if (this.closed || this.sending || this.responding || (!this.respond && !this.pending))
+      throw new LinkLost();
     const n = frame.byteLength;
     if (!this.partial) {
       if (n !== 8 && n !== 72) throw new LinkLost();

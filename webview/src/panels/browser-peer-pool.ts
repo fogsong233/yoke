@@ -124,7 +124,11 @@ async function post(ws: FileTarget, request: PeerRequest, signal?: AbortSignal, 
 }
 
 function dial(ws: FileTarget, host: string) {
-  async function connect(route: Route, signal: AbortSignal): Promise<BrowserPath> {
+  async function connect(
+    route: Route,
+    signal: AbortSignal,
+    checking: () => void,
+  ): Promise<BrowserPath> {
     if (unsupported.has(host)) throw new PeerUnsupported();
     const id = peerId();
     let peer: MultiplexPeer | undefined;
@@ -158,6 +162,7 @@ function dial(ws: FileTarget, host: string) {
       try {
         signal.throwIfAborted();
         const sdp = await peer.describe(reply.sdp);
+        checking();
         if ((await post(ws, { op: "accept", link: id, sdp }, signal)).op !== "ok")
           throw Error("Invalid peer answer");
         await peer.ready();
@@ -186,10 +191,10 @@ function dial(ws: FileTarget, host: string) {
       throw error;
     }
   }
-  return async (route: Route, signal: AbortSignal) => {
+  return async (route: Route, signal: AbortSignal, checking: () => void) => {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await connect(route, signal);
+        return await connect(route, signal, checking);
       } catch (error) {
         signal.throwIfAborted();
         if (!(error instanceof SignalingOffline) || attempt >= 2) throw error;

@@ -49,6 +49,56 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("binds only the winning link and shuts down a stalled direct accept", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "RTCPeerConnection",
+    class {
+      iceConnectionState = "connected";
+    },
+  );
+  const offers: string[] = [];
+  const binds: string[] = [];
+  const closed: string[] = [];
+  vi.stubGlobal("fetch", (_url: string, init: { body: string; signal: AbortSignal }) => {
+    const q = JSON.parse(init.body) as PeerRequest;
+    if (q.op === "offer") {
+      offers.push(q.link);
+      const sdp =
+        "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 01\r\n";
+      return Promise.resolve(Response.json({ op: "description", sdp, servers: [] }));
+    }
+    if (q.op === "accept" && q.link === offers[0])
+      return new Promise<Response>((_, reject) =>
+        init.signal.addEventListener("abort", () => reject(new Error("cancelled"))),
+      );
+    if (q.op === "close") closed.push(q.link);
+    if (q.op === "bind") binds.push(q.link);
+    return Promise.resolve(Response.json({ op: "ok" }));
+  });
+  const file = pooledTransfer(
+    "w",
+    "h",
+    "file",
+    new AbortController().signal,
+    () => {},
+    () => {
+      throw Error("legacy");
+    },
+  );
+  try {
+    const read = file.read(42, 1);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(offers).toHaveLength(2);
+    expect((await read).data).toEqual(Uint8Array.of(42));
+    expect((await file.read(43, 1)).data).toEqual(Uint8Array.of(43));
+    expect(binds).toEqual([offers[1]]);
+    expect(closed).toEqual([offers[0]]);
+  } finally {
+    file.close();
+  }
+});
+
 it.each(["connection", "channel"])("replaces only the lost %s on a rejected bind", async (lost) => {
   vi.stubGlobal(
     "RTCPeerConnection",

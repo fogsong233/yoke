@@ -11,6 +11,8 @@ import {
   type PooledPath,
 } from "../../src/transport/pool";
 import { channelClient } from "../../src/transport/pooled-client";
+import { acquireDevicePair } from "../../src/transport/pooled-center";
+import type { PoolCommand } from "../../src/transport/pool-signal";
 import { parsePeerReply } from "../../src/transport/peer-reply";
 import { LinkLost, type Route } from "../../src/transport/route";
 
@@ -41,6 +43,14 @@ function path(route: Route) {
       this.available = false;
     },
   };
+}
+
+function gate<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 it("prewarms once and shares negotiation across concurrent users of a device", async () => {
@@ -135,6 +145,112 @@ it("keeps devices independent and does not relay after an authorization error", 
   pool.close();
 });
 
+it("keeps a working relay available during a stalled direct retry", async () => {
+  vi.useFakeTimers();
+  const pool = new PeerPool<string, PooledPath>();
+  const relay = path("relay");
+  const attempt = gate<PooledPath>();
+  const dial = vi
+    .fn<(route: Route) => Promise<PooledPath>>()
+    .mockRejectedValueOnce(new LinkLost())
+    .mockResolvedValueOnce(relay)
+    .mockReturnValueOnce(attempt.promise);
+  const first = pool.acquire("a", dial);
+  expect(await first.ready()).toBe(relay);
+  await vi.advanceTimersByTimeAsync(31000);
+  first.close();
+  const next = pool.acquire("a", dial);
+  const ready = next.ready();
+  expect(pool.readyPath("a")).toBe(relay);
+  await vi.advanceTimersByTimeAsync(350);
+  expect(await ready).toBe(relay);
+  const late = path("direct");
+  attempt.resolve(late);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(late.available).toBe(false);
+  expect(relay.available).toBe(true);
+  next.close();
+  pool.close();
+});
+
+it("races a single relay only when a user needs a stalled ICE check and drops a late direct link", async () => {
+  vi.useFakeTimers();
+  const pool = new PeerPool<string, PooledPath>();
+  const direct = gate<PooledPath>();
+  const relay = path("relay");
+  const dial = vi.fn((route: Route, _signal: AbortSignal, checking: () => void) => {
+    if (route === "relay") return Promise.resolve(relay);
+    checking();
+    return direct.promise;
+  });
+  const leave = pool.warm("a", dial);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(dial).toHaveBeenCalledOnce();
+  const a = pool.acquire("a", dial);
+  const b = pool.acquire("a", dial);
+  const opened = Promise.all([a.ready(), b.ready()]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dial.mock.calls.map(([route]) => route)).toEqual(["direct", "relay"]);
+  expect(await opened).toEqual([relay, relay]);
+  expect(dial.mock.calls[0][1].aborted).toBe(true);
+  const late = path("direct");
+  direct.resolve(late);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(late.available).toBe(false);
+  expect(pool.readyPath("a")).toBe(relay);
+  a.close();
+  b.close();
+  leave();
+  pool.close();
+});
+
+it("leaves the direct check running if the speculative relay is unavailable", async () => {
+  vi.useFakeTimers();
+  const pool = new PeerPool<string, PooledPath>();
+  const ready = gate<PooledPath>();
+  const dial = vi.fn((route: Route, _signal: AbortSignal, checking: () => void) => {
+    if (route === "relay") return Promise.reject(Error("No TURN"));
+    checking();
+    return ready.promise;
+  });
+  const lease = pool.acquire("a", dial);
+  const result = lease.ready();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(dial).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(dial).toHaveBeenCalledTimes(2);
+  const direct = path("direct");
+  ready.resolve(direct);
+  expect(await result).toBe(direct);
+  lease.close();
+  pool.close();
+});
+
+it("does not request TURN while waiting for a server grant, and cancels both routes on revocation", async () => {
+  vi.useFakeTimers();
+  const pool = new PeerPool<string, PooledPath>();
+  const check = gate<void>();
+  const dial = vi.fn(async (route: Route, signal: AbortSignal, checking: () => void) => {
+    await check.promise;
+    if (route === "direct") checking();
+    return new Promise<PooledPath>((_, reject) =>
+      signal.addEventListener("abort", () => reject(new LinkLost())),
+    );
+  });
+  const lease = pool.acquire("a", dial);
+  const result = expect(lease.ready()).rejects.toThrow(LinkLost);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(dial).toHaveBeenCalledOnce();
+  check.resolve();
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(dial).toHaveBeenCalledTimes(2);
+  pool.drop("a");
+  await result;
+  expect(dial.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+  expect(pool.readyPath("a")).toBeUndefined();
+  lease.close();
+});
+
 it("reuses the same physical connection when the device roles reverse", async () => {
   const pool = new DevicePairs<PooledPath>();
   const dial = vi.fn((route: Route) => Promise.resolve(path(route)));
@@ -147,6 +263,42 @@ it("reuses the same physical connection when the device roles reverse", async ()
   a.close();
   b.close();
   pool.close();
+});
+
+it("drops the stalled link on both Nodes and reuses the winning relay in reverse", async () => {
+  vi.useFakeTimers();
+  const sdp =
+    "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 01\r\n";
+  const delayed = gate<{ op: "lost" }>();
+  const offers: string[] = [];
+  const drops: string[] = [];
+  const side = {
+    device: {},
+    ice: () => Promise.resolve([]),
+    pool: (_owner: string, q: PoolCommand) => {
+      if (q.op === "offer") offers.push(q.link);
+      if (q.op === "drop") drops.push(q.link);
+      if (q.op === "accept" && q.link === offers[0]) return delayed.promise;
+      return Promise.resolve(
+        q.op === "offer" || q.op === "answer" ? { op: "description", sdp } : { op: "ok" },
+      );
+    },
+  };
+  const other = { ...side, device: {} };
+  const lease = acquireDevicePair(side, other);
+  const pending = lease.ready();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(offers).toHaveLength(2);
+  const path = await pending;
+  expect(path.link).toBe(offers[1]);
+  delayed.resolve({ op: "lost" });
+  const second = acquireDevicePair(other, side);
+  expect(await second.ready()).toBe(path);
+  expect(drops).toEqual([offers[0], offers[0]]);
+  lease.close();
+  second.close();
+  await vi.advanceTimersByTimeAsync(relayIdle + 1);
+  expect(drops.slice(2)).toEqual([offers[1], offers[1]]);
 });
 
 it("cancels and revokes a logical channel independently on a real connection", async () => {
