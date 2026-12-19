@@ -51,6 +51,15 @@ internal class AndroidWorkspaces(
 
     fun cwd(path: String): File = directory(path).second
 
+    // Attach only to project turns. Shared paths keep their storage-relative
+    // meaning. A private project's root stays fixed even if permissions change.
+    fun documents(workspace: File): ScopedDocuments {
+        val (storage, project) = directory(workspace.absolutePath)
+        require(project == workspace) { "Invalid Android workspace" }
+        val privateRoot = File(privateScope().root, "workspaces")
+        return ScopedDocuments(if (storage.root == privateRoot) DocumentScope(project) { true } else storage)
+    }
+
     private fun privateScope() = DocumentScope(filesDir.toPath().toRealPath().toFile()) { true }
 
     // Home and Codex configuration always stay inside app storage.

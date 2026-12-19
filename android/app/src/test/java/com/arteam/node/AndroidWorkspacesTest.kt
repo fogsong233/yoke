@@ -128,6 +128,62 @@ class AndroidWorkspacesTest {
         assertThrows(IllegalArgumentException::class.java) { node.cwd(task.absolutePath) }
     }
 
+    @Test fun privateProjectToolsCanReadOnlyTheSelectedProjectEvenAfterAnExternalGrant() {
+        val root = node.cwd("~/")
+        val project = File(root, "sample").apply { mkdir() }
+        val sibling = File(root, "sample-other").apply { mkdir() }
+        val taskHome = node.privateTaskDir("chat")
+        val secret = File(sibling, "secret").apply { writeText("hidden") }
+        File(project, "memo").writeText("private")
+        File(storage, "memo").writeText("shared")
+        val docs = node.documents(project)
+        assertEquals("memo", docs.list("").getJSONArray("entries").getJSONObject(0).getString("name"))
+        assertEquals("private", docs.read("memo").getString("data"))
+        for (path in listOf("../sample-other/secret", secret.absolutePath, "%2e%2e/secret", "secret")) {
+            assertThrows(path, IllegalArgumentException::class.java) { docs.read(path) }
+        }
+        for (invalid in listOf(files, storage, taskHome)) {
+            assertThrows(IllegalArgumentException::class.java) { node.documents(invalid) }
+        }
+        granted = true
+        assertEquals("private", docs.read("memo").getString("data"))
+        assertEquals("private", node.documents(project).read("memo").getString("data"))
+        assertThrows(IllegalArgumentException::class.java) { node.documents(taskHome) }
+        File(project, "large").writeBytes(ByteArray(ScopedDocuments.MAX_BYTES + 1))
+        assertThrows(IllegalArgumentException::class.java) { docs.read("large") }
+    }
+
+    @Test fun sharedProjectToolsUseStorageRelativePathsAndStopOnRevocation() {
+        granted = true
+        val project = File(storage, "sample").apply { mkdir() }
+        File(storage, "memo").writeText("shared")
+        File(project, "memo").writeText("project")
+        val docs = node.documents(project)
+        assertEquals("shared", docs.read("memo").getString("data"))
+        assertEquals("project", docs.read("sample/memo").getString("data"))
+        granted = false
+        assertThrows(IllegalStateException::class.java) { docs.read("memo") }
+        assertThrows(IllegalStateException::class.java) { docs.list("") }
+        assertThrows(IllegalArgumentException::class.java) { node.documents(project) }
+    }
+
+    @Test fun privateProjectToolsRejectRootReplacementAndLinkedChildren() {
+        val project = File(node.cwd("~/"), "project").apply { mkdir() }
+        val home = node.privateTaskDir("chat")
+        File(home, "secret").writeText("hidden")
+        val docs = node.documents(project)
+        val link = File(project, "link").toPath()
+        if (runCatching { Files.createSymbolicLink(link, home.toPath()) }.isFailure) return
+        assertThrows(IllegalArgumentException::class.java) { docs.read("link/secret") }
+        assertEquals(0, docs.list("").getJSONArray("entries").length())
+        Files.delete(link)
+        Files.delete(project.toPath())
+        Files.createSymbolicLink(project.toPath(), home.toPath())
+        assertThrows(IllegalArgumentException::class.java) { docs.read("secret") }
+        assertThrows(IllegalArgumentException::class.java) { docs.list("") }
+        assertThrows(IllegalArgumentException::class.java) { node.documents(project) }
+    }
+
     @Test fun inspectorListsReadsAndReturnsProjectReferencesUnderTheSelectedDirectory() {
         val project = node.cwd("")
         val folder = File(project, "notes").apply { mkdir() }

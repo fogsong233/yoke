@@ -128,18 +128,18 @@ internal class DocumentScope(val root: File, private val hasAccess: () -> Boolea
     }
 }
 
-internal class ScopedDocuments(
-    private val rootDir: () -> File?,
-    private val hasAccess: () -> Boolean,
-) {
-    private fun scope(): DocumentScope {
+internal class ScopedDocuments private constructor(private val currentScope: () -> DocumentScope) {
+    // An already validated root must never be re-resolved through a replacement symlink.
+    constructor(scope: DocumentScope) : this({ scope })
+
+    constructor(rootDir: () -> File?, hasAccess: () -> Boolean) : this({
         check(hasAccess()) { "请在「本机设置」中开启所有文件访问权限" }
         val root = requireNotNull(rootDir()?.takeIf { it.isDirectory }) { "External shared storage is unavailable" }
-        return DocumentScope(root.toPath().toRealPath().toFile(), hasAccess)
-    }
+        DocumentScope(root.toPath().toRealPath().toFile(), hasAccess)
+    })
 
     fun list(path: String): JSONObject {
-        val scope = scope()
+        val scope = currentScope()
         val directory = requireNotNull(scope.find(path)) { "Document not found" }
         val entries = scope.entries(directory, 257)
         return json(
@@ -156,7 +156,7 @@ internal class ScopedDocuments(
     }
 
     fun read(path: String): JSONObject {
-        val scope = scope()
+        val scope = currentScope()
         val file = requireNotNull(scope.find(path)) { "Document not found" }
         require(file.isFile) { "Cannot read a directory or missing file" }
         val size = file.length()
