@@ -28,9 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arteam.node.applySystemBarAppearance
-import com.arteam.node.client.AppearancePrefs
-import com.arteam.node.client.BloomTone
-import com.arteam.node.client.ThemeMode
+import com.arteam.node.data.auth.AppearancePrefs
+import com.arteam.node.data.auth.BloomTone
+import com.arteam.node.data.auth.ThemeMode
 
 @Immutable
 internal data class SemanticColors(

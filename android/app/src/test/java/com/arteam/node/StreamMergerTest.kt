@@ -1,10 +1,10 @@
 package com.arteam.node
 
-import com.arteam.node.client.ChatMessage
-import com.arteam.node.client.MessageStatus
-import com.arteam.node.client.StreamEvent
-import com.arteam.node.client.StreamMerger
-import com.arteam.node.client.SubAgentInfo
+import com.arteam.node.data.model.ChatMessage
+import com.arteam.node.data.model.MessageStatus
+import com.arteam.node.data.model.StreamEvent
+import com.arteam.node.logic.StreamMerger
+import com.arteam.node.data.model.SubAgentInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue

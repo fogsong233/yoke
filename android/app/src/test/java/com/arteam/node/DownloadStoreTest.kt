@@ -1,8 +1,8 @@
 package com.arteam.node
 
-import com.arteam.node.client.DownloadFileHelper
-import com.arteam.node.client.DownloadStatus
-import com.arteam.node.client.DownloadStore
+import com.arteam.node.data.download.DownloadFileHelper
+import com.arteam.node.data.download.DownloadStatus
+import com.arteam.node.data.download.DownloadStore
 import java.io.File
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient

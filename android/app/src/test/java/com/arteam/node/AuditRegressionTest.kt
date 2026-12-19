@@ -4,19 +4,19 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.os.Handler
 import android.os.Looper
-import com.arteam.node.client.CenterClient
-import com.arteam.node.client.CenterCookieJar
-import com.arteam.node.client.DownloadStatus
-import com.arteam.node.client.DownloadStore
-import com.arteam.node.client.ImageFetchPolicy
-import com.arteam.node.client.ImageLoader
-import com.arteam.node.client.LoginResult
-import com.arteam.node.client.SessionCipher
-import com.arteam.node.client.classifyImageUrl
-import com.arteam.node.client.readBoundedBytes
-import com.arteam.node.ui.panels.isNormalizedOverlay
-import com.arteam.node.ui.panels.mapCanvasToSurfacePoint
-import com.arteam.node.ui.panels.mapOverlayCoord
+import com.arteam.node.logic.CenterClient
+import com.arteam.node.data.auth.CenterCookieJar
+import com.arteam.node.data.download.DownloadStatus
+import com.arteam.node.data.download.DownloadStore
+import com.arteam.node.data.media.ImageFetchPolicy
+import com.arteam.node.data.media.ImageLoader
+import com.arteam.node.logic.LoginResult
+import com.arteam.node.data.auth.SessionCipher
+import com.arteam.node.data.media.classifyImageUrl
+import com.arteam.node.data.media.readBoundedBytes
+import com.arteam.node.ui.screens.surface.isNormalizedOverlay
+import com.arteam.node.ui.screens.surface.mapCanvasToSurfacePoint
+import com.arteam.node.ui.screens.surface.mapOverlayCoord
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -699,5 +699,34 @@ class AuditRegressionTest {
             dir2.deleteRecursively()
             guardFile.delete()
         }
+    }
+
+    // 8. Configured secret fields (orig = true Boolean) cleared back to blank must not emit null in PATCH
+    @Test
+    fun configuredSecretClearedToBlankOmitsKeyFromPatchChanges() {
+        val secretEdits = LinkedHashMap<String, Any?>()
+        com.arteam.node.ui.screens.settings.applyRemoteSettingEdit(secretEdits, "api_key", "sk-temp", orig = true)
+        assertEquals("sk-temp", secretEdits["api_key"])
+
+        // Backspacing back to blank removes the edit instead of sending null
+        com.arteam.node.ui.screens.settings.applyRemoteSettingEdit(secretEdits, "api_key", null, orig = true)
+        assertTrue(secretEdits.isEmpty())
+        val emptyChanges = com.arteam.node.ui.screens.settings.buildRemoteSettingsChanges(
+            edits = mapOf("cursor\u0000" to secretEdits),
+            deletions = emptyMap(),
+            additions = emptyMap(),
+        )
+        assertEquals(0, emptyChanges.length())
+
+        // Non-secret string fields can still be cleared by sending JSON null
+        val textEdits = LinkedHashMap<String, Any?>()
+        com.arteam.node.ui.screens.settings.applyRemoteSettingEdit(textEdits, "base_url", null, orig = "https://old.example")
+        val textChanges = com.arteam.node.ui.screens.settings.buildRemoteSettingsChanges(
+            edits = mapOf("providers\u0000custom" to textEdits),
+            deletions = emptyMap(),
+            additions = emptyMap(),
+        )
+        assertEquals(1, textChanges.length())
+        assertTrue(textChanges.getJSONObject(0).getJSONObject("values").isNull("base_url"))
     }
 }

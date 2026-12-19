@@ -2,12 +2,12 @@ package com.arteam.node
 
 import android.os.Handler
 import android.os.Looper
-import com.arteam.node.client.CenterClient
-import com.arteam.node.client.CenterCookieJar
-import com.arteam.node.client.HostInfo
-import com.arteam.node.client.LoginResult
-import com.arteam.node.client.ModelOption
-import com.arteam.node.client.SessionCipher
+import com.arteam.node.logic.CenterClient
+import com.arteam.node.data.auth.CenterCookieJar
+import com.arteam.node.data.model.HostInfo
+import com.arteam.node.logic.LoginResult
+import com.arteam.node.data.model.ModelOption
+import com.arteam.node.data.auth.SessionCipher
 import kotlinx.coroutines.runBlocking
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl

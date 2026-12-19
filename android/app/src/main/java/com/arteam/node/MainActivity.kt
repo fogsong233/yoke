@@ -64,37 +64,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.arteam.node.client.MessageImage
-import com.arteam.node.client.NativeAppContainer
-import com.arteam.node.ui.chat.ChatScreen
-import com.arteam.node.ui.drawer.WorkspaceDrawerSheet
-import com.arteam.node.ui.panels.BoardScreen
-import com.arteam.node.ui.panels.CenterLoginScreen
-import com.arteam.node.ui.panels.DownloadsScreen
-import com.arteam.node.ui.panels.FilesScreen
-import com.arteam.node.ui.panels.NewChatDialog
-import com.arteam.node.ui.panels.NewProjectDialog
-import com.arteam.node.ui.panels.SearchMessagesSheet
-import com.arteam.node.ui.panels.SurfaceScreen
+import androidx.lifecycle.ViewModelProvider
+import com.arteam.node.app.MainRoute
+import com.arteam.node.app.NativeAppContainer
+import com.arteam.node.app.singleViewModelFactory
+import com.arteam.node.data.model.MessageImage
+import com.arteam.node.ui.screens.main.MainViewModel
+import com.arteam.node.ui.screens.chat.ChatScreen
+import com.arteam.node.ui.screens.drawer.WorkspaceDrawerSheet
+import com.arteam.node.ui.screens.board.BoardScreen
+import com.arteam.node.ui.components.CenterLoginScreen
+import com.arteam.node.ui.screens.downloads.DownloadsScreen
+import com.arteam.node.ui.screens.files.FilesScreen
+import com.arteam.node.ui.components.NewChatDialog
+import com.arteam.node.ui.components.NewProjectDialog
+import com.arteam.node.ui.components.SearchMessagesSheet
+import com.arteam.node.ui.screens.surface.SurfaceScreen
 import com.arteam.node.ui.theme.BloomExpressiveTheme
 import java.util.UUID
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal class MainActivity : ComponentActivity() {
-    private sealed interface Route {
-        data object Chat : Route
-        data class Board(val projectId: String) : Route
-        data class Files(val workspaceId: String, val initialPath: String?) : Route
-        data object Downloads : Route
-        data object Surfaces : Route
-    }
-
     private data class ConsentPrompt(val pageId: String, val details: ScreenPrompt)
 
     private val main = Handler(Looper.getMainLooper())
     private val reconnect = Runnable(::bindNode)
     private val app by lazy { NativeAppContainer.get(this) }
+    private val viewModel by lazy {
+        ViewModelProvider(
+            this,
+            singleViewModelFactory { MainViewModel(app.appearanceStore, app.centerClient, app.downloadStore) },
+        )[MainViewModel::class.java]
+    }
     private val appearanceStore get() = app.appearanceStore
     private val centerClient get() = app.centerClient
     private val downloadStore get() = app.downloadStore
@@ -107,8 +109,6 @@ internal class MainActivity : ComponentActivity() {
     private var hostId by mutableStateOf<String?>(null)
     private var deviceName by mutableStateOf("Android")
     private var centerAddress by mutableStateOf<CenterAddress?>(null)
-    private var activeWorkspaceId by mutableStateOf<String?>(null)
-    private var route by mutableStateOf<Route>(Route.Chat)
     private var consentPrompt by mutableStateOf<ConsentPrompt?>(null)
     private var activePageId: String? = null
     private var pageLifetime: ParcelFileDescriptor? = null
@@ -133,14 +133,12 @@ internal class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         configureImmersiveEdgeToEdge(this)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        activeWorkspaceId = appearanceStore.activeWorkspaceId
-        centerClient.setActiveWorkspace(activeWorkspaceId)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
                     consentPrompt != null -> dismissConsent(allowed = false)
-                    route != Route.Chat -> route = Route.Chat
+                    viewModel.popRoute() -> Unit
                     else -> {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -151,39 +149,23 @@ internal class MainActivity : ComponentActivity() {
         })
 
         setContent {
-            val prefs by appearanceStore.state.collectAsState()
-            val centerState by centerClient.state.collectAsState()
-            val downloads by downloadStore.entries.collectAsState()
+            val prefs by viewModel.appearance.collectAsState()
+            val centerState by viewModel.centerState.collectAsState()
+            val downloads by viewModel.downloads.collectAsState()
+            val uiState by viewModel.uiState.collectAsState()
+            val activeWorkspaceId = uiState.activeWorkspaceId
+            val route = uiState.route
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val snackbarHost = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 
-            var showNewChat by remember { mutableStateOf(false) }
-            var newChatProjectId by remember { mutableStateOf<String?>(null) }
-            var showNewProject by remember { mutableStateOf(false) }
-            var showSearch by remember { mutableStateOf(false) }
             var draftText by remember(activeWorkspaceId) {
-                mutableStateOf(activeWorkspaceId?.let(appearanceStore::draft).orEmpty())
+                mutableStateOf(viewModel.draftFor(activeWorkspaceId))
             }
 
             // Pick initial workspace automatically when init arrives
             LaunchedEffect(centerState.initialized, centerState.workspaces) {
-                if (centerState.initialized && activeWorkspaceId == null) {
-                    val first = centerState.workspaces
-                        .filter { !it.isArchived }
-                        .maxByOrNull { it.sortTimestamp }
-                        ?.id
-                    if (first != null) {
-                        activeWorkspaceId = first
-                        centerClient.setActiveWorkspace(first)
-                        appearanceStore.activeWorkspaceId = first
-                    }
-                }
-            }
-
-            // Keep CenterClient aware of the active workspace so reconnect init triggers latest-page resync
-            LaunchedEffect(activeWorkspaceId) {
-                centerClient.setActiveWorkspace(activeWorkspaceId)
+                viewModel.onCenterInitialized(centerState)
             }
 
             // Load messages for active workspace when opened or reconnected
@@ -257,39 +239,34 @@ internal class MainActivity : ComponentActivity() {
                         else -> {
                             ModalNavigationDrawer(
                                 drawerState = drawerState,
-                                gesturesEnabled = route == Route.Chat,
+                                gesturesEnabled = route == MainRoute.Chat,
                                 drawerContent = {
                                     WorkspaceDrawerSheet(
                                         state = centerState,
                                         activeWorkspaceId = activeWorkspaceId,
                                         downloads = downloads,
                                         onSelectWorkspace = { id ->
-                                            activeWorkspaceId = id
-                                            centerClient.setActiveWorkspace(id)
-                                            appearanceStore.activeWorkspaceId = id
-                                            route = Route.Chat
-                                            centerClient.markSeen(id)
+                                            viewModel.selectWorkspace(id)
                                             scope.launch { drawerState.close() }
                                         },
                                         onNewChat = { projectId ->
-                                            newChatProjectId = projectId
-                                            showNewChat = true
+                                            viewModel.openNewChat(projectId)
                                             scope.launch { drawerState.close() }
                                         },
                                         onNewProject = {
-                                            showNewProject = true
+                                            viewModel.openNewProject()
                                             scope.launch { drawerState.close() }
                                         },
                                         onOpenSearch = {
-                                            showSearch = true
+                                            viewModel.openSearch()
                                             scope.launch { drawerState.close() }
                                         },
                                         onOpenSurfaces = {
-                                            route = Route.Surfaces
+                                            viewModel.navigate(MainRoute.Surfaces)
                                             scope.launch { drawerState.close() }
                                         },
                                         onOpenDownloads = {
-                                            route = Route.Downloads
+                                            viewModel.navigate(MainRoute.Downloads)
                                             scope.launch { drawerState.close() }
                                         },
                                         onOpenSettings = {
@@ -297,7 +274,7 @@ internal class MainActivity : ComponentActivity() {
                                             openSettings()
                                         },
                                         onOpenBoard = { pid ->
-                                            route = Route.Board(pid)
+                                            viewModel.navigate(MainRoute.Board(pid))
                                             scope.launch { drawerState.close() }
                                         },
                                         onPurgeArchived = { centerClient.purgeArchived(it) },
@@ -309,14 +286,14 @@ internal class MainActivity : ComponentActivity() {
                                         AnimatedContent(
                                             targetState = route,
                                             transitionSpec = {
-                                                val forward = targetState != Route.Chat
+                                                val forward = targetState != MainRoute.Chat
                                                 (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { if (forward) it / 8 else -it / 8 }) togetherWith
                                                     (fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { if (forward) -it / 8 else it / 8 })
                                             },
                                             label = "main_route",
                                         ) { current ->
                                             when (current) {
-                                                Route.Chat -> ChatScreen(
+                                                MainRoute.Chat -> ChatScreen(
                                                     state = centerState,
                                                     workspace = currentWs,
                                                     prefs = prefs,
@@ -324,16 +301,16 @@ internal class MainActivity : ComponentActivity() {
                                                     draftText = draftText,
                                                     onDraftChange = { next ->
                                                         draftText = next
-                                                        activeWorkspaceId?.let { appearanceStore.saveDraft(it, next) }
+                                                        viewModel.saveDraft(activeWorkspaceId, next)
                                                     },
                                                     onOpenDrawer = { scope.launch { drawerState.open() } },
-                                                    onOpenSearch = { showSearch = true },
-                                                    onOpenBoard = { pid -> route = Route.Board(pid) },
-                                                    onOpenFiles = { wsId, path -> route = Route.Files(wsId, path) },
-                                                    onOpenDownloads = { route = Route.Downloads },
+                                                    onOpenSearch = viewModel::openSearch,
+                                                    onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
+                                                    onOpenFiles = { wsId, path -> viewModel.navigate(MainRoute.Files(wsId, path)) },
+                                                    onOpenDownloads = { viewModel.navigate(MainRoute.Downloads) },
                                                     onOpenSettings = { openSettings() },
-                                                    onNewChat = { newChatProjectId = null; showNewChat = true },
-                                                    onNewProject = { showNewProject = true },
+                                                    onNewChat = { viewModel.openNewChat(null) },
+                                                    onNewProject = viewModel::openNewProject,
                                                     onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
                                                     onRefreshMessages = { wsId -> centerClient.loadMessages(wsId) },
                                                     onLoadMessageDetails = centerClient::loadMessageDetails,
@@ -370,25 +347,20 @@ internal class MainActivity : ComponentActivity() {
                                                         }.onFailure { toast(it.message ?: "无法下载该链接") }
                                                     },
                                                 )
-                                                is Route.Board -> {
+                                                is MainRoute.Board -> {
                                                     val project = centerState.projectById(current.projectId)
                                                     if (project != null) {
                                                         BoardScreen(
                                                             project = project,
                                                             issueModules = centerState.issues[project.id].orEmpty(),
-                                                            onBack = { route = Route.Chat },
-                                                            onOpenWorkspace = { wsId ->
-                                                                activeWorkspaceId = wsId
-                                                                centerClient.setActiveWorkspace(wsId)
-                                                                appearanceStore.activeWorkspaceId = wsId
-                                                                route = Route.Chat
-                                                            },
+                                                            onBack = { viewModel.navigate(MainRoute.Chat) },
+                                                            onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
                                                         )
                                                     } else {
-                                                        route = Route.Chat
+                                                        viewModel.navigate(MainRoute.Chat)
                                                     }
                                                 }
-                                                is Route.Files -> {
+                                                is MainRoute.Files -> {
                                                     val ws = centerState.workspaceById(current.workspaceId)
                                                     if (ws != null) {
                                                         FilesScreen(
@@ -400,14 +372,14 @@ internal class MainActivity : ComponentActivity() {
                                                                 runCatching { downloadStore.enqueue(url, name, sourceLabel = ws.name) }
                                                                     .onFailure { toast(it.message ?: "无法下载该文件") }
                                                             },
-                                                            onBack = { route = Route.Chat },
+                                                            onBack = { viewModel.navigate(MainRoute.Chat) },
                                                         )
                                                     } else {
-                                                        route = Route.Chat
+                                                        viewModel.navigate(MainRoute.Chat)
                                                     }
                                                 }
-                                                Route.Downloads -> DownloadsScreen(store = downloadStore, onBack = { route = Route.Chat })
-                                                Route.Surfaces -> SurfaceScreen(state = centerState, client = centerClient, onBack = { route = Route.Chat })
+                                                MainRoute.Downloads -> DownloadsScreen(store = downloadStore, onBack = { viewModel.navigate(MainRoute.Chat) })
+                                                MainRoute.Surfaces -> SurfaceScreen(state = centerState, client = centerClient, onBack = { viewModel.navigate(MainRoute.Chat) })
                                             }
                                         }
                                         SnackbarHost(
@@ -433,35 +405,30 @@ internal class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (showNewChat) {
+                if (uiState.showNewChat) {
                     NewChatDialog(
                         state = centerState,
-                        defaultProjectId = newChatProjectId,
+                        defaultProjectId = uiState.newChatProjectId,
                         onCreate = { name, hId, model, pId, effort ->
                             centerClient.createTask(name, hId, model, pId, effort)
                         },
-                        onDismiss = { showNewChat = false },
+                        onDismiss = viewModel::dismissNewChat,
                     )
                 }
-                if (showNewProject) {
+                if (uiState.showNewProject) {
                     NewProjectDialog(
                         state = centerState,
                         onListDirs = { prefix, hId -> centerClient.listDirs(prefix, hId) },
                         onCreate = { name, path, hId -> centerClient.createProject(name, path, hId) },
-                        onDismiss = { showNewProject = false },
+                        onDismiss = viewModel::dismissNewProject,
                     )
                 }
-                if (showSearch) {
+                if (uiState.showSearch) {
                     SearchMessagesSheet(
                         state = centerState,
                         onSearch = centerClient::searchServer,
-                        onSelectHit = { hit ->
-                            activeWorkspaceId = hit.workspaceId
-                            centerClient.setActiveWorkspace(hit.workspaceId)
-                            appearanceStore.activeWorkspaceId = hit.workspaceId
-                            route = Route.Chat
-                        },
-                        onDismiss = { showSearch = false },
+                        onSelectHit = { hit -> viewModel.selectWorkspace(hit.workspaceId) },
+                        onDismiss = viewModel::dismissSearch,
                     )
                 }
             }

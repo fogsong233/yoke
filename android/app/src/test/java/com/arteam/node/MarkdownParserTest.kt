@@ -1,11 +1,11 @@
 package com.arteam.node
 
-import com.arteam.node.ui.markdown.AlertKind
-import com.arteam.node.ui.markdown.FileRefMatcher
-import com.arteam.node.ui.markdown.MarkdownParser
-import com.arteam.node.ui.markdown.MdBlock
-import com.arteam.node.ui.markdown.MdInline
-import com.arteam.node.ui.markdown.TableAlign
+import com.arteam.node.logic.markdown.AlertKind
+import com.arteam.node.logic.markdown.FileRefMatcher
+import com.arteam.node.logic.markdown.MarkdownParser
+import com.arteam.node.logic.markdown.MdBlock
+import com.arteam.node.logic.markdown.MdInline
+import com.arteam.node.logic.markdown.TableAlign
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
