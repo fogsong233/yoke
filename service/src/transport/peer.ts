@@ -272,25 +272,29 @@ export class BlockChannel {
   }
 
   private receive(frame: ArrayBuffer) {
-    if (
-      this.closed ||
-      this.sending ||
-      this.responding ||
-      (!this.respond && !this.pending && !this.onNotify)
-    )
-      throw new LinkLost();
+    if (this.closed || (!this.respond && !this.pending && !this.onNotify)) throw new LinkLost();
+    const busy = this.sending || this.responding;
     const n = frame.byteLength;
     if (!this.partial) {
       if (n !== 8 && n !== 72) throw new LinkLost();
       const view = new DataView(frame);
       const offset = view.getUint32(0),
         size = view.getUint32(4);
-      if (size > blockSize) throw new LinkLost();
+      const isNotify = offset === peerNotifyOffset && Boolean(this.onNotify);
+      if (busy && !isNotify) throw new LinkLost();
+      if (isNotify) {
+        if (n !== 8 || size < 1 || size > frameSize) throw new LinkLost();
+      } else {
+        if (!this.respond && !this.pending) throw new LinkLost();
+        if (size > blockSize) throw new LinkLost();
+      }
       const tag = n === 72 ? new TextDecoder().decode(new Uint8Array(frame, 8)) : undefined;
       if (tag && !/^[a-f0-9]{64}$/.test(tag)) throw new LinkLost();
       this.partial = { offset, data: new Uint8Array(size), tag };
       this.received = 0;
     } else {
+      const isNotify = this.partial.offset === peerNotifyOffset && Boolean(this.onNotify);
+      if (busy && !isNotify) throw new LinkLost();
       if (!n || n > frameSize || n + this.received > this.partial.data.length) throw new LinkLost();
       this.partial.data.set(new Uint8Array(frame), this.received);
       this.received += n;
@@ -299,7 +303,7 @@ export class BlockChannel {
     const msg = this.partial;
     this.partial = undefined;
     if (msg.offset === peerNotifyOffset && this.onNotify) {
-      if (msg.tag) throw new LinkLost();
+      if (msg.tag || msg.data.length < 1 || msg.data.length > frameSize) throw new LinkLost();
       this.onNotify(msg.data);
       return;
     }

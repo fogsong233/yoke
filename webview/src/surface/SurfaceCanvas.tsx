@@ -192,6 +192,10 @@ export function SurfaceCanvas({
   const videoActive = Boolean(media?.hasVideo);
   const audioOnly = Boolean(!videoActive && media?.hasAudio);
   const mediaStream = media?.stream;
+  const mediaReady = Boolean(media?.ready);
+  const mediaGeneration = media?.generation;
+  const reportVideoRef = useRef(videoReady);
+  reportVideoRef.current = videoReady;
   const pointTarget = !leaseId
     ? undefined
     : videoActive
@@ -208,12 +212,25 @@ export function SurfaceCanvas({
     const element = videoActive ? videoRef.current : audioOnly ? audioRef.current : null;
     if (!element) return;
     if (element.srcObject !== (mediaStream ?? null)) element.srcObject = mediaStream ?? null;
-    element.muted = muted;
-    if (!muted || mediaStream) void element.play?.()?.catch?.(() => {});
+    if (mediaStream) void element.play?.()?.catch?.(() => {});
     return () => {
       if (element.srcObject === mediaStream) element.srcObject = null;
     };
-  }, [videoActive, audioOnly, mediaStream, muted]);
+  }, [videoActive, audioOnly, mediaStream]);
+
+  useEffect(() => {
+    const element = videoActive ? videoRef.current : audioOnly ? audioRef.current : null;
+    if (!element) return;
+    element.muted = muted;
+    if (!muted) void element.play?.()?.catch?.(() => {});
+  }, [videoActive, audioOnly, muted]);
+
+  useEffect(() => {
+    if (!videoActive || !mediaStream || mediaReady) return;
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    reportVideoRef.current?.(mediaStream, video.videoWidth, video.videoHeight);
+  }, [videoActive, mediaStream, mediaReady, mediaGeneration, width, height]);
 
   useEffect(() => {
     const stage = ref.current;

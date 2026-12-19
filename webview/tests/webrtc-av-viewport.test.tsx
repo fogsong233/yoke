@@ -325,11 +325,23 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   expect(view.container.querySelector("img")).toBeNull();
   expect(getUserMedia).not.toHaveBeenCalled();
 
+  const srcObjectWrites: unknown[] = [];
+  let currentSrcObject: unknown = stream;
+  Object.defineProperty(video, "srcObject", {
+    configurable: true,
+    get: () => currentSrcObject,
+    set: (value: unknown) => {
+      srcObjectWrites.push(value);
+      currentSrcObject = value;
+    },
+  });
+
   const audioBtn = screen.getByRole("button", { name: "开启声音" });
   expect(audioBtn.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(audioBtn);
   expect(video.muted).toBe(false);
   expect(screen.getByRole("button", { name: "静音" }).getAttribute("aria-pressed")).toBe("true");
+  expect(srcObjectWrites).toEqual([]);
 
   // Grant human lease via authoritative Center WS.
   fireEvent.click(screen.getByRole("button", { name: "接管" }));
@@ -414,6 +426,123 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
     onMedia?.(stream as unknown as MediaStream);
   });
   expect(view.container.querySelector("video")!.muted).toBe(true);
+});
+
+it("re-validates already-playing video dimensions when WS surface_state arrives after P2P resize", async () => {
+  let onMedia: ((stream: MediaStream | null) => void) | undefined;
+  let receiveCenter: ((packet: unknown) => void) | undefined;
+  const peerInputs: SurfaceRequest[] = [];
+
+  const center: SurfaceCenter = {
+    connected: () => true,
+    disconnect: vi.fn(),
+    send: () => true,
+    request(packet, reply) {
+      if (packet.type === "surface_list")
+        reply({ type: "surface_list", surfaces: [{ ...phone, geometryEpoch: 1 }] });
+      return true;
+    },
+    subscribe(listener) {
+      receiveCenter = listener;
+      return () => {
+        receiveCenter = undefined;
+      };
+    },
+  };
+
+  const connectPeer: ConnectSurfacePeer = () =>
+    Promise.resolve({
+      route: "direct",
+      onMedia(listener) {
+        onMedia = listener;
+        return () => {
+          onMedia = undefined;
+        };
+      },
+      sendInput(packet) {
+        peerInputs.push(packet);
+        return true;
+      },
+      close() {},
+    });
+
+  const transport = createSurfaceTransport({ center, connectPeer, localNode: null });
+  const view = render(
+    <LiveViewport
+      surface={phone}
+      transport={transport}
+      workspaceId="ws-1"
+      canControl
+      defaultOpen
+    />,
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  const stream = new FakeMediaStream();
+  stream.addTrack(new FakeTrack("v1", "video"));
+  act(() => {
+    onMedia?.(stream as unknown as MediaStream);
+  });
+
+  const video = view.container.querySelector("video")!;
+  Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
+  Object.defineProperty(video, "videoWidth", { configurable: true, value: 540 });
+  Object.defineProperty(video, "videoHeight", { configurable: true, value: 960 });
+  fireEvent.loadedData(video);
+
+  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  act(() => {
+    receiveCenter?.({
+      type: "surface_state",
+      geometryEpoch: 1,
+      surface: { ...phone, geometryEpoch: 1, controlMode: "human", lease: makeLease() },
+    });
+  });
+
+  const stage = screen.getByRole("group", { name: "Android画面" });
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 480,
+    bottom: 270,
+    width: 480,
+    height: 270,
+    toJSON: () => ({}),
+  });
+
+  // Fast P2P video resizes to landscape BEFORE slow Center WS sends surface_state.
+  Object.defineProperty(video, "videoWidth", { configurable: true, value: 960 });
+  Object.defineProperty(video, "videoHeight", { configurable: true, value: 540 });
+  fireEvent.resize(video);
+  expect(stage.getAttribute("data-empty")).toBe("true");
+  tap(stage, 240, 135, 1);
+  expect(peerInputs).toHaveLength(0);
+
+  // Slow WS surface_state arrives without any further video event.
+  act(() => {
+    receiveCenter?.({
+      type: "surface_state",
+      geometryEpoch: 2,
+      surface: {
+        ...phone,
+        width: 1920,
+        height: 1080,
+        geometryEpoch: 2,
+        controlMode: "human",
+        lease: makeLease(),
+      },
+    });
+  });
+
+  expect(stage.getAttribute("data-empty")).toBeNull();
+  expect(stage.getAttribute("data-interactive")).toBe("true");
+  tap(stage, 240, 135, 2);
+  expect(peerInputs).toHaveLength(1);
+  expect(peerInputs[0]).toMatchObject({ geometryEpoch: 2, input: { type: "click" } });
 });
 
 it("polls server snapshots serially without overlap, speeds up after input, and stops when hidden", async () => {

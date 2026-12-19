@@ -339,6 +339,65 @@ describe("DataChannel notify framing, DevicePool hook, and peer input guard", ()
     expect(browser.notify(encoded)).toBe(false);
   });
 
+  it("accepts peerNotifyOffset while sending >64KB exchange chunks and rejects invalid notify headers", async () => {
+    const header = { type: "surface_human_input", hostId: "h", surfaceId: "s" };
+    const encoded = encodePeerPacket(header)!;
+    const { a, b } = pairDataChannels();
+    const notifications: Uint8Array[] = [];
+    const node = new BlockChannel(
+      a,
+      () => {},
+      undefined,
+      (data) => notifications.push(data),
+    );
+    const browser = new BlockChannel(
+      b,
+      () => {},
+      ({ offset, data }) =>
+        Promise.resolve({ offset, data: new Uint8Array([data.length > 0 ? 1 : 0]) }),
+    );
+
+    const large = new Uint8Array(80 * 1024);
+    const pending = node.exchange(0, large);
+    // Inject peerNotifyOffset immediately while node.sending === true (multi-burst >64KB).
+    const notifyHeader = new ArrayBuffer(8);
+    new DataView(notifyHeader).setUint32(0, peerNotifyOffset);
+    new DataView(notifyHeader).setUint32(4, encoded.length);
+    a.onmessage?.({ data: notifyHeader });
+    a.onmessage?.({ data: new Uint8Array(encoded).buffer });
+
+    const reply = await pending;
+    expect([...reply.data]).toEqual([1]);
+    expect(node.available).toBe(true);
+    expect(notifications).toHaveLength(1);
+    expect(decodePeerPacket(notifications[0])?.header).toEqual(header);
+
+    for (const [hdrBytes, size] of [
+      [8, 0],
+      [8, 16 * 1024 + 1],
+      [72, 4],
+    ] as const) {
+      const bad = pairDataChannels();
+      const ch = new BlockChannel(
+        bad.a,
+        () => {},
+        undefined,
+        () => {},
+      );
+      const badHeader = new ArrayBuffer(hdrBytes);
+      const view = new DataView(badHeader);
+      view.setUint32(0, peerNotifyOffset);
+      view.setUint32(4, size);
+      if (hdrBytes === 72)
+        new Uint8Array(badHeader, 8).set(new TextEncoder().encode("a".repeat(64)));
+      bad.a.onmessage?.({ data: badHeader });
+      expect(ch.available).toBe(false);
+      bad.b.close();
+    }
+    browser.close();
+    node.close();
+  });
+
   it("uses peerNotifyOffset on the wire", () => {
     const frames: ArrayBuffer[] = [];
     const dc: Channel = {
