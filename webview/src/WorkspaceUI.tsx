@@ -123,6 +123,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
     linkedMessage,
     pendingJump,
     jumpTarget,
+    finishJump,
     highlightMsgId,
     requestMessage,
     cancelJump,
@@ -788,16 +789,19 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
   useEffect(() => {
     if (!jumpTarget) return;
     const timer = setTimeout(() => {
-      document.getElementById(`msg-${jumpTarget.msgId}`)?.scrollIntoView({
+      const message = document.getElementById(`msg-${jumpTarget.msgId}`);
+      if (!message) return;
+      message.scrollIntoView({
         behavior:
           expressive && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
             ? "instant"
             : "smooth",
         block: "center",
       });
+      finishJump();
     }, 100);
     return () => clearTimeout(timer);
-  }, [jumpTarget, expressive]);
+  }, [jumpTarget, expressive, finishJump]);
 
   const [editing, setEditing] = useState(false);
   const emptyComposer = !hasInput && !pendingImages.length && !quotedMsg;

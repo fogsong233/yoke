@@ -97,8 +97,8 @@ async function launch({ mobile = false, hash }: { mobile?: boolean; hash?: strin
   return { container, socket, receive, open, init, resize };
 }
 
-async function openTranscript(hash: string) {
-  const { init, open, receive } = await launch({ hash });
+async function openTranscript(hash: string, mobile = false) {
+  const { init, open, receive, resize } = await launch({ hash, mobile });
   open();
   init([workspace("alpha", { git: { branch: "main", dirty: 1, ahead: 0, behind: 0 } })]);
   receive({
@@ -124,6 +124,7 @@ async function openTranscript(hash: string) {
       },
     ],
   });
+  return resize;
 }
 
 it.each(["changes", "files"])(
@@ -157,31 +158,43 @@ it.each(["changes", "files"])(
   },
 );
 
-it("does not replay a completed message jump on closing My messages", async () => {
-  const scroll = vi.fn();
-  const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
-    value: scroll,
-    configurable: true,
-  });
-  try {
-    await openTranscript("#/workspace/alpha/message/first");
-    const target = await screen.findByText("Question");
-    const jumped = () =>
-      scroll.mock.contexts.filter((n) => n instanceof HTMLElement && n.contains(target)).length;
-    await waitFor(() => expect(jumped()).toBeGreaterThan(0));
-    const previous = jumped();
-    const toggle = screen.getByRole("button", { name: "My messages" });
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
-    expect(jumped()).toBe(previous);
-  } finally {
-    if (before) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", before);
-    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-  }
-});
+it.each(["My messages", "Bloom to Workbench"])(
+  "does not replay a completed message jump after %s",
+  async (scenario) => {
+    const scroll = vi.fn();
+    const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      value: scroll,
+      configurable: true,
+    });
+    try {
+      const resize = await openTranscript(
+        "#/workspace/alpha/message/first",
+        scenario === "Bloom to Workbench",
+      );
+      await screen.findByText("Question");
+      const jumped = () =>
+        scroll.mock.contexts.filter((n) => n instanceof HTMLElement && n.id === "msg-first").length;
+      await waitFor(() => expect(jumped()).toBeGreaterThan(0));
+      const previous = jumped();
+      if (scenario === "Bloom to Workbench") {
+        await resize(false);
+        expect(document.querySelector(".wb-root #msg-first")).toBeTruthy();
+        expect(jumped()).toBe(previous);
+        return;
+      }
+      const toggle = screen.getByRole("button", { name: "My messages" });
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
+      expect(jumped()).toBe(previous);
+    } finally {
+      if (before) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", before);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  },
+);
 
 it("keeps a Windows drive root when following a relative Markdown link above it", async () => {
   const paths: string[] = [];
