@@ -12,6 +12,7 @@ internal data class CenterLeaseOffer(val id: String, val holder: LeaseHolder, va
             val id = ask.requiredString("leaseId")
             val holder = LeaseHolder.parse(request.requiredString("holder"))
             val workspace = request.string("workspaceId")
+            require(holder != LeaseHolder.AI || workspace != null) { "Remote AI control requires a workspace" }
             require(workspace == null || (workspace.length in 1..256 && workspace.none(Char::isWhitespace)))
             val ttl = requireNotNull(request.integer("ttlMs"))
             val start = requireNotNull(ask.integer("grantedAt")).also { require(it in 0..now + 30_000) }
@@ -69,6 +70,11 @@ internal class RemoteSurface(
     val waitingForConsent get() = pending != null
     val isWatching: Boolean get() = link?.viewer?.watch != null
 
+    fun permitForTurn(workspace: String): LeasePermit? {
+        val current = link?.takeIf { it.open && center.isLinkAlive } ?: return null
+        return leases.forTurn(current.owner, workspace)?.takeIf { it == approved?.permit }
+    }
+
     /**
      * Called synchronously from OkHttp's onClosing/onFailure callback to immediately block
      * any already-queued remote human input before main-looper teardown executes.
@@ -123,9 +129,9 @@ internal class RemoteSurface(
                 active.viewer.select(null)
                 capture.unwatch(active.owner)
                 if (pending?.offer?.holder == LeaseHolder.HUMAN) cancelConsent("Surface watch ended", reset = true)
-                if (approved?.permit?.holder == LeaseHolder.HUMAN) {
+                approved?.takeIf { it.permit.holder == LeaseHolder.HUMAN }?.let {
                     removePermit()
-                    center.resetControl()
+                    endLease(it.id)
                 }
                 onWatchChanged(false)
                 reply(null, null)
@@ -190,7 +196,7 @@ internal class RemoteSurface(
         }.getOrNull()
         if (granted == null) {
             item.reply(null, "Android control confirmation expired")
-            if (item.disconnectOnDeny) center.resetControl()
+            if (item.disconnectOnDeny) endLease(item.offer.id)
         } else {
             approved = Approved(offer.id, granted)
             item.reply(null, null)
@@ -201,7 +207,17 @@ internal class RemoteSurface(
         val previous = approved ?: return
         if (lease?.permit == previous.permit) return
         approved = null
-        center.resetControl()
+        endLease(previous.id)
+    }
+
+    private fun endLease(id: String) {
+        val source = link ?: return
+        fun valid() = link === source && source.open
+        val target = json("hostId" to hostId(), "surfaceId" to SCREEN_ID, "leaseId" to id)
+        center.call("surface_lease_ended", target, ::valid).whenComplete { result, _ ->
+            // Older Centers do not implement targeted revocation. Fail closed.
+            if (result != "ok") main.post { if (valid()) center.resetControl() }
+        }
     }
 
     fun clearCapture() {
@@ -213,7 +229,7 @@ internal class RemoteSurface(
         val item = pending ?: return
         clearPrompt()
         item.reply(null, reason)
-        if (reset && item.disconnectOnDeny) center.resetControl()
+        if (reset && item.disconnectOnDeny) endLease(item.offer.id)
     }
 
     private fun clearPrompt() {
@@ -231,12 +247,16 @@ internal class RemoteSurface(
     private fun input(active: Link, request: JSONObject, reply: CenterReply) {
         val current = requireNotNull(approved?.takeIf { it.id == request.string("leaseId") })
         val permit = current.permit
+        val watch = active.viewer.watch
         require(permit.owner == active.owner && permit.holder == LeaseHolder.HUMAN &&
-            leases.permits(permit) && active.viewer.watch != null && sharing() && active.inputs < 32)
-        val action = ScreenAction.parse(requireNotNull(request.optJSONObject("input")), human = true)
+            leases.permits(permit) && watch != null && sharing() && active.inputs < 32)
         val version = geometry()
+        require(!request.has("geometryEpoch") || request.integer("geometryEpoch") == version) { "Surface geometry changed" }
+        val action = ScreenAction.parse(requireNotNull(request.optJSONObject("input")), human = true)
         active.inputs++
-        driver.act(permit, action) { active.open && center.isLinkAlive && geometry() == version && sharing() }.whenComplete { ok, error ->
+        driver.act(permit, action) {
+            active.open && center.isLinkAlive && active.viewer.watch === watch && geometry() == version && sharing()
+        }.whenComplete { ok, error ->
             main.post {
                 active.inputs--
                 reply(null, if (ok == true && error == null) null else "Android did not accept the input")

@@ -10,6 +10,10 @@ const leaseTtlMs = 60_000;
 const controlConfirmationMs = 35_000;
 const maxRetiredLeases = 512;
 
+export function canHandBackToAI(surface: SurfaceInfo, workspaceId?: string, local?: boolean) {
+  return surface.kind !== "android" || !!local || !!workspaceId?.trim();
+}
+
 export class RetiredSurfaceLeases {
   private readonly expirations = new Map<string, number>();
 
@@ -42,6 +46,7 @@ export interface ControlViewer {
 type Pending =
   | { kind: "takeover"; viewer: ControlViewer; previous?: string }
   | { kind: "handoff"; viewer: ControlViewer; releasing?: string }
+  | { kind: "release"; viewer: ControlViewer; releasing: string }
   | { kind: "stop" };
 
 export interface SurfaceControlView {
@@ -194,7 +199,7 @@ export class SurfaceControl {
     if (stopped) {
       this.owner = undefined;
       if (previous?.holder === "human") this.retiredLeases.retire(previous);
-      if (this.pending?.kind === "takeover" || this.pending?.kind === "handoff") this.setPending();
+      if (this.pending && this.pending.kind !== "stop") this.setPending();
     }
     if (!surface.available || previous?.leaseId !== surface.lease?.leaseId)
       this.retiredLeases.retire(previous);
@@ -226,6 +231,8 @@ export class SurfaceControl {
       this.owner = { viewer: pending.viewer, leaseId: lease.leaseId };
       this.error = undefined;
       this.setPending();
+    } else if (pending?.kind === "release") {
+      if (lease?.leaseId !== pending.releasing) this.setPending();
     } else if (pending?.kind === "handoff") {
       if (pending.releasing) {
         if (this.mode(lease) === "idle") {
@@ -241,7 +248,7 @@ export class SurfaceControl {
   }
 
   private grant(
-    pending: Extract<Pending, { viewer: ControlViewer }>,
+    pending: Extract<Pending, { kind: "takeover" | "handoff" }>,
     holder: SurfaceLease["holder"],
   ) {
     this.setPending(pending);
@@ -278,12 +285,16 @@ export class SurfaceControl {
     this.changed();
   }
 
-  handBack(viewer: ControlViewer) {
+  handBack(viewer: ControlViewer, local: boolean) {
     const lease = this.heldBy(viewer);
-    if (!lease) return;
+    if (!lease || !this.surface) return;
     this.error = undefined;
     this.retiredLeases.retire(lease);
-    const pending = { kind: "handoff", viewer, releasing: lease.leaseId } as const;
+    const pending: Pending = {
+      kind: canHandBackToAI(this.surface, viewer.workspaceId, local) ? "handoff" : "release",
+      viewer,
+      releasing: lease.leaseId,
+    };
     this.setPending(pending);
     this.changed();
     if (this.pending !== pending) return;

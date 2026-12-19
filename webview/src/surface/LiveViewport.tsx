@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { canHandBackToAI } from "./control";
 import { SurfaceCanvas } from "./SurfaceCanvas";
 import type { SurfaceTransport } from "./transport";
 import type { SurfaceHumanInput, SurfaceInfo, SurfaceRouteTier } from "./types";
@@ -115,6 +116,7 @@ export function LiveViewport({
   const status = live.pending
     ? {
         takeover: android ? "等待手机确认接管" : "等待设备确认接管",
+        release: "正在结束接管",
         handoff:
           live.local && android
             ? "等待手机确认本机 AI 控制"
@@ -186,7 +188,7 @@ export function LiveViewport({
                 onClick={live.handBack}
                 disabled={!!live.pending}
               >
-                交回 AI
+                {canHandBackToAI(info, workspaceId, live.local) ? "交回 AI" : "结束接管"}
               </button>
             ) : (
               <button

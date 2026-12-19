@@ -241,10 +241,20 @@ export class ProjectManager {
     return out;
   }
 
+  private codexOnly(hostId?: string) {
+    return this.host.devices?.().find((device) => device.id === hostId)?.codexOnly;
+  }
+
   // The model leads, and workers started without one, run on: the
   // configured one where a lead may run on it, its effort where it has it.
   private defaultModel(hostId?: string): { model: string; effort?: string } {
     const { model, effort } = this.host.projectDefaults?.(hostId) ?? {};
+    if (
+      this.codexOnly(hostId) &&
+      !MODEL_OPTIONS.some((option) => option.id === model && option.backend === "codex")
+    ) {
+      return { model: MODEL_OPTIONS.find((option) => option.backend === "codex")!.id };
+    }
     if (!model || !panelModels().includes(model)) return { model: LEAD_MODEL };
     return { model, ...(effort && effortLevelsForModel(model).includes(effort) && { effort }) };
   }
@@ -319,7 +329,7 @@ export class ProjectManager {
   create(name: string, root: string, model?: string, hostId = "local"): Project {
     const defaults = this.defaultModel(hostId);
     model ??= defaults.model;
-    if (!panelModels().includes(model)) {
+    if (!this.workerModels(hostId).includes(model)) {
       throw new Error(`Unknown model for a lead: ${model}`);
     }
     const taken = this.store
@@ -663,7 +673,10 @@ export class ProjectManager {
   // What a lead may start workers on, its default first.
   private workerModels(id?: string): string[] {
     const first = this.defaultModel(id).model;
-    return [first, ...panelModels().filter((m) => m !== first)];
+    const options = this.codexOnly(id)
+      ? MODEL_OPTIONS.filter((m) => m.backend === "codex")
+      : MODEL_OPTIONS;
+    return [first, ...options.map((m) => m.id).filter((m) => m !== first)];
   }
 
   installTools(w: Workspace, agentId?: string, search?: PanelTool) {
@@ -764,7 +777,9 @@ export class ProjectManager {
           ),
         start: lead
           ? (name, prompt, hostId = workspace.hostId) => {
-              const model = workspace.resolveAgent()?.info.model;
+              let model = workspace.resolveAgent()?.info.model;
+              if (this.codexOnly(hostId) && !this.workerModels(hostId).includes(model ?? ""))
+                model = this.defaultModel(hostId).model;
               const worker = this.createTask({ name, hostId, model, projectId: project.id }, true);
               this.spaceStart(worker);
               this.deliver(worker, prompt, ...this.fromLead(project.id, prompt));

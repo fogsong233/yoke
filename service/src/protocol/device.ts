@@ -74,6 +74,7 @@ export const metrics = z
   .refine((m) => m.memUsed <= m.memTotal);
 export type DeviceSettings = {
   taskChat?: true;
+  codexOnly?: true;
   pdfImages?: true;
   shares?: import("./shares").ShareInfo[];
   peerPool?: 1;

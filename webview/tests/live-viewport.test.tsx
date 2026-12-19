@@ -407,13 +407,14 @@ it("refreshes a rotated phone snapshot once and cancels refresh on manual reques
 it("explains the local AI scope for a WebView bridge takeover", () => {
   const live = setup();
   let receive: (packet: string) => void;
+  const postMessage = vi.fn();
   const transport = createSurfaceTransport({
     center: live.center,
     localNode: {
       hostId: phone.hostId,
       bridge: {
         hostId: phone.hostId,
-        postMessage: vi.fn(),
+        postMessage,
         onMessage(handler) {
           receive = handler;
           return () => {};
@@ -421,27 +422,27 @@ it("explains the local AI scope for a WebView bridge takeover", () => {
       },
     },
   });
-  render(
-    <LiveViewport
-      surface={phone}
-      transport={transport}
-      canControl
-      workspaceId={workspaceId}
-      defaultOpen
-    />,
-  );
+  render(<LiveViewport surface={phone} transport={transport} canControl defaultOpen />);
   fireEvent.click(button("接管"));
   act(() =>
     receive(
       JSON.stringify({
         type: "surface_state",
-        surface: { ...phone, lease: lease("human"), controlMode: "human" },
+        surface: {
+          ...phone,
+          lease: { ...lease("human"), workspaceId: undefined },
+          controlMode: "human",
+        },
       }),
     ),
   );
   expect(screen.getByText("交回 AI 仅授权本机任务。")).toBeTruthy();
   fireEvent.click(button("交回 AI"));
   expect(screen.getByText("等待手机确认本机 AI 控制")).toBeTruthy();
+  act(() => receive(JSON.stringify({ type: "surface_state", surface: phone })));
+  expect(postMessage).toHaveBeenLastCalledWith(
+    JSON.stringify({ type: "surface_lease_grant", holder: "ai", ttlMs: 60_000, ...target }),
+  );
   expect(live.packets()).toEqual([]);
 });
 
@@ -658,12 +659,12 @@ it("cancels a folded takeover and waits for fresh control state before allowing 
   );
   live.state({ ...lease("human", "canceled"), workspaceId: undefined });
   expect(takeOver.disabled).toBe(true);
-  expect(first.queryByRole("button", { name: "交回 AI" })).toBeNull();
+  expect(first.queryByRole("button", { name: "结束接管" })).toBeNull();
   live.list();
   expect(takeOver.disabled).toBe(false);
   fireEvent.click(takeOver);
   live.state({ ...lease("human", "new"), workspaceId: undefined });
-  expect(first.getByRole<HTMLButtonElement>("button", { name: "交回 AI" }).disabled).toBe(false);
+  expect(first.getByRole<HTMLButtonElement>("button", { name: "结束接管" }).disabled).toBe(false);
 });
 
 it("revokes immediately, including when a pointer gesture and an old state are in flight", async () => {
@@ -730,6 +731,29 @@ it("can revoke the current controller over Center before a peer tier is selected
     [{ type: "surface_lease_revoke", ...target, reason: "emergency-stop" }],
   ]);
 });
+
+it.each(["server", "direct"] as const)(
+  "only releases an unscoped Android takeover on a remote %s route",
+  async (tier) => {
+    const live = setup(tier);
+    render(<LiveViewport surface={phone} transport={live.transport} canControl defaultOpen />);
+    await vi.waitFor(() => expect(button("接管").disabled).toBe(false));
+    fireEvent.click(button("接管"));
+    const human = { ...lease("human", "unscoped"), workspaceId: undefined };
+    live.state(human);
+    expect(screen.queryByRole("button", { name: "交回 AI" })).toBeNull();
+    const before = live.packets().length;
+    fireEvent.click(button("结束接管"));
+    expect(screen.getByText("正在结束接管")).toBeTruthy();
+    live.state(human);
+    live.state();
+    live.state();
+    expect(button("接管").disabled).toBe(false);
+    expect(live.packets().slice(before)).toEqual([
+      { type: "surface_lease_revoke", ...target, leaseId: "unscoped", reason: "hand-back" },
+    ]);
+  },
+);
 
 it("hands control back only after revocation is confirmed and expires an unused human lease", () => {
   vi.useFakeTimers();

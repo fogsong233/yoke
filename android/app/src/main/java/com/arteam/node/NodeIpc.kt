@@ -28,6 +28,7 @@ internal object NodeIpc {
     const val SETTINGS_CANCEL_LOGIN = 19
     const val BRIDGE_STATUS = 20
     const val REQUEST_PROJECTION = 21
+    const val CANCEL_CONSENT = 22
     const val LIFETIME = "lifetime"
     const val PAYLOAD_LIMIT = 196_608
 }

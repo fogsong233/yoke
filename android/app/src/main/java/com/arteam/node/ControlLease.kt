@@ -33,7 +33,10 @@ internal class ControlLeases(
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val changed: (ControlLease?) -> Unit = {},
 ) {
-    private var lease: ControlLease? = null
+    @Volatile private var lease: ControlLease? = null
+
+    // MCP performs checks on IO threads too. Only the node looper may mutate a lease.
+    fun live(permit: LeasePermit): Boolean = lease?.let { it.permit == permit && elapsed() < it.deadline } == true
 
     fun current(): ControlLease? {
         if (lease?.let { elapsed() >= it.deadline } == true) revoke()

@@ -889,7 +889,8 @@ function shareWatch(
         if (viewers.has(viewer) && latest.has("route")) control.takeOver(viewer);
       },
       handBack() {
-        if (viewers.has(viewer)) control.handBack(viewer);
+        const route = latest.get("route");
+        if (viewers.has(viewer) && route?.type === "route") control.handBack(viewer, !!route.local);
       },
       stop() {
         if (viewers.has(viewer) && (latest.has("route") || latest.has("connected"))) control.stop();

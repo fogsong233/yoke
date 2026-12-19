@@ -26,23 +26,37 @@ $env:GRADLE_OPTS = "-Dhttps.proxyHost=$($androidProxy.Host) -Dhttps.proxyPort=$(
 
 SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首次测试会从 Maven 下载。依赖齐全后可使用 `--offline`。
 
+在已配置 Node.js 和仓库工作区依赖的环境中，将 `ARTEAM_ANDROID_CENTER_PROBE` 设为仓库根目录的绝对路径后运行 `testDebugUnitTest`，可额外执行 `AndroidCenterProbeTest`。它通过回环 WebSocket 连接 Android 服务、RemoteHost 和 Cloudflare Panel 的内存 SQLite 实例，验证对话、项目、配置、工具、文件、插话与中断。探针模拟 ARM64 子进程的 RPC 响应，无需真实账号。
+
 ## 设备配置
 
 首次启动未配置 Center URL 时显示 Jetpack Compose Material 3 引导页，可填写 Center URL、本机设备名、设备 ID 和节点 Token。本机调试也支持 `http://127.0.0.1` 和 `http://localhost`。配置保存后全部本地持久化，后续冷启动自动全屏直达 Arteam 网页；仅在主帧加载出错时展示简洁错误页。设备 ID 与节点 Token 必须对应 Center 预先登记的同一台设备。Cloudflare Center 使用 `NODE_HASHES` 登记设备 ID 和 Token 的摘要，设备列表使用 Center 登记的 ID。本机设备名显示在 Android 设置中。
 
-保存后，Node 使用 `/api/node` 的认证 WebSocket，完成双向 Channel 握手并收到能力上报确认后显示「已在线」。节点在空闲时发送 WebSocket 心跳，断线后按指数退避自动重连；重连满窗（128 条未确认）时先重放占位帧并在收到确认后自动恢复注册。
+保存后，Node 使用 `/api/node` 的认证 WebSocket，完成双向 Channel 握手并收到能力上报确认后显示「已在线」。节点空闲时发送 WebSocket 心跳。断线后按指数退避重连，使用新连接标识让 Center 恢复会话，避免重复执行旧回合或重放旧控制命令。
 
-通过网页 Settings、后台通知的「本机设置」或加载失败页打开 Compose Material 3 原生设置页。选择「ChatGPT 订阅登录」会打开系统浏览器并等待官方回环回调；选择「设备码登录」会展示大号等宽可复制设备码卡片和验证链接。登录凭证保存在应用私有的 `CODEX_HOME/auth.json`，模型与推理档位通过 BottomSheet 选择并本地持久化。API Key 位于折叠的高级选项中。登录或代理连接失败时提供脱敏后的可展开诊断日志与一键复制。
+从网页 Settings、后台通知的「本机设置」或加载失败页打开原生设置页。在网页 Settings → Devices 中生成配对信息，填入「Center 与设备配对」后保存并重连。已配对设备默认收起表单，点按 Center 地址即可编辑。
 
-权限卡片可检查无障碍、悬浮急停、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`）、按需屏幕画面、通知与电池优化。Android 14 或更新的版本提供「停用子进程限制」入口，系统未公开该开关值时请在开发者选项中确认。[Android 开源项目设置实现](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/src/com/android/settings/development/PhantomProcessPreferenceController.java)
+「ChatGPT 订阅登录」会打开系统浏览器并等待官方回环回调。选择「设备码登录」可复制设备码并打开激活页。登录凭证保存在应用私有的 `CODEX_HOME/auth.json`。点按「默认模型」或「推理档位」可选择并保存设置。
 
-屏幕共享采用按需授权模式：平时零申请、零持有 `MediaProjection`，状态栏不常驻投屏图标；仅在开启远程画面或视觉截屏时按需弹出系统授权。观看者归零、Computer Use 停止、租约过期、锁屏或点击急停时，立即调用 `mediaProjection.stop()`、释放 `VirtualDisplay` 与 `ImageReader` 并将前台服务类型切回仅 `dataSync`。AI 控制需要在手机上确认原生弹窗，并允许显示急停悬浮条。提交过的 Android 原生动作由系统执行，滑动手势以最长 50 ms 的片段逐步派发。
+「屏幕共享与系统权限」可检查共享状态，管理无障碍、悬浮急停、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`）和通知。「诊断与高级」提供脱敏诊断日志及复制按钮、API Key 登录和电池优化设置。Android 14 或更新的版本还提供「停用子进程限制」入口，系统未公开该开关值时请在开发者选项中确认。[Android 开源项目设置实现](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/src/com/android/settings/development/PhantomProcessPreferenceController.java)
+
+屏幕共享平时处于待命状态。开启远程画面或视觉截屏时，手机上会显示本次请求，后台优先通过通知提醒。点击「继续共享」后还需通过系统授权。共享中可从本机设置或通知栏「停止共享」。最后一个观看者和视觉任务结束、锁屏或急停时会释放 `MediaProjection`、`VirtualDisplay` 与 `ImageReader`，前台服务类型切回仅 `dataSync`。
+
+远程用户接管与 AI 控制需要单独确认。手机上会显示请求来源、控制时长和确认倒计时。AI 控制还需允许显示悬浮急停条。两类确认页都在 `:node` 进程内校验当前请求，取消、超时或撤销后旧授权结果失效。已提交的 Android 原生动作由系统执行，滑动手势以最长 50 ms 的片段逐步派发。
 
 WebView 支持标准文件选择与上传（单选/多选、MIME 过滤），以及 `http:`/`https:`（`DownloadManager`）和 `blob:`/`data:`（`MediaStore.Downloads`）文件下载，并通过 `CookieManager.flush()` 与 `domStorageEnabled` 持久保留登录态。
 
-Center 连入后可接收 Surface 注册、画面和动作轨迹，并使用同一条已认证连接下发观看、快照和租约消息。远程控制申请通过手机通知确认，投屏也需要本机授权。断链回收观看和控制状态，撤权和急停结束当前控制。注册信息和画面携带 `geometryEpoch`，横竖屏切换后只投递当前尺寸版本的画面。
+手机上线后自动登记 `android:screen`，设备面板显示「查看屏幕」入口。展开后才订阅观看。其他设备使用 Snapshot 模式，手机允许投屏后自动获取首帧，随后可手动刷新。收起预览会结束该观看者的订阅。注册信息、画面与输入使用 `geometryEpoch` 区分屏幕布局，旋转后丢弃旧画面与旧坐标。手机撤销控制权时通知 Center 释放相应租约。断链时回收远程观看和控制状态。
 
-活跃任务期间，通知展示 Codex 进度，可按需持有 CPU 和 Wi-Fi 锁。任务结束后释放锁，空闲 60 秒后关闭 Codex。SQLite 在同一事务中写入对话消息和待同步记录。Node 重启时会标记被打断的回合，下一次提交会恢复已保存的线程，控制权需重新授权。
+## 在 Center 使用 Android 执行对话与项目
+
+在新建对话或项目时选择已在线的手机。Android 仅支持 Codex，可在手机设置或网页设备设置中修改默认模型和推理档位。Center 保存消息历史。每个活跃回合单独启动手机上的 Codex app-server，最多同时运行四个回合。结束、销毁或断链后立即回收对应进程、工具授权与临时附件，下一回合用已保存的线程 ID 恢复。
+
+- 项目目录以共享存储为根，未授予所有文件访问权限时改用应用私有的 `filesDir/workspaces`。新建项目允许在已有父目录下创建最后一级文件夹。Inspector 可查看授权范围内的文件。手机能识别 `.git` 目录，未内置 Git 和 GitHub CLI。
+- 项目会话可使用 Center 授予的面板工具和本机 Android 工具。文件工具在私有项目中只能读取当前项目，在共享存储中实时检查系统权限。AI 查看或操作屏幕还需手机批准有效的控制租约。上传附件按回合保存在应用私有缓存中。
+- 独立对话在获权时使用共享存储的 `Arteam/conversations/<会话标识>`，否则使用 `filesDir/tasks/<标识摘要>`。临时对话沿用受限权限，只能调用明确授权的面板工具，没有终端、直接文件读写、附件或手机控制能力。凭证、配置与 Codex 线程记录始终留在私有目录。
+
+活跃任务期间，通知展示 Codex 进度，可按需持有 CPU 和 Wi-Fi 锁。任务结束后释放锁。同机接口启动的 Codex 空闲 60 秒后关闭。SQLite 在同一事务中写入同机对话消息和待同步记录。Node 重启时会标记被打断的回合，下一次提交会恢复已保存的线程，控制权需重新授权。
 
 ## 同机接口
 

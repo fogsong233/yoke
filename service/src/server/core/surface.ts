@@ -70,6 +70,7 @@ type RegisteredSurface = {
   device: Device;
   viewers: Map<Client, Watch>;
   geometryEpoch?: number;
+  projection?: { pending?: Promise<SurfaceSnapshotReply> };
   tier?: SurfaceRouteTier;
   control?: Control;
   pendingHuman?: { owner: Client; cancelled: boolean };
@@ -99,6 +100,11 @@ export class SurfaceRouter {
       register: (info: SurfaceRegistration, geometryEpoch?: number) =>
         this.register(device, info, geometryEpoch),
       receive: (raw: unknown) => this.receive(device, raw),
+      endLease: (surfaceId: string, leaseId: string) => {
+        if (this.devices.get(access.hostId) !== device) throw Error("Surface disconnected");
+        const entry = device.surfaces.get(surfaceId);
+        if (entry?.control?.lease.leaseId === leaseId) this.release(entry, "device_revoked");
+      },
       viewers: (surfaceId: string) => this.viewers(device, surfaceId),
       disconnect: () => this.disconnectDevice(device),
     };
@@ -156,6 +162,8 @@ export class SurfaceRouter {
             (info.width !== current.info.width || info.height !== current.info.height)))
       )
         throw Error("Invalid surface geometry epoch");
+      if (info.projection !== "active" || !info.available) current.projection = undefined;
+      else if (current.geometryEpoch !== geometryEpoch) current.projection = {};
       current.info = info;
       current.geometryEpoch = geometryEpoch;
       if (!info.available) {
@@ -358,6 +366,8 @@ export class SurfaceRouter {
     request: Extract<SurfaceClientMessage, { type: "surface_lease_grant" }>,
   ) {
     const { holder, workspaceId, ttlMs } = request;
+    if (entry.info.kind === "android" && holder === "ai" && !workspaceId)
+      throw Error("Android AI control requires a workspace");
     if (!client.access.canControl(entry.info, holder, workspaceId))
       throw Error("Surface control access denied");
     if (entry.pendingHuman?.cancelled) throw Error("Surface control lease revoked");
@@ -442,7 +452,18 @@ export class SurfaceRouter {
     const watch = entry.viewers.get(client);
     if (watch?.tier !== "server" || !client.access.canWatch(entry.info))
       throw Error("Surface snapshot requires a server watch");
-    const reply = surfaceSnapshotReply.parse(await entry.device.access.snapshot(request));
+    // All authorized viewers ask at once when the phone accepts projection.
+    // Share just that in-flight capture, never a cached frame from an older grant.
+    const projection = entry.info.projection === "active" ? (entry.projection ??= {}) : undefined;
+    const pull = projection?.pending ?? entry.device.access.snapshot(request);
+    if (projection) projection.pending = pull;
+    let reply: SurfaceSnapshotReply;
+    try {
+      reply = surfaceSnapshotReply.parse(await pull);
+    } finally {
+      if (projection?.pending === pull) projection.pending = undefined;
+    }
+    if (projection && projection !== entry.projection) throw Error("Phone projection ended");
     if (entry.viewers.get(client) !== watch || !client.access.canWatch(entry.info))
       throw Error("Surface snapshot watch ended");
     if (
@@ -480,7 +501,11 @@ export class SurfaceRouter {
         if (!client.access.canWatch(entry.info)) throw Error("Surface watch access denied");
         if (!this.clients.has(client)) throw Error("Surface client disconnected");
         const current = entry.viewers.get(client);
+        // A denied phone prompt leaves other viewers subscribed at the same tier.
+        // Only an explicit new watch may ask again, never a state broadcast.
+        const retryProjection = message.tier === "server" && entry.info.projection === "idle";
         if (
+          !retryProjection &&
           current?.tier === message.tier &&
           current.peer?.binding.link === message.peer?.link &&
           current.peer?.binding.channel === message.peer?.channel
@@ -493,7 +518,7 @@ export class SurfaceRouter {
         if (message.peer && !peer) throw Error("Surface peer is unavailable");
         this.removeWatch(entry, client);
         entry.viewers.set(client, { tier: message.tier, peer });
-        if (!this.syncTier(entry, message.tier !== "server" || !!current?.peer))
+        if (!this.syncTier(entry, retryProjection || message.tier !== "server" || !!current?.peer))
           throw Error("Surface device disconnected");
         this.sendState(entry, client);
         return;

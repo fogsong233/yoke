@@ -11,40 +11,67 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.os.SystemClock
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.util.UUID
+
+private val projectionPrompt = PromptSlot()
+
+internal fun projectionReview(context: Context, token: String) =
+    Intent(context, ProjectionRequestActivity::class.java).putExtra("token", token)
+
+internal fun projectionDenied(context: Context, token: String) =
+    Intent(context, AndroidNodeService::class.java).setAction(NodeIpc.PROJECTION_DENIED).putExtra("token", token)
 
 internal class ProjectionPromptNotification(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Arteam 按需投屏请求", NotificationManager.IMPORTANCE_HIGH),
+            NotificationChannel(CHANNEL, "Arteam 屏幕共享请求", NotificationManager.IMPORTANCE_HIGH),
         )
+        dismiss()
     }
 
-    fun show(): Boolean {
+    val pending get() = projectionPrompt.current != null
+
+    fun begin(origin: String, ai: Boolean): String {
+        val token = UUID.randomUUID().toString()
+        projectionPrompt.show(ScreenPrompt(token, origin, SystemClock.elapsedRealtime() + PROMPT_TIMEOUT_MS, aiCapture = ai))
+        return token
+    }
+
+    fun accepts(token: String?) = projectionPrompt.match(token) != null
+
+    fun show(token: String): Boolean {
+        val prompt = projectionPrompt.match(token) ?: return false
         if (!manager.areNotificationsEnabled() ||
             manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
         ) return false
-        val intent = Intent(context, ProjectionRequestActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val pending = PendingIntent.getActivity(
-            context, ID, intent, PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val review = PendingIntent.getActivity(context, ID,
+            projectionReview(context, token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
+        val deny = PendingIntent.getService(context, ID, projectionDenied(context, token), flags)
         val notice = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("Arteam 请求按需共享屏幕")
-            .setContentText("点击授权本次画面共享，用完后会自动彻底释放")
-            .setContentIntent(pending)
+            .setContentTitle(prompt.title)
+            .setContentText(prompt.origin.ifBlank { "Arteam · 本机" })
+            .setContentIntent(review)
+            .setDeleteIntent(deny)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
-            .setTimeoutAfter(30_000)
-            .addAction(Notification.Action.Builder(null, "授权本次共享", pending).build())
+            .setTimeoutAfter(PROMPT_TIMEOUT_MS)
+            .addAction(Notification.Action.Builder(null, "拒绝", deny).build())
+            .addAction(Notification.Action.Builder(null, "查看请求", review).build())
             .build()
         return runCatching { manager.notify(ID, notice) }.isSuccess
     }
 
     fun dismiss() {
+        projectionPrompt.clear()
         manager.cancel(ID)
     }
 
@@ -54,50 +81,45 @@ internal class ProjectionPromptNotification(private val context: Context) {
     }
 }
 
-internal class ProjectionRequestActivity : ComponentActivity() {
-    private var resolved = false
-
+internal class ProjectionRequestActivity : ScreenPromptActivity(projectionPrompt) {
+    override var waiting by mutableStateOf(false)
+        private set
     private val captureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        resolved = true
-        val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            val intent = Intent(this, AndroidNodeService::class.java)
-                .setAction(NodeIpc.PROJECTION)
-                .putExtra("projection", data)
-            runCatching { startForegroundService(intent) }
-        } else {
-            val intent = Intent(this, AndroidNodeService::class.java)
-                .setAction(NodeIpc.PROJECTION_DENIED)
-            runCatching { startService(intent) }
-        }
-        finish()
+        complete(result.data.takeIf { result.resultCode == Activity.RESULT_OK })
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        waiting = savedInstanceState?.getBoolean("waiting") == true
         super.onCreate(savedInstanceState)
-        val manager = getSystemService(MediaProjectionManager::class.java)
-        val request = if (Build.VERSION.SDK_INT >= 34) {
-            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        } else {
-            manager.createScreenCaptureIntent()
-        }
-        runCatching { captureLauncher.launch(request) }.onFailure {
-            resolved = true
-            runCatching {
-                startService(Intent(this, AndroidNodeService::class.java).setAction(NodeIpc.PROJECTION_DENIED))
-            }
-            finish()
-        }
     }
 
-    override fun onDestroy() {
-        if (!resolved && isFinishing) {
-            runCatching {
-                startService(Intent(this, AndroidNodeService::class.java).setAction(NodeIpc.PROJECTION_DENIED))
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("waiting", waiting)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun decide(allow: Boolean) {
+        if (!allow || projectionPrompt.match(token) == null) return complete(null)
+        if (waiting || isFinishing) return
+        waiting = true
+        runCatching {
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            val request = if (Build.VERSION.SDK_INT >= 34) {
+                manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                manager.createScreenCaptureIntent()
             }
-        }
-        super.onDestroy()
+            captureLauncher.launch(request)
+        }.onFailure { complete(null) }
+    }
+
+    private fun complete(data: Intent?) = finishOnce { prompt ->
+        val submitted = data != null && runCatching {
+            startForegroundService(Intent(this, AndroidNodeService::class.java)
+                .setAction(NodeIpc.PROJECTION).putExtra("token", prompt.token).putExtra("projection", data))
+        }.getOrNull() != null
+        if (!submitted) runCatching { startService(projectionDenied(this, prompt.token)) }
     }
 }

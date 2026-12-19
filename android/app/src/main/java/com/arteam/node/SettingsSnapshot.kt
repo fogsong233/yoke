@@ -15,6 +15,7 @@ internal data class DevicePermissions(
     val notifications: Boolean,
     val batteryExempt: Boolean,
     val childProcessUnrestricted: Boolean?,
+    val projectionPending: Boolean = false,
 ) {
     fun wire(native: Boolean) = json(
         "accessibility" to accessibility,
@@ -24,10 +25,10 @@ internal data class DevicePermissions(
         "notifications" to notifications,
         "batteryExempt" to batteryExempt,
         "childProcessUnrestricted" to childProcessUnrestricted,
-    )
+    ).apply { if (native) put("projectionPending", projectionPending) }
 
     companion object {
-        fun read(context: Context, accessibility: Boolean, projection: Boolean) =
+        fun read(context: Context, accessibility: Boolean, projection: Boolean, projectionPending: Boolean = false) =
             DevicePermissions(
                 accessibility,
                 Settings.canDrawOverlays(context),
@@ -36,6 +37,7 @@ internal data class DevicePermissions(
                 context.getSystemService(NotificationManager::class.java).areNotificationsEnabled(),
                 context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
                 if (Build.VERSION.SDK_INT >= 34) childProcessFlag(context) else null,
+                projectionPending,
             )
 
         fun parse(json: JSONObject) = DevicePermissions(
@@ -46,6 +48,7 @@ internal data class DevicePermissions(
             json.optBoolean("notifications"),
             json.optBoolean("batteryExempt"),
             json.opt("childProcessUnrestricted") as? Boolean,
+            json.optBoolean("projectionPending"),
         )
 
         private fun childProcessFlag(context: Context): Boolean? = runCatching {

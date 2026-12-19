@@ -5,8 +5,11 @@ import java.net.Proxy
 import java.net.URI
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -88,19 +91,21 @@ internal data class CenterStatus(val phase: CenterPhase = CenterPhase.UNCONFIGUR
     fun wire() = json("state" to phase.name.lowercase(Locale.ROOT), "label" to phase.label, "detail" to detail)
 }
 
-internal fun centerCapabilities(selection: CodexSelection) = json(
+internal fun centerCapabilities(selection: CodexSelection, quota: JSONObject? = null) = json(
+    "taskChat" to true,
+    "codexOnly" to true,
     "accounts" to jsonArray(emptyList()),
     "defaultAccount" to null,
-    "projects" to JSONObject().apply {
-        selection.model?.let { put("model", it) }
-        selection.effort?.let { put("effort", it) }
-    },
-    "quota" to jsonArray(emptyList()),
+    "projects" to selection.projects(),
+    "quota" to jsonArray(listOfNotNull(quota)),
 )
 
-internal data class CenterCall(val method: String, val payload: JSONObject?, val id: String?)
-internal data class CenterReceipt(val outgoing: List<JSONObject> = emptyList(), val call: CenterCall? = null)
-internal typealias CenterReply = (JSONObject?, String?) -> Unit
+internal data class CenterCall(
+    val method: String, val payload: JSONObject?, val id: String?, val live: () -> Boolean = { true },
+)
+internal data class CenterReceipt(val outgoing: List<JSONObject> = emptyList(), val call: CenterCall? = null,
+    val response: JSONObject? = null, val restores: List<CenterCall> = emptyList())
+internal typealias CenterReply = (Any?, String?) -> Unit
 
 internal fun centerHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .followRedirects(false)
@@ -123,10 +128,13 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
         private set
     var acknowledged = 0L
         private set
+    private val restores = mutableListOf<CenterCall>()
+    val canStream get() = outbox.size < MAX_WINDOW - 32
     val windowFull: Boolean
         get() = outbox.size >= MAX_WINDOW
 
     fun open(): JSONObject {
+        restores.clear()
         negotiated = false
         registered = false
         settingsSeq = null
@@ -143,7 +151,10 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
     fun notify(method: String, payload: JSONObject) =
         send(json("method" to method, "payload" to payload))
 
-    fun reply(id: String, value: JSONObject?, error: String?) = send(json("id" to id).apply {
+    fun call(id: String, method: String, payload: JSONObject) =
+        send(json("id" to id, "method" to method, "payload" to payload))
+
+    fun reply(id: String, value: Any?, error: String?) = send(json("id" to id).apply {
         if (error == null) put("payload", value ?: JSONObject.NULL) else put("error", error)
     })
 
@@ -179,6 +190,9 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
                 outgoing.add(settings(capabilities()))
             }
             if (settingsSeq?.let { mark >= it } == true) registered = true
+            if (registered && restores.isNotEmpty()) {
+                return CenterReceipt(outgoing, restores = restores.toList()).also { restores.clear() }
+            }
             return CenterReceipt(outgoing)
         }
         val seq = requireNotNull(packet.integer("seq"))
@@ -186,11 +200,22 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
         val id = packet.string("id")?.let(::uuid)
         val method = packet.string("method")
         var call: CenterCall? = null
+        var response: JSONObject? = null
         if (seq > received) {
             received = seq
-            if (method != null && registered) call = CenterCall(method, packet.optJSONObject("payload"), id)
+            val payload = packet.optJSONObject("payload")
+            when {
+                registered && method != null -> call = CenterCall(method, payload, id)
+                registered && id != null -> response = packet
+                // RemoteHost restores sessions before acknowledging the settings frame.
+                method == "restore" || method == "restore_task" ||
+                    (method == "action" && payload?.string("action") == "tools") -> {
+                    require(restores.size < 4096)
+                    restores.add(CenterCall(method, payload, id))
+                }
+            }
         }
-        return CenterReceipt(listOf(json("ack" to received)), call)
+        return CenterReceipt(listOf(json("ack" to received)), call, response)
     }
 
     private fun send(packet: JSONObject): JSONObject {
@@ -226,15 +251,19 @@ internal class CenterConnection(
 ) : AutoCloseable {
     private class ActiveSocket(val ws: WebSocket) {
         val alive = AtomicBoolean(true)
+        val queuedChars = AtomicInteger()
     }
 
     private val http = centerHttpClient()
+    private val outgoing = Executors.newSingleThreadExecutor()
     private val loopback = http.newBuilder().proxy(Proxy.NO_PROXY).build()
     @Volatile private var active: ActiveSocket? = null
     private var config: CenterConfig? = null
     private var channel = CenterChannel()
     private var lastCapabilities: String? = null
     private val receipts = linkedMapOf<Long, () -> Unit>()
+    private val calls = mutableMapOf<String, CompletableFuture<String>>()
+    private val events = ArrayDeque<JSONObject>()
     private var retryDelay = 500L
     private val retry = Runnable(::connect)
     private val deadline = Runnable {
@@ -275,6 +304,39 @@ internal class CenterConnection(
         }.onFailure { failed("Center 消息发送失败，正在重连") }
     }
 
+    // Keep room for control and RPC responses while Codex streams small deltas.
+    fun event(payload: JSONObject) {
+        if (!isLinkAlive || !channel.registered) return
+        if (events.size >= 2048) return failed("Center 消息积压，正在重连")
+        events.addLast(payload)
+        flushEvents()
+    }
+
+    private fun flushEvents() {
+        while (events.isNotEmpty() && channel.canStream && isLinkAlive) notify("event", events.removeFirst())
+    }
+
+    fun call(method: String, payload: JSONObject, valid: () -> Boolean): CompletableFuture<String> {
+        val result = CompletableFuture<String>()
+        main.post {
+            val current = active
+            if (current == null || !current.alive.get() || !channel.registered || !valid() || calls.size >= 32) {
+                result.completeExceptionally(IllegalStateException("Panel tool unavailable"))
+                return@post
+            }
+            val id = UUID.randomUUID().toString()
+            calls[id] = result
+            val timeout = Runnable {
+                calls.remove(id)?.completeExceptionally(IllegalStateException("Panel tool timed out"))
+            }
+            main.postDelayed(timeout, if (method == "surface_lease_ended") 3_000 else 60_000)
+            result.whenComplete { _, _ -> main.post { main.removeCallbacks(timeout); calls.remove(id) } }
+            runCatching { transmit(current.ws, channel.call(id, method, payload)) }
+                .onFailure { failed("Center 工具调用失败，正在重连") }
+        }
+        return result
+    }
+
     fun resetControl() {
         if (active != null && status.phase == CenterPhase.ONLINE) failed("正在重新建立 Center 控制连接")
     }
@@ -290,10 +352,23 @@ internal class CenterConnection(
                 transmit(webSocket, channel.open())
             }
 
-            override fun onMessage(webSocket: WebSocket, text: String) = handleLive(holder) {
-                require(text.length <= 256 * 1024)
+            // The OkHttp reader is ordered. Decode large uploads here, keeping
+            // lease expiry and emergency controls responsive on the node looper.
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.length > 16 * 1024 * 1024 || holder.queuedChars.addAndGet(text.length) > 24 * 1024 * 1024) {
+                    markSocketDead(holder)
+                    return handleTeardown(holder) { failed("Center 消息过大，正在重连") }
+                }
+                val packet = runCatching { JSONObject(text) }.getOrNull()
+                handleLive(holder) {
+                    holder.queuedChars.addAndGet(-text.length)
+                    receive(webSocket, requireNotNull(packet))
+                }
+            }
+
+            private fun receive(webSocket: WebSocket, packet: JSONObject) {
                 val wasRegistered = channel.registered
-                val receipt = channel.receive(JSONObject(text)) {
+                val receipt = channel.receive(packet) {
                     capabilities().also { lastCapabilities = it.toString() }
                 }
                 receipt.outgoing.forEach { transmit(webSocket, it) }
@@ -305,6 +380,14 @@ internal class CenterConnection(
                 }
                 val delivered = receipts.keys.takeWhile { it <= channel.acknowledged }.mapNotNull(receipts::remove)
                 delivered.forEach { it() }
+                flushEvents()
+                receipt.response?.let { packet ->
+                    val future = calls.remove(packet.string("id")) ?: return@let
+                    val result = packet.string("payload")
+                    if (result != null && !packet.has("error")) future.complete(result)
+                    else future.completeExceptionally(IllegalStateException(packet.string("error") ?: "Panel tool failed"))
+                }
+                receipt.restores.forEach { dispatch(holder, it) }
                 receipt.call?.let { dispatch(holder, it) }
             }
 
@@ -353,7 +436,7 @@ internal class CenterConnection(
 
     private fun dispatch(source: ActiveSocket, call: CenterCall) {
         var answered = false
-        fun reply(value: JSONObject?, error: String?) {
+        fun reply(value: Any?, error: String?) {
             val id = call.id ?: return
             if (answered || active !== source || !source.alive.get()) return
             answered = true
@@ -361,7 +444,11 @@ internal class CenterConnection(
                 .onFailure { failed("Center 响应发送失败，正在重连") }
         }
         try {
-            incoming(call, ::reply)
+            // A send reply must never overtake its initial "working" snapshot.
+            if (call.method == "action" && call.payload?.string("action") == "send") {
+                check(channel.canStream && events.isEmpty()) { "Center event stream is busy" }
+            }
+            incoming(call.copy(live = { active === source && source.alive.get() }), ::reply)
         } catch (error: Exception) {
             reply(null, if (error is IllegalArgumentException || error is IllegalStateException) error.message
                 ?: "Invalid Android node request" else "Android node request failed")
@@ -383,7 +470,14 @@ internal class CenterConnection(
     }
 
     private fun transmit(target: WebSocket, message: JSONObject) {
-        check(target.send(message.toString()))
+        val socket = active?.takeIf { it.ws === target } ?: return
+        outgoing.execute {
+            if (!socket.alive.get()) return@execute
+            runCatching { check(target.send(message.toString())) }.onFailure {
+                markSocketDead(socket)
+                handleTeardown(socket) { failed("Center 消息发送失败，正在重连") }
+            }
+        }
     }
 
     private fun failed(reason: String) {
@@ -410,10 +504,17 @@ internal class CenterConnection(
         }
         lastCapabilities = null
         receipts.clear()
+        // Losing the socket stops the processes. Force RemoteHost to restore
+        // sessions and reject uncertain requests instead of replaying old turns.
+        channel = CenterChannel()
+        events.clear()
+        calls.values.forEach { it.completeExceptionally(IllegalStateException("Center disconnected")) }
+        calls.clear()
     }
 
     override fun close() {
         resetSocket()
+        outgoing.shutdownNow()
         http.connectionPool.evictAll()
         http.dispatcher.executorService.shutdown()
     }

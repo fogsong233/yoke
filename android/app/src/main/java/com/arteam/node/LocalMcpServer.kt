@@ -3,6 +3,7 @@ package com.arteam.node
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.File
 import java.net.Socket
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
@@ -24,6 +25,9 @@ internal class LocalMcpServer(
     private val documents: ScopedDocuments,
     private val scope: ToolScope,
     private val callTimeoutMs: Long = 4_000,
+    private val panel: PanelGrant? = null,
+    private val uploads: Map<String, File> = emptyMap(),
+    private val liveLease: ((LeasePermit) -> Boolean)? = null,
 ) : Closeable {
     private val listener = LoopbackListener(4, ::handle)
     private val token = loopbackSecret()
@@ -93,7 +97,7 @@ internal class LocalMcpServer(
                 "serverInfo" to json("name" to "arteam-android", "version" to "0.1.0"),
             )
             "ping" -> json()
-            "tools/list" -> json("tools" to TOOLS)
+            "tools/list" -> json("tools" to (panel?.schema ?: TOOLS))
             "tools/call" -> call(params)
             "resources/list" -> json("resources" to jsonArray(emptyList()))
             "resources/templates/list" -> json("resourceTemplates" to jsonArray(emptyList()))
@@ -106,10 +110,15 @@ internal class LocalMcpServer(
         val arguments = params.optJSONObject("arguments") ?: json()
         return try {
             check(scope.active()) { "No active Codex turn" }
-            val content = when (params.string("name")) {
+            val content = if (panel != null) {
+                listOf(textContent(panel.invoke(params.requiredString("name"), arguments)))
+            } else when (params.string("name")) {
                 "android_snapshot" -> {
+                    fun allowed() = liveLease == null || scope.permit?.let { it.holder == LeaseHolder.AI && liveLease.invoke(it) } == true
+                    check(allowed()) { "An AI control lease is required" }
                     val screenshot = (arguments.opt("screenshot") as? Boolean) == true
-                    val snapshot = awaitCall { driver.snapshot(screenshot, it) }
+                    val snapshot = awaitCall { active -> driver.snapshot(screenshot) { active() && allowed() } }
+                    check(allowed()) { "AI control lease expired" }
                     listOfNotNull(
                         textContent(snapshot.tree.toString()),
                         snapshot.frame?.let {
@@ -128,7 +137,13 @@ internal class LocalMcpServer(
                     listOf(textContent(json("ok" to true).toString()))
                 }
                 "android_files_list" -> listOf(textContent(documents.list(arguments.string("path") ?: "").toString()))
-                "android_files_read" -> listOf(textContent(documents.read(arguments.requiredString("path", 2_048)).toString()))
+                "android_files_read" -> {
+                    val path = arguments.requiredString("path", 2_048)
+                    val upload = uploads[path]
+                    val file = if (upload == null) documents.read(path)
+                        else ScopedDocuments({ upload.parentFile }, scope.active).read(upload.name)
+                    listOf(textContent(file.toString()))
+                }
                 else -> throw IllegalArgumentException("Unknown Android tool")
             }
             check(scope.active()) { "Codex turn has ended" }
@@ -173,7 +188,7 @@ internal class LocalMcpServer(
 
         private fun property(type: String, description: String) = json("type" to type, "description" to description)
 
-        private val path = property("string", "Relative path in Android shared storage (requires All Files Access).")
+        private val path = property("string", "Path relative to the shared storage root or current private project. For uploads, read only the exact path provided this turn.")
         private val TOOLS = jsonArray(listOf(
             tool("android_snapshot", "Read the current Android accessibility tree. Request an image only when needed.",
                 json("screenshot" to property("boolean", "Capture a single JPEG (triggers on-demand screen share if needed)."))),
@@ -191,9 +206,9 @@ internal class LocalMcpServer(
                     "deltaX" to property("number", "Horizontal scroll distance."),
                     "deltaY" to property("number", "Vertical scroll distance."),
                 ), "action"),
-            tool("android_files_list", "List files in Android shared storage (/storage/emulated/0). An empty path lists the storage root.",
+            tool("android_files_list", "List files. An empty path lists the shared storage root or the current private project.",
                 json("path" to path)),
-            tool("android_files_read", "Read a file of at most 64 KiB in Android shared storage.",
+            tool("android_files_read", "Read a file of at most 64 KiB within the authorized storage scope.",
                 json("path" to path), "path"),
         ))
     }

@@ -6,6 +6,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CodexRuntimeTest {
+    @Test fun remoteCommandsKeepBothMcpGrantsPrivateAndConversationsIsolated() {
+        val paths = RuntimePaths(File("libcodex.so"), File("home"), File("codex"), File("temp"), File("roots.pem"))
+        val phone = McpEndpoint("http://127.0.0.1:1234/mcp", "phone-secret")
+        val panel = McpEndpoint("http://127.0.0.1:5678/mcp", "panel-secret")
+        val command = remoteCommand(paths, phone, panel, false)
+        assertTrue(command.contains("mcp_servers.android.required=true"))
+        assertTrue(command.contains("mcp_servers.panel.required=true"))
+        assertFalse(command.any { "secret" in it })
+        val env = runtimeEnvironment(paths, "loopback", phone, panel)
+        assertEquals(panel.token, env["ARTEAM_PANEL_TOKEN"])
+        assertEquals(phone.token, env["ARTEAM_MCP_TOKEN"])
+        assertThrows(IllegalArgumentException::class.java) { remoteCommand(paths, phone, panel, true) }
+        val task = remoteCommand(paths, null, panel, true)
+        assertTrue(task.contains("cli_auth_credentials_store=\"ephemeral\""))
+        assertFalse(task.any { it.contains("mcp_servers.android") })
+        val config = json("cli_auth_credentials_store" to "ephemeral")
+        verifyPrivateConfig(config, null)
+        val mcp = json("url" to panel.url, "bearer_token_env_var" to "ARTEAM_PANEL_TOKEN", "required" to true)
+        val servers = json("panel" to mcp)
+        config.put("mcp_servers", servers)
+        verifyPrivateConfig(config, panel)
+        assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, null) }
+        assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, phone) }
+        servers.put("android", mcp)
+        assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, panel) }
+    }
+
+    @Test fun retriesAReconnectingWriterWithoutStartingANewThread() {
+        var count = 0
+        val id = openAndroidThread({ name, _ ->
+            assertEquals("thread/resume", name)
+            if (++count == 1) throw CodexRpcError(-32600, "thread old already has an active writer")
+            threadResult("old")
+        }, "/app/home", "old") { error("Must not reopen") }
+        assertEquals("old", id)
+        assertEquals(2, count)
+    }
+
     @Test fun readsCodexJsonLinesIncludingUtf8AndStringRequestIds() {
         val stream = ByteArrayInputStream(
             ("{\"id\":1,\"result\":{\"userAgent\":\"codex-cli/0.177.3\"}}\r\n" +

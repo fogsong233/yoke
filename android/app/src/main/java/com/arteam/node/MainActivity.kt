@@ -1,12 +1,9 @@
 package com.arteam.node
 
-import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
-import android.media.projection.MediaProjectionConfig
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +14,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.os.SystemClock
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -52,9 +50,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -62,7 +58,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,10 +66,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -101,14 +94,7 @@ internal class MainActivity : ComponentActivity() {
         data class Error(val origin: String, val message: String) : OverlayState
     }
 
-    private data class ConsentPrompt(
-        val page: Page,
-        val consentId: String,
-        val origin: String,
-        val holderLabel: String,
-        val seconds: Long,
-        val workspace: String?,
-    )
+    private data class ConsentPrompt(val page: Page, val details: ScreenPrompt)
 
     private val main = Handler(Looper.getMainLooper())
     private val reconnect = Runnable(::bindNode)
@@ -138,22 +124,6 @@ internal class MainActivity : ComponentActivity() {
         val callback = filePathCallback
         filePathCallback = null
         callback?.onReceiveValue(WebViewFileHelper.parseFileChooserResult(result.resultCode, result.data))
-    }
-
-    private val projectionLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            val intent = Intent(this, AndroidNodeService::class.java)
-                .setAction(NodeIpc.PROJECTION)
-                .putExtra("projection", data)
-            runCatching { startForegroundService(intent) }
-        } else {
-            runCatching {
-                startService(Intent(this, AndroidNodeService::class.java).setAction(NodeIpc.PROJECTION_DENIED))
-            }
-        }
     }
 
     private inner class NodeConnection : ServiceConnection {
@@ -196,6 +166,7 @@ internal class MainActivity : ComponentActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (consentPrompt != null) return dismissConsent(false)
                 val view = webView
                 if (view != null && view.canGoBack()) {
                     view.goBack()
@@ -280,15 +251,19 @@ internal class MainActivity : ComponentActivity() {
                 if (!post(current, envelope)) closePage()
             }
             NodeIpc.ASK_CONSENT -> askConsent(data)
-            NodeIpc.REQUEST_PROJECTION -> {
-                val current = page?.takeIf { it.id == data.getString("page") }
-                if (resumed && (current != null || data.getString("page") == null)) {
-                    launchProjectionRequest()
-                } else {
-                    runCatching {
-                        startService(Intent(this, AndroidNodeService::class.java).setAction(NodeIpc.PROJECTION_DENIED))
-                    }
+            NodeIpc.CANCEL_CONSENT -> {
+                val current = consentPrompt ?: return true
+                if (current.page.id == data.getString("page") && current.details.token == data.getString("consent")) {
+                    dismissConsent(false)
                 }
+            }
+            NodeIpc.REQUEST_PROJECTION -> {
+                val token = data.getString("token") ?: return true
+                val current = page?.takeIf { it.id == data.getString("page") }
+                val opened = resumed && current != null && runCatching {
+                    startActivity(projectionReview(this, token))
+                }.isSuccess
+                if (!opened) runCatching { startService(projectionDenied(this, token)) }
             }
             NodeIpc.BRIDGE_STATUS -> {
                 val current = page?.takeIf { it.id == data.getString("page") } ?: return true
@@ -303,21 +278,6 @@ internal class MainActivity : ComponentActivity() {
             else -> return false
         }
         return true
-    }
-
-    private fun launchProjectionRequest() {
-        val manager = getSystemService(MediaProjectionManager::class.java)
-        val request = if (Build.VERSION.SDK_INT >= 34) {
-            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        } else {
-            manager.createScreenCaptureIntent()
-        }
-        runCatching { projectionLauncher.launch(request) }.onFailure {
-            toast("系统屏幕共享不可用")
-            runCatching {
-                startService(Intent(this, AndroidNodeService::class.java).setAction(NodeIpc.PROJECTION_DENIED))
-            }
-        }
     }
 
     private fun openCenter() {
@@ -481,7 +441,6 @@ internal class MainActivity : ComponentActivity() {
     private fun ensureComposeOverlay(): ComposeView {
         composeOverlay?.let { return it }
         return ComposeView(this).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 ArteamTheme {
                     MainOverlayContent(
@@ -494,7 +453,9 @@ internal class MainActivity : ComponentActivity() {
                         },
                         onRetry = ::openCenter,
                         onOpenSettings = { showSettings() },
-                        onConsentDecision = { allowed -> dismissConsent(allowed) },
+                        onConsentDecision = { prompt, allowed ->
+                            if (consentPrompt === prompt) dismissConsent(allowed)
+                        },
                     )
                 }
             }
@@ -633,7 +594,10 @@ internal class MainActivity : ComponentActivity() {
     private fun askConsent(data: Bundle) {
         val current = page?.takeIf { it.id == data.getString("page") } ?: return
         val id = data.getString("consent") ?: return
-        if (!resumed || consentPrompt != null) {
+        val deadline = data.getLong("deadline")
+        val remaining = deadline - SystemClock.elapsedRealtime()
+        val holder = LeaseHolder.entries.find { it.wire == data.getString("holder") }
+        if (!resumed || consentPrompt != null || holder == null || remaining <= 0) {
             send(NodeIpc.CONFIRM) {
                 putString("page", current.id)
                 putString("consent", id)
@@ -641,12 +605,10 @@ internal class MainActivity : ComponentActivity() {
             }
             return
         }
-        val holder = if (data.getString("holder") == "ai") "AI 控制" else "人工接管"
-        val workspace = data.getString("workspace")
-        val seconds = (data.getLong("ttl") + 999) / 1_000
-        consentPrompt = ConsentPrompt(current, id, center?.origin.orEmpty(), holder, seconds, workspace)
+        consentPrompt = ConsentPrompt(current, ScreenPrompt(id, center?.origin.orEmpty(), deadline,
+            holder, data.getString("workspace"), data.getLong("ttl")))
         main.removeCallbacks(expireConsent)
-        main.postDelayed(expireConsent, 30_000)
+        main.postDelayed(expireConsent, remaining)
         syncComposeOverlayVisibility()
     }
 
@@ -658,8 +620,8 @@ internal class MainActivity : ComponentActivity() {
         if (page === prompt.page) {
             send(NodeIpc.CONFIRM) {
                 putString("page", prompt.page.id)
-                putString("consent", prompt.consentId)
-                putBoolean("allowed", allowed && resumed)
+                putString("consent", prompt.details.token)
+                putBoolean("allowed", allowed && resumed && SystemClock.elapsedRealtime() < prompt.details.deadline)
             }
         }
     }
@@ -741,7 +703,7 @@ internal class MainActivity : ComponentActivity() {
         onSaveCenter: (JSONObject) -> Unit,
         onRetry: () -> Unit,
         onOpenSettings: () -> Unit,
-        onConsentDecision: (Boolean) -> Unit,
+        onConsentDecision: (ConsentPrompt, Boolean) -> Unit,
     ) {
         when (state) {
             OverlayState.Web -> Unit
@@ -788,8 +750,8 @@ internal class MainActivity : ComponentActivity() {
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 560.dp),
+                                .widthIn(max = 560.dp)
+                                .fillMaxWidth(),
                         ) {
                             Text(
                                 text = "Arteam",
@@ -799,14 +761,14 @@ internal class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "首次连接 Center 后，以后每次打开应用都会自动直达 Arteam 工作台。",
+                                text = "保存后，启动时将直接打开工作台。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(20.dp))
                             SectionCard(
                                 title = "连接你的 Center",
-                                subtitle = "配置会自动持久化保存到本机",
+                                subtitle = PAIRING_HINT,
                                 icon = Icons.Rounded.Hub,
                             ) {
                                 CenterFormFields(
@@ -874,6 +836,7 @@ internal class MainActivity : ComponentActivity() {
                         ) {
                             Text(
                                 text = state.message,
+                                modifier = Modifier.padding(top = 12.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -907,33 +870,9 @@ internal class MainActivity : ComponentActivity() {
         }
 
         if (consent != null) {
-            AlertDialog(
-                onDismissRequest = { onConsentDecision(false) },
-                properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
-                icon = { Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                title = { Text("允许控制 Android 屏幕？") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (consent.origin.isNotBlank()) {
-                            Text(consent.origin, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text("${consent.holderLabel} · ${consent.seconds} 秒", style = MaterialTheme.typography.bodyMedium)
-                        if (!consent.workspace.isNullOrBlank()) {
-                            Text("工作区：${consent.workspace}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { onConsentDecision(true) }) {
-                        Text("允许")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { onConsentDecision(false) }) {
-                        Text("拒绝")
-                    }
-                },
-            )
+            Surface(color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.62f)) {
+                ScreenPromptCard(consent.details, waiting = false) { onConsentDecision(consent, it) }
+            }
         }
     }
 }
