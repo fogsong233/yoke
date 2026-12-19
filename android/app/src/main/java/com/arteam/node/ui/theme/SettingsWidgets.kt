@@ -45,12 +45,13 @@ internal fun SettingsSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
 ) {
+    val bloom = LocalBloomColors.current
     Text(
         text = title,
         style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
+        color = bloom.accent,
         fontWeight = FontWeight.SemiBold,
-        modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+        modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
     )
 }
 
@@ -59,29 +60,31 @@ internal fun SettingsGroupCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val bloom = LocalBloomColors.current
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = bloom.pane,
         content = { Column(content = content) },
     )
 }
 
 @Composable
 internal fun SettingsDivider() {
+    val bloom = LocalBloomColors.current
     HorizontalDivider(
         modifier = Modifier.padding(start = 68.dp, end = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+        color = bloom.rule.copy(alpha = 0.6f),
     )
 }
 
 @Composable
 internal fun SettingsIconBadge(
     icon: ImageVector,
-    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    containerColor: Color = LocalBloomColors.current.sel,
+    contentColor: Color = LocalBloomColors.current.selink,
 ) {
     Box(
         modifier = Modifier
@@ -104,8 +107,8 @@ internal fun SettingsNavRow(
     icon: ImageVector,
     title: String,
     summary: String? = null,
-    iconBg: Color = MaterialTheme.colorScheme.secondaryContainer,
-    iconTint: Color = MaterialTheme.colorScheme.onSecondaryContainer,
+    iconBg: Color = LocalBloomColors.current.sel,
+    iconTint: Color = LocalBloomColors.current.selink,
     trailingBadge: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     onClick: () -> Unit,

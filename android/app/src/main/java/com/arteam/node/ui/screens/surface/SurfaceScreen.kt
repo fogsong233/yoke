@@ -22,7 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -73,9 +74,11 @@ import androidx.compose.ui.unit.dp
 import com.arteam.node.logic.CenterClient
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.data.model.RemoteSurfaceInfo
+import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.LocalSemanticColors
 import com.arteam.node.ui.theme.SettingsIconBadge
 import com.arteam.node.ui.theme.StatusPill
+import com.arteam.node.ui.theme.bloomSplicedShape
 import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,57 +112,68 @@ internal fun SurfaceScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                navigationIcon = {
-                    IconButton(onClick = {
-                        if (activeSurface != null) {
-                            viewModel.unwatch(activeSurface.hostId, activeSurface.id)
-                        } else {
-                            onBack()
-                        }
-                    }) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+    val bloom = LocalBloomColors.current
+    Column(modifier = Modifier.fillMaxSize().background(bloom.bg)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                onClick = {
+                    if (activeSurface != null) {
+                        viewModel.unwatch(activeSurface.hostId, activeSurface.id)
+                    } else {
+                        onBack()
                     }
                 },
-                title = {
-                    Text(
-                        text = activeSurface?.title ?: "设备与屏幕",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                actions = {
-                    IconButton(onClick = {
-                        if (activeSurface != null) {
-                            viewModel.snapshot(activeSurface.hostId, activeSurface.id)
-                        } else {
-                            viewModel.listSurfaces()
-                        }
-                    }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
-                    }
-                },
+                shape = CircleShape,
+                color = bloom.pane,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = bloom.ink, modifier = Modifier.size(20.dp))
+                }
+            }
+            Text(
+                text = activeSurface?.title ?: "设备与屏幕",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = bloom.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-        },
-    ) { padding ->
+            Surface(
+                onClick = {
+                    if (activeSurface != null) {
+                        viewModel.snapshot(activeSurface.hostId, activeSurface.id)
+                    } else {
+                        viewModel.listSurfaces()
+                    }
+                },
+                shape = CircleShape,
+                color = bloom.pane,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = bloom.ink, modifier = Modifier.size(19.dp))
+                }
+            }
+        }
+
         if (activeSurface != null) {
             LiveViewportPane(
                 surface = activeSurface,
                 state = state,
                 client = client,
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
             )
         } else {
             SurfaceDeviceList(
                 state = state,
                 onSelect = { s -> viewModel.watch(s.hostId, s.id, tier = "server") },
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }
@@ -171,24 +185,26 @@ private fun SurfaceDeviceList(
     onSelect: (RemoteSurfaceInfo) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         item {
             Text(
                 text = "在线设备",
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = bloom.accent,
                 fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
             )
         }
-        items(state.hosts, key = { "h_${it.id}" }) { host ->
+        itemsIndexed(state.hosts, key = { _, it -> "h_${it.id}" }) { idx, host ->
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = bloomSplicedShape(idx, state.hosts.size, outer = 22.dp, inner = 5.dp),
+                color = bloom.pane,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -198,11 +214,11 @@ private fun SurfaceDeviceList(
                 ) {
                     SettingsIconBadge(
                         if (host.codexOnly) Icons.Rounded.PhoneAndroid else Icons.Rounded.Computer,
-                        containerColor = if (host.connected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = if (host.connected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        containerColor = if (host.connected) bloom.sel else bloom.soft,
+                        contentColor = if (host.connected) bloom.selink else bloom.dim,
                     )
                     Column(Modifier.weight(1f)) {
-                        Text(host.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(host.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = bloom.ink)
                         val meta = buildList {
                             add(host.id)
                             host.metrics?.let { m ->
@@ -212,24 +228,25 @@ private fun SurfaceDeviceList(
                                 add(String.format("%.1f/%.1fG", usedGb, totGb))
                             }
                         }.joinToString(" · ")
-                        Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(meta, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
                     }
                     StatusPill(
                         if (host.connected) "在线" else "离线",
-                        if (host.connected) semantic.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        if (host.connected) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (host.connected) semantic.successContainer else bloom.soft,
+                        if (host.connected) bloom.ok else bloom.dim,
                     )
                 }
             }
         }
 
         item {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
                 text = "可观看屏幕 (${state.surfaces.size})",
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = bloom.accent,
                 fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
             )
         }
 
@@ -238,14 +255,15 @@ private fun SurfaceDeviceList(
                 Text(
                     text = "暂无可用的远程屏幕或浏览器视口。请确保目标设备在线并开启屏幕共享。",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = bloom.dim,
+                    modifier = Modifier.padding(horizontal = 6.dp),
                 )
             }
         } else {
-            items(state.surfaces, key = { "${it.hostId}/${it.id}" }) { surf ->
+            itemsIndexed(state.surfaces, key = { _, it -> "${it.hostId}/${it.id}" }) { idx, surf ->
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = bloomSplicedShape(idx, state.surfaces.size, outer = 22.dp, inner = 5.dp),
+                    color = bloom.pane,
                     modifier = Modifier.fillMaxWidth().clickable { onSelect(surf) },
                 ) {
                     Row(

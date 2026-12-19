@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -266,8 +267,8 @@ internal class MainActivity : ComponentActivity() {
                                             scope.launch { drawerState.close() }
                                         },
                                         onOpenDownloads = {
-                                            viewModel.navigate(MainRoute.Downloads)
                                             scope.launch { drawerState.close() }
+                                            openSettings("downloads")
                                         },
                                         onOpenSettings = {
                                             scope.launch { drawerState.close() }
@@ -281,8 +282,8 @@ internal class MainActivity : ComponentActivity() {
                                     )
                                 },
                             ) {
-                                Surface(modifier = Modifier.fillMaxSize().systemBarsPadding(), color = MaterialTheme.colorScheme.background) {
-                                    Box(Modifier.fillMaxSize()) {
+                                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                                    Box(Modifier.fillMaxSize().statusBarsPadding()) {
                                         AnimatedContent(
                                             targetState = route,
                                             transitionSpec = {
@@ -307,7 +308,7 @@ internal class MainActivity : ComponentActivity() {
                                                     onOpenSearch = viewModel::openSearch,
                                                     onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
                                                     onOpenFiles = { wsId, path -> viewModel.navigate(MainRoute.Files(wsId, path)) },
-                                                    onOpenDownloads = { viewModel.navigate(MainRoute.Downloads) },
+                                                    onOpenDownloads = { openSettings("downloads") },
                                                     onOpenSettings = { openSettings() },
                                                     onNewChat = { viewModel.openNewChat(null) },
                                                     onNewProject = viewModel::openNewProject,

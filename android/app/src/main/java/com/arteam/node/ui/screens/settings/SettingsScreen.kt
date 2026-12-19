@@ -145,11 +145,23 @@ import com.arteam.node.app.NativeAppContainer
 import com.arteam.node.data.model.RegisteredNode
 import com.arteam.node.data.model.RemoteSettingsSnapshot
 import com.arteam.node.data.auth.ThemeMode
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import com.arteam.node.ui.components.BloomModelMeter
+import com.arteam.node.ui.components.BloomMoonIcon
+import com.arteam.node.ui.components.BloomPalettePinwheelIcon
+import com.arteam.node.ui.components.BloomPhase
+import com.arteam.node.ui.components.BloomScallopedBadgeShape
+import com.arteam.node.ui.components.BloomSprite
+import com.arteam.node.ui.components.BloomSunIcon
 import com.arteam.node.ui.components.MarkdownView
 import com.arteam.node.ui.components.CircularRevealPulse
 import com.arteam.node.ui.screens.downloads.DownloadsScreen
 import com.arteam.node.ui.screens.settings.RemoteSettingsEditor
+import com.arteam.node.ui.theme.BloomEase
 import com.arteam.node.ui.theme.BloomExpressiveTheme
+import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.LocalSemanticColors
 import com.arteam.node.ui.theme.SettingsDivider
 import com.arteam.node.ui.theme.SettingsGroupCard
@@ -402,25 +414,56 @@ private fun AppearanceSettingsPage(
     onUpdate: ((AppearancePrefs) -> AppearancePrefs) -> Unit,
     onBack: () -> Unit,
 ) {
+    val bloom = LocalBloomColors.current
     var revealOrigin by remember { mutableStateOf<Offset?>(null) }
     val revealKey = "${prefs.tone.index}:${prefs.themeMode.wire}:${prefs.dynamicColor}"
     CircularRevealPulse(
         triggerKey = revealKey,
         origin = revealOrigin,
-        rippleColor = MaterialTheme.colorScheme.primary,
+        rippleColor = bloom.accent,
         modifier = Modifier.fillMaxSize(),
     ) {
         SettingsSubScaffold("外观与显示", onBack) {
             SettingsSectionHeader("主题模式")
             SettingsGroupCard {
-                Box(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        ThemeMode.entries.forEachIndexed { idx, mode ->
-                            SegmentedButton(
-                                shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
-                                onClick = { onUpdate { it.copy(themeMode = mode) } },
-                                selected = prefs.themeMode == mode,
-                            ) { Text(mode.label) }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ThemeMode.entries.forEach { mode ->
+                        val selected = prefs.themeMode == mode
+                        var centerOffset by remember { mutableStateOf<Offset?>(null) }
+                        Surface(
+                            onClick = {
+                                revealOrigin = centerOffset
+                                onUpdate { it.copy(themeMode = mode) }
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (selected) bloom.sel else bloom.soft,
+                            modifier = Modifier
+                                .weight(1f)
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInRoot()
+                                    centerOffset = Offset(pos.x + coords.size.width / 2f, pos.y + coords.size.height / 2f)
+                                },
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                when (mode) {
+                                    ThemeMode.LIGHT -> BloomSunIcon(size = 20.dp)
+                                    ThemeMode.DARK -> BloomMoonIcon(size = 20.dp, tint = if (selected) bloom.selink else bloom.accent)
+                                    ThemeMode.SYSTEM -> BloomPalettePinwheelIcon(size = 20.dp)
+                                }
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) bloom.selink else bloom.dim,
+                                )
+                            }
                         }
                     }
                 }
@@ -429,12 +472,23 @@ private fun AppearanceSettingsPage(
             SettingsSectionHeader("Bloom 色板")
             SettingsGroupCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     BloomTone.entries.forEach { tone ->
                         val selected = prefs.tone == tone && !prefs.dynamicColor
                         var centerOffset by remember { mutableStateOf<Offset?>(null) }
+                        val badgeScale by animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 0.94f,
+                            animationSpec = tween(320, easing = BloomEase),
+                            label = "tone_scale",
+                        )
+                        val badgeRot by animateFloatAsState(
+                            targetValue = if (selected) 15f else 0f,
+                            animationSpec = tween(360, easing = BloomEase),
+                            label = "tone_rot",
+                        )
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -450,21 +504,28 @@ private fun AppearanceSettingsPage(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(tone.swatchHex))
-                                    .border(
-                                        width = if (selected) 3.dp else 0.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                        shape = CircleShape,
-                                    ),
+                                    .size(46.dp)
+                                    .graphicsLayer {
+                                        scaleX = badgeScale
+                                        scaleY = badgeScale
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White)
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (selected) 44.dp else 38.dp)
+                                        .rotate(badgeRot)
+                                        .clip(if (selected) BloomScallopedBadgeShape else CircleShape)
+                                        .background(Color(tone.swatchHex)),
+                                )
+                                if (selected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
                             }
                             Text(
                                 tone.label,
                                 style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) bloom.strong else bloom.dim,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             )
                         }
@@ -511,13 +572,36 @@ private fun AppearanceSettingsPage(
                 )
             }
 
-            SettingsSectionHeader("实时预览")
+            SettingsSectionHeader("Bloom 实时预览")
             Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                shape = RoundedCornerShape(28.dp),
+                color = bloom.pane,
             ) {
-                Box(Modifier.padding(16.dp)) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        Surface(
+                            shape = RoundedCornerShape(topStart = 25.dp, topEnd = 25.dp, bottomStart = 25.dp, bottomEnd = 7.dp),
+                            color = bloom.sel,
+                        ) {
+                            Text(
+                                text = "帮我把这套 Bloom 风格做到原生端！",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = bloom.selink,
+                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BloomSprite(agentName = "Kisara", phase = BloomPhase.THINKING, size = 34.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Kisara", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = bloom.ink)
+                            BloomModelMeter(model = "gemini-4-neon", contextUsed = 48_000L, contextWindow = 128_000L)
+                        }
+                    }
                     MarkdownView(
                         markdown = "**Bloom 原生渲染**：支持 `inline code`、**中文加粗** 与数学公式 \$E = mc^2\$。",
                         selectable = false,

@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.arteam.node.data.media.ImageLoader
+import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.LocalReadingSizeSp
 import com.arteam.node.ui.theme.LocalSemanticColors
 import kotlinx.coroutines.delay
@@ -305,6 +306,7 @@ private fun AnnotatedString.Builder.appendInlines(
 @Composable
 private fun CodeBlockCard(block: MdBlock.CodeBlock) {
     val context = LocalContext.current
+    val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     val readingSize = LocalReadingSizeSp.current
     var copied by remember { mutableStateOf(false) }
@@ -320,25 +322,22 @@ private fun CodeBlockCard(block: MdBlock.CodeBlock) {
     }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), MaterialTheme.shapes.medium),
-        shape = MaterialTheme.shapes.medium,
-        color = semantic.codeBackground,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = bloom.soft,
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(semantic.codeHeader)
-                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = block.language.ifBlank { "text" }.lowercase(),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = bloom.mute,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -346,35 +345,48 @@ private fun CodeBlockCard(block: MdBlock.CodeBlock) {
                 if (!block.closed) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(12.dp).padding(end = 6.dp),
-                        strokeWidth = 1.5.dp,
+                        strokeWidth = 1.6.dp,
+                        color = bloom.accent,
                     )
                 }
-                TextButton(
+                Surface(
                     onClick = {
                         copyToClipboard(context, "代码", block.code)
                         copied = true
                     },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (copied) bloom.sel else bloom.pane,
                 ) {
-                    Icon(
-                        if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = if (copied) "已复制" else "复制代码",
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (copied) "已复制" else "复制", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = if (copied) "已复制" else "复制代码",
+                            tint = if (copied) bloom.selink else bloom.dim,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            if (copied) "已复制" else "复制",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) bloom.selink else bloom.dim,
+                        )
+                    }
                 }
             }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
             ) {
                 Text(
                     text = highlighted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = (readingSize * 0.84f).sp,
-                    lineHeight = (readingSize * 1.28f).sp,
+                    lineHeight = (readingSize * 1.32f).sp,
                     softWrap = false,
                 )
             }
