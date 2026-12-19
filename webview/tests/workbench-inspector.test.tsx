@@ -7,6 +7,7 @@ import type { HostInfo, Project, Workspace } from "../src/state/useServer";
 import { useServer } from "../src/state/useServer";
 import { ConfirmDialog } from "../src/workspace/dialogs";
 import { InspectorDock } from "../src/themes/workbench/InspectorDock";
+import { SurfaceProvider } from "../src/surface/SurfaceProvider";
 import styles from "../src/themes/workbench/inspector.css?raw";
 import { mockOutbox } from "./ack-store";
 import { FakeSocket } from "./fakeSocket";
@@ -74,15 +75,17 @@ function Harness({ show = true }: { show?: boolean }) {
           />
         </main>
         {show && (
-          <InspectorDock
-            server={server}
-            nav={nav}
-            drafts={drafts}
-            controllers={controllers}
-            openSettings={() => nav.patch({ settings: "General" })}
-            tasksOpen={tasksOpen}
-            onToggleTasks={() => setTasks((open) => !open)}
-          />
+          <SurfaceProvider center={server.surfaceCenter}>
+            <InspectorDock
+              server={server}
+              nav={nav}
+              drafts={drafts}
+              controllers={controllers}
+              openSettings={() => nav.patch({ settings: "General" })}
+              tasksOpen={tasksOpen}
+              onToggleTasks={() => setTasks((open) => !open)}
+            />
+          </SurfaceProvider>
         )}
         {modal && (
           <ConfirmDialog
@@ -400,6 +403,31 @@ it("opens a versioned share without a workspace, steps back and invalidates a re
   expect(screen.getByRole("alert").textContent).toContain("Shared folder unavailable");
   fireEvent.keyDown(document.body, { key: "Escape" });
   expect(screen.getByRole("region", { name: "Remote" })).toBeTruthy();
+});
+
+it("offers the phone screen in Devices without watching or suggesting desktop configuration", () => {
+  const { socket, receive } = boot("#/devices", [], [{ ...remote, codexOnly: true, shares: [] }]);
+  receive({
+    type: "surface_state",
+    surface: {
+      id: "android:screen",
+      hostId: remote.id,
+      title: "Android 屏幕",
+      kind: "android",
+      available: true,
+      width: 1080,
+      height: 2160,
+      controlMode: "idle",
+      projection: "idle",
+    },
+  });
+  const device = within(screen.getByRole("region", { name: "Remote" }));
+  expect(device.getByRole("button", { name: "查看屏幕" }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(device.queryByText(/config.toml/)).toBeNull();
+  expect(device.getByRole("button", { name: "New chat on Remote" })).toBeTruthy();
+  expect(socket.frames().some((frame) => frame.type === "surface_watch")).toBe(false);
 });
 
 it("grants search to explicit devices and quotes only the selected text from the pinned result", async () => {

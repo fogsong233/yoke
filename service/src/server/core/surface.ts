@@ -30,6 +30,7 @@ export interface SurfaceClientAccess {
     workspaceId?: string,
   ): boolean;
   state(message: SurfaceStateMessage): void | Promise<void>;
+  grantFailed?(target: SurfaceTarget): void | Promise<void>;
   media?(message: SurfaceFrameMessage | SurfaceOverlayMessage): void | Promise<void>;
   bindPeer?(
     target: SurfaceTarget,
@@ -412,7 +413,9 @@ export class SurfaceRouter {
     const message = { ...request, lease: { ...lease } };
     if (sendGrant) {
       const failed = () => {
-        if (entry.control === control) this.release(entry, "grant_failed");
+        if (entry.control !== control) return;
+        this.release(entry, "grant_failed");
+        this.deliver(client, () => client.access.grantFailed?.(entry.target));
       };
       try {
         void sendGrant(message).then(() => {

@@ -589,6 +589,14 @@
   border-bottom: 1px solid var(--border);
 }
 
+.wb-root .wb-inspector .live-viewport {
+  --live-viewport-action: 26px;
+  --live-viewport-radius: var(--radius-xs);
+  --live-viewport-inset: 6px;
+  font-size: 12px;
+  border-block: 1px solid var(--live-viewport-border);
+}
+
 .wb-root .wb-inspector .wb-search-results {
   min-height: 0;
   overflow: auto;

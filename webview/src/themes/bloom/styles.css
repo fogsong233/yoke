@@ -337,6 +337,13 @@
       background: var(--pane);
       border-radius: 20px;
     }
+    .dialog-device-picker .live-viewport {
+      --live-viewport-panel: var(--bg);
+      --live-viewport-accent: var(--selink);
+      --live-viewport-action: 42px;
+      --live-viewport-inset: 10px;
+      color: var(--ink);
+    }
     .dialog-device-picker .device-share {
       border: 0;
       border-radius: 12px;

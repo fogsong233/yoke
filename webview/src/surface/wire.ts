@@ -7,7 +7,10 @@ import type {
   SurfaceTarget,
 } from "./types";
 
-type SurfacePacket = Extract<SurfaceEvent, { type: "state" | "frame" | "overlay" | "listed" }>;
+type SurfacePacket = Extract<
+  SurfaceEvent,
+  { type: "state" | "frame" | "overlay" | "listed" | "error" }
+>;
 type DeduplicationScope = SurfacePacket["type"] | "preview-frame";
 export type ReceiveSurfacePacket = (
   packet: SurfacePacket,
@@ -71,6 +74,10 @@ export function isSurfaceInfo(value: unknown): value is SurfaceInfo {
     typeof value.title === "string" &&
     dimensions(value) &&
     typeof value.available === "boolean" &&
+    (value.projection === undefined ||
+      value.projection === "idle" ||
+      value.projection === "requesting" ||
+      value.projection === "active") &&
     (value.controlMode === "idle" || value.controlMode === "ai" || value.controlMode === "human") &&
     (value.leaseExpiresAt === undefined || sequence(value.leaseExpiresAt)) &&
     (value.geometryEpoch === undefined || sequence(value.geometryEpoch)) &&
@@ -287,6 +294,15 @@ export function surfaceReceiver(
     if (geometryEpoch !== undefined && !sequence(geometryEpoch)) return;
     const layout = geometryEpoch === undefined ? {} : { geometryEpoch };
     const msgId = typeof id === "string" ? id : undefined;
+    if (
+      type === "surface_error" &&
+      hostId === target.hostId &&
+      message.surfaceId === target.surfaceId &&
+      (message.operation === "surface_lease_grant" || message.operation === "surface_snapshot")
+    ) {
+      receive({ type: "error", operation: message.operation });
+      return;
+    }
     if (type === "surface_list" && Array.isArray(message.surfaces)) {
       const listed = (message.surfaces as unknown[]).find(
         (item): item is SurfaceInfo =>

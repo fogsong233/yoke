@@ -89,6 +89,24 @@ afterEach(() => {
 });
 
 describe("SurfaceRouter", () => {
+  it("publishes on-demand Android projection changes without granting control or starting a watch", () => {
+    const { client, device, router, notify } = harness();
+    const viewer = client(true);
+    const stranger = client();
+    const screen = { ...info, id: "android:screen", kind: "android" };
+    for (const projection of ["idle", "requesting", "active", "idle"]) {
+      device.receive({ type: "surface_register", surface: { ...screen, projection } });
+      const surface = { ...screen, projection, controlMode: "idle" };
+      expect(viewer.access.state).toHaveBeenLastCalledWith({ type: "surface_state", surface });
+      expect(viewer.handle({ type: "surface_list" })).toMatchObject({
+        surfaces: [expect.anything(), surface],
+      });
+    }
+    expect(stranger.access.state).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    router.close();
+  });
+
   it("acknowledges an idle revoke only to the authorized requesting connection", () => {
     const { client, notify, router } = harness();
     const requester = client(true);

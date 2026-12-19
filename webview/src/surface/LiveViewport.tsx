@@ -21,6 +21,37 @@ const navigationLabels = {
 
 type Navigation = Extract<SurfaceHumanInput, { type: "nav" }>["action"];
 
+const icons = {
+  phone: "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2",
+  screen: "M3 4h18v13H3zM12 17v4M8 21h8",
+  down: "m6 9 6 6 6-6",
+  up: "m6 15 6-6 6 6",
+  refresh: "M20 10a8 8 0 1 0-2 8M20 4v6h-6",
+  zoom: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
+  restore: "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
+  stop: "M5 5h14v14H5z",
+};
+
+function Icon({ name }: { name: keyof typeof icons }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={icons[name]} />
+    </svg>
+  );
+}
+
+const captureLabels = { idle: "按需共享", requesting: "等待手机授权", active: "共享中" };
+
 export interface LiveViewportProps {
   surface: SurfaceInfo;
   transport: SurfaceTransport;
@@ -75,10 +106,43 @@ export function LiveViewport({
   const id = useId();
   const live = useLiveSurface(surface, transport, open, canControl, workspaceId);
   const info = live.surface;
-  const leaseId = live.ownedLeaseId;
-  const mode = live.mode === "human" ? "人工接管中" : live.mode === "ai" ? "AI 控制中" : "只读观看";
+  const android = info.kind === "android";
+  const ready = !info.projection || info.projection === "active";
+  const leaseId = ready ? live.ownedLeaseId : undefined;
+  const mode =
+    live.mode === "human"
+      ? leaseId
+        ? "人工接管中"
+        : "他人接管中"
+      : live.mode === "ai"
+        ? "AI 控制中"
+        : "只读观看";
   const network = live.tier ? tiers[live.tier] : live.offline ? "连接已断开" : "连接中";
-  const controlAvailable = canControl && !!live.tier && info.available;
+  const controlAvailable = ready && canControl && !!live.tier && info.available;
+  const placeholder = !info.available
+    ? "设备画面不可用"
+    : live.offline
+      ? "等待设备重连"
+      : !live.tier
+        ? "正在连接设备…"
+        : info.projection === "requesting"
+          ? "请在手机上确认投屏。未看到弹窗时，请打开共享通知。"
+          : info.projection === "idle"
+            ? "共享尚未开启。收起后重新查看可再次请求。"
+            : android && !info.projection && live.tier === "server"
+              ? "请在手机上确认投屏。若未显示画面，请刷新快照。"
+              : "等待画面";
+  const status = live.pending
+    ? {
+        takeover: android ? "等待手机确认接管" : "等待设备确认接管",
+        handoff: android ? "等待手机确认 AI 控制" : "正在交回控制权",
+        stop: "正在撤销控制权",
+      }[live.pending]
+    : live.waitingForControlState
+      ? "正在确认控制状态"
+      : leaseId && live.frame?.coordinatesReady === false
+        ? "等待当前布局确认"
+        : undefined;
   const navigation: Navigation[] =
     info.kind === "android" ? ["back", "home", "recents"] : ["back", "forward", "reload"];
 
@@ -108,77 +172,104 @@ export function LiveViewport({
 
   const content = (
     <>
-      <div className="live-viewport-tools" role="group" aria-label="视口操作">
-        <button
-          type="button"
-          className="live-viewport-takeover"
-          onClick={live.takeOver}
-          disabled={!controlAvailable || !live.takeoverAllowed}
-        >
-          接管
-        </button>
-        <button type="button" onClick={live.handBack} disabled={!leaseId || !!live.pending}>
-          交回 AI
-        </button>
-        <button
-          type="button"
-          className="live-viewport-stop"
-          onClick={live.stop}
-          disabled={!canControl || !live.connected || !info.available}
-        >
-          急停撤权
-        </button>
-        {live.tier === "server" && info.available && (
-          <button type="button" onClick={live.requestSnapshot}>
-            获取快照
-          </button>
-        )}
-        {enlarged ? (
-          <button type="button" onClick={restore}>
-            退出放大
-          </button>
-        ) : (
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            ref={zoomButton}
-            onClick={() => setZoom(true)}
-          >
-            放大
-          </button>
-        )}
+      <div className="live-viewport-bar">
+        <div className="live-viewport-status">
+          <span role="status" className="live-viewport-mode" data-mode={live.mode}>
+            {info.projection && !ready && live.mode !== "ai"
+              ? captureLabels[info.projection]
+              : mode}
+          </span>
+          {live.secondsLeft !== undefined && (
+            <span role="timer" aria-label="剩余租约">
+              {live.secondsLeft} 秒
+            </span>
+          )}
+          {info.available && (
+            <span className="live-viewport-tier" data-tier={live.tier}>
+              {network}
+            </span>
+          )}
+        </div>
+        <div className="live-viewport-tools" role="group" aria-label="视口操作">
+          {canControl &&
+            (leaseId ? (
+              <button
+                type="button"
+                className="live-viewport-takeover"
+                onClick={live.handBack}
+                disabled={!!live.pending}
+              >
+                交回 AI
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="live-viewport-takeover"
+                onClick={live.takeOver}
+                disabled={!controlAvailable || !live.takeoverAllowed}
+              >
+                接管
+              </button>
+            ))}
+          {live.tier === "server" && info.available && (
+            <button
+              className="live-viewport-refresh"
+              type="button"
+              aria-label="获取快照"
+              title="刷新快照"
+              disabled={!ready}
+              onClick={live.requestSnapshot}
+            >
+              <Icon name="refresh" />
+              <span>刷新</span>
+            </button>
+          )}
+          {enlarged ? (
+            <button
+              className="live-viewport-zoom"
+              type="button"
+              aria-label="退出放大"
+              title="退出放大"
+              onClick={restore}
+            >
+              <Icon name="restore" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="放大"
+              className="live-viewport-zoom"
+              title="放大"
+              aria-haspopup="dialog"
+              ref={zoomButton}
+              onClick={() => setZoom(true)}
+            >
+              <Icon name="zoom" />
+            </button>
+          )}
+          {canControl && (
+            <button
+              type="button"
+              className="live-viewport-stop"
+              aria-label="急停撤权"
+              title="立即撤销控制权"
+              onClick={live.stop}
+              disabled={!live.connected || !info.available}
+            >
+              <Icon name="stop" />
+              急停
+            </button>
+          )}
+        </div>
       </div>
-      <div className="live-viewport-status">
-        <span role="status">{mode}</span>
-        {live.secondsLeft !== undefined && (
-          <span role="timer" aria-label="剩余租约">
-            {live.secondsLeft} 秒
-          </span>
-        )}
-        {info.available && (
-          <span className="live-viewport-tier" data-tier={live.tier}>
-            {network}
-          </span>
-        )}
-        {live.waitingForControlState && <span role="status">正在确认控制状态</span>}
-        {leaseId && live.frame?.coordinatesReady === false && (
-          <span role="status">等待当前布局确认</span>
-        )}
-        {live.pending && (
-          <span role="status">
-            {
-              {
-                takeover: "等待设备确认接管",
-                handoff: "正在交回控制权",
-                stop: "正在撤销控制权",
-              }[live.pending]
-            }
-          </span>
-        )}
-      </div>
-      {live.error && (
+      {status && (
+        <div className="live-viewport-hint" role="status">
+          {status}
+        </div>
+      )}
+      {(live.error || live.snapshotError) && (
         <div className="live-viewport-error" role="alert">
-          {live.error}
+          {live.error || live.snapshotError}
         </div>
       )}
       <SurfaceCanvas
@@ -189,9 +280,7 @@ export function LiveViewport({
         overlay={live.overlay}
         sendInput={live.sendInput}
         imageLoaded={live.imageLoaded}
-        placeholder={
-          !info.available ? "设备画面不可用" : live.offline ? "等待设备重连" : "等待画面"
-        }
+        placeholder={placeholder}
       />
       {live.overlay?.overlay.label && (
         <span className="live-viewport-caption" role="status">
@@ -221,16 +310,20 @@ export function LiveViewport({
   );
 
   return (
-    <section className="live-viewport" aria-label="Live Viewport">
+    <section className="live-viewport" aria-label="Live Viewport" data-open={open || undefined}>
       <header className="live-viewport-heading">
-        <strong>{info.title}</strong>
+        <Icon name={android ? "phone" : "screen"} />
+        <strong title={info.title}>
+          {android && !open ? captureLabels[info.projection ?? "idle"] : info.title}
+        </strong>
         <button
           type="button"
           aria-expanded={open}
           aria-controls={id}
           onClick={() => setOpen(!open)}
         >
-          {open ? "收起预览" : "打开预览"}
+          {open ? "收起预览" : android ? "查看屏幕" : "打开预览"}
+          <Icon name={open ? "up" : "down"} />
         </button>
       </header>
       <div id={id} hidden={!open}>

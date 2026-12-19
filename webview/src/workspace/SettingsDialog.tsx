@@ -1,4 +1,5 @@
 import { settingsTabs as tabs, useLeaveGuard } from "../core/navigation";
+import { modelsForDevice } from "../core/conversation";
 import { Surface } from "../ui/Surface";
 import { memo, startTransition, useEffect, useRef, useState } from "react";
 import type { HostInfo, ModelOption } from "../state/useServer";
@@ -42,7 +43,7 @@ export const SettingsDialog = memo(function SettingsDialog({
   centerSettings = true,
   selectedTab,
   onTab,
-  models,
+  models: catalog,
   onClose,
 }: {
   hosts?: HostInfo[];
@@ -57,6 +58,8 @@ export const SettingsDialog = memo(function SettingsDialog({
 }) {
   const firstOnline = hosts?.find((h) => h.connected)?.id;
   const [host, setHost] = useState(() => (centerSettings ? "" : (firstOnline ?? "")));
+  const device = hosts?.find((h) => h.id === host);
+  const models = modelsForDevice(catalog, device);
   const appearanceOnly = !centerSettings && (!host || !firstOnline);
   const split =
     !centerSettings ||
@@ -73,6 +76,7 @@ export const SettingsDialog = memo(function SettingsDialog({
     if (t === "Devices") return !centerSettings;
     if (t === "P2P") return true;
     if (appearanceOnly) return t === "Appearance";
+    if (device?.codexOnly) return t === "General" || t === "Appearance";
     return (
       !split || t === "General" || t === "Appearance" || (center ? t === "Login" : t !== "Login")
     );

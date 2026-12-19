@@ -329,6 +329,7 @@ export interface HostInfo {
   connected: boolean;
   reconnects?: number;
   taskChat?: boolean;
+  codexOnly?: boolean;
   pdfImages?: boolean;
 }
 

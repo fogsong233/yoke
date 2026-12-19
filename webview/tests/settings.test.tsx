@@ -84,6 +84,48 @@ it("renders startLogin actions even when only startLogin is injected and handles
   expect((await screen.findByRole("alert")).textContent).toBe("暂时无法启动设备码登录。");
   expect(startLogin).toHaveBeenNthCalledWith(4, "device");
 });
+
+it("keeps Android status and only offers supported settings for a Codex-only device", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(data));
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("__ARTEAM_LOCAL_NODE__", {
+    hostId: "phone",
+    getStatus: () => ({
+      center: { label: "已连接" },
+      permissions: { projection: true },
+      secret: "never-display",
+    }),
+  });
+  render(
+    <SettingsDialog
+      centerSettings={false}
+      hosts={[{ id: "phone", type: "remote", label: "Android", connected: true, codexOnly: true }]}
+      models={[
+        { id: "one", backend: "codex", label: "One", effortLevels: ["low", "high"] },
+        { id: "two", backend: "claude", label: "Two" },
+      ]}
+      onClose={vi.fn()}
+    />,
+  );
+  await screen.findByRole("option", { name: "One" });
+  expect(screen.queryByRole("option", { name: "Two" })).toBeNull();
+  for (const name of ["Providers", "Accounts", "Browser"])
+    expect(screen.queryByRole("button", { name })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看状态" }));
+  await screen.findByText("已连接 · 共享中");
+  expect(screen.queryByText(/never-display/)).toBeNull();
+  fireEvent.change(screen.getByLabelText("Reasoning effort"), { target: { value: "low" } });
+  fetch.mockResolvedValueOnce(Response.json(data));
+  fireEvent.click(screen.getByText("Save changes"));
+  await screen.findByText("Saved");
+  expect(fetch.mock.calls[1][0]).toBe("api/settings?host=phone");
+  expect(fetch.mock.calls[1][1]?.body).toBe(
+    JSON.stringify({
+      version: "v1",
+      changes: [{ section: "projects", values: { effort: "low" } }],
+    }),
+  );
+});
 it("saves only edits across tabs, resets incompatible effort and hides secrets from snapshots", async () => {
   const fetch = open();
   fireEvent.change(await screen.findByLabelText("Model"), { target: { value: "two" } });

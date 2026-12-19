@@ -1662,6 +1662,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
             onClose={() => setDevices(false)}
             actions={{
               current: activeWs?.hostId,
+              workspaceId: !activeWs?.archivedAt ? activeWs?.id : undefined,
               chats: tree.deviceChats,
               worker:
                 activeProject && !activeWs?.archivedAt
@@ -1747,7 +1748,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
             expressive={expressive}
             session={activeWs}
             connected={connected}
-            models={isTaskWs ? conversationModels : models}
+            models={conversationModels}
             actions={agentActions}
             anchor={agentPopover.anchor}
             align={agentPopover.align}
@@ -1791,7 +1792,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
           <AddAgentDialog
             expressive={expressive}
             presets={presets}
-            models={isTaskWs ? conversationModels : models}
+            models={conversationModels}
             accounts={agentAccounts}
             onClose={() => setAddAgentFor(null)}
             onAdd={(name, model, avatar, color, account, effort) =>

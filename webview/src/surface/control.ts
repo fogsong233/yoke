@@ -96,7 +96,12 @@ export class SurfaceControl {
   }
 
   private heldBy(viewer: ControlViewer) {
-    if (this.pending || this.waitingForState) return;
+    if (
+      this.pending ||
+      this.waitingForState ||
+      (this.surface?.projection && this.surface.projection !== "active")
+    )
+      return;
     const lease = this.ownedLease(viewer);
     if (!this.retiredLeases.rejects(lease)) return lease;
   }
@@ -183,6 +188,14 @@ export class SurfaceControl {
 
   stateChanged(surface: SurfaceInfo) {
     const previous = this.surface?.lease;
+    const stopped =
+      this.surface?.projection === "active" &&
+      (surface.projection === "idle" || surface.projection === "requesting");
+    if (stopped) {
+      this.owner = undefined;
+      if (previous?.holder === "human") this.retiredLeases.retire(previous);
+      if (this.pending?.kind === "takeover" || this.pending?.kind === "handoff") this.setPending();
+    }
     if (!surface.available || previous?.leaseId !== surface.lease?.leaseId)
       this.retiredLeases.retire(previous);
     this.surface = surface;
@@ -253,6 +266,16 @@ export class SurfaceControl {
     if (!this.view(viewer).takeoverAllowed || this.surface?.available === false) return;
     this.error = undefined;
     this.grant({ kind: "takeover", viewer, previous: this.surface?.lease?.leaseId }, "human");
+  }
+
+  grantFailed() {
+    if (this.pending?.kind !== "takeover" && this.pending?.kind !== "handoff") return;
+    this.setPending();
+    this.error =
+      this.surface?.kind === "android"
+        ? "手机未授权控制。请检查无障碍权限后重试。"
+        : "设备未授权控制。";
+    this.changed();
   }
 
   handBack(viewer: ControlViewer) {

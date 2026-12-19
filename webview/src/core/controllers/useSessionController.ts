@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AUTO_RELOAD, type AgentInfo, type Message, type Workspace } from "../../state/useServer";
 import type { AgentPopoverActions } from "../../workspace/AgentPopover";
 import { isAgentActive } from "../../workspace/agents";
-import { taskModels } from "../conversation";
+import { modelsForDevice } from "../conversation";
 import { deviceLabel } from "../device-label";
 import { useFlag } from "../navigation";
 import type { Drafts } from "./useDrafts";
@@ -151,8 +151,8 @@ export function useSessionController(
   const isAnyRunning = activeWs?.agents.some(isAgentActive) ?? false;
   const deviceName = device ? deviceLabel(device, server.hosts) : activeWs?.hostId;
   const conversationModels = useMemo(
-    () => taskModels(server.models, !!device?.taskChat),
-    [server.models, device?.taskChat],
+    () => modelsForDevice(server.models, device, !!activeWs?.task),
+    [server.models, device, activeWs?.task],
   );
 
   const addAgentFor = nav.route.add;

@@ -39,7 +39,7 @@ import { FileIcon, Icon } from "../../panels/Icon";
 import type { PickedLines } from "../../panels/selection";
 import { AgentTasks, hasWork, workCount, type TaskActions } from "../../panels/SessionTasks";
 import type { HostInfo, Workspace } from "../../state/useServer";
-import { DeviceSurfaces } from "../../surface/DeviceSurfaces";
+import { DeviceSurfaces, useAndroidDevices } from "../../surface/DeviceSurfaces";
 import { TaskSearchDialog } from "../../workspace/TaskSearchDialog";
 import { TaskSearchPanel } from "../../workspace/TaskSearchPanel";
 import { WbIcon } from "./icons";
@@ -1387,6 +1387,7 @@ function DevicePane({
   onNotify: (message: string) => void;
 }) {
   const [choice, setChoice] = useState<ShareTarget>();
+  const phones = useAndroidDevices();
   const [file, setFile] = useState<FileRef>({ path: "." });
   const back = () => setChoice(undefined);
   useTransient(back, !!choice);
@@ -1433,8 +1434,10 @@ function DevicePane({
           Search across devices
         </button>
       )}
-      {!hosts.length && <p className="file-note">No devices found.</p>}
-      <DeviceSurfaces outsideHosts={hosts} />
+      <DeviceSurfaces
+        outsideHosts={hosts}
+        empty={!hosts.length && <p className="file-note">No devices found.</p>}
+      />
       {hosts.map((host) => {
         const name = deviceLabel(host, hosts);
         const online = connected && host.connected;
@@ -1506,10 +1509,10 @@ function DevicePane({
                   <span>read-only</span>
                 </button>
               ))}
-            {online && !host.shares && (
+            {online && !phones.has(host.id) && !host.shares && (
               <p className="file-note">Update this device to share folders.</p>
             )}
-            {online && host.shares?.length === 0 && (
+            {online && !phones.has(host.id) && host.shares?.length === 0 && (
               <p className="file-note">
                 No folders shared. Add a read-only folder under <code>node.shares</code> in this
                 device’s <code>config.toml</code>.

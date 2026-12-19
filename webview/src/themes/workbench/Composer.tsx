@@ -13,7 +13,7 @@ function sizeInput(input: HTMLTextAreaElement) {
   input.style.height = `${input.scrollHeight}px`;
 }
 
-export function Composer({ controllers, nav, server }: ThemeProps) {
+export function Composer({ controllers, nav }: ThemeProps) {
   const { composer, session } = controllers;
   const { attachTextarea, textareaRef, text, targetAgent, pendingImages, quotedMsg } = composer;
   const ws = session.activeWs;
@@ -64,7 +64,7 @@ export function Composer({ controllers, nav, server }: ThemeProps) {
   }, [showList, activeOption]);
   if (!ws) return null;
 
-  const models = ws.task ? session.conversationModels : server.models;
+  const models = session.conversationModels;
   const modelLabel = (id: string) =>
     models.find((model) => model.id === id)?.label ?? shortModel(id);
   const quoteAgent = quotedMsg && ws.agents.find((agent) => agent.id === quotedMsg.agentId);

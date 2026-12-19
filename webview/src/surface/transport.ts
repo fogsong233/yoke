@@ -40,6 +40,7 @@ type FrameHistory = {
 };
 type WatchEvents = {
   receive: ReceiveWatch;
+  snapshotState(): Pick<SurfaceInfo, "projection"> & { revision: number };
   acceptsState: (state: SurfaceState) => boolean;
   receiveFrame: (frame: Frame, history: FrameHistory, snapshotRevision?: number) => void;
 };
@@ -308,7 +309,24 @@ function watchRemote(
     if (online) watchSent = true;
     if (tier !== next) return;
     receive({ type: "route", tier: next });
-    if (next === "server") write({ type: "surface_snapshot", ...target });
+    if (next === "server") {
+      const { projection, revision } = events.snapshotState();
+      if (projection === undefined) write({ type: "surface_snapshot", ...target });
+      else if (projection === "active") snapshot(revision);
+    }
+  }
+
+  function snapshot(revision: number) {
+    const deliverSnapshot = receiveMedia(events, media, revision);
+    return (
+      !closed &&
+      !!online &&
+      tier === "server" &&
+      query({ type: "surface_snapshot", ...target }, (packet, msgId, seq, time) => {
+        if (packet.type === "frame" && packet.meta.tier === "server")
+          deliverSnapshot(packet, msgId, seq, time);
+      })
+    );
   }
 
   function connectionChanged(connected: boolean) {
@@ -325,6 +343,10 @@ function watchRemote(
     }
     online = true;
     decodeCenter = surfaceReceiver(target, false, (packet, msgId, seq, timestamp) => {
+      if (packet.type === "error") {
+        if (tier && (tier === "server" || packet.operation !== "surface_snapshot")) receive(packet);
+        return;
+      }
       if (packet.type === "state") {
         if (
           acceptsState(packet) &&
@@ -448,18 +470,7 @@ function watchRemote(
       }
       return false;
     },
-    snapshot(revision) {
-      const deliverSnapshot = receiveMedia(events, media, revision);
-      return (
-        !closed &&
-        !!online &&
-        tier === "server" &&
-        query({ type: "surface_snapshot", ...target }, (packet, msgId, seq, time) => {
-          if (packet.type === "frame" && packet.meta.tier === "server")
-            deliverSnapshot(packet, msgId, seq, time);
-        })
-      );
-    },
+    snapshot,
     close() {
       if (closed) return;
       closed = true;
@@ -527,6 +538,10 @@ function openSurfaceWatch(
     local = attempt;
     const decode = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
       if (local !== attempt || !attempt.send) return;
+      if (packet.type === "error") {
+        receive(packet);
+        return;
+      }
       if (packet.type === "listed") {
         if (attempt.stateRequest !== undefined && packet.requestId === attempt.stateRequest) {
           attempt.stateRequest = undefined;
@@ -681,6 +696,8 @@ function shareWatch(
     const bufferedEpoch = candidate?.geometryEpoch;
     if (
       geometry?.available === false ||
+      (geometry?.projection !== undefined && geometry.projection !== "active") ||
+      (geometry?.projection && snapshotRevision !== undefined && snapshotRevision !== revision) ||
       olderGeometry(epoch) ||
       (bufferedEpoch !== undefined && (epoch === undefined || epoch < bufferedEpoch))
     )
@@ -718,6 +735,7 @@ function shareWatch(
 
   function stateChanged(surface: SurfaceInfo, epoch?: number) {
     const wasAvailable = geometry?.available;
+    const projectionChanged = geometry?.projection !== surface.projection;
     const geometryChanged =
       geometry !== undefined &&
       (geometry.width !== surface.width || geometry.height !== surface.height);
@@ -735,12 +753,26 @@ function shareWatch(
     }
     if (
       geometryChanged ||
+      projectionChanged ||
       epochChanged ||
       (wasAvailable !== undefined && wasAvailable !== surface.available) ||
       (displayed?.type === "frame" && !surfaceFrameFits(displayed.meta, surface))
     )
       invalidateFrame();
     emit({ type: "state", surface, ...(epoch === undefined ? {} : { geometryEpoch: epoch }) });
+    // The server route has no frame stream. Request the first frame once per
+    // shared watch, only when the phone has finished its permission dialog.
+    if (projectionChanged) {
+      candidate = undefined;
+      const route = latest.get("route");
+      if (
+        surface.available &&
+        surface.projection === "active" &&
+        route?.type === "route" &&
+        route.tier === "server"
+      )
+        watch?.snapshot(revision);
+    }
     if (!surface.available || geometryChanged || epochChanged) {
       const buffered = candidate;
       candidate = undefined;
@@ -758,6 +790,10 @@ function shareWatch(
 
   function publish(event: WatchEvent) {
     switch (event.type) {
+      case "error":
+        if (event.operation === "surface_lease_grant") control.grantFailed();
+        else for (const viewer of viewers) viewer.receive(event);
+        return;
       case "state-query-invalidated":
         control.invalidateStateQuery();
         queueMicrotask(() => control.requestState());
@@ -792,6 +828,7 @@ function shareWatch(
     try {
       const opened = openSurfaceWatch(options, target, {
         receive: publish,
+        snapshotState: () => ({ projection: geometry?.projection, revision }),
         acceptsState: ({ surface, geometryEpoch: epoch }) =>
           control.acceptsState(surface) && !olderGeometry(epoch),
         receiveFrame,

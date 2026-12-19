@@ -180,6 +180,42 @@ it("keeps snapshots scoped, forwards each watch, and withholds pending and obser
   }
 });
 
+it("reports declined Android control only to the requester without leaking the device error", async () => {
+  const sessions = new SurfaceSessions<string>();
+  const ask = vi.fn();
+  const other = vi.fn();
+  const access = { canWatch: () => true, canControl: () => true };
+  sessions.connect("requester", access, ask, vi.fn());
+  sessions.connect("observer", access, other, vi.fn());
+  try {
+    const device = sessions.router.connectDevice({
+      hostId: info.hostId,
+      notify: vi.fn(),
+      grant: () => Promise.reject(new Error("private rejection")),
+      snapshot: () => Promise.resolve(picture),
+      close: vi.fn(),
+    });
+    device.register({ ...info, kind: "android", projection: "active" });
+    sessions.route("requester", {
+      type: "surface_lease_grant",
+      ...target,
+      holder: "human",
+      ttlMs: 10000,
+    });
+    await vi.waitFor(() =>
+      expect(ask).toHaveBeenLastCalledWith({
+        type: "surface_error",
+        ...target,
+        operation: "surface_lease_grant",
+      }),
+    );
+    expect(other).not.toHaveBeenCalledWith(expect.objectContaining({ type: "surface_error" }));
+    expect(JSON.stringify(ask.mock.calls)).not.toContain("private rejection");
+  } finally {
+    sessions.close();
+  }
+});
+
 it("acknowledges exactly the Android outbox identity after durable insertion", async () => {
   using db = new DatabaseSync(":memory:");
   const store = new NodeMessageStore((sql, ...args) => db.prepare(sql).all(...args));

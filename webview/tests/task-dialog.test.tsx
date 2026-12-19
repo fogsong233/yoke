@@ -46,6 +46,35 @@ describe("TaskDialog", () => {
     return values;
   };
   const devices = [host({ id: "win" }), host({ id: "wsl" })];
+  it.each([true, false])("filters stale non-Codex choices on Android (worker=%s)", (worker) => {
+    const store = setup();
+    store.set(
+      "agent-team.task-choice.phone",
+      JSON.stringify({ backend: "claude", model: "c1", effort: "high" }),
+    );
+    const onCreate = vi.fn();
+    render(
+      <TaskDialog
+        hosts={[{ ...host({ id: "phone", label: "Android" }), codexOnly: true }, devices[0]]}
+        preferredHostId="phone"
+        models={choices}
+        connected
+        worker={worker}
+        onCreate={onCreate}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(modelSelect().value).toBe("");
+    expect(screen.getByText<HTMLButtonElement>("Start").disabled).toBe(true);
+    expect(Array.from(modelSelect().options, (option) => option.value)).toEqual(["", models[2].id]);
+    choose(deviceSelect(), "win");
+    expect(screen.getByRole("option", { name: "Claude Opus" })).toBeTruthy();
+    choose(deviceSelect(), "phone");
+    choose(modelSelect(), models[2].id);
+    choose(effort(), "max");
+    fireEvent.click(screen.getByText("Start"));
+    expect(onCreate).toHaveBeenCalledWith(expect.any(String), "phone", models[2].id, "max");
+  });
   const dialog = (available = choices, worker = false, onCreate = vi.fn()) =>
     render(
       <TaskDialog
