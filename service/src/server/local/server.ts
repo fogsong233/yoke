@@ -4,6 +4,7 @@ import { DeviceShares } from "../../node/shares";
 import { LocalHost } from "../../node/session/host";
 import { BrowserController } from "../../node/browser/setup";
 import { DesktopSurface } from "../../node/browser/surface";
+import { ModelDiscovery } from "../../node/models";
 import { QuotaMonitor } from "../../node/quota";
 import { LocalCenter } from "./center";
 
@@ -13,7 +14,15 @@ export class Server extends LocalCenter {
       port,
       baseDir,
       webDir,
-      { LocalHost, BrowserController, DesktopSurface, QuotaMonitor, localEndpoint, DeviceShares },
+      {
+        LocalHost,
+        BrowserController,
+        DesktopSurface,
+        ModelDiscovery,
+        QuotaMonitor,
+        localEndpoint,
+        DeviceShares,
+      },
       ice,
     );
   }

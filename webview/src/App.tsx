@@ -89,6 +89,8 @@ export function App() {
                   centerSettings={!server.managedCenter}
                   hosts={server.hosts}
                   models={server.models}
+                  onRefreshModels={server.refreshModels}
+                  refreshingModels={server.refreshingModels}
                   onClose={closeSettings}
                 />
               </div>

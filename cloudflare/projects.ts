@@ -2,7 +2,11 @@ import { initializeTask, type TaskModel } from "../service/src/workspace/tasks";
 import { randomUUID } from "node:crypto";
 import type { Store } from "./store";
 import { z } from "zod";
-import { MODEL_OPTIONS, backendForModel } from "../service/src/config/presets";
+import {
+  MODEL_OPTIONS,
+  backendForModel,
+  effortLevelsForModel,
+} from "../service/src/config/presets";
 import { ProjectManager, type ProjectHost } from "../service/src/project/manager";
 import { RemoteHost } from "../service/src/server/core/remote";
 import { remoteEndpoint } from "../service/src/workspace/transfer";
@@ -164,7 +168,7 @@ export class Projects {
     device: string,
     taskModel?: TaskModel,
   ) {
-    this.target(device);
+    const host = this.target(device);
     const w = new Workspace(
       randomUUID(),
       name,
@@ -178,7 +182,7 @@ export class Projects {
     this.workspaces.set(w.id, w);
     try {
       if (taskModel) {
-        initializeTask(w, taskModel);
+        initializeTask(w, taskModel, undefined, host.settings.models);
         this.manager.installTools(w);
       }
       this.save(w);
@@ -200,10 +204,13 @@ export class Projects {
     account?: string,
   ) {
     const host = this.target(w.hostId);
-    const preset = MODEL_OPTIONS.find((m) => m.id === model);
+    const hostModels = host.settings.models ?? MODEL_OPTIONS;
+    const preset = hostModels.find((m) => m.id === model);
     if (!preset) throw Error("Unknown model");
+    if (effort && !effortLevelsForModel(model, hostModels).includes(effort))
+      throw Error(`${model} has no effort ${effort}`);
     if (account && !host.settings.accounts.includes(account)) throw Error("Unknown account");
-    const backend = backendForModel(model);
+    const backend = backendForModel(model, hostModels);
     const info = w.addAgent(
       name,
       model,

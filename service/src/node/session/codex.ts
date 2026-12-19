@@ -35,6 +35,7 @@ import {
   codexFastTier,
   codexModelId,
   defaultEffortForModel,
+  type ModelOption,
 } from "../../config/presets";
 
 // Codex keeps these dynamic tools across resumes (codex/resume), but does
@@ -126,9 +127,12 @@ export class CodexSession extends EventEmitter {
     { description: string; startedAt: number; lastText: string; done: boolean }
   >();
 
-  constructor(config: SessionConfig) {
+  private readonly models?: () => readonly ModelOption[];
+
+  constructor(config: SessionConfig, models?: () => readonly ModelOption[]) {
     super();
     this.config = config;
+    this.models = models;
   }
 
   get isRunning(): boolean {
@@ -145,7 +149,8 @@ export class CodexSession extends EventEmitter {
 
   get effectiveEffort(): string | null {
     return (
-      this.config.effort ?? (this.config.model ? defaultEffortForModel(this.config.model) : null)
+      this.config.effort ??
+      (this.config.model ? defaultEffortForModel(this.config.model, this.models?.()) : null)
     );
   }
 
@@ -274,7 +279,7 @@ export class CodexSession extends EventEmitter {
 
   private threadParams(extra: Record<string, unknown> = {}): Record<string, unknown> {
     const model = this.config.model;
-    const window = model ? codexContextWindow(model) : null;
+    const window = model ? codexContextWindow(model, this.models?.()) : null;
     return {
       cwd: this.config.cwd,
       ...(model && { model: codexModelId(model) }),
@@ -413,7 +418,10 @@ export class CodexSession extends EventEmitter {
   }
 
   private serviceTier(): string {
-    const tier = this.config.fast && this.config.model ? codexFastTier(this.config.model) : null;
+    const tier =
+      this.config.fast && this.config.model
+        ? codexFastTier(this.config.model, this.models?.())
+        : null;
     // Explicit either way: the user's config.toml may name a tier of its own.
     return tier ?? "default";
   }
@@ -1153,8 +1161,8 @@ export class CodexSession extends EventEmitter {
     };
   }
 
-  static fromState(state: SessionState): CodexSession {
-    const session = new CodexSession(state.config);
+  static fromState(state: SessionState, models?: () => readonly ModelOption[]): CodexSession {
+    const session = new CodexSession(state.config, models);
     session.sessionId = state.sessionId;
     session.usage = { ...state.usage };
     return session;

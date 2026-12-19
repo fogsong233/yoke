@@ -44,7 +44,12 @@ import {
   taskTools,
 } from "./agy-tasks";
 import type { PanelTool, PanelToolset } from "../../project/tools";
-import { agyModelId, defaultEffortForModel, effortLevelsForModel } from "../../config/presets";
+import {
+  agyModelId,
+  defaultEffortForModel,
+  effortLevelsForModel,
+  type ModelOption,
+} from "../../config/presets";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
@@ -258,7 +263,7 @@ export class AgySession extends EventEmitter {
   // When this agy process started: a subagent of its was created after.
   private startedAt = 0;
   // The model and thought level agy's session has now.
-  private applied: { model?: string; effort?: string } = {};
+  private applied: { model?: string; effort?: string; effortLevels?: string[] } = {};
   // The generation of the prompt agy still holds once the panel's turn
   // ended on it, and the commands open when a model call of the turn ended
   // (one the model went on past runs in the background).
@@ -332,9 +337,12 @@ export class AgySession extends EventEmitter {
   private readonly taskTag = randomBytes(2).toString("hex");
   private tasksDir: string | null = null;
 
-  constructor(config: SessionConfig) {
+  private readonly models?: () => readonly ModelOption[];
+
+  constructor(config: SessionConfig, models?: () => readonly ModelOption[]) {
     super();
     this.config = config;
+    this.models = models;
   }
 
   get isRunning(): boolean {
@@ -373,7 +381,10 @@ export class AgySession extends EventEmitter {
 
   get effectiveEffort(): string | null {
     return (
-      this.config.effort ?? (this.config.model ? defaultEffortForModel(this.config.model) : null)
+      this.config.effort ??
+      (this.config.model ? defaultEffortForModel(this.config.model, this.models?.()) : null) ??
+      this.applied.effort ??
+      null
     );
   }
 
@@ -438,8 +449,8 @@ export class AgySession extends EventEmitter {
     };
   }
 
-  static fromState(state: SessionState): AgySession {
-    const session = new AgySession(state.config);
+  static fromState(state: SessionState, models?: () => readonly ModelOption[]): AgySession {
+    const session = new AgySession(state.config, models);
     session.sessionId = state.sessionId;
     session.usage = { ...state.usage };
     if (state.pendingTaskNotes?.length) {
@@ -713,7 +724,12 @@ export class AgySession extends EventEmitter {
   private noteConfig(options: ConfigOption[] | undefined): void {
     for (const o of options ?? []) {
       if (o.id === "model") this.applied.model = o.currentValue;
-      if (o.id === "thought_level") this.applied.effort = o.currentValue;
+      if (o.id === "thought_level") {
+        this.applied.effort = o.currentValue;
+        if (Array.isArray(o.options)) {
+          this.applied.effortLevels = o.options.map((opt) => opt.value);
+        }
+      }
     }
   }
 
@@ -729,8 +745,11 @@ export class AgySession extends EventEmitter {
     const model = this.config.model;
     if (model && agyModelId(model) !== this.applied.model) await set("model", agyModelId(model));
     const effort = this.effectiveEffort;
-    if (model && effort && effortLevelsForModel(model).includes(effort)) {
-      if (effort !== this.applied.effort) await set("thought_level", effort);
+    if (model && effort) {
+      const allowed = this.applied.effortLevels ?? effortLevelsForModel(model, this.models?.());
+      if (allowed.includes(effort) && effort !== this.applied.effort) {
+        await set("thought_level", effort);
+      }
     }
   }
 

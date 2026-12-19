@@ -37,6 +37,8 @@ export function AgentPopover({
   session: w,
   connected,
   models,
+  onRefreshModels,
+  refreshingModels = false,
   actions,
   anchor,
   align,
@@ -50,6 +52,8 @@ export function AgentPopover({
   session: Workspace;
   connected: boolean;
   models: ModelOption[];
+  onRefreshModels?: () => void;
+  refreshingModels?: boolean;
   actions: AgentPopoverActions;
   anchor: HTMLElement | null;
   align: "left" | "right";
@@ -277,6 +281,18 @@ export function AgentPopover({
                 "+ Agent"
               )}
             </button>
+            {onRefreshModels && connected && (
+              <button
+                type="button"
+                className="panel-btn ap-refresh-models"
+                aria-label="Refresh models"
+                title={refreshingModels ? "Refreshing models…" : "Refresh models"}
+                disabled={refreshingModels}
+                onClick={onRefreshModels}
+              >
+                {refreshingModels ? "Refreshing…" : "Refresh models"}
+              </button>
+            )}
             <span className="ap-actions">
               {expressive && activeFocus && onMessageAgent && (
                 <button

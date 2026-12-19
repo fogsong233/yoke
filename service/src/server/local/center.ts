@@ -38,6 +38,7 @@ import { type SearchHit } from "../../workspace/history-service";
 import type { BrowserController } from "../../node/browser/setup";
 import { Auth } from "./auth";
 import { HttpHandler } from "./http";
+import type { ModelDiscovery } from "../../node/models";
 import type { QuotaMonitor } from "../../node/quota";
 import { SystemMonitor } from "../../node/system";
 import { Libraries } from "../core/libraries";
@@ -64,6 +65,7 @@ export class LocalCenter extends LocalWorkspaces {
   private readonly peers: BrowserPeers;
   private readonly shares?: DeviceShares;
   private readonly http: HttpHandler;
+  private readonly modelDiscovery?: ModelDiscovery;
   private readonly quota?: QuotaMonitor;
   private system = new SystemMonitor();
   private readonly searches: TaskSearches;
@@ -82,6 +84,7 @@ export class LocalCenter extends LocalWorkspaces {
       localEndpoint: typeof localEndpoint;
       DeviceShares: typeof DeviceShares;
       LocalHost: typeof LocalHost;
+      ModelDiscovery?: typeof ModelDiscovery;
       QuotaMonitor: typeof QuotaMonitor;
       BrowserController: typeof BrowserController;
       DesktopSurface: typeof DesktopSurface;
@@ -104,9 +107,22 @@ export class LocalCenter extends LocalWorkspaces {
           principal,
           true,
         );
+      this.modelDiscovery = execution.ModelDiscovery
+        ? new execution.ModelDiscovery({
+            onChange: () => {
+              this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
+            },
+          })
+        : undefined;
       for (const [id, cfg] of Object.entries(this.config.hosts))
         this.hostRegistry.register(
-          new execution.LocalHost(id, cfg.label, () => shares.list(), baseDir),
+          new execution.LocalHost(
+            id,
+            cfg.label,
+            () => shares.list(),
+            baseDir,
+            this.modelDiscovery ? () => this.modelDiscovery!.models : undefined,
+          ),
         );
       this.quota = new execution.QuotaMonitor(
         () => this.config.accounts,
@@ -214,12 +230,13 @@ export class LocalCenter extends LocalWorkspaces {
               ? "center"
               : "all",
             body,
+            this.modelsForHost(),
           );
         const h = this.target(id);
         const remote = this.remote(h.id);
         return remote
           ? remote.request("settings", { body })
-          : scopedSettings(baseDir, "device", body);
+          : scopedSettings(baseDir, "device", body, this.modelsForHost(h.id));
       },
       () => this.libraries,
       (id) => this.cachedDiffBase(this.workspaces.get(id)),
@@ -569,6 +586,34 @@ export class LocalCenter extends LocalWorkspaces {
         }
         return;
 
+      case "refresh_models": {
+        const requestedHostId = typeof msg.hostId === "string" ? msg.hostId : undefined;
+        void this.route(ws, async () => {
+          let resolvedHostId = requestedHostId;
+          try {
+            const h = this.target(requestedHostId);
+            resolvedHostId = h.id;
+            const remote = this.remote(h.id);
+            if (remote) {
+              await remote.request("refresh_models", {});
+            } else {
+              await this.modelDiscovery?.refresh();
+            }
+            this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
+            ws({ type: "models_refreshed", hostId: h.id, ok: true });
+          } catch (e) {
+            ws({
+              type: "models_refreshed",
+              hostId: resolvedHostId,
+              ok: false,
+              error: e instanceof Error ? e.message : "Failed to refresh models",
+            });
+            throw e;
+          }
+        });
+        return;
+      }
+
       case "restart_server":
         this.restartServer();
         return;
@@ -701,6 +746,7 @@ systemctl --user restart agent-team-server
     this.peers.close();
     for (const h of this.hostRegistry.getAll()) if (h instanceof RemoteHost) h.channel.close();
     this.browser?.close();
+    this.modelDiscovery?.close();
     fs.unwatchFile(path.join(this.baseDir, "config.toml"));
     this.closeWorkspaces();
     this.libraries?.close();

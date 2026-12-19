@@ -5,7 +5,7 @@ import { parseTOML } from "toml-eslint-parser";
 import { z } from "zod";
 import { writePrivateFile } from "../node/platform/private-files";
 import { parseConfig } from "./config";
-import { MODEL_OPTIONS, effortLevelsForModel } from "./presets";
+import { MODEL_OPTIONS, effortLevelsForModel, type ModelOption } from "./presets";
 export const LOGIN_BODY_LIMIT = 8192;
 
 const versionKey = randomBytes(32);
@@ -143,7 +143,12 @@ function keyOf(key: { name: string } | { value: string }) {
   return "name" in key ? key.name : key.value;
 }
 
-function save(file: string, raw: string, body: unknown) {
+function save(
+  file: string,
+  raw: string,
+  body: unknown,
+  models: readonly ModelOption[] = MODEL_OPTIONS,
+) {
   const patch = patchSchema.parse(body);
   const conflict = new SettingsError("Settings changed on disk. Reload before saving.", 409);
   if (patch.version !== version(raw)) throw conflict;
@@ -205,8 +210,8 @@ function save(file: string, raw: string, body: unknown) {
   if (seen.has(JSON.stringify(["projects", undefined]))) {
     const { model, effort } = config.projects;
     if (
-      (model && !MODEL_OPTIONS.some((m) => m.id === model)) ||
-      (effort && (!model || !effortLevelsForModel(model).includes(effort)))
+      (model && !models.some((m) => m.id === model)) ||
+      (effort && (!model || !effortLevelsForModel(model, models).includes(effort)))
     )
       throw new SettingsError("Invalid project model or effort.");
   }
@@ -235,13 +240,18 @@ function save(file: string, raw: string, body: unknown) {
 }
 
 export type Scope = "center" | "device" | "all";
-export function scopedSettings(base: string, scope: Scope, body?: unknown) {
+export function scopedSettings(
+  base: string,
+  scope: Scope,
+  body?: unknown,
+  models?: readonly ModelOption[],
+) {
   const file = path.join(base, "config.toml");
   const raw = fs.readFileSync(file, "utf8");
   const allowed = (section: string) =>
     scope === "all" || ["workspace", "server", "auth"].includes(section) === (scope === "center");
   if (body !== undefined && patchSchema.parse(body).changes.some((c) => !allowed(c.section)))
     throw new SettingsError("Wrong configuration scope", 403);
-  const data = body === undefined ? snapshot(raw) : save(file, raw, body);
+  const data = body === undefined ? snapshot(raw) : save(file, raw, body, models);
   return { ...data, groups: data.groups.filter((g) => allowed(g.section)) };
 }

@@ -323,6 +323,7 @@ export interface HostInfo {
   accounts?: string[];
   defaultAccount?: string | null;
   quota?: QuotaEntry[];
+  models?: ModelOption[];
   id: string;
   label: string;
   type: "local" | "remote";
@@ -468,6 +469,7 @@ export function useServer() {
   const [connected, setConnected] = useState(false);
   const [presets, setPresets] = useState<AgentPreset[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
+  const [refreshingModels, setRefreshingModels] = useState<Record<string, boolean>>({});
   const [commands, setCommands] = useState<CommandInfo[]>([]);
   const [accounts, setAccounts] = useState<string[]>([]);
   const [defaultAccount, setDefaultAccountState] = useState<string | null>(null);
@@ -734,6 +736,18 @@ export function useServer() {
             }),
           );
           break;
+
+        case "models_refreshed": {
+          const hostId = typeof msg.hostId === "string" ? msg.hostId : "";
+          setRefreshingModels((prev) => {
+            if (!hostId) return Object.keys(prev).length ? {} : prev;
+            if (!prev[hostId]) return prev;
+            const next = { ...prev };
+            delete next[hostId];
+            return next;
+          });
+          break;
+        }
 
         case "commands_update":
           setCommands(msg.commands as CommandInfo[]);
@@ -1136,6 +1150,7 @@ export function useServer() {
   const markDisconnected = useCallback(() => {
     setTaskSearch(null);
     setConnected(false);
+    setRefreshingModels({});
     setSystemStatus((prev) => prev && { quota: prev.quota });
     setHosts((prev) =>
       prev.some((h) => h.metrics)
@@ -1315,6 +1330,7 @@ export function useServer() {
     managedCenter,
     presets,
     models,
+    refreshingModels,
     commands,
     hosts,
     hostConfigs,
@@ -1574,6 +1590,14 @@ export function useServer() {
     clearContext: useCallback(
       (wsId: string, agentId: string) =>
         send({ type: "clear_context", workspaceId: wsId, agentId }),
+      [send],
+    ),
+    refreshModels: useCallback(
+      (hostId?: string) => {
+        const key = hostId ?? "";
+        if (key) setRefreshingModels((prev) => ({ ...prev, [key]: true }));
+        send({ type: "refresh_models", ...(hostId && { hostId }) });
+      },
       [send],
     ),
     restartServer: useCallback(

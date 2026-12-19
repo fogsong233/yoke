@@ -1,6 +1,7 @@
 import type { EventEmitter } from "node:events";
 import type { SessionConfig, SessionState, UsageStats, BackgroundTask, RunState } from "./session";
 import type { PanelToolset } from "../project/tools";
+import type { ModelOption } from "../config/presets";
 export interface HostSessionHandle extends EventEmitter {
   sessionId: string | null;
   usage: UsageStats;
@@ -48,6 +49,7 @@ export interface HostSessionHandle extends EventEmitter {
 export interface HostInfo {
   taskChat?: boolean;
   shares?: import("./shares").ShareInfo[];
+  models?: ModelOption[];
   id: string;
   label: string;
   type: "local" | "remote";

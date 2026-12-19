@@ -25,6 +25,7 @@ import {
   repositoryRoot,
 } from "./repo/git";
 import { BrowserController } from "./browser/setup";
+import { ModelDiscovery, type ModelDiscoveryOptions } from "./models";
 import { QuotaMonitor } from "./quota";
 import { SystemMonitor } from "./system";
 import { scopedSettings } from "../config/settings";
@@ -61,6 +62,8 @@ export class ExecutionNode {
   private browser: BrowserController;
   private surface?: DesktopSurface;
   private quota: QuotaMonitor;
+  private modelDiscovery: ModelDiscovery;
+  private host: Host;
   private system = new SystemMonitor();
   private metrics: DeviceSettings["metrics"];
   private account: string | null;
@@ -74,13 +77,23 @@ export class ExecutionNode {
   private delay = 500;
   constructor(
     private base: string,
-    private host: Host = new LocalHost("local", "Local", undefined, base),
+    host?: Host,
+    modelOptions?: ModelDiscoveryOptions,
   ) {
     this.config = loadConfig(base);
     this.shares = new DeviceShares(base);
     this.pdf = new PdfJobs(base, this.shares);
     this.agent = nodeAgent(this.config.node);
     this.account = loadSettings(base).defaultAccount ?? null;
+    this.modelDiscovery = new ModelDiscovery({
+      ...modelOptions,
+      onChange: (models) => {
+        modelOptions?.onChange?.(models);
+        this.publish();
+      },
+    });
+    this.host =
+      host ?? new LocalHost("local", "Local", undefined, base, () => this.modelDiscovery.models);
     this.browser = new BrowserController(base, {
       skipGlobalSideEffects: Boolean(process.env.VITEST),
     });
@@ -99,7 +112,9 @@ export class ExecutionNode {
       this.source = new Source(
         base,
         (frame) => this.publishFrame(frame),
-        host instanceof LocalHost ? new LocalHost("local", "Local", undefined, base) : host,
+        this.host instanceof LocalHost
+          ? new LocalHost("local", "Local", undefined, base, () => this.modelDiscovery.models)
+          : this.host,
         false,
         (limits) => this.quota.noteCodex(limits),
       );
@@ -219,6 +234,7 @@ export class ExecutionNode {
         projects: this.config.projects,
         defaultAccount: this.account,
         quota: this.quota.entries,
+        models: this.modelDiscovery.models,
       },
       { replay: false },
     );
@@ -272,6 +288,7 @@ export class ExecutionNode {
     this.disposeSessions();
     this.source?.close();
     this.browser.close();
+    this.modelDiscovery.close();
   }
   private publishFrame(frame: Record<string, unknown>) {
     if (frame.type === "default_account") {
@@ -334,7 +351,17 @@ export class ExecutionNode {
           throw Error("Library unavailable");
         return this.source.request(data);
       case "settings":
-        return scopedSettings(this.base, "device", (data as { body?: unknown }).body);
+        return scopedSettings(
+          this.base,
+          "device",
+          (data as { body?: unknown }).body,
+          this.modelDiscovery.models,
+        );
+      case "refresh_models":
+        return this.modelDiscovery.refresh().then((models) => {
+          this.publish();
+          return { models };
+        });
       case "account": {
         if (account && !Object.hasOwn(this.config.accounts, account))
           throw Error("Unknown account");

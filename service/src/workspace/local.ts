@@ -32,7 +32,12 @@ import {
   RuntimeSettings,
 } from "./state";
 import { loadConfig, AppConfig, effectiveAccount, pickFailoverAccount } from "../config/config";
-import { MODEL_OPTIONS, backendForModel, effortLevelsForModel } from "../config/presets";
+import {
+  MODEL_OPTIONS,
+  backendForModel,
+  effortLevelsForModel,
+  type ModelOption,
+} from "../config/presets";
 import type { CommandInfo, StreamEvent } from "../protocol/session";
 import { Host, HostRegistry } from "../protocol/host";
 import { resolveWorkspacePath } from "../node/repo/dirs";
@@ -581,6 +586,7 @@ export abstract class LocalWorkspaces {
           workspace,
           taskModel,
           this.remote(resolvedHostId) ? undefined : this.sessionEnv(taskModel.model),
+          this.modelsForHost(resolvedHostId),
         );
         this.projects.installTools(workspace);
       }
@@ -652,7 +658,8 @@ export abstract class LocalWorkspaces {
         ws({ type: "error", message: `Unknown account: ${account}` });
         return;
       }
-      if (effort && !effortLevelsForModel(model).includes(effort)) {
+      const hostModels = this.modelsForHost(workspace.hostId);
+      if (effort && !effortLevelsForModel(model, hostModels).includes(effort)) {
         ws({ type: "error", message: `${model} has no effort ${effort}` });
         return;
       }
@@ -663,6 +670,11 @@ export abstract class LocalWorkspaces {
         message: `${e instanceof Error ? e.message : String(e)}`,
       });
     }
+  }
+
+  protected modelsForHost(hostId?: string): readonly ModelOption[] {
+    const host = hostId ? this.hostRegistry.get(hostId) : this.hostRegistry.getDefault();
+    return host?.getInfo().models ?? MODEL_OPTIONS;
   }
 
   private addAgentTo(
@@ -677,8 +689,9 @@ export abstract class LocalWorkspaces {
   ): void {
     if (!this.ensureLoaded(workspace))
       throw Error(`History of "${workspace.name}" could not be read`);
-    const preset = MODEL_OPTIONS.find((m) => m.id === model);
-    const backend = backendForModel(model);
+    const hostModels = this.modelsForHost(workspace.hostId);
+    const preset = hostModels.find((m) => m.id === model);
+    const backend = backendForModel(model, hostModels);
     const agent = workspace.addAgent(
       name,
       model,

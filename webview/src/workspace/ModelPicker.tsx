@@ -13,6 +13,19 @@ export const BACKEND_GROUPS: Array<{
   { backend: "cursor", label: "Cursor", defaultFolded: true },
 ];
 
+export function modelsForHost(
+  hosts: ReadonlyArray<{ id: string; models?: ModelOption[] }>,
+  hostId: string | undefined,
+  fallback: ModelOption[],
+): ModelOption[] {
+  const host = hostId
+    ? hosts.find((h) => h.id === hostId)
+    : hosts.length === 1
+      ? hosts[0]
+      : undefined;
+  return host?.models?.length ? host.models : fallback;
+}
+
 export function defaultModelId(models: ModelOption[]): string {
   for (const g of BACKEND_GROUPS) {
     const first = models.find((m) => m.backend === g.backend);
@@ -62,18 +75,43 @@ function Chevron({ rotated = false, size = 12 }: { rotated?: boolean; size?: num
   );
 }
 
+function RefreshIcon({ spinning = false }: { spinning?: boolean }) {
+  return (
+    <svg
+      width={13}
+      height={13}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className={spinning ? "model-refresh-spin" : undefined}
+    >
+      <path
+        d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73M13.5 2.75v2.75h-2.75"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function ModelPicker({
   models,
   value,
   open,
   onOpenChange,
   onChange,
+  onRefresh,
+  refreshing = false,
 }: {
   models: ModelOption[];
   value: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onChange: (modelId: string) => void;
+  onRefresh?: () => void;
+  refreshing?: boolean;
 }) {
   const [folded, setFolded] = useState<Record<ModelOption["backend"], boolean>>(initialFolded);
   const [menuStyle, setMenuStyle] = useState<CSSProperties | undefined>(undefined);
@@ -177,36 +215,50 @@ export function ModelPicker({
 
   return (
     <div className="model-picker" ref={rootRef}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`model-picker-trigger${open ? " open" : ""}`}
-        aria-label="Model"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowDown") {
-            e.preventDefault();
-            if (!open) onOpenChange(true);
-            else stepSelection(1);
-          } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            if (!open) onOpenChange(true);
-            else stepSelection(-1);
-          }
-        }}
-      >
-        <span className="model-picker-value clip">{selected?.label ?? value}</span>
-        {selectedGroup && (
-          <span className={`model-picker-backend mb-${selectedGroup.backend}`}>
-            {selectedGroup.label}
+      <div className="model-picker-row">
+        <button
+          ref={triggerRef}
+          type="button"
+          className={`model-picker-trigger${open ? " open" : ""}`}
+          aria-label="Model"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          onClick={() => onOpenChange(!open)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              if (!open) onOpenChange(true);
+              else stepSelection(1);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              if (!open) onOpenChange(true);
+              else stepSelection(-1);
+            }
+          }}
+        >
+          <span className="model-picker-value clip">{selected?.label ?? value}</span>
+          {selectedGroup && (
+            <span className={`model-picker-backend mb-${selectedGroup.backend}`}>
+              {selectedGroup.label}
+            </span>
+          )}
+          <span className="model-picker-caret" aria-hidden="true">
+            <Chevron rotated={open} />
           </span>
+        </button>
+        {onRefresh && (
+          <button
+            type="button"
+            className="model-picker-refresh"
+            aria-label="Refresh models"
+            title={refreshing ? "Refreshing models…" : "Refresh models"}
+            disabled={refreshing}
+            onClick={onRefresh}
+          >
+            <RefreshIcon spinning={refreshing} />
+          </button>
         )}
-        <span className="model-picker-caret" aria-hidden="true">
-          <Chevron rotated={open} />
-        </span>
-      </button>
+      </div>
       {open && (
         <div
           ref={menuRef}

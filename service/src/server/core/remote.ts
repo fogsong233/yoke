@@ -10,6 +10,7 @@ import { withToolAccess } from "../../project/tool-access";
 import {
   serializeTools,
   metrics,
+  modelOption,
   type QuotaEntry,
   type Wake,
   type DeviceSettings,
@@ -103,6 +104,7 @@ export class RemoteHost implements Host, RemoteDevice {
               .object({ model: z.string().optional(), effort: z.string().optional() })
               .parse(data.projects),
             quota: z.array(z.unknown()).parse(data.quota) as QuotaEntry[],
+            models: z.array(modelOption).max(500).safeParse(data.models).data,
           };
           this.libraryId = libraryId;
           this.ready = !subscribe;

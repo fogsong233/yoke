@@ -9,7 +9,12 @@ import { checkToolAccess, withToolAccess } from "./tool-access";
 import * as path from "path";
 import { randomBytes } from "node:crypto";
 
-import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "../config/presets";
+import {
+  AGENT_PRESETS,
+  MODEL_OPTIONS,
+  effortLevelsForModel,
+  type ModelOption,
+} from "../config/presets";
 import type { GitInfo } from "../protocol/git";
 import type { EntryInfo, EntryKind, SessionRow, SqlValue } from "../workspace/history-index";
 import type { HistoryService } from "../workspace/history-service";
@@ -241,12 +246,21 @@ export class ProjectManager {
     return out;
   }
 
+  private modelsFor(hostId?: string): readonly ModelOption[] {
+    const host = hostId ? this.host.devices?.().find((h) => h.id === hostId) : undefined;
+    return host?.models?.length ? host.models : MODEL_OPTIONS;
+  }
+
   // The model leads, and workers started without one, run on: the
   // configured one where a lead may run on it, its effort where it has it.
   private defaultModel(hostId?: string): { model: string; effort?: string } {
     const { model, effort } = this.host.projectDefaults?.(hostId) ?? {};
-    if (!model || !panelModels().includes(model)) return { model: LEAD_MODEL };
-    return { model, ...(effort && effortLevelsForModel(model).includes(effort) && { effort }) };
+    const catalog = this.modelsFor(hostId);
+    if (!model || !panelModels(catalog).includes(model)) return { model: LEAD_MODEL };
+    return {
+      model,
+      ...(effort && effortLevelsForModel(model, catalog).includes(effort) && { effort }),
+    };
   }
 
   private taskDevices(project?: Project) {
@@ -260,8 +274,9 @@ export class ProjectManager {
 
   createTask(input: unknown, fromLead = false): Workspace {
     const { name, hostId, model, effort, projectId } = taskRequest.parse(input);
-    taskConfig(model, {});
-    if (effort && !effortLevelsForModel(model).includes(effort))
+    const catalog = this.modelsFor(hostId);
+    taskConfig(model, {}, catalog);
+    if (effort && !effortLevelsForModel(model, catalog).includes(effort))
       throw Error("Invalid conversation effort");
     const project = projectId ? this.require(projectId) : undefined;
     if (!this.host.createTask || !this.taskDevices(project).some((h) => h.id === hostId))
@@ -663,7 +678,7 @@ export class ProjectManager {
   // What a lead may start workers on, its default first.
   private workerModels(id?: string): string[] {
     const first = this.defaultModel(id).model;
-    return [first, ...panelModels().filter((m) => m !== first)];
+    return [first, ...panelModels(this.modelsFor(id)).filter((m) => m !== first)];
   }
 
   installTools(w: Workspace, agentId?: string, search?: PanelTool) {
@@ -1330,7 +1345,7 @@ export class ProjectManager {
     }
     const defaults = this.defaultModel(hostId);
     const model = a.model ?? defaults.model;
-    const levels = effortLevelsForModel(model);
+    const levels = effortLevelsForModel(model, this.modelsFor(hostId));
     if (a.effort && !levels.includes(a.effort)) {
       throw new Error(
         levels.length
@@ -2379,8 +2394,8 @@ function fromLead(m: { from?: MessageOrigin }, lead: Workspace | undefined): boo
 
 // The models a project's lead and the workers it starts may run on: every
 // backend's session takes the panel's tools.
-function panelModels(): string[] {
-  return MODEL_OPTIONS.map((m) => m.id);
+function panelModels(catalog: readonly ModelOption[] = MODEL_OPTIONS): string[] {
+  return catalog.map((m) => m.id);
 }
 
 function taskLine(t: Task): string {

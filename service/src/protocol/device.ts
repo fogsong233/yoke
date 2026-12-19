@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { HostSessionHandle } from "./host";
 import type { PanelToolset } from "../project/tools";
 import type { ProjectsConfig } from "../config/config";
+import type { ModelOption } from "../config/presets";
 export interface QuotaWindow {
   utilization: number;
   resetsAt: number;
@@ -72,6 +73,19 @@ export const metrics = z
     memTotal: z.int().positive(),
   })
   .refine((m) => m.memUsed <= m.memTotal);
+export const modelOption = z.object({
+  id: z.string().min(1).max(200),
+  label: z.string().min(1).max(200),
+  backend: z.enum(["claude", "codex", "cursor", "agy", "qoder"]),
+  effort: z.string().min(1).max(64).optional(),
+  effortLevels: z.array(z.string().min(1).max(64)).max(32).optional(),
+  contextWindow: z.number().int().positive().optional(),
+  fastTier: z.string().min(1).max(64).optional(),
+  defaultEffort: z.string().min(1).max(64).optional(),
+  cursorParams: z
+    .object({ effort: z.string().min(1).max(64).optional(), fast: z.boolean().optional() })
+    .optional(),
+});
 export type DeviceSettings = {
   taskChat?: true;
   pdfImages?: true;
@@ -82,6 +96,7 @@ export type DeviceSettings = {
   defaultAccount: string | null;
   projects: ProjectsConfig;
   quota: QuotaEntry[];
+  models?: ModelOption[];
 };
 
 export interface RemoteDevice {

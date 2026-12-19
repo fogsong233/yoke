@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Workspace } from "./workspace";
-import { AGENT_PRESETS, MODEL_OPTIONS } from "../config/presets";
+import { AGENT_PRESETS, MODEL_OPTIONS, findModelOption, type ModelOption } from "../config/presets";
 import type { SessionConfig } from "../protocol/session";
 
 export type TaskModel = { model: string; effort?: string };
@@ -9,12 +9,13 @@ export function initializeTask(
   w: Workspace,
   { model, effort }: TaskModel,
   providerEnv?: Record<string, string>,
+  models?: readonly ModelOption[],
 ) {
   const { name, avatar, color } = AGENT_PRESETS[0];
   w.task = true;
   w.addAgent(name, model, avatar, color, {
     providerEnv,
-    effort: effort ?? MODEL_OPTIONS.find((m) => m.id === model)?.effort,
+    effort: effort ?? findModelOption(model, models)?.effort,
   });
 }
 
@@ -27,8 +28,13 @@ export const taskRequest = z.object({
   projectId: z.string().min(1).optional(),
 });
 
-export function taskConfig(model: string, input: Partial<SessionConfig>): SessionConfig {
-  const backend = MODEL_OPTIONS.find((m) => m.id === model)?.backend;
+export function taskConfig(
+  model: string,
+  input: Partial<SessionConfig>,
+  models: readonly ModelOption[] = MODEL_OPTIONS,
+): SessionConfig {
+  const backend = (models.find((m) => m.id === model) ?? MODEL_OPTIONS.find((m) => m.id === model))
+    ?.backend;
   if ((backend !== "claude" && backend !== "codex") || (input.backend && input.backend !== backend))
     throw Error("This model cannot run a restricted conversation");
   return {
