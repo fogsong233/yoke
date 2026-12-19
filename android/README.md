@@ -44,7 +44,7 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 远程用户接管与 AI 控制需要单独确认。手机上会显示请求来源、控制时长和确认倒计时。AI 控制还需允许显示悬浮急停条。两类确认页都在 `:node` 进程内校验当前请求，取消、超时或撤销后旧授权结果失效。已提交的 Android 原生动作由系统执行，滑动手势以最长 50 ms 的片段逐步派发。
 
-WebView 支持标准文件选择与上传（单选/多选、MIME 过滤），以及 `http:`/`https:`（`DownloadManager`）和 `blob:`/`data:`（`MediaStore.Downloads`）文件下载，并通过 `CookieManager.flush()` 与 `domStorageEnabled` 持久保留登录态。
+原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center（无 WebView），内置加密持久化会话 Cookie、Bloom 表达性主题（4 套色板、深浅色、Material You 动态取色与阅读字号）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕快照接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Arteam` 并经 `FileProvider` 打开或分享）。
 
 手机上线后自动登记 `android:screen`，设备面板显示「查看屏幕」入口。展开后才订阅观看。其他设备使用 Snapshot 模式，手机允许投屏后自动获取首帧，随后可手动刷新。收起预览会结束该观看者的订阅。注册信息、画面与输入使用 `geometryEpoch` 区分屏幕布局，旋转后丢弃旧画面与旧坐标。手机撤销控制权时通知 Center 释放相应租约。断链时回收远程观看和控制状态。
 

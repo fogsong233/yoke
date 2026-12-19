@@ -1,0 +1,107 @@
+package com.arteam.node.ui.screens.main
+
+import androidx.lifecycle.ViewModel
+import com.arteam.node.app.MainRoute
+import com.arteam.node.data.auth.AppearancePrefs
+import com.arteam.node.data.auth.AppearanceStore
+import com.arteam.node.data.download.DownloadEntry
+import com.arteam.node.data.download.DownloadStore
+import com.arteam.node.data.model.CenterUiState
+import com.arteam.node.logic.CenterClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+internal data class MainUiState(
+    val activeWorkspaceId: String? = null,
+    val route: MainRoute = MainRoute.Chat,
+    val showNewChat: Boolean = false,
+    val newChatProjectId: String? = null,
+    val showNewProject: Boolean = false,
+    val showSearch: Boolean = false,
+)
+
+/**
+ * Coordinates workspace selection, route navigation, dialog visibility, and draft persistence
+ * for MainActivity via unidirectional StateFlow.
+ */
+internal class MainViewModel(
+    private val appearanceStore: AppearanceStore,
+    private val centerClient: CenterClient,
+    private val downloadStore: DownloadStore,
+) : ViewModel() {
+    private val initialWsId = appearanceStore.activeWorkspaceId
+    private val mutableUi = MutableStateFlow(MainUiState(activeWorkspaceId = initialWsId))
+    val uiState: StateFlow<MainUiState> = mutableUi.asStateFlow()
+
+    val centerState: StateFlow<CenterUiState> = centerClient.state
+    val downloads: StateFlow<List<DownloadEntry>> = downloadStore.entries
+    val appearance: StateFlow<AppearancePrefs> = appearanceStore.state
+
+    init {
+        centerClient.setActiveWorkspace(initialWsId)
+    }
+
+    fun onCenterInitialized(state: CenterUiState) {
+        if (!state.initialized || mutableUi.value.activeWorkspaceId != null) return
+        val first = state.workspaces
+            .filter { !it.isArchived }
+            .maxByOrNull { it.sortTimestamp }
+            ?.id ?: return
+        selectWorkspace(first, navigateToChat = false, markSeen = false)
+    }
+
+    fun selectWorkspace(id: String, navigateToChat: Boolean = true, markSeen: Boolean = true) {
+        centerClient.setActiveWorkspace(id)
+        appearanceStore.activeWorkspaceId = id
+        mutableUi.update {
+            it.copy(
+                activeWorkspaceId = id,
+                route = if (navigateToChat) MainRoute.Chat else it.route,
+            )
+        }
+        if (markSeen) centerClient.markSeen(id)
+    }
+
+    fun navigate(route: MainRoute) {
+        mutableUi.update { it.copy(route = route) }
+    }
+
+    fun popRoute(): Boolean {
+        if (mutableUi.value.route == MainRoute.Chat) return false
+        mutableUi.update { it.copy(route = MainRoute.Chat) }
+        return true
+    }
+
+    fun draftFor(workspaceId: String?): String =
+        workspaceId?.let(appearanceStore::draft).orEmpty()
+
+    fun saveDraft(workspaceId: String?, text: String) {
+        if (workspaceId != null) appearanceStore.saveDraft(workspaceId, text)
+    }
+
+    fun openNewChat(projectId: String? = null) {
+        mutableUi.update { it.copy(showNewChat = true, newChatProjectId = projectId) }
+    }
+
+    fun dismissNewChat() {
+        mutableUi.update { it.copy(showNewChat = false) }
+    }
+
+    fun openNewProject() {
+        mutableUi.update { it.copy(showNewProject = true) }
+    }
+
+    fun dismissNewProject() {
+        mutableUi.update { it.copy(showNewProject = false) }
+    }
+
+    fun openSearch() {
+        mutableUi.update { it.copy(showSearch = true) }
+    }
+
+    fun dismissSearch() {
+        mutableUi.update { it.copy(showSearch = false) }
+    }
+}
