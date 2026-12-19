@@ -8,6 +8,8 @@ export default tseslint.config(
     ignores: [
       "node_modules/",
       "dist/",
+      "android/.gradle*/",
+      "android/app/build/",
       "**/node_modules/",
       "uploads/",
       ".agent-team/",
