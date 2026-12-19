@@ -76,7 +76,10 @@ export function App() {
             <WorkspaceUI {...props} />
           )}
           {route.settings &&
-            (server.initialized || route.settings === "Appearance" || detectLocalNode()) && (
+            (server.initialized ||
+              route.settings === "Appearance" ||
+              (route.settings === "Devices" && server.managedCenter) ||
+              detectLocalNode()) && (
               <div data-standalone-settings={standalone ? "" : undefined}>
                 <SettingsDialog
                   selectedTab={route.settings}
@@ -89,6 +92,8 @@ export function App() {
                   centerSettings={!server.managedCenter}
                   hosts={server.hosts}
                   models={server.models}
+                  onRefreshModels={server.refreshModels}
+                  refreshingModels={server.refreshingModels}
                   onClose={closeSettings}
                 />
               </div>

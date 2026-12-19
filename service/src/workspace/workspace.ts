@@ -18,6 +18,7 @@ import {
   defaultEffortForModel,
   effortLevelsForModel,
   supportsFastMode,
+  type ModelOption,
 } from "../config/presets";
 
 export type MessageStatus = "streaming" | "done" | "error" | "queued";
@@ -1144,17 +1145,21 @@ export class Workspace {
       return this.handleFastCommand(text.slice("/fast".length).trim(), agent);
     }
     // agy keeps goals itself: its /goal goes through as typed.
-    const agy = backendForModel(agent.info.model) === "agy";
+    const agy = backendForModel(agent.info.model, this.hostModels()) === "agy";
     if (!agy && (text === "/goal" || text.startsWith("/goal "))) {
       return this.handleGoalCommand(text.slice("/goal".length).trim(), agent);
     }
     return null;
   }
 
+  private hostModels(): readonly ModelOption[] {
+    return this.hostRegistry.get(this.hostId)?.getInfo().models ?? MODEL_OPTIONS;
+  }
+
   private handleFastCommand(arg: string, agent: AgentEntry): string {
     const model = agent.info.model;
     const name = agent.info.name;
-    if (!supportsFastMode(model) || !agent.session.setFastMode) {
+    if (!supportsFastMode(model, this.hostModels()) || !agent.session.setFastMode) {
       return `**${name}** (${model}) does not support fast mode.`;
     }
     const current = Boolean(agent.session.getState().config.fast);
@@ -1177,7 +1182,10 @@ export class Workspace {
   // the server only remembers the text for display.
   private handleGoalCommand(arg: string, agent: AgentEntry): CommandOutcome {
     const name = agent.info.name;
-    if (backendForModel(agent.info.model) !== "codex" || !agent.session.setGoal) {
+    if (
+      backendForModel(agent.info.model, this.hostModels()) !== "codex" ||
+      !agent.session.setGoal
+    ) {
       return `**${name}** (${agent.info.model}) does not support goals; they are a Codex feature.`;
     }
     const current = agent.session.getState().config.goal ?? null;
@@ -1212,9 +1220,10 @@ export class Workspace {
   // session, nor a Cursor agent), and only where the session can change it.
   private handleModelCommand(arg: string, agent: AgentEntry): string {
     const { name, model: current } = agent.info;
-    const backend = backendForModel(current);
-    const choices = MODEL_OPTIONS.filter((m) => m.backend === backend);
-    const label = (id: string) => MODEL_OPTIONS.find((m) => m.id === id)?.label ?? id;
+    const catalog = this.hostModels();
+    const backend = backendForModel(current, catalog);
+    const choices = catalog.filter((m) => m.backend === backend);
+    const label = (id: string) => catalog.find((m) => m.id === id)?.label ?? id;
     if (!arg) {
       return [
         `**${name}** runs on **${label(current)}** (\`${current}\`).`,
@@ -1226,7 +1235,7 @@ export class Workspace {
     const next = arg;
     if (next === current) return `**${name}** already runs on **${label(current)}**.`;
     if (this.task && !choices.some((m) => m.id === next)) return "Unknown conversation model.";
-    if (backendForModel(next) !== backend) {
+    if (backendForModel(next, catalog) !== backend) {
       const [kind, of] = {
         claude: ["Claude session", "Claude"],
         codex: ["Codex thread", "Codex"],
@@ -1241,16 +1250,18 @@ export class Workspace {
     }
     // The effort carries over where the new model declares it, else it starts
     // as a fresh agent on that model would; fast mode where it has one.
-    const declared = effortLevelsForModel(next);
+    const declared = effortLevelsForModel(next, catalog);
     const effort = agent.session.getState().config.effort;
     const keep =
-      effort && declared.includes(effort) ? effort : (defaultEffortForModel(next) ?? undefined);
-    const fast = Boolean(agent.session.getState().config.fast) && supportsFastMode(next);
+      effort && declared.includes(effort)
+        ? effort
+        : (defaultEffortForModel(next, catalog) ?? undefined);
+    const fast = Boolean(agent.session.getState().config.fast) && supportsFastMode(next, catalog);
     agent.session.setModel(next, keep, fast);
     agent.session.setProviderEnv?.(this.cb?.sessionEnv?.(next, agent.info.account));
     agent.info.model = next;
     this.cb?.onAgentUpdated?.(this.id, this.agentInfo(agent));
-    const known = MODEL_OPTIONS.some((m) => m.id === next);
+    const known = catalog.some((m) => m.id === next);
     return [
       `**${name}** moves from ${label(current)} to **${label(next)}**; the conversation carries over. ${this.appliesWhen(agent)}`,
       ...(known
@@ -1264,7 +1275,7 @@ export class Workspace {
 
   private handleEffortCommand(arg: string, agent: AgentEntry): string {
     const model = agent.info.model;
-    const levels = effortLevelsForModel(model);
+    const levels = effortLevelsForModel(model, this.hostModels());
     if (levels.length === 0) {
       return `**${agent.info.name}** (${model}) does not support effort levels.`;
     }
@@ -1972,7 +1983,7 @@ export class Workspace {
       state: this.agentState(a),
       activity: a.activity ?? null,
       effort: a.session.getState().config.effort ?? null,
-      effortLevels: effortLevelsForModel(a.info.model),
+      effortLevels: effortLevelsForModel(a.info.model, this.hostModels()),
       fast: Boolean(a.session.getState().config.fast),
       goal: a.session.getState().config.goal ?? null,
       backgroundTasks: a.session.backgroundTaskList ?? [],

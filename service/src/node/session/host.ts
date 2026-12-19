@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { taskConfig } from "../../workspace/tasks";
 import { windowsPermissions } from "../platform/windows-permissions";
 import type { Host, HostInfo, HostSessionHandle } from "../../protocol/host";
+import type { ModelOption } from "../../config/presets";
 import { ClaudeSession } from "./claude";
 import type { SessionConfig, SessionState } from "../../protocol/session";
 import { CodexSession } from "./codex";
@@ -26,6 +27,7 @@ export class LocalHost implements Host {
     label: string,
     private readonly shares?: () => HostInfo["shares"],
     private readonly base?: string,
+    private readonly models?: () => readonly ModelOption[],
   ) {
     this.id = id;
     this.label = label;
@@ -39,6 +41,7 @@ export class LocalHost implements Host {
       connected: this.connected,
       ...(this.base && { taskChat: true }),
       ...(this.shares && { shares: this.shares() }),
+      ...(this.models && { models: [...this.models()] }),
     };
   }
 
@@ -46,11 +49,11 @@ export class LocalHost implements Host {
     if (config.task) config = this.restricted(agentId, config);
     const session =
       config.backend === "codex"
-        ? new CodexSession(config)
+        ? new CodexSession(config, this.models)
         : config.backend === "cursor"
           ? new CursorSession(config)
           : config.backend === "agy"
-            ? new AgySession(config)
+            ? new AgySession(config, this.models)
             : config.backend === "qoder"
               ? new QoderSession(config)
               : new ClaudeSession(config);
@@ -61,7 +64,7 @@ export class LocalHost implements Host {
   private restrictDir?: ReturnType<typeof windowsPermissions>;
   private restricted(id: string, config: SessionConfig) {
     if (!this.base) throw Error("Conversation directory unavailable");
-    const safe = taskConfig(config.model ?? "", config);
+    const safe = taskConfig(config.model ?? "", config, this.models?.());
     let dir = this.base;
     for (const segment of [".agent-team", "tasks", createHash("sha256").update(id).digest("hex")]) {
       dir = join(dir, segment);
@@ -87,11 +90,11 @@ export class LocalHost implements Host {
     if (state.config.task) state = { ...state, config: this.restricted(agentId, state.config) };
     const session =
       state.config.backend === "codex"
-        ? CodexSession.fromState(state)
+        ? CodexSession.fromState(state, this.models)
         : state.config.backend === "cursor"
           ? CursorSession.fromState(state)
           : state.config.backend === "agy"
-            ? AgySession.fromState(state)
+            ? AgySession.fromState(state, this.models)
             : state.config.backend === "qoder"
               ? QoderSession.fromState(state)
               : ClaudeSession.fromState(state);

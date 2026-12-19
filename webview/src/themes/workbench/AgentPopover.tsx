@@ -32,7 +32,7 @@ export function AgentPopover(props: ThemeProps) {
   useTransient(tree.closeUpgrade, tree.upgradeOpen);
   if (!ws) return null;
 
-  const models = ws.task ? session.conversationModels : server.models;
+  const models = ws.task ? session.conversationModels : session.deviceModels;
   if (tree.upgradeOpen) {
     return (
       <div className="wb-stream-dialogs">
@@ -51,6 +51,8 @@ export function AgentPopover(props: ThemeProps) {
         models={models}
         presets={server.presets}
         accounts={session.agentAccounts}
+        onRefreshModels={session.refreshDeviceModels}
+        refreshingModels={session.refreshingModels}
         close={() => session.setAddAgentFor(null)}
         add={(name, model, preset, account, effort) =>
           session.addAgent(
@@ -132,6 +134,18 @@ function AgentMenu({ controllers, server, models }: ThemeProps & { models: Model
       <div className="wb-agent-popover-head">
         <strong>Session Agents</strong>
         <div>
+          {!archived && connected && (
+            <button
+              type="button"
+              className="wb-head-action"
+              aria-label="Refresh models"
+              title={session.refreshingModels ? "Refreshing models…" : "Refresh models"}
+              disabled={session.refreshingModels}
+              onClick={session.refreshDeviceModels}
+            >
+              {session.refreshingModels ? "Refreshing…" : "Refresh models"}
+            </button>
+          )}
           {!archived && (
             <button
               type="button"
@@ -319,12 +333,16 @@ function AddAgentForm({
   models,
   presets,
   accounts,
+  onRefreshModels,
+  refreshingModels = false,
   close,
   add,
 }: {
   models: ModelOption[];
   presets: AgentPreset[];
   accounts: string[];
+  onRefreshModels?: () => void;
+  refreshingModels?: boolean;
   close: () => void;
   add: (
     name: string,
@@ -406,6 +424,8 @@ function AddAgentForm({
               value={model}
               open={modelOpen}
               onOpenChange={setModelOpen}
+              onRefresh={onRefreshModels}
+              refreshing={refreshingModels}
               onChange={(next) => {
                 setModel(next);
                 if (!effortOf(models, next).levels.includes(effort)) setEffort("");

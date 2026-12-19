@@ -321,6 +321,8 @@ export function WorkspaceDialogs({
         preferredHostId={startHost ?? workerTargets.preferred}
         connected={connected}
         models={server.models}
+        onRefreshModels={server.refreshModels}
+        refreshingModels={server.refreshingModels}
         onCreate={
           tree.canCreateConversation
             ? (name, host, model, effort) =>

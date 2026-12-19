@@ -103,7 +103,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
     missingDevice,
     isTaskWs,
     conversation,
+    deviceModels,
     conversationModels,
+    refreshDeviceModels,
+    refreshingModels,
     sessionLinks,
     member,
     memberId,
@@ -1704,6 +1707,8 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
             preferredHostId={tree.startHost ?? workerTargets.preferred}
             connected={connected}
             models={models}
+            onRefreshModels={server.refreshModels}
+            refreshingModels={server.refreshingModels}
             onClose={closeStart}
             onCreate={tree.canCreateConversation ? tree.createConversation : undefined}
           />
@@ -1765,7 +1770,9 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
             expressive={expressive}
             session={activeWs}
             connected={connected}
-            models={isTaskWs ? conversationModels : models}
+            models={isTaskWs ? conversationModels : deviceModels}
+            onRefreshModels={refreshDeviceModels}
+            refreshingModels={refreshingModels}
             actions={agentActions}
             anchor={agentPopover.anchor}
             align={agentPopover.align}
@@ -1809,8 +1816,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
           <AddAgentDialog
             expressive={expressive}
             presets={presets}
-            models={isTaskWs ? conversationModels : models}
+            models={isTaskWs ? conversationModels : deviceModels}
             accounts={agentAccounts}
+            onRefreshModels={connected ? refreshDeviceModels : undefined}
+            refreshingModels={refreshingModels}
             onClose={() => setAddAgentFor(null)}
             onAdd={(name, model, avatar, color, account, effort) =>
               addAgent(addAgentFor, name, model, avatar, color, account, effort)

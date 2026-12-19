@@ -1,11 +1,11 @@
 import { taskModels } from "../core/conversation";
 import { deviceLabel } from "../core/device-label";
 import { BACKEND_GROUPS } from "./ModelPicker";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
 import type { HostInfo, ModelOption } from "../state/useServer";
 
-type TaskHost = Pick<HostInfo, "id" | "label" | "connected"> & { taskChat?: boolean };
+type TaskHost = Pick<HostInfo, "id" | "label" | "connected" | "models"> & { taskChat?: boolean };
 
 type Choice = { backend: string; model: string; effort: string };
 const empty: Choice = { backend: "", model: "", effort: "" };
@@ -39,6 +39,8 @@ export function TaskDialog({
   models,
   connected,
   preferredHostId,
+  onRefreshModels,
+  refreshingModels,
   onCreate,
   onClose,
 }: {
@@ -47,9 +49,12 @@ export function TaskDialog({
   models: ModelOption[];
   connected: boolean;
   preferredHostId?: string;
+  onRefreshModels?: (hostId: string) => void;
+  refreshingModels?: Record<string, boolean>;
   onCreate?: (name: string, hostId: string, model: string, effort?: string) => void | boolean;
   onClose: () => void;
 }) {
+  const modelSelectId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   useDialogKeys(nameRef, onClose);
   const overlay = useOverlayDismiss(onClose);
@@ -79,8 +84,10 @@ export function TaskDialog({
   }, [hostId, hosts, chooseDevice, preferredHostId]);
 
   const chosen = hosts.find((h) => h.id === hostId);
-  const compatible = taskModels(models, !!chosen?.taskChat);
+  const deviceModels = chosen?.models?.length ? chosen.models : models;
+  const compatible = taskModels(deviceModels, !!chosen?.taskChat);
   const chosenReady = !!chosen && chosen.connected && !!chosen.taskChat;
+  const refreshing = !!(hostId && refreshingModels?.[hostId]);
   const selected = compatible.find((m) => m.id === choice.model && m.backend === choice.backend);
   const levels = selected?.effortLevels ?? [];
   const effort = levels.includes(choice.effort) ? choice.effort : "";
@@ -154,17 +161,31 @@ export function TaskDialog({
             ))}
           </select>
         </label>
-        <label className="dialog-field">
-          <span>
-            Model
-            {selected && (
-              <span aria-hidden="true">
-                {" "}
-                · {BACKEND_GROUPS.find((g) => g.backend === selected.backend)?.label}
-              </span>
+        <div className="dialog-field">
+          <div className="model-field-head">
+            <label htmlFor={modelSelectId}>
+              Model
+              {selected && (
+                <span aria-hidden="true">
+                  {" "}
+                  · {BACKEND_GROUPS.find((g) => g.backend === selected.backend)?.label}
+                </span>
+              )}
+            </label>
+            {onRefreshModels && (
+              <button
+                type="button"
+                className="model-refresh-btn"
+                aria-label="Refresh models"
+                disabled={!connected || !onCreate || !chosenReady || refreshing}
+                onClick={() => hostId && onRefreshModels(hostId)}
+              >
+                {refreshing ? "Refreshing…" : "Refresh models"}
+              </button>
             )}
-          </span>
+          </div>
           <select
+            id={modelSelectId}
             aria-label="Model"
             value={selected?.id ?? ""}
             disabled={!connected || !onCreate || !chosenReady}
@@ -189,7 +210,7 @@ export function TaskDialog({
               ) : null;
             })}
           </select>
-        </label>
+        </div>
         {levels.length > 0 && (
           <label className="dialog-field">
             <span>Reasoning effort</span>

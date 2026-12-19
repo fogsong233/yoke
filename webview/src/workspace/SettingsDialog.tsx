@@ -3,6 +3,7 @@ import { Surface } from "../ui/Surface";
 import { memo, startTransition, useEffect, useRef, useState } from "react";
 import type { HostInfo, ModelOption } from "../state/useServer";
 import { effortOf } from "./EffortSelect";
+import { modelsForHost } from "./ModelPicker";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
 import { PeerStatus, type PeerWorkspace } from "./PeerStatus";
 import { Appearance } from "./Appearance";
@@ -43,6 +44,8 @@ export const SettingsDialog = memo(function SettingsDialog({
   selectedTab,
   onTab,
   models,
+  onRefreshModels,
+  refreshingModels,
   onClose,
 }: {
   hosts?: HostInfo[];
@@ -53,6 +56,8 @@ export const SettingsDialog = memo(function SettingsDialog({
   selectedTab?: string;
   onTab?: (tab: string) => void;
   models: ModelOption[];
+  onRefreshModels?: (hostId?: string) => void;
+  refreshingModels?: Record<string, boolean>;
   onClose: () => void;
 }) {
   const firstOnline = hosts?.find((h) => h.connected)?.id;
@@ -314,7 +319,10 @@ export const SettingsDialog = memo(function SettingsDialog({
   const projects = editor("projects");
   const model = String(projects.values.model ?? "");
   const effort = String(projects.values.effort ?? "");
-  const { levels } = effortOf(models, model);
+  const deviceModels = modelsForHost(hosts ?? [], host || undefined, models);
+  const { levels } = effortOf(deviceModels, model);
+  const targetHostId = host || (hosts?.length === 1 ? hosts[0].id : undefined);
+  const refreshing = !!(targetHostId && refreshingModels?.[targetHostId]);
   const browser = editor("browser");
   const auth = editor("auth");
   return (
@@ -388,23 +396,39 @@ export const SettingsDialog = memo(function SettingsDialog({
               {!center && (
                 <>
                   <p className="dialog-body">Defaults for new project leads and workers.</p>
-                  <label className="dialog-field">
-                    <span>Model</span>
+                  <div className="dialog-field">
+                    <div className="model-field-head">
+                      <span>Model</span>
+                      {onRefreshModels && connected && (
+                        <button
+                          type="button"
+                          className="model-refresh-btn"
+                          aria-label="Refresh models"
+                          disabled={offline || refreshing}
+                          onClick={() => onRefreshModels(targetHostId)}
+                        >
+                          {refreshing ? "Refreshing…" : "Refresh models"}
+                        </button>
+                      )}
+                    </div>
                     <select
+                      aria-label="Model"
                       value={model}
                       onChange={(e) =>
                         projects.update({ model: e.target.value || null, effort: null })
                       }
                     >
                       <option value="">System default</option>
-                      {model && !models.some((m) => m.id === model) && <option>{model}</option>}
-                      {models.map((m) => (
+                      {model && !deviceModels.some((m) => m.id === model) && (
+                        <option>{model}</option>
+                      )}
+                      {deviceModels.map((m) => (
                         <option value={m.id} key={m.id}>
                           {m.label}
                         </option>
                       ))}
                     </select>
-                  </label>
+                  </div>
                   {(levels.length > 0 || effort) && (
                     <label className="dialog-field">
                       <span>Reasoning effort</span>

@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as readline from "readline";
-import { StringDecoder } from "string_decoder";
+import { StringDecoder } from "node:string_decoder";
 import type { RpcMessage, Transport } from "./codex-rpc";
 
 // `agy acp`: the Agent Client Protocol (v1: JSON-RPC 2.0, one message per
@@ -289,7 +289,16 @@ export interface PromptResponse {
   usage?: PromptUsage;
 }
 
+export interface AvailableModel {
+  modelId: string;
+  name?: string;
+}
+
 export interface SessionResponse {
   sessionId?: string;
   configOptions?: ConfigOption[];
+  models?: {
+    availableModels?: AvailableModel[];
+    currentModelId?: string;
+  };
 }

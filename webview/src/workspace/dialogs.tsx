@@ -118,6 +118,8 @@ export function AddAgentDialog({
   presets,
   models,
   accounts,
+  onRefreshModels,
+  refreshingModels = false,
   onClose: close,
   onAdd,
 }: {
@@ -125,6 +127,8 @@ export function AddAgentDialog({
   presets: AgentPreset[];
   models: ModelOption[];
   accounts: string[];
+  onRefreshModels?: () => void;
+  refreshingModels?: boolean;
   onClose: () => void;
   onAdd: (
     name: string,
@@ -197,6 +201,8 @@ export function AddAgentDialog({
           open={modelOpen}
           onOpenChange={setModelOpen}
           onChange={chooseModel}
+          onRefresh={onRefreshModels}
+          refreshing={refreshingModels}
         />
       </div>
       {effortOf(models, model).levels.length > 0 && (

@@ -316,6 +316,24 @@ export class Panel {
       await this.target(m.hostId).request("account", { account: m.account ?? null });
       return;
     }
+    if (m.type === "refresh_models") {
+      let resolvedHostId = m.hostId;
+      try {
+        const host = this.target(m.hostId);
+        resolvedHostId = host.id;
+        await host.request("refresh_models", {});
+        this.send(socket, { type: "models_refreshed", hostId: host.id, ok: true });
+      } catch (e) {
+        this.send(socket, {
+          type: "models_refreshed",
+          hostId: resolvedHostId,
+          ok: false,
+          error: e instanceof Error ? e.message : "Failed to refresh models",
+        });
+        throw e;
+      }
+      return;
+    }
     if (m.type === "search") {
       const query = m.query ?? "";
       const results = await Promise.all([

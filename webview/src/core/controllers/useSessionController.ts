@@ -4,6 +4,7 @@ import type { AgentPopoverActions } from "../../workspace/AgentPopover";
 import { isAgentActive } from "../../workspace/agents";
 import { taskModels } from "../conversation";
 import { deviceLabel } from "../device-label";
+import { modelsForHost } from "../../workspace/ModelPicker";
 import { useFlag } from "../navigation";
 import type { Drafts } from "./useDrafts";
 import type { InspectorController } from "./useInspectorController";
@@ -150,10 +151,20 @@ export function useSessionController(
   const memberId = member?.id;
   const isAnyRunning = activeWs?.agents.some(isAgentActive) ?? false;
   const deviceName = device ? deviceLabel(device, server.hosts) : activeWs?.hostId;
-  const conversationModels = useMemo(
-    () => taskModels(server.models, !!device?.taskChat),
-    [server.models, device?.taskChat],
+  const activeHostId = activeWs?.hostId;
+  const { refreshModels } = server;
+  const deviceModels = useMemo(
+    () => modelsForHost(server.hosts, activeHostId, server.models),
+    [server.hosts, activeHostId, server.models],
   );
+  const conversationModels = useMemo(
+    () => taskModels(deviceModels, !!device?.taskChat),
+    [deviceModels, device?.taskChat],
+  );
+  const refreshDeviceModels = useCallback(() => {
+    if (activeHostId) refreshModels(activeHostId);
+  }, [activeHostId, refreshModels]);
+  const refreshingModels = !!(activeHostId && server.refreshingModels[activeHostId]);
 
   const addAgentFor = nav.route.add;
   const setAddAgentFor = useCallback(
@@ -391,7 +402,10 @@ export function useSessionController(
     activeWs,
     activeProject,
     conversation,
+    deviceModels,
     conversationModels,
+    refreshDeviceModels,
+    refreshingModels,
     isTaskWs: !!activeWs?.task,
     device,
     deviceName,

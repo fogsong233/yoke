@@ -490,9 +490,13 @@ export const LEGACY_MODELS: ModelOption[] = [
   },
 ];
 
-export function findModelOption(modelId: string): ModelOption | undefined {
+export function findModelOption(
+  modelId: string,
+  models?: readonly ModelOption[],
+): ModelOption | undefined {
   const base = modelId.replace(/\[1m\]$/, "");
-  for (const list of [MODEL_OPTIONS, LEGACY_MODELS]) {
+  const lists = models ? [models, MODEL_OPTIONS, LEGACY_MODELS] : [MODEL_OPTIONS, LEGACY_MODELS];
+  for (const list of lists) {
     const hit = list.find((m) => m.id === modelId) ?? list.find((m) => m.id === base);
     if (hit) return hit;
   }
@@ -501,16 +505,16 @@ export function findModelOption(modelId: string): ModelOption | undefined {
 
 // An id in neither list is a Claude model newer than both (tried with /model
 // before it is added): it gets what current Claude models have.
-function isNewClaude(modelId: string): boolean {
-  return !findModelOption(modelId) && modelId.startsWith("claude-");
+function isNewClaude(modelId: string, models?: readonly ModelOption[]): boolean {
+  return !findModelOption(modelId, models) && modelId.startsWith("claude-");
 }
 
-export function backendForModel(modelId: string): Backend {
-  const known = findModelOption(modelId)?.backend;
-  if (known) return known;
+export function backendForModel(modelId: string, models?: readonly ModelOption[]): Backend {
   if (modelId.startsWith(CURSOR_PREFIX)) return "cursor";
   if (modelId.startsWith("qoder/")) return "qoder";
   if (modelId.startsWith(AGY_PREFIX)) return "agy";
+  const known = findModelOption(modelId, models)?.backend;
+  if (known) return known;
   return modelId.startsWith("gpt-") ? "codex" : "claude";
 }
 
@@ -520,9 +524,10 @@ export function cursorModel(
   modelId: string,
   effort: string | undefined,
   fast: boolean | undefined,
+  models?: readonly ModelOption[],
 ): { id: string; params?: Array<{ id: string; value: string }> } {
   const id = modelId.startsWith(CURSOR_PREFIX) ? modelId.slice(CURSOR_PREFIX.length) : modelId;
-  const opt = findModelOption(modelId);
+  const opt = findModelOption(modelId, models);
   const params: Array<{ id: string; value: string }> = [];
   const level = effort ?? opt?.defaultEffort;
   if (opt?.cursorParams?.effort && level)
@@ -543,8 +548,11 @@ export function codexModelId(modelId: string): string {
 }
 
 // Context window to configure for a codex model, or null for the CLI default.
-export function codexContextWindow(modelId: string): number | null {
-  const opt = findModelOption(modelId);
+export function codexContextWindow(
+  modelId: string,
+  models?: readonly ModelOption[],
+): number | null {
+  const opt = findModelOption(modelId, models);
   if (opt?.backend !== "codex" || !opt.contextWindow) return null;
   // Only the 1M variants need an override; the plain ids use the CLI default.
   return /\[1m\]$/.test(modelId) ? opt.contextWindow : null;
@@ -552,10 +560,14 @@ export function codexContextWindow(modelId: string): number | null {
 
 // Known input context window for a Claude model before a turn's result
 // reports modelUsage.contextWindow authoritatively.
-export function claudeContextWindow(modelId: string | undefined): number | null {
+export function claudeContextWindow(
+  modelId: string | undefined,
+  models?: readonly ModelOption[],
+): number | null {
   if (!modelId) return null;
   if (/\[1m\]$/.test(modelId)) return CLAUDE_CONTEXT_1M;
-  for (const list of [MODEL_OPTIONS, LEGACY_MODELS]) {
+  const lists = models ? [models, MODEL_OPTIONS, LEGACY_MODELS] : [MODEL_OPTIONS, LEGACY_MODELS];
+  for (const list of lists) {
     const exact = list.find((m) => m.id === modelId);
     if (exact?.backend === "claude" && exact.contextWindow) return exact.contextWindow;
   }
@@ -564,37 +576,43 @@ export function claudeContextWindow(modelId: string | undefined): number | null 
 
 // Fast mode: Claude runs it via the SDK's fastMode option (models that lack
 // it report a disabled reason at init); codex needs a service tier.
-export function supportsFastMode(modelId: string): boolean {
-  const opt = findModelOption(modelId);
-  if (!opt) return isNewClaude(modelId);
+export function supportsFastMode(modelId: string, models?: readonly ModelOption[]): boolean {
+  const opt = findModelOption(modelId, models);
+  if (!opt) return isNewClaude(modelId, models);
   if (opt.backend === "cursor") return Boolean(opt.cursorParams?.fast);
   return opt.backend === "claude" ? opt.id.startsWith("claude-") : Boolean(opt.fastTier);
 }
 
-export function codexFastTier(modelId: string): string | null {
-  return findModelOption(modelId)?.fastTier ?? null;
+export function codexFastTier(modelId: string, models?: readonly ModelOption[]): string | null {
+  return findModelOption(modelId, models)?.fastTier ?? null;
 }
 
 // Effort a fresh agent on this model runs at: the preset's initial level,
 // else the backend default when we know it.
-export function defaultEffortForModel(modelId: string): string | null {
-  const opt = findModelOption(modelId);
+export function defaultEffortForModel(
+  modelId: string,
+  models?: readonly ModelOption[],
+): string | null {
+  const opt = findModelOption(modelId, models);
   return opt?.effort ?? opt?.defaultEffort ?? null;
 }
 
 // A Cursor or agy model the list lacks gets none: which levels it takes
 // only the list names.
-export function effortLevelsForModel(modelId: string): string[] {
+export function effortLevelsForModel(modelId: string, models?: readonly ModelOption[]): string[] {
   if (modelId.startsWith("qoder/")) return [];
-  const known = findModelOption(modelId)?.effortLevels;
+  const known = findModelOption(modelId, models)?.effortLevels;
   if (known) return known;
   return modelId.startsWith(CURSOR_PREFIX) || modelId.startsWith(AGY_PREFIX) ? [] : EFFORT_FIVE;
 }
 
 // Adaptive thinking (with a display option) is a Claude 4.6+ feature; codex
 // models carry effort levels too, so gate on backend as well.
-export function supportsAdaptiveThinking(modelId: string): boolean {
-  const opt = findModelOption(modelId);
-  if (!opt) return isNewClaude(modelId);
+export function supportsAdaptiveThinking(
+  modelId: string,
+  models?: readonly ModelOption[],
+): boolean {
+  const opt = findModelOption(modelId, models);
+  if (!opt) return isNewClaude(modelId, models);
   return opt.backend === "claude" && (opt.effortLevels?.length ?? 0) > 0;
 }
