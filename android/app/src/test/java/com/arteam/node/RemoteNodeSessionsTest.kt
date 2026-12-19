@@ -115,6 +115,9 @@ class RemoteNodeSessionsTest {
         val one = send("permitted")
         val two = send("other")
         val three = send("restricted")
+        one.take("thread/start")
+        two.take("thread/start")
+        three.take("thread/start")
         assertEquals(granted, one.launch.scope.permit)
         assertNull(two.launch.scope.permit)
         assertNull(three.launch.scope.permit)
@@ -168,7 +171,7 @@ class RemoteNodeSessionsTest {
         assertEquals("${dest.path}\n${dest.path}", input.getJSONObject(0).string("text"))
         if (File.separatorChar == '/') assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(dest.toPath())))
         server.complete()
-        drain()
+        waitIdle()
         repeat(100) { if (dest.exists()) Thread.sleep(5) }
         assertFalse(dest.exists())
         assertThrows(IllegalArgumentException::class.java) { TurnUploads(temp.root).prompt("", json("../auth.json" to "aGk=")) }

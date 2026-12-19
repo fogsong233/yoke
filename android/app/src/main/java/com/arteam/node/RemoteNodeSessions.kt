@@ -178,7 +178,10 @@ internal class RemoteNodeSessions(
                         { frame -> schedule { notification(frame) } },
                         { schedule { finish(stream("error", "Codex exited before the turn finished")) } }))
                     runtime = server
-                    check(valid())
+                    if (!valid()) {
+                        server.close()
+                        return@execute
+                    }
                     server.initialize()
                     check(valid())
                     if (interrupt) return@execute
