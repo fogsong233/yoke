@@ -94,6 +94,8 @@ internal data class CenterStatus(val phase: CenterPhase = CenterPhase.UNCONFIGUR
 internal fun centerCapabilities(selection: CodexSelection, quota: JSONObject? = null) = json(
     "taskChat" to true,
     "codexOnly" to true,
+    "peerPool" to 1,
+    "peerMedia" to true,
     "accounts" to jsonArray(emptyList()),
     "defaultAccount" to null,
     "projects" to selection.projects(),

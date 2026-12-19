@@ -75,6 +75,18 @@ internal class NodeStore(context: Context, name: String = "node.db") :
         setSetting(writableDatabase, "codex_selection", selection.wire().toString())
     }
 
+    fun trustCenterControl(): Boolean = setting(writableDatabase, "trust_center_control") == "true"
+
+    fun setTrustCenterControl(enabled: Boolean) {
+        setSetting(writableDatabase, "trust_center_control", enabled.toString())
+    }
+
+    fun shareSystemAudio(): Boolean = setting(writableDatabase, "share_system_audio") == "true"
+
+    fun setShareSystemAudio(enabled: Boolean) {
+        setSetting(writableDatabase, "share_system_audio", enabled.toString())
+    }
+
     // Check the Center snapshot version and commit the patch under one writer lock.
     fun updateCodexSelection(change: (CodexSelection) -> CodexSelection): CodexSelection = transaction { db ->
         change(codexSelection(db)).also { setSetting(db, "codex_selection", it.wire().toString()) }

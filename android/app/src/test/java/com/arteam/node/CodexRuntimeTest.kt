@@ -91,6 +91,7 @@ class CodexRuntimeTest {
         assertEquals(setOf("memories", "multi_agent_v2"), enabled)
         assertTrue(command.contains("web_search=\"live\""))
         assertTrue(command.contains("approval_policy=\"never\""))
+        assertTrue(command.contains("features.code_mode=false"))
         assertTrue(command.contains("mcp_servers.android.url=\"${endpoint.url}\""))
         assertTrue(command.contains("mcp_servers.android.bearer_token_env_var=\"ARTEAM_MCP_TOKEN\""))
         assertFalse(command.any { "private-bearer" in it || "secret" in it })

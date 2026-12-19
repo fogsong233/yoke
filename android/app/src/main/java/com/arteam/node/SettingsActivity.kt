@@ -66,11 +66,13 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +84,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -130,6 +133,17 @@ internal class SettingsActivity : ComponentActivity() {
         if (service != null) send(NodeIpc.SETTINGS_REFRESH)
     }
 
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            send(NodeIpc.SETTINGS_SET_SHARE_AUDIO) { putBoolean("enabled", true) }
+        } else {
+            send(NodeIpc.SETTINGS_SET_SHARE_AUDIO) { putBoolean("enabled", false) }
+            toast("未授予音频权限，屏幕共享将仅传输画面")
+        }
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         configureImmersiveEdgeToEdge(this)
@@ -166,6 +180,10 @@ internal class SettingsActivity : ComponentActivity() {
                     onNotifications = ::requestNotifications,
                     onBattery = guide::battery,
                     onDeveloperOptions = guide::developerOptions,
+                    onToggleTrustCenter = { enabled ->
+                        send(NodeIpc.SETTINGS_SET_TRUST_CONTROL) { putBoolean("enabled", enabled) }
+                    },
+                    onToggleShareAudio = ::toggleShareAudio,
                 )
             }
         }
@@ -310,6 +328,22 @@ internal class SettingsActivity : ComponentActivity() {
         toast("诊断日志已复制")
     }
 
+    private fun toggleShareAudio(enabled: Boolean) {
+        if (!enabled) {
+            send(NodeIpc.SETTINGS_SET_SHARE_AUDIO) { putBoolean("enabled", false) }
+            return
+        }
+        if (Build.VERSION.SDK_INT < 29) {
+            toast("共享系统音频需要 Android 10 或更高版本")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            send(NodeIpc.SETTINGS_SET_SHARE_AUDIO) { putBoolean("enabled", true) }
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     private fun requestNotifications() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
@@ -354,6 +388,8 @@ private fun SettingsScreen(
     onNotifications: () -> Unit,
     onBattery: () -> Unit,
     onDeveloperOptions: () -> Unit,
+    onToggleTrustCenter: (Boolean) -> Unit,
+    onToggleShareAudio: (Boolean) -> Unit,
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -402,8 +438,16 @@ private fun SettingsScreen(
                 }
                 PairingCard(state, pairing, onSaveCenter)
                 CodexCard(state, onStartLogin, onCancelLogin, onOpenBrowser, onCopyCode, onSaveModel)
-                PermissionsCard(state.permissions, onStopProjection, onAccessibility, onOverlay,
-                    onAllFilesAccess, onNotifications)
+                PermissionsCard(
+                    state = state,
+                    onStopProjection = onStopProjection,
+                    onAccessibility = onAccessibility,
+                    onOverlay = onOverlay,
+                    onFiles = onAllFilesAccess,
+                    onNotifications = onNotifications,
+                    onToggleTrustCenter = onToggleTrustCenter,
+                    onToggleShareAudio = onToggleShareAudio,
+                )
                 AdvancedCard(state, developerHint, onCopyDiagnostics, onStartLogin, onBattery, onDeveloperOptions)
             }
         }
@@ -600,19 +644,23 @@ private fun LoginCard(login: LoginPrompt, onBrowser: (String) -> Unit, onCopy: (
 
 @Composable
 private fun PermissionsCard(
-    permissions: DevicePermissions,
-    onStop: () -> Unit,
+    state: SettingsSnapshot,
+    onStopProjection: () -> Unit,
     onAccessibility: () -> Unit,
     onOverlay: () -> Unit,
     onFiles: () -> Unit,
     onNotifications: () -> Unit,
+    onToggleTrustCenter: (Boolean) -> Unit,
+    onToggleShareAudio: (Boolean) -> Unit,
 ) {
+    val permissions = state.permissions
+    val audioSupported = Build.VERSION.SDK_INT >= 29
     SectionCard("屏幕共享与系统权限", Icons.Rounded.Security) {
         Spacer(Modifier.height(8.dp))
         SettingRow(Icons.Rounded.Cast, "屏幕共享", permissions.sharingLabel, active = permissions.projection) {
             if (permissions.projection) {
                 Button(
-                    onClick = onStop,
+                    onClick = onStopProjection,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
@@ -620,6 +668,38 @@ private fun PermissionsCard(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 ) { Text("停止共享") }
             }
+        }
+        HorizontalDivider(Modifier.padding(start = 36.dp))
+        SettingRow(
+            icon = Icons.Rounded.VerifiedUser,
+            title = "允许当前已配对 Center 直接远程接管",
+            detail = "设备已解锁且无障碍与屏幕共享就绪时，免确认接受人工接管。锁屏、急停条或断链仍会立即撤权；AI 控制仍需独立确认。",
+            active = state.trustCenterControl,
+            detailMaxLines = 3,
+        ) {
+            Switch(
+                checked = state.trustCenterControl,
+                onCheckedChange = onToggleTrustCenter,
+            )
+        }
+        HorizontalDivider(Modifier.padding(start = 36.dp))
+        SettingRow(
+            icon = Icons.Rounded.Mic,
+            title = "共享系统音频",
+            detail = when {
+                !audioSupported -> "需要 Android 10 或更高版本，当前仅推视频轨"
+                state.shareSystemAudio && permissions.audioCapture -> "已开启，通过 WebRTC 发送设备播放音频"
+                state.shareSystemAudio -> "未授予音频权限，已自动降级为纯视频"
+                else -> "默认关闭；开启后将请求音频采集权限（仅共享系统声音）"
+            },
+            active = audioSupported && state.shareSystemAudio && permissions.audioCapture,
+            detailMaxLines = 2,
+        ) {
+            Switch(
+                checked = audioSupported && state.shareSystemAudio,
+                onCheckedChange = onToggleShareAudio,
+                enabled = audioSupported,
+            )
         }
         PermissionRow(Icons.Rounded.AccessibilityNew, "无障碍服务", permissions.accessibility, onAccessibility)
         PermissionRow(Icons.Rounded.Layers, "悬浮急停条", permissions.overlay, onOverlay)
@@ -651,7 +731,7 @@ private fun PermissionRow(icon: ImageVector, title: String, enabled: Boolean?, o
 @Composable
 private fun SettingRow(
     icon: ImageVector, title: String, detail: String,
-    active: Boolean = false, click: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null,
+    active: Boolean = false, detailMaxLines: Int = 1, click: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null,
 ) {
     val action = if (click != null) Modifier.clickable(role = Role.Button, onClick = click) else Modifier
     Row(Modifier.fillMaxWidth().then(action).heightIn(min = 68.dp).padding(vertical = 10.dp),
@@ -664,7 +744,7 @@ private fun SettingRow(
             Text(detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (active) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                maxLines = detailMaxLines, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
         if (trailing != null) trailing()

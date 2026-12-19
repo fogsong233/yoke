@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.view.Surface
 import android.view.WindowManager
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -50,6 +51,13 @@ internal open class ScreenCaptureManager(
     private var latestTimestamp = 0L
     private var scratch = ByteBuffer.allocate(0)
     private var callback: MediaProjection.Callback? = null
+    private var videoSurface: Surface? = null
+    private var videoProfile: PeerVideoProfile? = null
+    private var onVideoSize: ((Int, Int) -> Unit)? = null
+    private var onProjectionCallback: ((MediaProjection?) -> Unit)? = null
+    private var activeVideoWidth = 0
+    private var activeVideoHeight = 0
+    private var displayOnVideo = false
     private val endBurst = Runnable { updateDemand() }
     private val flushFrame = Runnable { flushAvailableFrame() }
 
@@ -81,6 +89,7 @@ internal open class ScreenCaptureManager(
                 callback = listener
                 next.registerCallback(listener, worker)
                 pacer.refresh()
+                onProjectionCallback?.invoke(next)
                 permissionChanged(generation, true)
                 updateDemand()
             } catch (_: Exception) {
@@ -89,10 +98,37 @@ internal open class ScreenCaptureManager(
         }
     }
 
+    fun setProjectionListener(listener: ((MediaProjection?) -> Unit)?) {
+        worker.post {
+            onProjectionCallback = listener
+            listener?.invoke(projection)
+        }
+    }
+
+    fun setVideoOutput(
+        surface: Surface?,
+        profile: PeerVideoProfile?,
+        onSize: ((Int, Int) -> Unit)? = null,
+    ) {
+        worker.post {
+            videoSurface = surface
+            videoProfile = profile
+            onVideoSize = onSize
+            if (surface == null) {
+                displayOnVideo = false
+                activeVideoWidth = 0
+                activeVideoHeight = 0
+            }
+            updateDemand()
+        }
+    }
+
     fun screenChanged(epoch: Long) {
         worker.post {
             geometryEpoch = epoch
             detachReader()
+            activeVideoWidth = 0
+            activeVideoHeight = 0
             pacer.refresh()
             updateDemand()
         }
@@ -172,18 +208,58 @@ internal open class ScreenCaptureManager(
             (!request.allowed() || request.future.isCancelled).also { if (it) request.future.complete(null) }
         }
         val now = SystemClock.elapsedRealtime()
-        val wanted = pacer.wantsCapture(now, pending.isNotEmpty())
-        if (!wanted) {
-            detachReader()
-            return
-        }
         val metrics = displayMetrics(context)
         val width = metrics.widthPixels.coerceAtLeast(1)
         val height = metrics.heightPixels.coerceAtLeast(1)
+        val activeVideo = videoSurface
+        val activeProfile = videoProfile
+
+        // Zero-copy GPU path: when a WebRTC hardware VideoTrack is active and no snapshot
+        // readback is pending, drive the single VirtualDisplay directly into SurfaceTexture.
+        if (activeVideo != null && activeProfile != null && pending.isEmpty()) {
+            detachReader()
+            val (vw, vh) = activeProfile.scaledSize(width, height)
+            if (displayOnVideo && activeVideoWidth == vw && activeVideoHeight == vh &&
+                sourceWidth == width && sourceHeight == height
+            ) {
+                return
+            }
+            try {
+                sourceWidth = width
+                sourceHeight = height
+                activeVideoWidth = vw
+                activeVideoHeight = vh
+                onVideoSize?.invoke(vw, vh)
+                val existing = display
+                if (existing == null) {
+                    display = active.createVirtualDisplay(
+                        "Arteam surface", vw, vh, metrics.densityDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, activeVideo, null, worker,
+                    )
+                } else {
+                    existing.resize(vw, vh, metrics.densityDpi)
+                    existing.surface = activeVideo
+                }
+                displayOnVideo = true
+            } catch (_: RuntimeException) {
+                invalidateProjection()
+            }
+            return
+        }
+
+        val wanted = pacer.wantsCapture(now, pending.isNotEmpty())
+        if (!wanted) {
+            detachReader()
+            if (displayOnVideo) {
+                runCatching { display?.surface = null }
+                displayOnVideo = false
+            }
+            return
+        }
         val scale = minOf(1.0, 1280.0 / width, 2160.0 / height)
         val w = (width * scale).roundToInt().coerceAtLeast(1)
         val h = (height * scale).roundToInt().coerceAtLeast(1)
-        if (reader?.width == w && reader?.height == h && sourceWidth == width && sourceHeight == height) {
+        if (!displayOnVideo && reader?.width == w && reader?.height == h && sourceWidth == width && sourceHeight == height) {
             if (latestImage != null) {
                 val next = pacer.nextFrameAt(now)
                 if (next != null) worker.postDelayed(flushFrame, (next - now).coerceAtLeast(0))
@@ -198,6 +274,7 @@ internal open class ScreenCaptureManager(
             reader = next
             sourceWidth = width
             sourceHeight = height
+            displayOnVideo = false
             next.setOnImageAvailableListener(::onImage, worker)
             val existing = display
             if (existing == null) {
@@ -353,10 +430,14 @@ internal open class ScreenCaptureManager(
 
     private fun clearProjection() {
         detachReader()
+        displayOnVideo = false
+        activeVideoWidth = 0
+        activeVideoHeight = 0
         display?.release()
         display = null
         val old = projection
         projection = null
+        onProjectionCallback?.invoke(null)
         callback?.let { old?.unregisterCallback(it) }
         callback = null
         old?.stop()
