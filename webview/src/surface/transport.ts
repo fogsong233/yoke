@@ -32,14 +32,15 @@ type Frame = Extract<SurfaceEvent, { type: "frame" }>;
 type SurfaceState = Extract<SurfaceEvent, { type: "state" }>;
 type WatchEvent = Exclude<SurfaceEvent, Frame> | { type: "state-query-invalidated" };
 type ReceiveWatch = (event: WatchEvent) => void;
+type FrameHistory = {
+  hasSeen: () => boolean;
+  remember: (trusted: boolean) => boolean;
+  rememberDiscarded: () => void;
+};
 type WatchEvents = {
   receive: ReceiveWatch;
   acceptsState: (state: SurfaceState) => boolean;
-  receiveFrame: (
-    frame: Frame,
-    remember: (trusted: boolean) => boolean,
-    snapshotRevision?: number,
-  ) => void;
+  receiveFrame: (frame: Frame, history: FrameHistory, snapshotRevision?: number) => void;
 };
 type SurfaceQuery = Extract<SurfaceRequest, { type: "surface_list" | "surface_snapshot" }>;
 type SurfaceDedupers = {
@@ -195,7 +196,11 @@ function receiveMedia(
     if (packet.type === "frame")
       events.receiveFrame(
         packet,
-        (trusted) => media.acceptFrame(packet, msgId, trusted),
+        {
+          hasSeen: () => media.hasSeenFrame(packet, msgId),
+          remember: (trusted) => media.acceptFrame(packet, msgId, trusted),
+          rememberDiscarded: () => media.rememberDiscardedFrame(packet, msgId),
+        },
         snapshotRevision,
       );
     else if (packet.type === "overlay" && media.accept(packet.type, msgId, seq, time))
@@ -646,11 +651,7 @@ function shareWatch(
     return epoch !== undefined && geometryEpoch !== undefined && epoch < geometryEpoch;
   }
 
-  function receiveFrame(
-    frame: Frame,
-    remember: (trusted: boolean) => boolean,
-    snapshotRevision?: number,
-  ) {
+  function receiveFrame(frame: Frame, history: FrameHistory, snapshotRevision?: number) {
     const { geometryEpoch: epoch } = frame;
     const bufferedEpoch = candidate?.geometryEpoch;
     if (
@@ -665,11 +666,14 @@ function shareWatch(
     if (!future) {
       if (snapshot && (!compatible || (epoch === undefined && snapshotRevision !== revision)))
         return;
+      if (!compatible && history.hasSeen()) return;
       if (epoch !== undefined && !compatible) {
+        history.rememberDiscarded();
         invalidateFrame();
         return;
       }
       if (!compatible && fitsRetiredLayout(frame)) {
+        history.rememberDiscarded();
         const previous = unconfirmedLayout;
         unconfirmedLayout = {
           seq: Math.max(previous?.seq ?? -1, frame.meta.seq),
@@ -680,7 +684,7 @@ function shareWatch(
       }
     }
     const coordinatesReady = !future && compatible && (snapshot || frameMatchesLayout(frame));
-    if (!remember(future || !compatible || coordinatesReady)) return;
+    if (!history.remember(future || !compatible || coordinatesReady)) return;
     if (future || !compatible) {
       candidate = frame;
       invalidateFrame();

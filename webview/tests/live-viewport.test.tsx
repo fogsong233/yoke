@@ -110,10 +110,14 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
       size = { width: 360, height: 640 },
       {
         mime = "image/webp",
+        msgId,
+        timestamp = Date.now(),
         geometryEpoch,
         snapshot = false,
       }: {
         mime?: string;
+        msgId?: string;
+        timestamp?: number;
         geometryEpoch?: number;
         snapshot?: boolean | ((packet: unknown) => void);
       } = {},
@@ -123,11 +127,12 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
         const packet = {
           type: "surface_frame",
           hostId: phone.hostId,
+          msgId,
           geometryEpoch,
           meta: {
             surfaceId: phone.id,
             seq,
-            timestamp: Date.now(),
+            timestamp,
             mime,
             ...size,
             tier: activeTier,
@@ -1156,4 +1161,91 @@ it("accepts a confirmed snapshot after an ambiguous unversioned preview with a h
   expect(screen.getByRole("img")).not.toBe(preview);
   tap(canvas(), 155, 280);
   expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 540, y: 960 });
+});
+
+it.each([
+  { tier: "server", msgId: undefined, replaySeq: 1 },
+  { tier: "server", msgId: "portrait", replaySeq: 1 },
+  { tier: "server", msgId: "portrait", replaySeq: 100 },
+  { tier: "direct", msgId: undefined, replaySeq: 1 },
+  { tier: "relay", msgId: "portrait", replaySeq: 1 },
+] as const)(
+  "keeps the rotated image and pending frames when an old frame is replayed ($tier, $msgId, $replaySeq)",
+  async ({ tier, msgId, replaySeq }) => {
+    const live = setup(tier);
+    render(
+      <LiveViewport
+        surface={phone}
+        transport={live.transport}
+        workspaceId={workspaceId}
+        canControl
+        defaultOpen
+      />,
+    );
+    await screen.findByText({ server: "Snapshot", direct: "Direct", relay: "TURN 省流" }[tier]);
+    fireEvent.click(button("接管"));
+    const human = lease("human");
+    const portrait = { width: 360, height: 640 };
+    const landscape = { width: 640, height: 360 };
+    const timestamp = Date.now();
+    live.state(human);
+    live.frame(1, tier, portrait, { msgId, timestamp });
+    live.state(human, { ...phone, width: 1920, height: 1080 });
+    live.frame(2, tier, landscape, { timestamp: timestamp + 1 });
+    const current = screen.getByRole<HTMLImageElement>("img");
+    if (tier === "server") {
+      fireEvent.click(button("获取快照"));
+      expect(live.snapshotReply()).toBeDefined();
+    }
+
+    live.frame(replaySeq, tier, portrait, { msgId, timestamp: timestamp + replaySeq - 1 });
+    live.frame(2, tier, landscape, { timestamp: timestamp + 1 });
+    expect(screen.queryByRole("img")).toBe(current);
+    expect(revoke).not.toHaveBeenCalledWith(current.getAttribute("src"));
+    tap(canvas(), 155, 280);
+    expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 960, y: 540 });
+
+    live.frame(3, tier, landscape, { timestamp: timestamp + 2, snapshot: tier === "server" });
+    expect(screen.getByRole("img")).not.toBe(current);
+  },
+);
+
+it("keeps the confirmed image when a previously discarded frame is replayed", () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  fireEvent.click(button("接管"));
+  const human = lease("human");
+  const portrait = { width: 360, height: 640 };
+  const landscape = { width: 640, height: 360 };
+  const timestamp = Date.now();
+  const discarded = { msgId: "late-portrait", timestamp: timestamp + 3 };
+  live.state(human);
+  live.frame(1, "server", portrait, { timestamp });
+  live.state(human, { ...phone, width: 1920, height: 1080 });
+  live.frame(2, "server", landscape, { timestamp: timestamp + 1 });
+
+  live.frame(99, "server", portrait, discarded);
+  expect(screen.queryByRole("img")).toBeNull();
+  tap(canvas(), 155, 280);
+  expect(live.inputs()).toEqual([]);
+  fireEvent.click(button("获取快照"));
+  live.frame(3, "server", landscape, { timestamp: timestamp + 2, snapshot: true });
+  const confirmed = screen.getByRole<HTMLImageElement>("img");
+
+  fireEvent.click(button("获取快照"));
+  live.frame(99, "server", portrait, discarded);
+  expect(screen.queryByRole("img")).toBe(confirmed);
+  expect(revoke).not.toHaveBeenCalledWith(confirmed.getAttribute("src"));
+  live.frame(4, "server", landscape, { timestamp: timestamp + 4, snapshot: true });
+  expect(screen.getByRole("img")).not.toBe(confirmed);
+  tap(canvas(), 155, 280);
+  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 960, y: 540 });
 });

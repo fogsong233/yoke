@@ -122,6 +122,7 @@ function overlay(value: unknown): value is SurfaceOverlay {
 
 export function surfaceDeduper() {
   const seen = new Set<string>();
+  const discardedFrames = new Set<string>();
   const sequences = new Map<DeduplicationScope | "versioned-frame", number>();
   const timestamps = new Map<DeduplicationScope | "versioned-frame", number>();
   let frameEpoch: number | undefined;
@@ -138,6 +139,24 @@ export function surfaceDeduper() {
     if (seq !== undefined && timestamp !== undefined)
       identities.push(JSON.stringify([type, geometryEpoch, "seq", seq, timestamp]));
     return identities;
+  }
+
+  function hasSeen(
+    type: DeduplicationScope,
+    msgId?: string,
+    seq?: number,
+    timestamp?: number,
+    geometryEpoch?: number,
+  ) {
+    return keys(type, msgId, seq, timestamp, geometryEpoch).some((key) => seen.has(key));
+  }
+
+  function rememberKeys(history: Set<string>, identities: string[]) {
+    for (const key of identities) {
+      history.add(key);
+      const oldest = history.values().next().value;
+      if (history.size > 512 && oldest !== undefined) history.delete(oldest);
+    }
   }
 
   function accept(
@@ -159,11 +178,7 @@ export function surfaceDeduper() {
     if (timestamp !== undefined && timestamp < (timestamps.get(scope) ?? -Infinity)) return false;
     if (seq !== undefined) sequences.set(scope, seq);
     if (timestamp !== undefined) timestamps.set(scope, timestamp);
-    for (const key of identities) {
-      seen.add(key);
-      const oldest = seen.values().next().value;
-      if (seen.size > 512 && oldest !== undefined) seen.delete(oldest);
-    }
+    rememberKeys(seen, identities);
     return true;
   }
 
@@ -181,10 +196,25 @@ export function surfaceDeduper() {
       sequences.clear();
       timestamps.clear();
       seen.clear();
+      discardedFrames.clear();
       frameEpoch = undefined;
     },
-    hasSeen(type: SurfacePacket["type"], msgId?: string, seq?: number, timestamp?: number) {
-      return keys(type, msgId, seq, timestamp).some((key) => seen.has(key));
+    hasSeen,
+    hasSeenFrame(
+      { meta, geometryEpoch }: Extract<SurfaceEvent, { type: "frame" }>,
+      msgId?: string,
+    ) {
+      const identities = keys("frame", msgId, meta.seq, meta.timestamp, geometryEpoch);
+      return (
+        identities.some((key) => seen.has(key) || discardedFrames.has(key)) ||
+        hasSeen("preview-frame", msgId, meta.seq, meta.timestamp, geometryEpoch)
+      );
+    },
+    rememberDiscardedFrame(
+      { meta, geometryEpoch }: Extract<SurfaceEvent, { type: "frame" }>,
+      msgId?: string,
+    ) {
+      rememberKeys(discardedFrames, keys("frame", msgId, meta.seq, meta.timestamp, geometryEpoch));
     },
     accept,
     acceptFrame(
