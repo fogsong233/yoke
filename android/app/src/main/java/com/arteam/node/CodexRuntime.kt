@@ -66,6 +66,7 @@ internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint?, task: B
             "-c", if (task) "web_search=\"disabled\"" else "web_search=\"live\"",
             "-c", "project_doc_max_bytes=0",
             "-c", "features.skip_host_skill_discovery=true",
+            "-c", "features.code_mode=false",
         ) + if (endpoint == null) emptyList() else listOf(
             "-c", "mcp_servers.android.url=\"${endpoint.url}\"",
             "-c", "mcp_servers.android.bearer_token_env_var=\"ARTEAM_MCP_TOKEN\"",

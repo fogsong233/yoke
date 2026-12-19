@@ -43,6 +43,8 @@ internal class RemoteSurface(
     private val frame: (ScreenFrame, String?) -> SurfaceViewer.Delivery,
     private val onWatchChanged: (Boolean) -> Unit = {},
     private val onProjectionNeeded: () -> Unit = {},
+    private val trustCenterControl: () -> Boolean = { false },
+    private val onPeersBound: (List<PeerBinding>) -> Unit = {},
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
@@ -51,6 +53,7 @@ internal class RemoteSurface(
         val viewer = SurfaceViewer()
         val offers = mutableSetOf<String>()
         @Volatile var open = true
+        @Volatile var peerBindings: Set<PeerBinding> = emptySet()
         var lastSnapshot: Long? = null
         var inputs = 0
     }
@@ -93,6 +96,8 @@ internal class RemoteSurface(
         val old = link ?: return
         link = null
         old.open = false
+        old.peerBindings = emptySet()
+        onPeersBound(emptyList())
         val wasWatching = old.viewer.watch != null
         old.viewer.select(null)
         lastSurface = null
@@ -119,6 +124,9 @@ internal class RemoteSurface(
         when (method) {
             "surface_watch" -> {
                 val tier = SurfaceTier.parse(request.requiredString("tier"))
+                val bindings = PeerBinding.parseList(request.optJSONArray("peers"))
+                active.peerBindings = bindings.toSet()
+                onPeersBound(bindings)
                 active.viewer.select(tier, refresh = true)
                 capture.watch(active.owner, tier, refresh = true)
                 onWatchChanged(true)
@@ -126,6 +134,8 @@ internal class RemoteSurface(
                 reply(null, null)
             }
             "surface_unwatch" -> {
+                active.peerBindings = emptySet()
+                onPeersBound(emptyList())
                 active.viewer.select(null)
                 capture.unwatch(active.owner)
                 if (pending?.offer?.holder == LeaseHolder.HUMAN) cancelConsent("Surface watch ended", reset = true)
@@ -160,9 +170,21 @@ internal class RemoteSurface(
             reply(null, null)
             return
         }
-        check(pending == null && approved == null && canOffer() && foreground() &&
+        val autoGrantHuman = offer.holder == LeaseHolder.HUMAN && trustCenterControl()
+        check(pending == null && approved == null && canOffer() &&
+            (autoGrantHuman || foreground()) &&
             offer.id !in active.offers && active.offers.size < 1_024)
         if (offer.holder == LeaseHolder.HUMAN) check(active.viewer.watch != null && sharing())
+        if (autoGrantHuman) {
+            check(driver.interactive()) { "Enable Android accessibility before granting control" }
+            val remaining = offer.ttl - (elapsed() - received)
+            check(remaining > 0) { "Invalid or expired Center control lease" }
+            active.offers.add(offer.id)
+            val granted = leases.grant(active.owner, offer.holder, offer.workspace, remaining).permit
+            approved = Approved(offer.id, granted)
+            reply(null, null)
+            return
+        }
         active.offers.add(offer.id)
         val token = UUID.randomUUID().toString()
         check(consentPrompt(token, offer))
@@ -244,18 +266,48 @@ internal class RemoteSurface(
         leases.revoke(permit.owner, permit.leaseId)
     }
 
+    fun handlePeerInput(binding: PeerBinding, request: JSONObject) {
+        val current = link?.takeIf { it.open && center.isLinkAlive } ?: return
+        if (binding !in current.peerBindings) return
+        main.post {
+            val active = link?.takeIf { it === current && it.open && center.isLinkAlive } ?: return@post
+            if (binding !in active.peerBindings) return@post
+            runCatching {
+                require(request.string("type") == "surface_human_input" &&
+                    request.string("hostId") == hostId() &&
+                    request.string("surfaceId") == SCREEN_ID)
+                dispatchHumanInput(
+                    active,
+                    request,
+                    extraLive = { binding in active.peerBindings && center.isLinkAlive },
+                ) { _, _ -> }
+            }
+        }
+    }
+
     private fun input(active: Link, request: JSONObject, reply: CenterReply) {
+        dispatchHumanInput(active, request, extraLive = { true }, reply = reply)
+    }
+
+    private fun dispatchHumanInput(
+        active: Link,
+        request: JSONObject,
+        extraLive: () -> Boolean,
+        reply: CenterReply,
+    ) {
         val current = requireNotNull(approved?.takeIf { it.id == request.string("leaseId") })
         val permit = current.permit
         val watch = active.viewer.watch
-        require(permit.owner == active.owner && permit.holder == LeaseHolder.HUMAN &&
+        require(active.open && extraLive() &&
+            permit.owner == active.owner && permit.holder == LeaseHolder.HUMAN &&
             leases.permits(permit) && watch != null && sharing() && active.inputs < 32)
         val version = geometry()
         require(!request.has("geometryEpoch") || request.integer("geometryEpoch") == version) { "Surface geometry changed" }
         val action = ScreenAction.parse(requireNotNull(request.optJSONObject("input")), human = true)
         active.inputs++
         driver.act(permit, action) {
-            active.open && center.isLinkAlive && active.viewer.watch === watch && geometry() == version && sharing()
+            active.open && center.isLinkAlive && extraLive() &&
+                active.viewer.watch === watch && geometry() == version && sharing()
         }.whenComplete { ok, error ->
             main.post {
                 active.inputs--

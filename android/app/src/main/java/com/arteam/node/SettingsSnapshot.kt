@@ -1,7 +1,9 @@
 package com.arteam.node
 
+import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -16,6 +18,7 @@ internal data class DevicePermissions(
     val batteryExempt: Boolean,
     val childProcessUnrestricted: Boolean?,
     val projectionPending: Boolean = false,
+    val audioCapture: Boolean = false,
 ) {
     fun wire(native: Boolean) = json(
         "accessibility" to accessibility,
@@ -25,7 +28,12 @@ internal data class DevicePermissions(
         "notifications" to notifications,
         "batteryExempt" to batteryExempt,
         "childProcessUnrestricted" to childProcessUnrestricted,
-    ).apply { if (native) put("projectionPending", projectionPending) }
+    ).apply {
+        if (native) {
+            put("projectionPending", projectionPending)
+            put("audioCapture", audioCapture)
+        }
+    }
 
     companion object {
         fun read(context: Context, accessibility: Boolean, projection: Boolean, projectionPending: Boolean = false) =
@@ -38,6 +46,8 @@ internal data class DevicePermissions(
                 context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
                 if (Build.VERSION.SDK_INT >= 34) childProcessFlag(context) else null,
                 projectionPending,
+                Build.VERSION.SDK_INT >= 29 &&
+                    context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
             )
 
         fun parse(json: JSONObject) = DevicePermissions(
@@ -49,6 +59,7 @@ internal data class DevicePermissions(
             json.optBoolean("batteryExempt"),
             json.opt("childProcessUnrestricted") as? Boolean,
             json.optBoolean("projectionPending"),
+            json.optBoolean("audioCapture"),
         )
 
         private fun childProcessFlag(context: Context): Boolean? = runCatching {
@@ -68,6 +79,8 @@ internal data class SettingsSnapshot(
     val selection: CodexSelection,
     val permissions: DevicePermissions,
     val busy: Boolean,
+    val trustCenterControl: Boolean = false,
+    val shareSystemAudio: Boolean = false,
 ) {
     fun wire(native: Boolean): JSONObject {
         val model = codex.catalog.resolve(selection)
@@ -82,6 +95,8 @@ internal data class SettingsSnapshot(
             if (native) {
                 put("config", config.wire())
                 put("selection", selection.wire())
+                put("trustCenterControl", trustCenterControl)
+                put("shareSystemAudio", shareSystemAudio)
             }
         }
     }
@@ -98,6 +113,8 @@ internal data class SettingsSnapshot(
                 CodexSelection.parse(value.optJSONObject("selection")),
                 DevicePermissions.parse(value.getJSONObject("permissions")),
                 value.optBoolean("busy"),
+                value.optBoolean("trustCenterControl"),
+                value.optBoolean("shareSystemAudio"),
             )
         }
     }

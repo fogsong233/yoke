@@ -7,7 +7,7 @@ import android.provider.Settings
 import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
 
-internal class AndroidDriver(
+internal open class AndroidDriver(
     private val context: Context,
     private val main: Handler,
     private val leases: ControlLeases,
@@ -54,7 +54,7 @@ internal class AndroidDriver(
         return result
     }
 
-    override fun act(
+    open override fun act(
         permit: LeasePermit,
         action: ScreenAction,
         allowed: () -> Boolean,

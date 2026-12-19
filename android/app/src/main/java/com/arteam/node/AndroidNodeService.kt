@@ -1,11 +1,13 @@
 package com.arteam.node
 
+import android.Manifest
 import android.app.AppOpsManager
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
@@ -71,6 +73,7 @@ internal class AndroidNodeService(
     private val openRemote: ((RemoteLaunch) -> RemoteRuntime)? = null,
     private val createCapture: (Context, (Long, ScreenFrame) -> Unit, (Long, Boolean) -> Unit) -> ScreenCaptureManager =
         ::ScreenCaptureManager,
+    private val createPeerFactory: ((Context, ScreenCaptureManager) -> PeerConnectionFactoryAdapter)? = null,
 ) : Service() {
     private class Client(
         val reply: Messenger,
@@ -116,11 +119,14 @@ internal class AndroidNodeService(
     private lateinit var driver: AndroidDriver
     private lateinit var overlay: EmergencyOverlay
     private lateinit var capture: ScreenCaptureManager
+    private lateinit var peerPool: AndroidPeerPool
     private lateinit var keepAlive: KeepAliveController
     private lateinit var sessions: NodeSessions
     private lateinit var workspaces: AndroidWorkspaces
     private lateinit var execution: RemoteNodeSessions
     private val busy get() = sessions.busy || execution.busy
+    private var trustCenterControl = false
+    private var shareSystemAudio = false
     private var quota: JSONObject? = null
     private var consent: Consent? = null
     private var authorizedProjection: Long? = null
@@ -164,6 +170,8 @@ internal class AndroidNodeService(
     override fun onCreate() {
         super.onCreate()
         store = NodeStore(this)
+        trustCenterControl = store.trustCenterControl()
+        shareSystemAudio = store.shareSystemAudio()
         centerConfig = store.centerConfig() ?: CenterConfig(
             getSharedPreferences("settings", MODE_PRIVATE).getString("center", null)?.let(CenterAddress::parse),
             store.hostId(), Build.MODEL.take(80).ifBlank { "Android" }, "",
@@ -191,9 +199,29 @@ internal class AndroidNodeService(
                 "coordinateSpace" to "viewport", "overlay" to action)
             sendWatchers(packet)
             remote.trace(packet)
+            if (::peerPool.isInitialized) peerPool.sendOverlay(packet)
         }, {
             requestProjectionOnDemand()
         })
+        val peerFactory = createPeerFactory?.invoke(this, capture) ?: WebRtcPeerFactory(this, capture)
+        peerPool = AndroidPeerPool(
+            factory = peerFactory,
+            audioEnabled = ::audioCaptureAvailable,
+            onPeerInput = { binding, packet ->
+                if (::remote.isInitialized) remote.handlePeerInput(binding, packet)
+            },
+            onPeersChanged = {
+                main.post {
+                    if (!destroyed) {
+                        if (peerPool.hasActiveMediaPeers()) {
+                            if (!projection) requestProjectionOnDemand()
+                        } else {
+                            releaseCaptureIfIdle()
+                        }
+                    }
+                }
+            },
+        )
         geometry = driver.size()
         rotation = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation
         keepAlive = KeepAliveController(this, main, { sessions.releaseIdle() }, ::heartbeat)
@@ -221,7 +249,8 @@ internal class AndroidNodeService(
         )
         val remoteNotification = RemoteControlNotification(this)
         remote = RemoteSurface(
-            main, center, { hostId }, { screenSurface(hostId, geometry, true, null, "", projectionStatus()) },
+            main, center, { hostId },
+            { screenSurface(hostId, geometry, true, null, "", projectionStatus(), currentStreamMode()) },
             { geometryEpoch }, { projection }, { foreground },
             { consent == null && ArteamAccessibilityService.instance != null }, capture, driver, overlay, leases,
             { token, offer ->
@@ -233,6 +262,8 @@ internal class AndroidNodeService(
                 if (!watching) releaseCaptureIfIdle()
             },
             onProjectionNeeded = ::requestProjectionOnDemand,
+            trustCenterControl = { trustCenterControl },
+            onPeersBound = { bindings -> peerPool.bindSurfacePeers(bindings) },
         )
         val codex = RemoteCodex(paths, { sessions.newProxy() }, driver, documents, workspaces::documents, leases::live)
         execution = RemoteNodeSessions(workspaces, File(cacheDir, "center-uploads"), { main.post(it) },
@@ -316,9 +347,17 @@ internal class AndroidNodeService(
 
     private fun hasCaptureDemand(): Boolean {
         val localWatching = clients.values.any { it.connected && it.visible && it.requestedTier != null }
+        val webrtcWatching = ::peerPool.isInitialized && peerPool.hasActiveMediaPeers()
         val aiActive = leases.current()?.permit?.holder == LeaseHolder.AI
-        return localWatching || remote.isWatching || aiActive
+        return localWatching || remote.isWatching || webrtcWatching || aiActive
     }
+
+    private fun audioCaptureAvailable(): Boolean =
+        Build.VERSION.SDK_INT >= 29 &&
+            shareSystemAudio &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun currentStreamMode(): String = if (audioCaptureAvailable()) "av" else "video"
 
     private fun releaseCaptureIfIdle() {
         if (!hasCaptureDemand()) {
@@ -433,6 +472,21 @@ internal class AndroidNodeService(
                 NodeIpc.SETTINGS_SAVE_CENTER -> saveCenter(reply, JSONObject(requireNotNull(data.getString("text"))))
                 NodeIpc.SETTINGS_SAVE_MODEL -> saveModel(CodexSelection.parse(JSONObject(requireNotNull(data.getString("text")))))
                 NodeIpc.SETTINGS_CANCEL_LOGIN -> sessions.accounts.cancel()
+                NodeIpc.SETTINGS_SET_TRUST_CONTROL -> {
+                    val enabled = data.getBoolean("enabled")
+                    store.setTrustCenterControl(enabled)
+                    trustCenterControl = enabled
+                    publishSettings()
+                }
+                NodeIpc.SETTINGS_SET_SHARE_AUDIO -> {
+                    val enabled = data.getBoolean("enabled") &&
+                        Build.VERSION.SDK_INT >= 29 &&
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    store.setShareSystemAudio(enabled)
+                    shareSystemAudio = enabled
+                    publishState()
+                    publishSettings()
+                }
                 NodeIpc.BRIDGE_STATUS -> if (client != null) {
                     if (!matchesActiveCenter(client.boundHostId, client.boundOrigin)) {
                         disconnect(client, notifyPage = true)
@@ -519,6 +573,7 @@ internal class AndroidNodeService(
         } else if (wasOnline) {
             execution.disconnect()
             remote.disconnect()
+            peerPool.closeAll()
         }
         keepAlive.connection(centerStatus)
         publishSettings()
@@ -529,6 +584,23 @@ internal class AndroidNodeService(
         when (call.method) {
             "surface_watch", "surface_unwatch", "surface_lease_grant", "surface_lease_revoke",
             "surface_human_input", "surface_snapshot" -> remote.handle(call, request, reply)
+            "surface_peer_pool" -> {
+                val owner = request.requiredString("owner", 128)
+                val command = requireNotNull(request.optJSONObject("command")) { "Invalid peer pool command" }
+                peerPool.handleCommand(owner, command).whenComplete { result, error ->
+                    main.post {
+                        if (destroyed || !call.live()) return@post
+                        if (result != null) reply(result, null)
+                        else {
+                            val cause = (error as? java.util.concurrent.CompletionException)?.cause ?: error
+                            reply(null, when (cause) {
+                                is IllegalArgumentException, is IllegalStateException -> cause.message ?: "Peer pool error"
+                                else -> "Peer pool unavailable"
+                            })
+                        }
+                    }
+                }
+            }
             "node_sync_pull", "node_sync_ack" -> {
                 require(call.id != null && centerQueries < 4) { "Too many Android sync requests" }
                 val requestId = request.requiredString("requestId")
@@ -597,6 +669,8 @@ internal class AndroidNodeService(
         DevicePermissions.read(this, ArteamAccessibilityService.instance != null, projection,
             projectionStatus() == "requesting"),
         busy,
+        trustCenterControl = trustCenterControl,
+        shareSystemAudio = shareSystemAudio,
     )
 
     private fun sendSettings(reply: Messenger) {
@@ -864,6 +938,7 @@ internal class AndroidNodeService(
         execution.emergency()
         clearProjectionPrompt()
         stopCapture()
+        if (::peerPool.isInitialized) peerPool.closeAll()
     }
 
     private fun updateWatch(client: Client) {
@@ -968,7 +1043,7 @@ internal class AndroidNodeService(
     }
 
     private fun surface(client: Client, lease: ControlLease? = leases.current()) = screenSurface(
-        hostId, geometry, true, lease, client.id, projectionStatus(),
+        hostId, geometry, true, lease, client.id, projectionStatus(), currentStreamMode(),
     ).put("geometryEpoch", geometryEpoch)
 
     private fun state(client: Client, lease: ControlLease? = leases.current()) =
@@ -1018,6 +1093,7 @@ internal class AndroidNodeService(
         clients.values.toList().forEach { disconnect(it) }
         execution.disconnect()
         remote.disconnect()
+        if (::peerPool.isInitialized) peerPool.close()
         leases.revoke()
         capture.close()
         overlay.hide()
