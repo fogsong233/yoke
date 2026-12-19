@@ -46,6 +46,7 @@ import { diskCache } from "./cache";
 import { LocalWorkspaces, type Reply } from "../../workspace/local";
 // Protocol-level ping cadence; a client that misses one round is dropped.
 const HEARTBEAT_INTERVAL_MS = 30_000;
+const HIDDEN_BROWSER_HEARTBEAT_MS = 120_000;
 export class LocalCenter extends LocalWorkspaces {
   private libraries?: Libraries;
   private readonly httpServer: http.Server;
@@ -60,6 +61,7 @@ export class LocalCenter extends LocalWorkspaces {
   // sockets without a close frame (screen off, network switch); without this
   // the server keeps writing into a dead socket forever.
   private alive = new WeakSet<WebSocket>();
+  private hiddenBrowsers = new WeakMap<WebSocket, number>();
   private readonly auth: Auth;
   private readonly peers: BrowserPeers;
   private readonly shares?: DeviceShares;
@@ -255,8 +257,11 @@ export class LocalCenter extends LocalWorkspaces {
       }
       const browserSession = !node && this.auth.transferSession(req);
       this.wss.handleUpgrade(req, socket, head, (ws) => {
-        if (remote) remote.channel.attach(ws);
-        else if (browserSession) this.onConnect(ws, browserSession);
+        if (remote) {
+          remote.channel.attach(ws, {
+            clientKeepalive: req.headers["x-agent-node-keepalive"] === "channel-ack",
+          });
+        } else if (browserSession) this.onConnect(ws, browserSession);
         else ws.terminate();
       });
     });
@@ -378,8 +383,12 @@ export class LocalCenter extends LocalWorkspaces {
   }
 
   private broadcastSystemStatus(): void {
-    if (this.uiClients.size === 0) return;
-    this.broadcastUI(this.getSystemStatus());
+    const visible = [...this.uiClients].filter((ws) => !this.hiddenBrowsers.has(ws));
+    if (visible.length === 0) return;
+    const data = JSON.stringify(this.getSystemStatus());
+    for (const ws of visible) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+    }
   }
 
   private scanVisibleGit(): void {
@@ -440,10 +449,16 @@ export class LocalCenter extends LocalWorkspaces {
   }
 
   private sweepDeadClients(): void {
+    const now = Date.now();
     for (const ws of this.uiClients) {
       if (!this.alive.has(ws)) {
         ws.terminate();
         continue;
+      }
+      const nextPing = this.hiddenBrowsers.get(ws);
+      if (nextPing !== undefined) {
+        if (now < nextPing) continue;
+        this.hiddenBrowsers.set(ws, now + HIDDEN_BROWSER_HEARTBEAT_MS);
       }
       this.alive.delete(ws);
       ws.ping();
@@ -491,6 +506,14 @@ export class LocalCenter extends LocalWorkspaces {
             ? Buffer.concat(raw)
             : Buffer.from(raw);
         const msg = JSON.parse(buf.toString()) as Record<string, unknown>;
+        if (msg.type === "browser_visibility" && typeof msg.visible === "boolean") {
+          if (msg.visible) {
+            if (this.hiddenBrowsers.delete(ws)) this.sendJson(ws, this.getSystemStatus());
+          } else if (!this.hiddenBrowsers.has(ws)) {
+            this.hiddenBrowsers.set(ws, Date.now() + HIDDEN_BROWSER_HEARTBEAT_MS);
+          }
+          return;
+        }
         const reply: Reply = (body) => this.sendJson(ws, body);
         if (this.surfaces.route(ws, msg)) return;
         if (this.searches.route(ws, msg, reply)) return;
@@ -519,6 +542,7 @@ export class LocalCenter extends LocalWorkspaces {
           commands: this.commands,
           hosts: this.config.hosts,
           archiveAfterDays: this.config.workspace.archive_after_days,
+          capabilities: { browserVisibility: true },
         },
         this.libraries,
       ),

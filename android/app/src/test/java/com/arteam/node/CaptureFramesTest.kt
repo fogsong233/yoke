@@ -102,18 +102,25 @@ class CaptureFramesTest {
         val context = RuntimeEnvironment.getApplication()
         val frames = mutableListOf<ScreenFrame>()
         val capture = ScreenCaptureManager(context, { _, frame -> frames.add(frame) }, { _, _ -> })
-        val worker: Handler = ReflectionHelpers.getField(capture, "worker")
+        val epoch: java.util.concurrent.atomic.AtomicLong = ReflectionHelpers.getField(capture, "epoch")
+        val seq: java.util.concurrent.atomic.AtomicLong = ReflectionHelpers.getField(capture, "captureSeq")
+        val active: java.util.concurrent.atomic.AtomicReference<ProjectionCapture?> = ReflectionHelpers.getField(capture, "active")
+        val generation = epoch.incrementAndGet()
+        val session = ProjectionCapture(context, generation, 1L, capture::isCurrent, seq::incrementAndGet,
+            { _, frame -> frames.add(frame) }, {})
+        active.set(session)
+        val worker: Handler = ReflectionHelpers.getField(session, "worker")
         val looper = shadowOf(worker.looper)
         looper.pause()
         val metrics = displayMetrics(context)
         val reader = ImageReader.newInstance(metrics.widthPixels, metrics.heightPixels, PixelFormat.RGBA_8888, 3)
         try {
-            ReflectionHelpers.setField(capture, "reader", reader)
-            ReflectionHelpers.setField(capture, "sourceWidth", metrics.widthPixels)
-            ReflectionHelpers.setField(capture, "sourceHeight", metrics.heightPixels)
-            ReflectionHelpers.setField(capture, "projection", Shadow.newInstanceOf(MediaProjection::class.java))
+            ReflectionHelpers.setField(session, "reader", reader)
+            ReflectionHelpers.setField(session, "sourceWidth", metrics.widthPixels)
+            ReflectionHelpers.setField(session, "sourceHeight", metrics.heightPixels)
+            ReflectionHelpers.setField(session, "projection", Shadow.newInstanceOf(MediaProjection::class.java))
             reader.setOnImageAvailableListener({ source ->
-                ReflectionHelpers.callInstanceMethod<Unit>(capture, "onImage", ClassParameter.from(ImageReader::class.java, source))
+                ReflectionHelpers.callInstanceMethod<Unit>(session, "onImage", ClassParameter.from(ImageReader::class.java, source))
             }, worker)
             capture.watch("viewer", SurfaceTier.DIRECT)
             looper.idle()
@@ -125,7 +132,7 @@ class CaptureFramesTest {
 
             block(capture, looper, ::draw, frames)
         } finally {
-            ReflectionHelpers.setField(capture, "projection", null)
+            ReflectionHelpers.setField(session, "projection", null)
             capture.close()
             looper.idle()
         }

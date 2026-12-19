@@ -1,6 +1,7 @@
 package com.arteam.node
 
 import android.os.Handler
+import android.os.SystemClock
 import java.net.Proxy
 import java.net.URI
 import java.util.Locale
@@ -20,6 +21,7 @@ internal const val RECOMMENDED_CENTER = "https://agent-team-center.fogsong233.wo
 
 internal data class CenterAddress(val url: String, val origin: String) {
     val nodeUrl get() = origin.replaceFirst("http", "ws") + "/api/node"
+    val isLoopback get() = URI(origin).host in setOf("127.0.0.1", "localhost")
 
     companion object {
         fun parse(value: String): CenterAddress? = runCatching {
@@ -44,6 +46,7 @@ internal data class CenterConfig(val address: CenterAddress?, val id: String, va
         require(configured)
         return Request.Builder().url(requireNotNull(address).nodeUrl)
             .header("X-Agent-Node", id)
+            .header("X-Agent-Node-Keepalive", "channel-ack")
             .header("Authorization", "Bearer $token")
             .build()
     }
@@ -88,6 +91,17 @@ internal data class CenterStatus(val phase: CenterPhase = CenterPhase.UNCONFIGUR
     fun wire() = json("state" to phase.name.lowercase(Locale.ROOT), "label" to phase.label, "detail" to detail)
 }
 
+internal enum class CenterPowerProfile(val heartbeatMs: Long, private val retryBaseMs: Long, private val retryMaxMs: Long) {
+    ACTIVE(30_000, 500, 15_000),
+    BACKGROUND(90_000, 4_000, 120_000),
+    QUIET(120_000, 10_000, 300_000);
+
+    fun retryDelay(failures: Int, jitter: Double): Long {
+        val base = retryBaseMs * (1L shl (failures - 1).coerceIn(0, 10))
+        return (base.coerceAtMost(retryMaxMs) * (0.5 + jitter * 0.5)).toLong()
+    }
+}
+
 internal fun centerCapabilities(selection: CodexSelection) = json(
     "accounts" to jsonArray(emptyList()),
     "defaultAccount" to null,
@@ -106,7 +120,6 @@ internal fun centerHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .followRedirects(false)
     .followSslRedirects(false)
     .connectTimeout(10, TimeUnit.SECONDS)
-    .pingInterval(30, TimeUnit.SECONDS)
     .build()
 
 // The Center marks a device ready only after it processes the settings notification.
@@ -142,6 +155,9 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
 
     fun notify(method: String, payload: JSONObject) =
         send(json("method" to method, "payload" to payload))
+
+    // A replay placeholder requests a Channel acknowledgement without dispatching an RPC.
+    fun probe() = send(json("payload" to null))
 
     fun reply(id: String, value: JSONObject?, error: String?) = send(json("id" to id).apply {
         if (error == null) put("payload", value ?: JSONObject.NULL) else put("error", error)
@@ -223,24 +239,35 @@ internal class CenterConnection(
     private val changed: (CenterStatus) -> Unit,
     private val incoming: (CenterCall, CenterReply) -> Unit,
     private val onLinkLost: () -> Unit = {},
+    private val newSocket: (OkHttpClient, Request, WebSocketListener) -> WebSocket = OkHttpClient::newWebSocket,
 ) : AutoCloseable {
-    private class ActiveSocket(val ws: WebSocket) {
+    private class ActiveSocket {
+        var ws: WebSocket? = null
         val alive = AtomicBoolean(true)
     }
 
     private val http = centerHttpClient()
     private val loopback = http.newBuilder().proxy(Proxy.NO_PROXY).build()
+    private val socketLock = Any()
     @Volatile private var active: ActiveSocket? = null
     private var config: CenterConfig? = null
     private var channel = CenterChannel()
     private var lastCapabilities: String? = null
     private val receipts = linkedMapOf<Long, () -> Unit>()
-    private var retryDelay = 500L
+    private var networkAvailable = true
+    private var profile = CenterPowerProfile.BACKGROUND
+    private var consecutiveFailures = 0
+    private var failedAt: Long? = null
+    private var retryJitter = 0.0
     private val retry = Runnable(::connect)
     private val deadline = Runnable {
         if (channel.windowFull) channel = CenterChannel()
         failed("Center 未确认节点注册")
     }
+    private var lastReceived = 0L
+    private var probeSeq: Long? = null
+    private val heartbeat = Runnable { checkIdleConnection() }
+    private val probeDeadline = Runnable { failed("Center 未确认连接，正在重连") }
     private var status = CenterStatus()
 
     val isLinkAlive: Boolean
@@ -251,27 +278,52 @@ internal class CenterConnection(
         resetSocket()
         if (previous?.address?.origin != next.address?.origin || previous?.id != next.id) channel = CenterChannel()
         config = next
-        retryDelay = 500
+        consecutiveFailures = 0
         if (next.configured) connect() else change(CenterStatus())
+    }
+
+    fun networkChanged(available: Boolean, handoff: Boolean = false) {
+        if (networkAvailable == available && !handoff) return
+        networkAvailable = available
+        if (config?.configured != true || config?.address?.isLoopback == true) return
+        if (!available) {
+            resetSocket()
+            change(CenterStatus(CenterPhase.ERROR, "网络不可用，等待恢复"))
+        } else if (active == null) {
+            consecutiveFailures = 0
+            connect()
+        } else if (handoff) {
+            sendProbe()
+        }
+    }
+
+    fun setPowerProfile(next: CenterPowerProfile) {
+        if (profile == next) return
+        profile = next
+        scheduleRetry()
+        scheduleHeartbeat()
     }
 
     fun publishCapabilities() {
         val current = active?.takeIf { it.alive.get() } ?: return
+        val ws = current.ws ?: return
         if (!channel.registered) return
         val data = capabilities()
-        if (lastCapabilities == data.toString()) return
-        lastCapabilities = data.toString()
-        runCatching { transmit(current.ws, channel.settings(data)) }
+        val text = data.toString()
+        if (lastCapabilities == text) return
+        lastCapabilities = text
+        runCatching { transmit(ws, channel.settings(data)) }
             .onFailure { failed("Center 能力上报失败，正在重连") }
     }
 
     fun notify(method: String, payload: JSONObject, delivered: (() -> Unit)? = null) {
         val current = active?.takeIf { it.alive.get() } ?: return
+        val ws = current.ws ?: return
         if (status.phase != CenterPhase.ONLINE) return
         runCatching {
             val packet = channel.notify(method, payload)
             if (delivered != null) receipts[packet.getLong("seq")] = delivered
-            transmit(current.ws, packet)
+            transmit(ws, packet)
         }.onFailure { failed("Center 消息发送失败，正在重连") }
     }
 
@@ -281,11 +333,21 @@ internal class CenterConnection(
 
     private fun connect() {
         val next = config?.takeIf { it.configured } ?: return
+        if (active != null) return
+        main.removeCallbacks(retry)
+        failedAt = null
+        val local = next.address?.isLoopback == true
+        if (!local && !networkAvailable) {
+            change(CenterStatus(CenterPhase.ERROR, "网络不可用，等待恢复"))
+            return
+        }
         change(CenterStatus(CenterPhase.CONNECTING))
         main.postDelayed(deadline, 12_000)
-        val client = if (next.address?.origin?.startsWith("http://") == true) loopback else http
-        lateinit var holder: ActiveSocket
-        val ws = client.newWebSocket(next.request(), object : WebSocketListener() {
+        val client = if (local) loopback else http
+        val holder = ActiveSocket()
+        active = holder
+        try {
+            holder.ws = newSocket(client, next.request(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = handleLive(holder) {
                 transmit(webSocket, channel.open())
             }
@@ -296,12 +358,19 @@ internal class CenterConnection(
                 val receipt = channel.receive(JSONObject(text)) {
                     capabilities().also { lastCapabilities = it.toString() }
                 }
+                lastReceived = SystemClock.elapsedRealtime()
                 receipt.outgoing.forEach { transmit(webSocket, it) }
                 if (!wasRegistered && channel.registered) {
                     main.removeCallbacks(deadline)
-                    retryDelay = 500
+                    consecutiveFailures = 0
                     change(CenterStatus(CenterPhase.ONLINE))
                     publishCapabilities()
+                    scheduleHeartbeat()
+                }
+                if (probeSeq?.let { channel.acknowledged >= it } == true) {
+                    probeSeq = null
+                    main.removeCallbacks(probeDeadline)
+                    scheduleHeartbeat()
                 }
                 val delivered = receipts.keys.takeWhile { it <= channel.acknowledged }.mapNotNull(receipts::remove)
                 delivered.forEach { it() }
@@ -341,13 +410,14 @@ internal class CenterConnection(
                 }
             }
         })
-        holder = ActiveSocket(ws)
-        active = holder
+        } catch (_: Exception) {
+            if (active === holder) failed("暂时无法连接 Center，正在重连")
+        }
     }
 
     private fun markSocketDead(source: ActiveSocket) {
-        if (source.alive.compareAndSet(true, false) && active === source) {
-            onLinkLost()
+        synchronized(socketLock) {
+            if (active === source && source.alive.getAndSet(false)) onLinkLost()
         }
     }
 
@@ -355,9 +425,10 @@ internal class CenterConnection(
         var answered = false
         fun reply(value: JSONObject?, error: String?) {
             val id = call.id ?: return
+            val ws = source.ws ?: return
             if (answered || active !== source || !source.alive.get()) return
             answered = true
-            runCatching { transmit(source.ws, channel.reply(id, value, error)) }
+            runCatching { transmit(ws, channel.reply(id, value, error)) }
                 .onFailure { failed("Center 响应发送失败，正在重连") }
         }
         try {
@@ -389,8 +460,45 @@ internal class CenterConnection(
     private fun failed(reason: String) {
         resetSocket()
         change(CenterStatus(CenterPhase.ERROR, reason))
-        main.postDelayed(retry, retryDelay + Random.nextLong(250))
-        retryDelay = (retryDelay * 2).coerceAtMost(15_000)
+        consecutiveFailures++
+        failedAt = SystemClock.elapsedRealtime()
+        retryJitter = Random.nextDouble()
+        scheduleRetry()
+    }
+
+    private fun scheduleRetry() {
+        main.removeCallbacks(retry)
+        val failure = failedAt ?: return
+        if (!networkAvailable && config?.address?.isLoopback != true) return
+        val delay = profile.retryDelay(consecutiveFailures, retryJitter)
+        main.postDelayed(retry, (failure + delay - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+    }
+
+    private fun heartbeatRemaining() =
+        (lastReceived + profile.heartbeatMs - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+
+    private fun scheduleHeartbeat() {
+        main.removeCallbacks(heartbeat)
+        if (status.phase == CenterPhase.ONLINE && isLinkAlive && probeSeq == null) {
+            main.postDelayed(heartbeat, heartbeatRemaining())
+        }
+    }
+
+    private fun checkIdleConnection() {
+        if (heartbeatRemaining() > 0) scheduleHeartbeat() else sendProbe()
+    }
+
+    private fun sendProbe() {
+        val source = active?.takeIf { it.alive.get() } ?: return
+        val ws = source.ws ?: return
+        if (status.phase != CenterPhase.ONLINE || probeSeq != null) return
+        main.removeCallbacks(heartbeat)
+        runCatching {
+            val packet = channel.probe()
+            transmit(ws, packet)
+            probeSeq = packet.getLong("seq")
+            main.postDelayed(probeDeadline, 12_000)
+        }.onFailure { failed("Center 无法确认连接，正在重连") }
     }
 
     private fun change(next: CenterStatus) {
@@ -402,12 +510,17 @@ internal class CenterConnection(
     private fun resetSocket() {
         main.removeCallbacks(retry)
         main.removeCallbacks(deadline)
-        val old = active
-        active = null
-        if (old != null) {
-            if (old.alive.compareAndSet(true, false)) onLinkLost()
-            old.ws.cancel()
+        main.removeCallbacks(heartbeat)
+        main.removeCallbacks(probeDeadline)
+        failedAt = null
+        probeSeq = null
+        val old = synchronized(socketLock) {
+            active.also {
+                if (it?.alive?.getAndSet(false) == true) onLinkLost()
+                active = null
+            }
         }
+        old?.ws?.cancel()
         lastCapabilities = null
         receipts.clear()
     }

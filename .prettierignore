@@ -1,5 +1,7 @@
 node_modules/
 dist/
+android/app/build/
+android/.gradle/
 .agent-team/
 **/.wrangler/tmp/
 .pixi/

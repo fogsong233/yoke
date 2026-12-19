@@ -3,8 +3,9 @@ package com.arteam.node
 import android.os.Handler
 import android.util.Log
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
@@ -17,6 +18,7 @@ internal class NodeSessions(
     private val documents: ScopedDocuments,
     private val progress: (Boolean, String) -> Unit,
     private val message: (NodeMessage) -> Unit,
+    private val startRuntime: ((ToolScope, (RpcFrame.Notification) -> Unit, () -> Unit) -> CodexRuntime)? = null,
     accountChanged: (CodexStatus) -> Unit,
 ) : AutoCloseable {
     private data class TurnInput(val workspace: String, val request: String, val text: String)
@@ -35,7 +37,12 @@ internal class NodeSessions(
         var finished = false
     }
 
-    private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val worker = ScheduledThreadPoolExecutor(1).apply {
+        setKeepAliveTime(WORKER_IDLE_SECONDS, TimeUnit.SECONDS)
+        allowCoreThreadTimeOut(true)
+        setRemoveOnCancelPolicy(true)
+        setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+    }
     private val runtime = AtomicReference<CodexRuntime?>()
     private val closed = AtomicBoolean()
     private val roots by lazy { writeAndroidCaBundle(paths.caBundle) }
@@ -129,9 +136,10 @@ internal class NodeSessions(
         json("type" to "node_turn_accepted", "message" to stored.wire(), "duplicate" to duplicate)
 
     private fun stopRuntime() {
-        runtime.getAndSet(null)?.let {
+        runtime.get()?.let {
             it.close()
             it.awaitStop()
+            runtime.compareAndSet(it, null)
         }
     }
 
@@ -147,17 +155,19 @@ internal class NodeSessions(
     private fun open(work: Work): CodexRuntime {
         stopRuntime()
         check(work.active.get() && !closed.get()) { "Task was stopped" }
-        val proxy = newProxy()
         val scope = ToolScope(work.permit) { work.active.get() && work.connected() && !closed.get() }
-        val mcp = try {
-            LocalMcpServer(driver, documents, scope)
-        } catch (error: Exception) {
-            proxy.close()
-            throw error
+        val notification: (RpcFrame.Notification) -> Unit = { schedule { event(work, it) } }
+        val exited = { schedule { finish(work, "Codex exited before the turn finished") } }
+        val current = startRuntime?.invoke(scope, notification, exited) ?: run {
+            val proxy = newProxy()
+            val mcp = try {
+                LocalMcpServer(driver, documents, scope)
+            } catch (error: Exception) {
+                proxy.close()
+                throw error
+            }
+            CodexRuntime(paths, proxy, mcp, notification, exited)
         }
-        val current = CodexRuntime(paths, proxy, mcp,
-            { notification -> schedule { event(work, notification) } },
-            { schedule { finish(work, "Codex exited before the turn finished") } })
         runtime.set(current)
         check(work.active.get() && !closed.get()) {
             current.close()
@@ -204,10 +214,15 @@ internal class NodeSessions(
         try {
             work.prompt?.let { store.finishTurn(it, error)?.let(::changed) }
         } finally {
-            main.post {
-                if (running === work) {
-                    running = null
-                    progress(false, if (error == null) "等待本地任务" else "上一个 Codex 任务已结束")
+            // The MCP server is scoped to this turn. A later turn always opens a new process.
+            try {
+                stopRuntime()
+            } finally {
+                main.post {
+                    if (running === work) {
+                        running = null
+                        progress(false, if (error == null) "等待本地任务" else "上一个 Codex 任务已结束")
+                    }
                 }
             }
         }
@@ -239,19 +254,16 @@ internal class NodeSessions(
         schedule { finish(work, "Codex task was stopped") }
     }
 
-    fun releaseIdle() {
-        if (!busy) runtime.get()?.close()
-    }
-
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         interrupt()
         runtime.get()?.close()
         accounts.close()
+        worker.execute(::stopRuntime)
         worker.shutdown()
     }
 
     fun awaitClose() {
-        worker.awaitTermination(50, java.util.concurrent.TimeUnit.SECONDS)
+        worker.awaitTermination(50, TimeUnit.SECONDS)
     }
 }

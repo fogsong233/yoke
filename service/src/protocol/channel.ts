@@ -61,24 +61,41 @@ export class Channel {
     private handle: Handler,
     private change: (online: boolean, reset: boolean) => void,
   ) {}
-  attach(ws: ChannelSocket) {
+  attach(ws: ChannelSocket, { clientKeepalive = false } = {}) {
     this.disconnect();
     this.socket = ws;
     let alive = true;
-    const beat = ws.ping
-      ? setInterval(() => {
-          if (!alive || !this.connected) return ws.terminate();
-          alive = false;
-          ws.ping?.();
-        }, 15000)
-      : undefined;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const beat =
+      !clientKeepalive && ws.ping
+        ? setInterval(() => {
+            if (!alive || !this.connected) return ws.terminate();
+            alive = false;
+            ws.ping?.();
+          }, 15000)
+        : undefined;
     beat?.unref();
+    // Android sends idle Channel probes at most two minutes apart when its network is available.
+    // A server-side timeout still expires abandoned sockets without transmitting WebSocket pings.
+    const trackTraffic = () => {
+      if (!clientKeepalive || this.socket !== ws) return;
+      if (idle) idle.refresh();
+      else
+        idle = setTimeout(
+          () => {
+            if (this.socket === ws) ws.terminate();
+          },
+          this.connected ? 180_000 : 15_000,
+        ).unref();
+    };
+    trackTraffic();
     ws.on("pong", () => {
       alive = true;
     });
     ws.on("error", () => ws.terminate());
     ws.on("close", () => {
       clearInterval(beat);
+      clearTimeout(idle);
       if (this.socket === ws) this.disconnect();
     });
     ws.send(JSON.stringify({ epoch: this.epoch, peer: this.peer, received: this.received }));
@@ -104,10 +121,14 @@ export class Channel {
             for (const msg of this.outbox.values()) ws.send(msg);
           }
           this.connected = true;
+          clearTimeout(idle);
+          idle = undefined;
+          trackTraffic();
           this.change(true, reset);
           return;
         }
         const p = packet.parse(data);
+        trackTraffic();
         if ("ack" in p) return this.ack(p.ack);
         if (p.seq > this.received + 1) throw Error("Sequence gap");
         if (p.seq > this.received) {

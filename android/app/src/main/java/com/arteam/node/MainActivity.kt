@@ -112,6 +112,7 @@ internal class MainActivity : ComponentActivity() {
 
     private val main = Handler(Looper.getMainLooper())
     private val reconnect = Runnable(::bindNode)
+    private var reconnectDelayMs = 250L
     private lateinit var layout: FrameLayout
     private lateinit var downloads: WebViewDownloadManager
     private var composeOverlay: ComposeView? = null
@@ -163,6 +164,8 @@ internal class MainActivity : ComponentActivity() {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             if (connection !== this) return
             service = Messenger(binder)
+            reconnectDelayMs = 250
+            sendNodeVisibility()
             send(NodeIpc.DESCRIBE)
         }
 
@@ -208,40 +211,42 @@ internal class MainActivity : ComponentActivity() {
         })
 
         startNode(NodeIpc.START)
-        bindNode()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
+        webView?.onResume()
         send(NodeIpc.DESCRIBE)
     }
 
     override fun onStart() {
         super.onStart()
-        updateNodeVisibility(true)
+        visible = true
+        reconnectDelayMs = 250
+        sendNodeVisibility()
+        bindNode()
     }
 
     override fun onStop() {
-        updateNodeVisibility(false)
-        runCatching { CookieManager.getInstance().flush() }
+        visible = false
+        sendNodeVisibility()
+        main.removeCallbacks(reconnect)
+        if (webView != null) runCatching { CookieManager.getInstance().flush() }
         super.onStop()
     }
 
-    private fun updateNodeVisibility(value: Boolean) {
-        visible = value
-        page?.let { current ->
-            send(NodeIpc.VISIBILITY) {
-                putString("page", current.id)
-                putBoolean("visible", value)
-            }
+    private fun sendNodeVisibility() {
+        send(NodeIpc.VISIBILITY) {
+            putString("page", page?.id)
+            putBoolean("visible", visible)
         }
     }
 
     override fun onPause() {
         resumed = false
+        webView?.onPause()
         dismissConsent(allowed = false)
-        runCatching { CookieManager.getInstance().flush() }
         super.onPause()
     }
 
@@ -332,6 +337,7 @@ internal class MainActivity : ComponentActivity() {
 
         val view = WebView(this)
         webView = view
+        if (!resumed) view.onPause()
         view.setBackgroundColor(0xFF0D1117.toInt())
         view.settings.apply {
             javaScriptEnabled = true
@@ -676,7 +682,7 @@ internal class MainActivity : ComponentActivity() {
     }
 
     private fun bindNode() {
-        if (closing || connection != null) return
+        if (closing || !visible || connection != null) return
         val next = NodeConnection()
         connection = next
         val intent = Intent(this, AndroidNodeService::class.java)
@@ -689,8 +695,11 @@ internal class MainActivity : ComponentActivity() {
         hostId = null
         binding.service = null
         detachPage()
-        unbindService(binding)
-        if (!closing) main.postDelayed(reconnect, 250)
+        runCatching { unbindService(binding) }
+        if (!closing && visible) {
+            main.postDelayed(reconnect, reconnectDelayMs)
+            reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(4_000)
+        }
     }
 
     private fun send(what: Int, data: Bundle.() -> Unit = {}): Boolean {

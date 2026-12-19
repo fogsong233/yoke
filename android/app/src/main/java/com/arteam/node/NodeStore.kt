@@ -53,7 +53,7 @@ internal class NodeStore(context: Context, name: String = "node.db") :
         error("Unsupported Node database upgrade $oldVersion → $newVersion")
     }
 
-    fun hostId(): String = transaction { db ->
+    fun hostId(): String = setting(readableDatabase, "host_id") ?: transaction { db ->
         setting(db, "host_id") ?: "android-${UUID.randomUUID()}".also { setSetting(db, "host_id", it) }
     }
 
@@ -62,7 +62,7 @@ internal class NodeStore(context: Context, name: String = "node.db") :
     }
 
     fun setCenterConfig(config: CenterConfig) {
-        setSetting(writableDatabase, "center", config.wire().toString())
+        transaction { setSetting(it, "center", config.wire().toString()) }
     }
 
     fun codexSelection(): CodexSelection = CodexSelection.parse(
@@ -70,19 +70,25 @@ internal class NodeStore(context: Context, name: String = "node.db") :
     )
 
     fun setCodexSelection(selection: CodexSelection) {
-        setSetting(writableDatabase, "codex_selection", selection.wire().toString())
+        transaction { setSetting(it, "codex_selection", selection.wire().toString()) }
     }
 
-    fun threadId(workspaceId: String): String? = readableDatabase.rawQuery(
+    fun threadId(workspaceId: String): String? = threadId(readableDatabase, workspaceId)
+
+    private fun threadId(db: SQLiteDatabase, workspaceId: String): String? = db.rawQuery(
         "SELECT thread_id FROM threads WHERE workspace_id = ?", arrayOf(workspaceId),
     ).use { if (it.moveToFirst()) it.getString(0) else null }
 
     fun setThreadId(workspaceId: String, threadId: String) {
         transaction { db ->
+            val previous = threadId(db, workspaceId)
+            if (previous == threadId) return@transaction
             val values = ContentValues().apply { put("thread_id", threadId) }
-            if (db.update("threads", values, "workspace_id = ?", arrayOf(workspaceId)) == 0) {
+            if (previous == null) {
                 values.put("workspace_id", workspaceId)
                 db.insertOrThrow("threads", null, values)
+            } else {
+                db.update("threads", values, "workspace_id = ?", arrayOf(workspaceId))
             }
         }
     }
@@ -188,16 +194,13 @@ internal class NodeStore(context: Context, name: String = "node.db") :
         db.rawQuery("SELECT value FROM settings WHERE name = ?", arrayOf(key))
             .use { if (it.moveToFirst()) it.getString(0) else null }
 
-    private fun setSetting(db: SQLiteDatabase, key: String, value: String?) {
-        if (value == null) {
-            db.delete("settings", "name = ?", arrayOf(key))
-        } else {
-            val changed = db.insertWithOnConflict("settings", null, ContentValues().apply {
-                put("name", key)
-                put("value", value)
-            }, SQLiteDatabase.CONFLICT_REPLACE)
-            check(changed != -1L)
-        }
+    private fun setSetting(db: SQLiteDatabase, key: String, value: String) {
+        if (setting(db, key) == value) return
+        val changed = db.insertWithOnConflict("settings", null, ContentValues().apply {
+            put("name", key)
+            put("value", value)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+        check(changed != -1L)
     }
 
     private fun <T> transaction(block: (SQLiteDatabase) -> T): T {

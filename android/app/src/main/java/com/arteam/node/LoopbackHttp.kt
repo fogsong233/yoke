@@ -12,7 +12,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import kotlin.concurrent.thread
@@ -24,7 +23,7 @@ internal class LoopbackListener(
     private val server = ServerSocket().apply {
         bind(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0), limit)
     }
-    private val workers = Executors.newFixedThreadPool(limit)
+    private val workers = idleThreadPool(limit)
     private val slots = Semaphore(limit)
     private val connections = ConcurrentHashMap.newKeySet<Socket>()
     val address = "127.0.0.1:${server.localPort}"

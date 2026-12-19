@@ -457,6 +457,7 @@ export type TaskSearch = {
 
 export function useServer() {
   const managedCenter = import.meta.env.MODE === "cloudflare";
+  const androidWebView = typeof window !== "undefined" && "arteamNative" in window;
   const signingOut = useRef(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const workspacesRef = useRef(workspaces);
@@ -493,7 +494,9 @@ export function useServer() {
     dirs: [],
   });
   const [outbox] = useState(() => new Outbox(setLastError));
-  const ready = useRef<{ socket: WebSocket; sendAck: boolean } | null>(null);
+  const ready = useRef<{ socket: WebSocket; sendAck: boolean; browserVisibility: boolean } | null>(
+    null,
+  );
   const [delivery] = useState(() => new Delivery(setLastError));
   const wsRef = useRef<WebSocket | null>(null);
   const [surfaceCenter] = useState(createSurfaceCenter);
@@ -1164,6 +1167,7 @@ export function useServer() {
         window.location.replace("/login");
       };
       if (managedCenter && event?.code === 1008) return signIn();
+      if (androidWebView && document.visibilityState === "hidden") return;
       if (managedCenter && event?.code === 1006 && !ready.current) {
         // A rejected handshake hides the HTTP status from the WebSocket client.
         void fetch("/", { headers: { Accept: "text/html" }, redirect: "manual", cache: "no-store" })
@@ -1172,7 +1176,9 @@ export function useServer() {
           })
           .catch(() => {});
       }
-      reconnectRef.current = setTimeout(connect, RECONNECT_DELAY_MS);
+      reconnectRef.current = setTimeout(() => {
+        if (!androidWebView || document.visibilityState !== "hidden") connect();
+      }, RECONNECT_DELAY_MS);
     };
     ws.onerror = () => ws.close();
     ws.onmessage = (e) => {
@@ -1180,8 +1186,17 @@ export function useServer() {
       settleProbe();
       const msg = JSON.parse(e.data as string) as Record<string, unknown>;
       if (msg.type === "init") {
-        const config = msg.config as { capabilities?: { sendAck?: boolean } };
-        ready.current = { socket: ws, sendAck: config.capabilities?.sendAck === true };
+        const config = msg.config as {
+          capabilities?: { sendAck?: boolean; browserVisibility?: boolean };
+        };
+        ready.current = {
+          socket: ws,
+          sendAck: config.capabilities?.sendAck === true,
+          browserVisibility: androidWebView && config.capabilities?.browserVisibility === true,
+        };
+        if (ready.current.browserVisibility && document.visibilityState === "hidden") {
+          ws.send(JSON.stringify({ type: "browser_visibility", visible: false }));
+        }
         handleServerMessage(msg);
         surfaceCenter.up(ws);
         return;
@@ -1199,7 +1214,15 @@ export function useServer() {
       else handleServerMessage(msg);
     };
     return ws;
-  }, [delivery, handleServerMessage, managedCenter, markDisconnected, settleProbe, surfaceCenter]);
+  }, [
+    androidWebView,
+    delivery,
+    handleServerMessage,
+    managedCenter,
+    markDisconnected,
+    settleProbe,
+    surfaceCenter,
+  ]);
 
   // Gives `ws` PROBE_TIMEOUT_MS to show it is alive: any frame, or for an
   // attempt still connecting, opening. Otherwise it is replaced by a new
@@ -1218,12 +1241,13 @@ export function useServer() {
             markDisconnected();
           }
           settleProbe();
-          if (dead) watch(connect(), true);
+          if (dead && (!androidWebView || document.visibilityState !== "hidden"))
+            watch(connect(), true);
         }, PROBE_TIMEOUT_MS);
       };
       watch(ws, connecting);
     },
-    [connect, delivery, markDisconnected, settleProbe, surfaceCenter],
+    [androidWebView, connect, delivery, markDisconnected, settleProbe, surfaceCenter],
   );
 
   // Check that the socket still carries traffic; reconnect right away if it
@@ -1283,21 +1307,37 @@ export function useServer() {
 
   useEffect(() => {
     if (useMock || useReplay) return;
+    let timer =
+      document.visibilityState === "hidden" ? undefined : setInterval(probe, HEARTBEAT_MS);
     const onVisible = () => {
       if (document.visibilityState === "visible") probe();
     };
-    document.addEventListener("visibilitychange", onVisible);
+    const onVisibilityChange = () => {
+      const hidden = document.visibilityState === "hidden";
+      const connection = ready.current;
+      if (connection?.browserVisibility && connection.socket.readyState === WebSocket.OPEN) {
+        connection.socket.send(JSON.stringify({ type: "browser_visibility", visible: !hidden }));
+      }
+      if (hidden) {
+        clearInterval(timer);
+        timer = undefined;
+        if (androidWebView) clearTimeout(reconnectRef.current);
+      } else {
+        timer ??= setInterval(probe, HEARTBEAT_MS);
+        probe();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     // Back/forward cache restores and network changes bypass visibilitychange.
     window.addEventListener("pageshow", onVisible);
     window.addEventListener("online", onVisible);
-    const timer = setInterval(onVisible, HEARTBEAT_MS);
     return () => {
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pageshow", onVisible);
       window.removeEventListener("online", onVisible);
       clearInterval(timer);
     };
-  }, [probe, useMock, useReplay]);
+  }, [androidWebView, probe, useMock, useReplay]);
 
   const send = useCallback((data: unknown): boolean => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) return false;
