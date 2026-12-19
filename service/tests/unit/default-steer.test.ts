@@ -322,6 +322,106 @@ describe("default busy-time steer", () => {
     expect(beta.interrupts).toBe(0);
     expect(alpha.sent).toEqual(["long work", "stop and switch"]);
   });
+
+  it("allows Codex default steer past an explicit queue via native turn/steer", async () => {
+    const { ws, session } = makeWorkspace("codex");
+    const codex = session as NativeSteerSession;
+
+    await ws.sendMessage("first");
+    await ws.sendMessage("queued-explicit", undefined, undefined, undefined, undefined, "queue");
+    await ws.sendMessage("steer-now");
+
+    expect(codex.steeredCalls).toHaveLength(1);
+    expect(codex.steeredCalls[0].message).toBe("steer-now");
+    const steerMsg = ws.messages.find((m) => m.content === "steer-now")!;
+    expect(steerMsg.steering).toBe(true);
+    codex.emit("steered", steerMsg.id);
+    expect(steerMsg.status).toBe("done");
+
+    codex.finishNormal();
+    await tick(20);
+    expect(codex.sent).toEqual(["first", "queued-explicit"]);
+  });
+
+  it("preempts an explicit queue on Codex when turn/steer returns false or canSteer is false", async () => {
+    // 1) turn/steer rejects (turn not steerable or ended): steer message preempts explicit queue.
+    {
+      const { ws, session } = makeWorkspace("codex");
+      const codex = session as NativeSteerSession;
+      await ws.sendMessage("first");
+      await ws.sendMessage("queued-explicit", undefined, undefined, undefined, undefined, "queue");
+      codex.acceptSteer = false;
+      await ws.sendMessage("steer-fallback");
+      codex.finishNormal();
+      await tick(20);
+      expect(codex.sent).toEqual(["first", "steer-fallback"]);
+      codex.finishNormal();
+      await tick(20);
+      expect(codex.sent).toEqual(["first", "steer-fallback", "queued-explicit"]);
+    }
+
+    // 2) canSteer === false (e.g. capacityRetry): steer message still preempts explicit queue.
+    {
+      const { ws, session } = makeWorkspace("codex");
+      const codex = session as NativeSteerSession;
+      await ws.sendMessage("first");
+      await ws.sendMessage("queued-explicit", undefined, undefined, undefined, undefined, "queue");
+      codex.canSteer = false;
+      await ws.sendMessage("steer-while-retry");
+      expect(codex.steeredCalls).toEqual([]);
+      codex.canSteer = true;
+      codex.finishNormal();
+      await tick(20);
+      expect(codex.sent).toEqual(["first", "steer-while-retry"]);
+      codex.finishNormal();
+      await tick(20);
+      expect(codex.sent).toEqual(["first", "steer-while-retry", "queued-explicit"]);
+    }
+  });
+
+  it("leaves no stale priorityQueue or explicitQueue entry when beforePublish throws", async () => {
+    const { ws, agent, session } = makeWorkspace("claude");
+    const entry = ws.agents.get(agent.id)!;
+    await ws.sendMessage("first");
+
+    await expect(
+      ws.sendMessage("boom-steer", undefined, undefined, undefined, () => {
+        throw new Error("persist failed");
+      }),
+    ).rejects.toThrow("persist failed");
+    await expect(
+      ws.sendMessage(
+        "boom-queue",
+        undefined,
+        undefined,
+        undefined,
+        () => {
+          throw new Error("persist failed");
+        },
+        "queue",
+      ),
+    ).rejects.toThrow("persist failed");
+
+    expect(entry.priorityQueue ?? []).toEqual([]);
+    expect(session.interrupts).toBe(0);
+    expect(ws.messages.some((m) => m.content.startsWith("boom-"))).toBe(false);
+  });
+
+  it("preempts an explicit queue in the 0ms settlement window after a non-native turn flips idle", async () => {
+    const { ws, session } = makeWorkspace("claude");
+    await ws.sendMessage("first");
+    await ws.sendMessage("queued-explicit", undefined, undefined, undefined, undefined, "queue");
+
+    // Turn ends (isRunning = false, setTimeout(afterTurn, 0) pending) and steer arrives before the timer fires.
+    session.finishNormal();
+    await ws.sendMessage("steer-in-0ms-window");
+    await tick(20);
+
+    expect(session.sent).toEqual(["first", "steer-in-0ms-window"]);
+    session.finishNormal();
+    await tick(20);
+    expect(session.sent).toEqual(["first", "steer-in-0ms-window", "queued-explicit"]);
+  });
 });
 
 describe("center protocol parity for delivery", () => {

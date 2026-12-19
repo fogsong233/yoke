@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, act, fireEvent, cleanup } from "@testing-library/react";
 import { startAppearance, updateAppearance } from "../src/appearance";
 import { App } from "../src/App";
+import bloomCss from "../src/themes/bloom/styles.css?raw";
 import type { AgentInfo, Message } from "../src/state/useServer";
 
 class FakeSocket {
@@ -232,6 +233,58 @@ describe("busy-time default steer and secondary Queue UI", () => {
       await vi.waitFor(() => expect(input.value).toBe(""));
     } finally {
       db.close();
+      restoreBloom();
+    }
+  });
+
+  it("Bloom narrow-screen (<= 440px) member-focused composer defines a 4-column grid with Queue spanning rows 1..3", async () => {
+    expect(bloomCss).toMatch(
+      /@media \(max-width:\s*440px\)\s*\{[\s\S]*?\.input-row:has\(\.ui-auto-mention\)\s*\{[\s\S]*?\.btn-attach,\s*\.btn-queue-slot,\s*\.btn-primary-slot\s*\{[^}]*grid-row:\s*1 \/ 3;/,
+    );
+    expect(bloomCss).toMatch(
+      /@media \(max-width:\s*440px\)\s*\{[\s\S]*?\.input-row:has\(\.ui-auto-mention\):has\(\.btn-queue-slot\)\s*\{[^}]*grid-template-columns:\s*auto minmax\(0,\s*1fr\) auto auto;/,
+    );
+
+    const restoreBloom = bloomPhone();
+    try {
+      const bob: AgentInfo = {
+        id: "a2",
+        name: "Bob",
+        model: "claude-opus-5-5",
+        avatar: "⚡",
+        color: "#09f",
+        isDefault: false,
+        busy: true,
+        state: "working",
+      };
+      const sock = boot([idleAgent, bob]);
+      // Focus Bob via the agents header chip so .ui-auto-mention renders inside .input-row.
+      fireEvent.click(document.querySelector(".agents-chip")!);
+      const bobOption = [...document.querySelectorAll(".agent-popover button")].find((el) =>
+        el.textContent?.includes("Bob"),
+      )!;
+      fireEvent.click(bobOption);
+      fireEvent.click(document.querySelector(".ui-write")!);
+
+      const row = document.querySelector(".input-row")!;
+      expect(row.querySelector(".ui-auto-mention")?.textContent).toBe("@Bob");
+      expect(row.querySelector(".btn-attach")).toBeTruthy();
+      expect(row.querySelector(".btn-queue-slot")).toBeTruthy();
+      expect(row.querySelector(".btn-primary-slot")).toBeTruthy();
+
+      const input = row.querySelector<HTMLTextAreaElement>("textarea.chat-input")!;
+      fireEvent.change(input, { target: { value: "queue for bob" } });
+      fireEvent.click(row.querySelector(".btn-queue-slot")!);
+      await act(async () => {});
+      expect(sock.frames().filter((f) => f.type === "send_message")).toEqual([
+        {
+          type: "send_message",
+          workspaceId: "w1",
+          content: "@Bob queue for bob",
+          delivery: "queue",
+        },
+      ]);
+    } finally {
       restoreBloom();
     }
   });

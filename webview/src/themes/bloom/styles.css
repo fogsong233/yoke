@@ -1469,6 +1469,7 @@
         grid-template-columns: auto minmax(0, 1fr) auto;
         row-gap: 0;
         .btn-attach,
+        .btn-queue-slot,
         .btn-primary-slot {
           grid-row: 1 / 3;
         }
@@ -1484,6 +1485,9 @@
           padding-block: 3px;
           max-height: clamp(36px, calc(var(--app-height, 100dvh) * 0.15 - 16px), 94px);
         }
+      }
+      .input-row:has(.ui-auto-mention):has(.btn-queue-slot) {
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
       }
     }
     .input-row .chat-input:placeholder-shown:not(:focus) {

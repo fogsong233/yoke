@@ -216,8 +216,13 @@ export interface AgentEntry {
   // (the same record while nothing came after it).
   input?: TurnInput;
   delivered?: TurnInput;
-  // Message ids waiting to preempt the regular queue after a steer-triggered interrupt.
+  // Message ids waiting to preempt the regular queue after a steer-triggered interrupt
+  // or a native steer fallback.
   priorityQueue?: string[];
+  // Message ids explicitly queued via delivery="queue" (do not block user steer).
+  explicitQueue?: Set<string>;
+  // Active user-initiated native steers that should preempt explicit queue on fallback/unread.
+  userSteers?: Set<string>;
   // Guard against escalating rapid back-to-back steer sends into a hard abort().
   steerInterrupting?: boolean;
 }
@@ -1397,7 +1402,7 @@ export class Workspace {
       this.held(agent) ||
       this.hasQueued(agent);
     const nativeSteer =
-      delivery !== "queue" && busy && !retried && this.online && this.steerable(agent);
+      delivery !== "queue" && busy && !retried && this.online && this.steerable(agent, true);
     const interruptSteer =
       delivery !== "queue" &&
       !nativeSteer &&
@@ -1406,6 +1411,14 @@ export class Workspace {
       agent.session.isRunning &&
       !this.held(agent) &&
       !this.hasNativeSteer(agent);
+    const preemptQueue =
+      delivery !== "queue" &&
+      busy &&
+      !nativeSteer &&
+      !retried &&
+      this.online &&
+      !this.held(agent) &&
+      (interruptSteer || !this.hasBlockingQueued(agent));
     const userMsg: Message = {
       id: genId("msg"),
       kind: "user",
@@ -1418,11 +1431,16 @@ export class Workspace {
       ...(busy && { queuedFor: agent.info.id, queuedPrompt: prompt }),
       ...(nativeSteer && { steering: true }),
     };
-    if (interruptSteer) (agent.priorityQueue ??= []).push(userMsg.id);
     beforePublish?.(userMsg);
+    if (delivery === "queue" && busy) (agent.explicitQueue ??= new Set()).add(userMsg.id);
+    if (nativeSteer) (agent.userSteers ??= new Set()).add(userMsg.id);
+    if (preemptQueue) (agent.priorityQueue ??= []).push(userMsg.id);
     this.pushMessage(userMsg);
     if (nativeSteer) await this.steer(agent, userMsg);
     if (interruptSteer) await this.interruptForSteer(agent);
+    if (preemptQueue && !interruptSteer && !agent.session.isRunning) {
+      this.dequeueNext(agent.info.id);
+    }
     if (busy) return;
 
     await this.dispatchPrompt(agent, prompt, userMsg);
@@ -1466,13 +1484,23 @@ export class Workspace {
     );
   }
 
-  private steerable(agent: AgentEntry): boolean {
+  private hasBlockingQueued(agent: AgentEntry): boolean {
+    return this.messages.some(
+      (m) =>
+        m.status === "queued" &&
+        m.queuedFor === agent.info.id &&
+        !m.steering &&
+        !agent.explicitQueue?.has(m.id),
+    );
+  }
+
+  private steerable(agent: AgentEntry, ignoreExplicitQueue = false): boolean {
     return (
       !!agent.session.steer &&
       agent.session.isRunning &&
       agent.session.canSteer !== false &&
       !this.held(agent) &&
-      !this.hasQueued(agent)
+      (ignoreExplicitQueue ? !this.hasBlockingQueued(agent) : !this.hasQueued(agent))
     );
   }
 
@@ -1498,6 +1526,8 @@ export class Workspace {
     const entry = this.agents.get(agentId);
     const msg = this.messages.find((m) => m.id === inputId);
     if (!entry || !msg) return;
+    entry.explicitQueue?.delete(msg.id);
+    entry.userSteers?.delete(msg.id);
     delete msg.steering;
     delete msg.queuedFor;
     delete msg.queuedPrompt;
@@ -1538,9 +1568,13 @@ export class Workspace {
     const back = this.messages.filter((m) => m.steering && ids.includes(m.id));
     for (const m of back) {
       delete m.steering;
+      const entry = m.queuedFor ? this.agents.get(m.queuedFor) : undefined;
       if (this.revokedSteer(m)) {
+        entry?.userSteers?.delete(m.id);
         this.messages.splice(this.messages.indexOf(m), 1);
         this.cb?.onMessageRemoved?.(this.id, m.id);
+      } else if (entry?.userSteers?.delete(m.id)) {
+        (entry.priorityQueue ??= []).push(m.id);
       }
     }
   }
@@ -1676,6 +1710,8 @@ export class Workspace {
       return;
     }
     const prompt = msg.queuedPrompt ?? msg.content;
+    entry.explicitQueue?.delete(msg.id);
+    entry.userSteers?.delete(msg.id);
     msg.status = "done";
     delete msg.queuedPrompt;
     delete msg.queuedFor;
@@ -1758,6 +1794,8 @@ export class Workspace {
     if (idx < 0) return false;
     this.messages.splice(idx, 1);
     for (const entry of this.agents.values()) {
+      entry.explicitQueue?.delete(messageId);
+      entry.userSteers?.delete(messageId);
       if (!entry.priorityQueue?.length) continue;
       const pIdx = entry.priorityQueue.indexOf(messageId);
       if (pIdx >= 0) entry.priorityQueue.splice(pIdx, 1);
