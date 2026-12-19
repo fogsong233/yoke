@@ -26,27 +26,60 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import java.io.File
+import java.io.FileDescriptor
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
-internal class AndroidNodeService : Service() {
-    private class Client(val reply: Messenger, val id: String, var visible: Boolean, val lifetime: ParcelFileDescriptor) {
+internal interface PagePipeMonitor {
+    fun isOpen(descriptor: FileDescriptor): Boolean
+    fun watch(descriptor: FileDescriptor, onClosed: () -> Unit)
+    fun unwatch(descriptor: FileDescriptor)
+}
+
+private object AndroidPagePipeMonitor : PagePipeMonitor {
+    override fun isOpen(descriptor: FileDescriptor): Boolean {
+        val poll = StructPollfd().apply {
+            fd = descriptor
+            events = OsConstants.POLLIN.toShort()
+        }
+        return try {
+            Os.poll(arrayOf(poll), 0) == 0
+        } catch (_: ErrnoException) {
+            false
+        }
+    }
+
+    override fun watch(descriptor: FileDescriptor, onClosed: () -> Unit) {
+        // The pipe delivers page closure even when Binder cannot enqueue a revoke or unbind.
+        Looper.getMainLooper().queue.addOnFileDescriptorEventListener(descriptor,
+            OnFileDescriptorEventListener.EVENT_INPUT or OnFileDescriptorEventListener.EVENT_ERROR) { _, _ ->
+            onClosed()
+            0
+        }
+    }
+
+    override fun unwatch(descriptor: FileDescriptor) {
+        Looper.getMainLooper().queue.removeOnFileDescriptorEventListener(descriptor)
+    }
+}
+
+internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = AndroidPagePipeMonitor) : Service() {
+    private class Client(
+        val reply: Messenger,
+        val id: String,
+        var visible: Boolean,
+        val lifetime: ParcelFileDescriptor,
+        private val pipeMonitor: PagePipeMonitor,
+    ) {
         lateinit var death: IBinder.DeathRecipient
         @Volatile var closed = false
         val connected: Boolean get() {
-            if (closed || !lifetime.fileDescriptor.valid()) return false
-            val poll = StructPollfd().apply {
-                fd = lifetime.fileDescriptor
-                events = OsConstants.POLLIN.toShort()
-            }
-            return try {
-                Os.poll(arrayOf(poll), 0) == 0 && !closed
-            } catch (_: ErrnoException) {
-                false
-            }
+            if (closed) return false
+            val descriptor = lifetime.fileDescriptor
+            return descriptor.valid() && pipeMonitor.isOpen(descriptor) && !closed
         }
         var requestedTier: SurfaceTier? = null
         val viewer = SurfaceViewer()
@@ -226,7 +259,7 @@ internal class AndroidNodeService : Service() {
     }
 
     private fun connect(reply: Messenger, page: String, visible: Boolean, lifetime: ParcelFileDescriptor) {
-        val client = Client(reply, page, visible, lifetime)
+        val client = Client(reply, page, visible, lifetime, pipeMonitor)
         try {
             if (clients[reply.binder]?.let { it.id == page && it.connected } == true) return
             require(client.connected)
@@ -240,12 +273,7 @@ internal class AndroidNodeService : Service() {
             reply.binder.linkToDeath(client.death, 0)
             clients[reply.binder] = client
             try {
-                // The pipe delivers page closure even when Binder cannot enqueue a revoke or unbind.
-                main.looper.queue.addOnFileDescriptorEventListener(lifetime.fileDescriptor,
-                    OnFileDescriptorEventListener.EVENT_INPUT or OnFileDescriptorEventListener.EVENT_ERROR) { _, _ ->
-                    disconnect(client)
-                    0
-                }
+                pipeMonitor.watch(lifetime.fileDescriptor) { disconnect(client) }
             } catch (error: RuntimeException) {
                 disconnect(client)
                 throw error
@@ -260,7 +288,7 @@ internal class AndroidNodeService : Service() {
         if (clients[client.reply.binder] !== client) return
         clients.remove(client.reply.binder)
         client.closed = true
-        runCatching { main.looper.queue.removeOnFileDescriptorEventListener(client.lifetime.fileDescriptor) }
+        runCatching { pipeMonitor.unwatch(client.lifetime.fileDescriptor) }
         runCatching { client.lifetime.close() }
         runCatching { client.reply.binder.unlinkToDeath(client.death, 0) }
         if (consent?.client === client) consent = null
@@ -277,7 +305,9 @@ internal class AndroidNodeService : Service() {
             require(target == hostId && request.string("surfaceId") == SCREEN_ID) { "Unknown Android surface" }
         }
         when (type) {
-            "surface_list" -> send(client, json("type" to "surface_list", "surfaces" to jsonArray(listOf(surface(client)))))
+            "surface_list" -> send(client, json("type" to "surface_list", "surfaces" to jsonArray(listOf(surface(client)))).apply {
+                request.string("requestId")?.let { put("requestId", it) }
+            })
             "surface_watch" -> {
                 val tier = SurfaceTier.parse(request.requiredString("tier"))
                 client.requestedTier = tier
@@ -457,7 +487,7 @@ internal class AndroidNodeService : Service() {
             main.post {
                 if (valid() && projection) {
                     if (frame == null) fail(client, "Screen capture is unavailable")
-                    else sendFrame(client, framePacket(frame, ++frameSeq), frameSeq)
+                    else sendFrame(client, frameDelivery(frame))
                 }
             }
         }
@@ -467,19 +497,22 @@ internal class AndroidNodeService : Service() {
         if (destroyed || !projection) return
         val viewers = clients.values.filter { it.viewer.watch?.tier == frame.tier }
         if (viewers.isEmpty()) return
-        val seq = ++frameSeq
-        val payload = framePacket(frame, seq)
-        viewers.forEach { sendFrame(it, payload, seq) }
+        val delivery = frameDelivery(frame)
+        viewers.forEach { sendFrame(it, delivery) }
     }
 
-    private fun framePacket(frame: ScreenFrame, seq: Long) = json(
-        "type" to "surface_frame", "hostId" to hostId, "meta" to frame.meta(seq),
-        "data" to Base64.getEncoder().encodeToString(frame.data),
-    )
+    private fun frameDelivery(frame: ScreenFrame): SurfaceViewer.Delivery {
+        val seq = ++frameSeq
+        val packet = json(
+            "type" to "surface_frame", "hostId" to hostId, "meta" to frame.meta(seq),
+            "data" to Base64.getEncoder().encodeToString(frame.data),
+        )
+        return SurfaceViewer.Delivery(packet, seq, frame.captureSeq)
+    }
 
-    private fun sendFrame(client: Client, payload: JSONObject, seq: Long) {
+    private fun sendFrame(client: Client, delivery: SurfaceViewer.Delivery) {
         if (!client.connected) return
-        client.viewer.offer(SurfaceViewer.Delivery(payload, seq))?.let { send(client, it.packet, it.seq) }
+        client.viewer.offer(delivery)?.let { send(client, it.packet, it.seq) }
     }
 
     private fun surface(client: Client, lease: ControlLease? = leases.current()) = screenSurface(

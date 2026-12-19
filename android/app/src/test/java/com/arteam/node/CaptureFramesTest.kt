@@ -74,12 +74,17 @@ class CaptureFramesTest {
     @Test fun aSnapshotWaitsForAnImageAcquiredAfterTheRequest() = withCapture { capture, looper, draw, frames ->
         draw()
         assertEquals(1, frames.size)
-        val snapshot = capture.snapshot(SurfaceTier.RELAY) { true }
+        looper.idleFor(30, TimeUnit.MILLISECONDS)
+        val snapshot = capture.snapshot(SurfaceTier.DIRECT) { true }
         looper.idle()
         assertFalse("The cached streaming frame is older than this request", snapshot.isDone)
 
         draw()
         val captured = requireNotNull(snapshot.get(1, TimeUnit.SECONDS))
+        assertEquals(1, frames.size)
+        looper.idleFor(304, TimeUnit.MILLISECONDS)
+        assertEquals(2, frames.size)
+        assertEquals("The snapshot and stream must refer to the same image", frames.last().captureSeq, captured.captureSeq)
         assertEquals(140.0, shade(captured), 3.0)
     }
 

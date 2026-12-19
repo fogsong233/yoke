@@ -112,7 +112,7 @@ class FramePacerTest {
     @Test fun keepsLatestChangeWhileAFrameIsInFlight() {
         val viewer = SurfaceViewer()
         viewer.select(SurfaceTier.DIRECT)
-        fun frame(seq: Long) = SurfaceViewer.Delivery(json("seq" to seq), seq)
+        fun frame(seq: Long, captureSeq: Long = seq) = SurfaceViewer.Delivery(json("seq" to seq), seq, captureSeq)
         val first = frame(1)
         val latest = frame(3)
         assertSame(first, viewer.offer(first))
@@ -121,6 +121,8 @@ class FramePacerTest {
         assertNull(viewer.acknowledge(2))
         assertSame(latest, viewer.acknowledge(1))
         assertNull(viewer.acknowledge(3))
+        assertNull(viewer.offer(frame(4, 3)))
+        assertNull(viewer.offer(frame(5, 2)))
     }
 
     @Test fun staleSnapshotDoesNotCrossWatchSessionsAndUnwatchDropsQueuedFrames() {
@@ -129,22 +131,23 @@ class FramePacerTest {
         viewer.select(SurfaceTier.SERVER)
         val original = viewer.snapshotWatch()
         assertNotNull(original)
-        assertNotNull(viewer.offer(SurfaceViewer.Delivery(json(), 1)))
-        assertNull(viewer.offer(SurfaceViewer.Delivery(json(), 2)))
+        assertNotNull(viewer.offer(SurfaceViewer.Delivery(json(), 1, 1)))
+        assertNull(viewer.offer(SurfaceViewer.Delivery(json(), 2, 2)))
         viewer.select(null)
         assertNull(viewer.snapshotWatch())
         viewer.select(SurfaceTier.SERVER)
         assertNotSame(original, viewer.snapshotWatch())
         assertNull(viewer.acknowledge(1))
+        assertNotNull(viewer.offer(SurfaceViewer.Delivery(json(), 3, 2)))
     }
 
     @Test fun stoppingProjectionDiscardsTheFrameQueuedBehindAnAck() {
         val viewer = SurfaceViewer()
         viewer.select(SurfaceTier.DIRECT)
-        assertNotNull(viewer.offer(SurfaceViewer.Delivery(json(), 1)))
-        assertNull(viewer.offer(SurfaceViewer.Delivery(json(), 2)))
+        assertNotNull(viewer.offer(SurfaceViewer.Delivery(json(), 1, 1)))
+        assertNull(viewer.offer(SurfaceViewer.Delivery(json(), 2, 2)))
         viewer.clearPending()
         assertNull(viewer.acknowledge(1))
-        assertNotNull(viewer.offer(SurfaceViewer.Delivery(json(), 3)))
+        assertNotNull(viewer.offer(SurfaceViewer.Delivery(json(), 3, 3)))
     }
 }

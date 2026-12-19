@@ -74,6 +74,7 @@ internal sealed interface ScreenAction {
 }
 
 internal data class ScreenFrame(
+    val captureSeq: Long,
     val tier: SurfaceTier,
     val timestamp: Long,
     val width: Int,
@@ -107,16 +108,18 @@ internal fun editText(text: String, start: Int, end: Int, input: String, deleteB
 
 internal class SurfaceViewer {
     data class Watch(val tier: SurfaceTier)
-    data class Delivery(val packet: JSONObject, val seq: Long)
+    data class Delivery(val packet: JSONObject, val seq: Long, val captureSeq: Long)
 
     @Volatile var watch: Watch? = null
         private set
+    private var lastCaptureSeq = 0L
     private var inFlight: Long? = null
     private var pending: Delivery? = null
 
     fun select(tier: SurfaceTier?) {
         if (tier == watch?.tier) return
         watch = tier?.let(::Watch)
+        lastCaptureSeq = 0L
         clearPending()
     }
 
@@ -125,6 +128,8 @@ internal class SurfaceViewer {
     fun snapshotWatch() = watch
 
     fun offer(delivery: Delivery): Delivery? {
+        if (delivery.captureSeq <= lastCaptureSeq) return null
+        lastCaptureSeq = delivery.captureSeq
         if (inFlight != null) {
             pending = delivery
             return null
@@ -135,10 +140,10 @@ internal class SurfaceViewer {
 
     fun acknowledge(seq: Long): Delivery? {
         if (inFlight != seq) return null
-        inFlight = null
-        val next = pending ?: return null
+        val next = pending
         pending = null
-        return offer(next)
+        inFlight = next?.seq
+        return next
     }
 }
 

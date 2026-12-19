@@ -38,6 +38,7 @@ internal class ScreenCaptureManager(
     private val pacer = FramePacer()
     private val epoch = AtomicLong()
     private var activeGeneration = 0L
+    private var captureSeq = 0L
     private val pending = mutableListOf<SnapshotRequest>()
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
@@ -204,6 +205,7 @@ internal class ScreenCaptureManager(
         val image = source.acquireLatestImage() ?: return
         latestImage?.close()
         latestImage = image
+        captureSeq++
         latestTimestamp = System.currentTimeMillis()
         pacer.offerFrame(SystemClock.elapsedRealtime())
         flushAvailableFrame(newImage = true)
@@ -308,7 +310,7 @@ internal class ScreenCaptureManager(
                     scaled = smaller
                 }
             }
-            return ScreenFrame(tier, latestTimestamp, scaled.width, scaled.height, output.toByteArray())
+            return ScreenFrame(captureSeq, tier, latestTimestamp, scaled.width, scaled.height, output.toByteArray())
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }
