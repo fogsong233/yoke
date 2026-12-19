@@ -71,6 +71,10 @@ class RemoteNodeSessionsTest {
 
     private fun receive() = requireNotNull(queue.poll(4, TimeUnit.SECONDS)).invoke()
     private fun drain() { while (queue.isNotEmpty()) receive() }
+    private fun waitIdle() {
+        while (sessions.busy) receive()
+        drain()
+    }
     private fun restore(id: String, task: Boolean = false, method: String = if (task) "restore_task" else "restore") {
         val state = json("sessionId" to null, "config" to json("task" to task, "cwd" to "~/", "providerEnv" to json("key" to "secret")),
             "usage" to json())
@@ -201,7 +205,7 @@ class RemoteNodeSessionsTest {
             "primary" to json("usedPercent" to 50, "windowDurationMins" to 300, "resetsAt" to 3000))))
         server.complete()
         server.complete()
-        drain()
+        waitIdle()
         assertFalse(sessions.busy)
         assertEquals(listOf("thinking_delta", "thinking", "tool_use", "tool_result", "text_delta", "text_delta", "result"),
             streamEvents().map { it.string("kind") })
@@ -234,7 +238,7 @@ class RemoteNodeSessionsTest {
         server.take("turn/interrupt")
         assertEquals(false, action("one", "steer", "late", "c", json()))
         server.complete("interrupted")
-        drain()
+        waitIdle()
         assertEquals("a", events.single { it.string("name") == "steered" }.getJSONArray("args").getString(0))
         assertEquals("b", events.single { it.string("name") == "unread" }.getJSONArray("args").getJSONArray(0).getString(0))
         assertTrue(streamEvents().last().getBoolean("interrupted"))
@@ -248,7 +252,7 @@ class RemoteNodeSessionsTest {
         server.event("error", json("error" to json("message" to "retry"), "willRetry" to true))
         server.event("error", json("error" to json("message" to "Bearer private", "codexErrorInfo" to "usageLimitExceeded")))
         server.complete("failed")
-        drain()
+        waitIdle()
         assertEquals(listOf("retry", "error"), streamEvents().map { it.string("kind") })
         assertTrue(events.any { it.string("name") == "rateLimit" })
         assertFalse(streamEvents().last().toString().contains("private"))
@@ -257,7 +261,7 @@ class RemoteNodeSessionsTest {
         drain()
         assertTrue(sessions.busy)
         next.launch.exited()
-        drain()
+        waitIdle()
         assertFalse(sessions.busy)
     }
 
