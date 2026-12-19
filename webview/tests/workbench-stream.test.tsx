@@ -455,9 +455,18 @@ it("attaches pasted images and preserves queue, per-agent stop and stop-all acti
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
   await waitFor(() =>
     expect(frames("send_message")).toMatchObject([
-      { workspaceId: "ws-main", content: "next turn" },
+      { workspaceId: "ws-main", content: "next turn", delivery: "queue" },
     ]),
   );
+  fireEvent.change(input, { target: { value: "steer right now" } });
+  fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+  await waitFor(() =>
+    expect(frames("send_message")).toMatchObject([
+      { workspaceId: "ws-main", content: "next turn", delivery: "queue" },
+      { workspaceId: "ws-main", content: "steer right now" },
+    ]),
+  );
+  expect(frames("send_message")[1].delivery).toBeUndefined();
   fireEvent.click(screen.getByRole("button", { name: "Stop Architect" }));
   fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
   expect(frames("interrupt")).toEqual([

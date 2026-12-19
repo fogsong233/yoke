@@ -11,6 +11,7 @@ import {
   WorkspaceCallbacks,
   normalizeEvents,
   type Message,
+  type MessageDelivery,
   type ProjectLink,
   type WorkspaceInfo,
 } from "./workspace";
@@ -296,6 +297,12 @@ export abstract class LocalWorkspaces {
           : undefined;
         const quote = msg.quote as
           { messageId: string; agentId: string | null; content: string } | undefined;
+        const rawDelivery = msg.delivery;
+        if (rawDelivery !== undefined && rawDelivery !== "steer" && rawDelivery !== "queue") {
+          ws({ type: "error", message: "Invalid delivery mode" });
+          return;
+        }
+        const delivery: MessageDelivery = rawDelivery ?? "steer";
         const send = () =>
           this.sendMessage(
             msg.workspaceId as string,
@@ -303,6 +310,7 @@ export abstract class LocalWorkspaces {
             msg.target as string | undefined,
             images,
             quote,
+            delivery,
           );
         // Sends keep their order even when one waits on an image download.
         const wsId = msg.workspaceId as string;
@@ -764,6 +772,7 @@ export abstract class LocalWorkspaces {
     target?: string,
     images?: Array<{ name: string; url: string; path: string }>,
     quote?: { messageId: string; agentId: string | null; content: string },
+    delivery: MessageDelivery = "steer",
   ): Promise<void> {
     const workspace = this.workspaces.get(workspaceId);
     if (!workspace) {
@@ -773,7 +782,7 @@ export abstract class LocalWorkspaces {
     if (!this.unarchiveWorkspace(workspace)) return;
 
     try {
-      await workspace.sendMessage(content, target, images, quote);
+      await workspace.sendMessage(content, target, images, quote, undefined, delivery);
     } catch (e) {
       this.broadcastUI({
         type: "error",

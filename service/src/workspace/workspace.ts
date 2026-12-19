@@ -21,6 +21,7 @@ import {
 } from "../config/presets";
 
 export type MessageStatus = "streaming" | "done" | "error" | "queued";
+export type MessageDelivery = "steer" | "queue";
 export type MessageKind = "user" | "agent" | "system";
 
 export interface MessageImage {
@@ -215,6 +216,10 @@ export interface AgentEntry {
   // (the same record while nothing came after it).
   input?: TurnInput;
   delivered?: TurnInput;
+  // Message ids waiting to preempt the regular queue after a steer-triggered interrupt.
+  priorityQueue?: string[];
+  // Guard against escalating rapid back-to-back steer sends into a hard abort().
+  steerInterrupting?: boolean;
 }
 
 // A message an agent got and the turns it drove: their replies (a wake-up's
@@ -995,9 +1000,10 @@ export class Workspace {
       this.cb?.onAgentState?.(this.id, agentId, state);
       // The pending wake-up (and its time) comes and goes with the state.
       if (entry) this.cb?.onAgentUpdated?.(this.id, this.agentInfo(entry), true);
-      // A turn a session's abort ended has no terminal event; this is the
-      // one signal that the queue may move.
-      if (state === "idle") setTimeout(() => this.dequeueNext(agentId), 0);
+      // A turn a session's abort or interrupt ended may transition directly to
+      // waiting/sleeping (background tasks or wake-ups still active): drain
+      // the queue whenever the turn is no longer working.
+      if (state !== "working") setTimeout(() => this.dequeueNext(agentId), 0);
     });
     session.on("activity", (activity: string | null) => {
       const entry = this.agents.get(agentId);
@@ -1300,6 +1306,7 @@ export class Workspace {
     images?: Array<{ name: string; url: string; path: string }>,
     quote?: { messageId: string; agentId: string | null; content: string },
     beforePublish?: (message: Message) => void,
+    delivery: MessageDelivery = "steer",
   ): Promise<void> {
     if (this.task && images?.length) throw Error("Attachments are disabled for this conversation");
     if (this.task && !this.online) throw Error("Conversation device unavailable");
@@ -1389,7 +1396,16 @@ export class Workspace {
       !this.online ||
       this.held(agent) ||
       this.hasQueued(agent);
-    const steering = busy && !retried && this.online && this.steerable(agent);
+    const nativeSteer =
+      delivery !== "queue" && busy && !retried && this.online && this.steerable(agent);
+    const interruptSteer =
+      delivery !== "queue" &&
+      !nativeSteer &&
+      !retried &&
+      this.online &&
+      agent.session.isRunning &&
+      !this.held(agent) &&
+      !this.hasNativeSteer(agent);
     const userMsg: Message = {
       id: genId("msg"),
       kind: "user",
@@ -1400,14 +1416,44 @@ export class Workspace {
       images: msgImages?.length ? msgImages : undefined,
       forwardRef,
       ...(busy && { queuedFor: agent.info.id, queuedPrompt: prompt }),
-      ...(steering && { steering: true }),
+      ...(nativeSteer && { steering: true }),
     };
+    if (interruptSteer) (agent.priorityQueue ??= []).push(userMsg.id);
     beforePublish?.(userMsg);
     this.pushMessage(userMsg);
-    if (steering) await this.steer(agent, userMsg);
+    if (nativeSteer) await this.steer(agent, userMsg);
+    if (interruptSteer) await this.interruptForSteer(agent);
     if (busy) return;
 
     await this.dispatchPrompt(agent, prompt, userMsg);
+  }
+
+  private hasNativeSteer(agent: AgentEntry): boolean {
+    return agent.session.nativeSteer ?? !!agent.session.steer;
+  }
+
+  private async interruptForSteer(agent: AgentEntry): Promise<void> {
+    if (!agent.session.isRunning) {
+      this.dequeueNext(agent.info.id);
+      return;
+    }
+    if (agent.steerInterrupting || agent.session.interruptPending) return;
+    agent.steerInterrupting = true;
+    try {
+      const session = agent.session;
+      this.settleStale(agent);
+      if (session.interrupt) {
+        const stopped = await session.interrupt().catch(() => false);
+        if (!stopped) {
+          if (session.isRunning) this.abortAgent(agent.info.id);
+          else this.dequeueNext(agent.info.id);
+        }
+      } else {
+        this.abortAgent(agent.info.id);
+      }
+    } finally {
+      agent.steerInterrupting = false;
+    }
   }
 
   // Whether a message for the agent now goes into its running turn: the
@@ -1603,9 +1649,18 @@ export class Workspace {
     const entry = this.agents.get(agentId);
     if (this.disposed || !entry || entry.session.isRunning) return;
     if (this.held(entry)) return;
-    const msg = this.messages.find(
-      (m) => m.status === "queued" && m.queuedFor === agentId && !m.steering,
-    );
+    let msg: Message | undefined;
+    while (entry.priorityQueue?.length && !msg) {
+      const nextId = entry.priorityQueue.shift()!;
+      msg = this.messages.find(
+        (m) => m.id === nextId && m.status === "queued" && m.queuedFor === agentId && !m.steering,
+      );
+    }
+    if (!msg) {
+      msg = this.messages.find(
+        (m) => m.status === "queued" && m.queuedFor === agentId && !m.steering,
+      );
+    }
     if (!msg) {
       // After the queue, as the CLI orders its own wake-ups.
       const wake = entry.session.wakeDue ? entry.session.takeWake?.() : null;
@@ -1702,6 +1757,11 @@ export class Workspace {
     );
     if (idx < 0) return false;
     this.messages.splice(idx, 1);
+    for (const entry of this.agents.values()) {
+      if (!entry.priorityQueue?.length) continue;
+      const pIdx = entry.priorityQueue.indexOf(messageId);
+      if (pIdx >= 0) entry.priorityQueue.splice(pIdx, 1);
+    }
     return true;
   }
 

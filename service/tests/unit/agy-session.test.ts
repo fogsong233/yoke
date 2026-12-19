@@ -1864,7 +1864,7 @@ describe("the workspace and an agy agent's tasks", () => {
     await flush();
     const id = await run(s, "r1", { command: "sleep 0.2; echo built", wait_seconds: 0 });
     await until(() => !s.backgroundTaskList.length);
-    void ws.sendMessage("next");
+    void ws.sendMessage("next", undefined, undefined, undefined, undefined, "queue");
     await flush();
     expect(ws.messages.find((m) => m.content === "next")?.status).toBe("queued");
     fake.turn([agent("started")]);
@@ -2967,7 +2967,14 @@ describe("agy 1.5.27+ adaptations", () => {
     });
     const text = await s.toolset.tools.find((t) => t.name === "run")!.handler(runArgs);
     const id = /as task (\S+),/.exec(text)![1];
-    void ws.sendMessage("queued-during-restart");
+    void ws.sendMessage(
+      "queued-during-restart",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "queue",
+    );
     await flush();
     const promptsBefore = fake.sent("session/prompt").length;
     ws.abortAll("restart");

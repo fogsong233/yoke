@@ -159,6 +159,10 @@ export class Library extends LocalWorkspaces {
     const content = msg.content;
     const target = msg.target as string | undefined;
     const quote = msg.quote as Parameters<Workspace["sendMessage"]>[3];
+    const rawDelivery = msg.delivery;
+    if (rawDelivery !== undefined && rawDelivery !== "steer" && rawDelivery !== "queue")
+      throw Error("Invalid delivery mode");
+    const delivery = rawDelivery ?? "steer";
     if (w.task && Array.isArray(msg.images) && msg.images.length)
       throw Error("Attachments are disabled for this conversation");
     const images = (msg.images as { name: string; url: string }[] | undefined)?.map(
@@ -180,19 +184,27 @@ export class Library extends LocalWorkspaces {
         target,
         quote,
         images: images?.length ? images.map(({ name, sha256 }) => ({ name, sha256 })) : undefined,
+        ...(delivery === "queue" ? { delivery } : {}),
       },
       async (publishing) => {
         if (!this.unarchiveWorkspace(w)) throw Error("Could not load workspace");
-        await w.sendMessage(content, target, images, quote, (m) => {
-          if (this.workspaces.get(w.id) !== w || !w.messagesLoaded)
-            throw Error("Workspace no longer available");
-          publishing(m);
-          // Commit before pushMessage makes this visible or starts the CLI.
-          db.save(w.id, [...w.messages, m], new Set(), m);
-          receipts.confirm(m);
-          this.history.changed();
-          this.persistWorkspace(w.id);
-        });
+        await w.sendMessage(
+          content,
+          target,
+          images,
+          quote,
+          (m) => {
+            if (this.workspaces.get(w.id) !== w || !w.messagesLoaded)
+              throw Error("Workspace no longer available");
+            publishing(m);
+            // Commit before pushMessage makes this visible or starts the CLI.
+            db.save(w.id, [...w.messages, m], new Set(), m);
+            receipts.confirm(m);
+            this.history.changed();
+            this.persistWorkspace(w.id);
+          },
+          delivery,
+        );
       },
     );
   }

@@ -129,7 +129,7 @@ async function replayBroadcast(name: string) {
     vi.setSystemTime(base + e.t);
     if ("step" in e) {
       if (e.step.op === "send") {
-        await ws.sendMessage(e.step.text);
+        await ws.sendMessage(e.step.text, undefined, undefined, undefined, undefined, "queue");
         await flush();
       } else if (e.step.op === "end") {
         live.feeder?.end();

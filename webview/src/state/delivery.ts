@@ -1,11 +1,14 @@
 import type { Message, MessageImage } from "./useServer";
 
+export type MessageDelivery = "steer" | "queue";
+
 export type Outgoing = {
   workspaceId: string;
   content: string;
   target?: string;
   images?: MessageImage[];
   quote?: { messageId: string; agentId: string | null; content: string };
+  delivery?: MessageDelivery;
 };
 
 const unconfirmed = "Delivery not confirmed. Check the conversation before retrying.";

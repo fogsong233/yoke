@@ -1,6 +1,7 @@
 import type { SearchGrant, SearchRun } from "../../../service/src/protocol/task-search";
 import { Outbox, isExpired } from "./outbox";
-import { Delivery } from "./delivery";
+import { Delivery, type MessageDelivery } from "./delivery";
+export type { MessageDelivery } from "./delivery";
 import { createSurfaceCenter } from "../surface/center";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
@@ -1502,6 +1503,7 @@ export function useServer() {
         target?: string,
         images?: MessageImage[] | { files: File[]; upload: () => Promise<MessageImage[] | null> },
         quote?: { messageId: string; agentId: string | null; content: string },
+        deliveryMode?: MessageDelivery,
       ): Promise<boolean> => {
         const socket = wsRef.current;
         const connection = ready.current;
@@ -1521,6 +1523,7 @@ export function useServer() {
           target,
           quote,
           images: Array.isArray(images) ? images : undefined,
+          ...(deliveryMode === "queue" ? { delivery: deliveryMode } : {}),
         };
         const upload = images && !Array.isArray(images) ? images : undefined;
         const sendAck =

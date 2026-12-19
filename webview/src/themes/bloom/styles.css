@@ -1533,7 +1533,9 @@
       width: 28px;
       height: 28px;
     }
-    .input-area.ui-idle .input-row :is(.btn-attach, .btn-primary-slot, .chat-input) {
+    .input-area.ui-idle
+      .input-row
+      :is(.btn-attach, .btn-queue-slot, .btn-primary-slot, .chat-input) {
       opacity: 0;
       pointer-events: none;
       translate: 12px 0;
@@ -1547,6 +1549,31 @@
     .input-row .btn-attach .bloom-icon {
       width: 24px;
       height: 24px;
+    }
+    .input-row .btn-queue-slot {
+      order: 2;
+      flex: none;
+      width: 36px;
+      height: 36px;
+      border-radius: var(--send-radius);
+      corner-shape: var(--surface-curve);
+      background: color-mix(in srgb, var(--ink) 8%, transparent) !important;
+      color: var(--ink) !important;
+      border: none !important;
+      opacity: 0.9;
+    }
+    .input-row .btn-queue-slot:disabled {
+      background: transparent !important;
+      color: var(--mute) !important;
+      opacity: 0.55;
+    }
+    .input-row .btn-queue-slot .btn-icon {
+      display: grid;
+      place-items: center;
+    }
+    .input-row .btn-queue-slot svg {
+      width: 19px;
+      height: 19px;
     }
     .input-row .btn-primary-slot,
     .input-row .btn-primary-slot:disabled {
@@ -2169,13 +2196,15 @@
           clip-path 0.42s cubic-bezier(0.2, 0.82, 0.22, 1),
           background-color 0.26s;
       }
-      .input-row :is(.btn-attach, .btn-primary-slot, .chat-input) {
+      .input-row :is(.btn-attach, .btn-queue-slot, .btn-primary-slot, .chat-input) {
         transition:
           opacity 0.18s 0.09s,
           translate 0.38s var(--ease),
           scale 0.24s var(--ease);
       }
-      .input-area.ui-idle .input-row :is(.btn-attach, .btn-primary-slot, .chat-input) {
+      .input-area.ui-idle
+        .input-row
+        :is(.btn-attach, .btn-queue-slot, .btn-primary-slot, .chat-input) {
         transition:
           opacity 0.11s,
           translate 0.2s;
