@@ -258,6 +258,82 @@ describe("SurfaceManager", () => {
   });
 
   it.each([
+    ["direct", 334],
+    ["relay", 667],
+  ] as const)(
+    "delivers the latest %s frame when a late viewer immediately takes control",
+    async (tier, interval) => {
+      const { driver, output, manager, link, grant, watch, frame } = harness();
+      try {
+        await watch(tier);
+        const [, deliver, signal] = driver.startScreencast.mock.lastCall!;
+        const startedAt = Date.now();
+        frame(1);
+        await vi.advanceTimersByTimeAsync(41);
+        frame(2);
+        await vi.advanceTimersByTimeAsync(15);
+
+        void link.handle({ ...target, type: "surface_watch", tier });
+        grant("human");
+
+        await vi.advanceTimersByTimeAsync(interval - 57);
+        expect(output.frame).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ tier }),
+          image(1).data,
+        );
+        await vi.advanceTimersByTimeAsync(1);
+        expect(output.frame).toHaveBeenCalledTimes(2);
+        expect(output.frame).toHaveBeenLastCalledWith(
+          expect.objectContaining({ tier, seq: 2, timestamp: startedAt + interval }),
+          image(2).data,
+        );
+
+        expect(signal.aborted).toBe(true);
+        deliver(image(3));
+        await vi.advanceTimersByTimeAsync(2500);
+        expect(output.frame).toHaveBeenCalledTimes(2);
+        expect(driver.startScreencast).toHaveBeenCalledOnce();
+        expect(driver.captureFrame).not.toHaveBeenCalled();
+      } finally {
+        manager.close();
+      }
+    },
+  );
+
+  it.each(["route change", "unwatch", "disconnect"] as const)(
+    "discards a pending idle takeover frame on %s",
+    async (reason) => {
+      const { driver, output, manager, link, grant, watch, frame } = harness();
+      try {
+        await watch();
+        frame(1);
+        frame(2);
+        grant("human");
+        expect(driver.startScreencast.mock.lastCall?.[2].aborted).toBe(true);
+
+        if (reason === "route change") {
+          await watch("relay");
+        } else if (reason === "unwatch") {
+          void link.handle({ ...target, type: "surface_unwatch" });
+          await watch();
+        } else {
+          link.disconnect();
+          void manager.connect().handle({ ...target, type: "surface_watch", tier: "direct" });
+        }
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(driver.startScreencast).toHaveBeenCalledTimes(2);
+        expect(output.frame).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ tier: "direct" }),
+          image(1).data,
+        );
+      } finally {
+        manager.close();
+      }
+    },
+  );
+
+  it.each([
     ["direct", 84],
     ["relay", 200],
   ] as const)(

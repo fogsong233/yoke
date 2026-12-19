@@ -61,6 +61,7 @@ type Watch = {
   cancel: AbortController;
   needsFrame: boolean;
   frame?: CapturedSurfaceFrame;
+  change?: CapturedSurfaceFrame;
 };
 type Control = {
   lease: SurfaceLease;
@@ -128,7 +129,6 @@ export class SurfaceManager<Action, Snapshot, Result> {
   private humanQueue = Promise.resolve();
   private frameTimer?: ReturnType<typeof setTimeout>;
   private lastFrameAt = -Infinity;
-  private change?: CapturedSurfaceFrame;
   private readonly keyframes: CapturedSurfaceFrame[] = [];
   private seq = 0;
   private unusable = false;
@@ -394,7 +394,6 @@ export class SurfaceManager<Action, Snapshot, Result> {
     this.stream = undefined;
     clearTimeout(this.frameTimer);
     this.frameTimer = undefined;
-    this.change = undefined;
     this.keyframes.length = 0;
     stream?.cancel.abort(Error("Surface stream stopped"));
   }
@@ -410,7 +409,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
       return;
     }
     this.stopStream();
-    if (!desired) {
+    if (!desired || !watch) {
       this.flush();
       return;
     }
@@ -422,14 +421,17 @@ export class SurfaceManager<Action, Snapshot, Result> {
         surfaceCaptureProfiles[desired],
         (frame) => {
           if (this.stream !== stream || !validFrame(frame, desired)) return;
-          this.change = frame;
+          watch.change = frame;
           this.flush();
         },
         signal,
       ),
     ).catch(() => {
-      if (this.stream === stream) this.stopStream();
+      if (this.stream !== stream) return;
+      watch.change = undefined;
+      this.stopStream();
     });
+    this.flush();
   }
 
   private humanIsIdle() {
@@ -438,7 +440,8 @@ export class SurfaceManager<Action, Snapshot, Result> {
 
   private async captureKeyframe(operation: SurfaceOperation, budgetMs: number) {
     const stream = this.stream;
-    if (!stream || budgetMs < 1) return;
+    const watch = this.watch;
+    if (!stream || !watch || budgetMs < 1) return;
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), budgetMs);
     timer.unref();
@@ -449,7 +452,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
       );
       operation.check();
       if (signal.aborted || this.stream !== stream || !validFrame(frame, stream.tier)) return;
-      this.change = undefined;
+      watch.change = undefined;
       if (this.keyframes.length >= 2) this.keyframes.shift();
       this.keyframes.push(frame);
       this.flush();
@@ -467,8 +470,8 @@ export class SurfaceManager<Action, Snapshot, Result> {
     if (!watch || !this.connection || watch.tier === "server") return;
     const human = this.control?.lease.holder === "human";
     const idleHuman = human && this.humanIsIdle();
-    if (idleHuman && !watch.needsFrame) return;
-    const frame = this.keyframes[0] ?? this.change ?? (watch.needsFrame ? watch.frame : undefined);
+    if (idleHuman && !watch.needsFrame && !watch.change) return;
+    const frame = this.keyframes[0] ?? watch.change ?? (watch.needsFrame ? watch.frame : undefined);
     if (!frame) return;
     const profile = surfaceCaptureProfiles[watch.tier];
     const fps = human && !idleHuman ? profile.takeoverFps : profile.watchFps;
@@ -479,7 +482,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
       return;
     }
     const keyframe = this.keyframes.shift();
-    if (!keyframe) this.change = undefined;
+    if (!keyframe) watch.change = undefined;
     if (
       keyframe ||
       watch.needsFrame ||
@@ -495,7 +498,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
         return;
       }
     }
-    if (this.keyframes.length || this.change) this.flush();
+    if (this.keyframes.length || watch.change) this.flush();
   }
 
   private async snapshot(): Promise<SurfaceSnapshotReply> {
