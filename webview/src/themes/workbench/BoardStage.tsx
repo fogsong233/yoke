@@ -45,7 +45,10 @@ import { inVSCode } from "../../vscode";
 import { WbIcon } from "./icons";
 
 type Mode = "objectives" | "issues" | "notes";
-type BoardProps = ThemeProps & { onRenameProject?: (project: Project) => void };
+type BoardProps = ThemeProps & {
+  onRenameProject?: (project: Project) => void;
+  onCloseBoard?: () => void;
+};
 type Sessions = WorkspaceControllers["inspector"]["boardSessions"];
 
 const STATUS: Record<ObjectiveStatus, string> = {
@@ -73,9 +76,10 @@ function ProjectBoard({
   nav,
   project,
   onRenameProject,
+  onCloseBoard,
 }: BoardProps & { project: Project }) {
-  const { boardIssues, boardSessions, boardObjective, boardAllowEditor, boardLead, closeBoard } =
-    inspector;
+  const { boardIssues, boardSessions, boardObjective, boardAllowEditor, boardLead } = inspector;
+  const closeBoard = onCloseBoard ?? inspector.closeBoard;
   const objectives = useMemo(
     () => project.objectives.filter((o): o is Objective => !isBroken(o)),
     [project.objectives],

@@ -29,6 +29,7 @@ export function useSessionController(
   drafts: Drafts,
   { fileForWorkspace, tasks }: InspectorController,
   filterMembers: boolean,
+  autoSelectWorkspace: boolean,
 ) {
   const {
     workspaces,
@@ -59,10 +60,18 @@ export function useSessionController(
     [workspaces],
   );
   useEffect(() => {
+    if (!autoSelectWorkspace) return;
     if (!activeWsId && sortedWorkspaces.length > 0) setActiveWsId(sortedWorkspaces[0].id);
     if (activeWsId && server.initialized && !activeWs)
       setActiveWsId(sortedWorkspaces[0]?.id ?? null);
-  }, [sortedWorkspaces, activeWsId, activeWs, setActiveWsId, server.initialized]);
+  }, [
+    autoSelectWorkspace,
+    sortedWorkspaces,
+    activeWsId,
+    activeWs,
+    setActiveWsId,
+    server.initialized,
+  ]);
   useEffect(() => {
     if (activeWsId) {
       try {

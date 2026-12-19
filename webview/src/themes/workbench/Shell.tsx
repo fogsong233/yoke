@@ -14,6 +14,7 @@ import { StatusBar } from "./StatusBar";
 import { StreamView } from "./StreamView";
 import { Titlebar } from "./Titlebar";
 import { WbIcon } from "./icons";
+import { useEditorTabs } from "./useEditorTabs";
 
 type SidebarSelection = { view: SidebarView; projectId?: string };
 
@@ -24,6 +25,7 @@ function workspaceSidebar(projectId?: string): SidebarSelection {
 export function Shell(props: ThemeProps) {
   const { nav, server, controllers, openSettings, drafts } = props;
   const { session, inspector, tree, notice, notify, takeSnapshot } = controllers;
+  const tabs = useEditorTabs(props);
   const [sidebar, setSidebar] = useState<SidebarSelection>({ view: "projects" });
   const { view } = sidebar;
   const sidebarProject = tree.projects.find((project) => project.id === sidebar.projectId);
@@ -68,7 +70,8 @@ export function Shell(props: ThemeProps) {
   );
   const archived = activeWs?.archivedAt != null;
   const hasFiles = !!activeWs && !activeWs.task;
-  const boardTarget = activeProject ?? (tree.projects.length === 1 ? tree.projects[0] : undefined);
+  const boardTarget =
+    activeProject ?? sidebarProject ?? (tree.projects.length === 1 ? tree.projects[0] : undefined);
   const { key: historyKey, route } = nav.getSnapshot();
   const workspaceId = activeWs?.id;
   const projectId = activeProject?.id;
@@ -185,8 +188,8 @@ export function Shell(props: ThemeProps) {
   }
 
   function toggleBoard() {
-    if (inspector.boardProjectId) inspector.closeBoard();
-    else if (boardTarget) inspector.openBoard(boardTarget.id);
+    if (inspector.boardProjectId) tabs.closeBoard();
+    else if (boardTarget) tabs.openBoard(boardTarget.id);
     else if (tree.projects.length > 0) setLauncher({ mode: "palette", query: "board" });
   }
 
@@ -451,7 +454,7 @@ export function Shell(props: ThemeProps) {
         destination: true,
         run: () => {
           revealWorkspace(w);
-          session.onSelectWorkspace(w.id);
+          tabs.openWorkspace(w.id);
         },
       })),
       ...tree.projects.map((project): Command => ({
@@ -460,7 +463,7 @@ export function Shell(props: ThemeProps) {
         detail: project.root,
         icon: "board",
         destination: true,
-        run: () => inspector.openBoard(project.id),
+        run: () => tabs.openBoard(project.id),
       })),
     ];
     commands.unshift(...destinations);
@@ -500,14 +503,16 @@ export function Shell(props: ThemeProps) {
           onDismiss={dismiss}
           onShowProject={(projectId) => setSidebar({ view: "projects", projectId })}
           onStartWorker={startWorker}
+          onOpenWorkspace={tabs.openWorkspace}
+          onOpenBoard={tabs.openBoard}
           onSearchHit={openSearchHit}
           onRenameProject={beginRename}
           onDeleteWorkspace={beginDelete}
         />
         <main className="wb-stage">
-          <StageHeader {...props} tasksOpen={tasksOpen} onToggleTasks={toggleTasks} />
+          <StageHeader {...props} tabs={tabs} tasksOpen={tasksOpen} onToggleTasks={toggleTasks} />
           {inspector.boardProject ? (
-            <BoardStage {...props} onRenameProject={beginRename} />
+            <BoardStage {...props} onRenameProject={beginRename} onCloseBoard={tabs.closeBoard} />
           ) : activeWs ? (
             <>
               <StreamView {...props} />

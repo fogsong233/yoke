@@ -9,6 +9,7 @@ import { PHONE } from "../src/viewport/viewport";
 import { FakeSocket } from "./fakeSocket";
 
 const appearanceKey = "agent-team.appearance";
+const tabsKey = "agent-team.workbench.tabs";
 const share = { id: "docs", label: "Docs", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
 const hosts: HostInfo[] = [
   { id: "local", label: "Local", type: "local", connected: true, taskChat: true, shares: [share] },
@@ -44,6 +45,11 @@ function workspace(id: string, over: Partial<Workspace> = {}): Workspace {
 const conversation = (id: string, over: Partial<Workspace> = {}) =>
   workspace(id, { project: "", cwd: "", task: true, ...over });
 const draft = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+const editorTabs = () => within(screen.getByRole("tablist", { name: "Workspace tabs" }));
+const openTabNames = () =>
+  editorTabs()
+    .getAllByRole("tab")
+    .map((tab) => tab.textContent);
 const sheets = () => Array.from(document.head.querySelectorAll("style[data-theme-styles]"));
 const headStyles = () =>
   Array.from(document.head.querySelectorAll("style"), (style) => style.textContent).join("\n");
@@ -229,7 +235,7 @@ it("starts Bloom on a phone with no saved theme", async () => {
 });
 
 it("starts Workbench on desktop and opens project creation from an empty workspace list", async () => {
-  const { container, open, init } = await launch();
+  const { container, open, init, receive, socket } = await launch();
   const stage = within(screen.getByRole("region", { name: "Start a workspace" }));
   expect(localStorage.getItem(appearanceKey)).toBeNull();
   expect(document.documentElement.dataset).toMatchObject({
@@ -247,8 +253,201 @@ it("starts Workbench on desktop and opens project creation from an empty workspa
   expect(stage.getByRole("button", { name: "Browse device files" })).toBeTruthy();
   fireEvent.click(stage.getByRole("button", { name: "New project" }));
   expect(location.hash).toBe("#/start/project");
-  expect(screen.getByRole("dialog", { name: "New project" })).toBeTruthy();
+  const form = within(screen.getByRole("dialog", { name: "New project" }));
+  fireEvent.change(form.getByLabelText("Host"), { target: { value: "local" } });
+  fireEvent.change(form.getByLabelText("Name"), { target: { value: "Atlas" } });
+  fireEvent.change(form.getByLabelText("Path"), { target: { value: "/atlas" } });
+  fireEvent.click(form.getByRole("button", { name: "Create" }));
+  expect(socket.frames()).toContainEqual({
+    type: "create_project",
+    name: "Atlas",
+    path: "/atlas",
+    hostId: "local",
+  });
+  await waitFor(() => expect(location.hash).toBe("#/"));
+  receive({
+    type: "workspace_created",
+    workspace: workspace("lead", {
+      name: "Atlas · lead",
+      projectLink: { projectId: "atlas", role: "lead" },
+    }),
+  });
+  expect(screen.queryByRole("tablist", { name: "Workspace tabs" })).toBeNull();
+  receive({
+    type: "project_updated",
+    project: {
+      id: "atlas",
+      name: "Atlas",
+      root: "/atlas",
+      leadWorkspaceId: "lead",
+      createdAt: 1,
+      objectives: [],
+    },
+  });
+  expect(location.hash).toBe("#/workspace/lead");
+  expect(editorTabs().getByRole("tab", { name: "Atlas · lead", selected: true })).toBeTruthy();
 });
+
+it("keeps Workbench at the start stage after closing the last tab, across server updates and reload", async () => {
+  const first = conversation("first");
+  const second = conversation("second");
+  const { open, init, receive, socket } = await launch({ hash: "#/workspace/first" });
+  open();
+  init([first, second]);
+  fireEvent.click(screen.getByRole("button", { name: "second" }));
+  expect(openTabNames()).toEqual(["first", "second"]);
+  fireEvent.click(editorTabs().getByRole("button", { name: "Close second tab" }));
+  expect(editorTabs().getByRole("tab", { name: "first", selected: true })).toBeTruthy();
+  fireEvent.click(editorTabs().getByRole("button", { name: "Close first tab" }));
+  expect(location.hash).toBe("#/");
+  expect(screen.getByRole("region", { name: "Start a workspace" })).toBeTruthy();
+  expect(screen.queryByRole("tablist", { name: "Workspace tabs" })).toBeNull();
+  expect(localStorage.getItem(tabsKey)).toBe("[]");
+  receive({ type: "workspace_updated", workspace: { ...first, name: "First updated" } });
+  init([first, second, conversation("new")]);
+  expect(location.hash).toBe("#/");
+  expect(screen.getByRole("region", { name: "Start a workspace" })).toBeTruthy();
+  expect(
+    socket
+      .frames()
+      .filter((frame) => frame.type === "delete_workspace" || frame.type === "archive_workspace"),
+  ).toEqual([]);
+
+  cleanup();
+  stopAppearance?.();
+  const reload = await launch({ hash: "#/" });
+  reload.open();
+  reload.init([first, second]);
+  reload.receive({ type: "error", message: "Earlier request failed" });
+  expect(location.hash).toBe("#/");
+  const start = within(screen.getByRole("region", { name: "Start a workspace" }));
+  fireEvent.click(start.getByRole("button", { name: "New conversation" }));
+  const form = within(screen.getByRole("dialog", { name: "New conversation" }));
+  fireEvent.change(form.getByLabelText("Title"), { target: { value: "created" } });
+  fireEvent.change(form.getByLabelText("Device"), { target: { value: "local" } });
+  fireEvent.change(form.getByLabelText("Model"), { target: { value: "claude-opus" } });
+  fireEvent.click(form.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(location.hash).toBe("#/"));
+  reload.receive({
+    type: "workspace_created",
+    workspace: conversation("background"),
+  });
+  expect(location.hash).toBe("#/");
+  reload.receive({ type: "workspace_created", workspace: conversation("created") });
+  await waitFor(() => expect(location.hash).toBe("#/workspace/created"));
+  expect(openTabNames()).toEqual(["created"]);
+  fireEvent.click(editorTabs().getByRole("button", { name: "Close created tab" }));
+  const sidebar = within(screen.getByRole("complementary", { name: "Conversations" }));
+  fireEvent.click(sidebar.getByRole("button", { name: "second" }));
+  expect(openTabNames()).toEqual(["second"]);
+  expect(location.hash).toBe("#/workspace/second");
+});
+
+it("restores tabs and their modes, adds a session deep link, and prunes missing sessions on init and reconnect", async () => {
+  const project: Project = {
+    id: "atlas",
+    name: "Atlas",
+    root: "/atlas",
+    leadWorkspaceId: "lead",
+    createdAt: 1,
+    objectives: [],
+  };
+  const lead = workspace("lead", { projectLink: { projectId: "atlas", role: "lead" } });
+  const scratch = conversation("scratch");
+  const deepLink = conversation("deep-link");
+  const leadTab = { kind: "workspace", id: "lead", mode: "board" };
+  const scratchTab = { kind: "workspace", id: "scratch", mode: "chat" };
+  const deepTab = { kind: "workspace", id: "deep-link", mode: "chat" };
+  const stored = JSON.stringify([
+    leadTab,
+    { kind: "workspace", id: "deleted", mode: "chat" },
+    scratchTab,
+    { ...leadTab, mode: "chat" },
+    null,
+  ]);
+  localStorage.setItem(tabsKey, stored);
+  const { open, init } = await launch({ hash: "#/workspace/deep-link" });
+  open();
+  expect(localStorage.getItem(tabsKey)).toBe(stored);
+  init([lead, scratch, deepLink], [project]);
+  expect(openTabNames()).toEqual(["lead", "scratch", "deep-link"]);
+  expect(editorTabs().getByRole("tab", { name: "deep-link", selected: true })).toBeTruthy();
+  expect(localStorage.getItem(tabsKey)).toBe(JSON.stringify([leadTab, scratchTab, deepTab]));
+  fireEvent.click(editorTabs().getByRole("tab", { name: "lead" }));
+  expect(location.hash).toBe("#/project/atlas/board");
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+
+  cleanup();
+  stopAppearance?.();
+  const reload = await launch({ hash: "#/" });
+  reload.open();
+  reload.init([lead, scratch, deepLink], [project]);
+  expect(openTabNames()).toEqual(["lead", "scratch", "deep-link"]);
+  expect(editorTabs().getByRole("tab", { name: "lead", selected: true })).toBeTruthy();
+  expect(location.hash).toBe("#/project/atlas/board");
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  vi.useFakeTimers();
+  try {
+    act(() => reload.socket.drop());
+    expect(openTabNames()).toEqual(["lead", "scratch", "deep-link"]);
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    const reconnected = FakeSocket.instances.at(-1)!;
+    expect(reconnected).not.toBe(reload.socket);
+    act(() => {
+      reconnected.open();
+      reconnected.receive({
+        type: "init",
+        workspaces: [lead, deepLink],
+        projects: [project],
+        hosts,
+        config: { presets: [], models, commands: [] },
+      });
+    });
+    expect(openTabNames()).toEqual(["lead", "deep-link"]);
+    expect(editorTabs().getByRole("tab", { name: "lead", selected: true })).toBeTruthy();
+    expect(localStorage.getItem(tabsKey)).toBe(JSON.stringify([leadTab, deepTab]));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["damaged", "blocked"])("opens Workbench tabs with %s stored data", async (storage) => {
+  if (storage === "damaged") localStorage.setItem(tabsKey, "{broken");
+  else {
+    const read = localStorage.getItem.bind(localStorage);
+    const write = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, "getItem").mockImplementation((key) => {
+      if (key === tabsKey) throw new DOMException("Storage unavailable", "SecurityError");
+      return read(key);
+    });
+    vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key === tabsKey) throw new DOMException("Storage unavailable", "SecurityError");
+      write(key, value);
+    });
+  }
+  const { open, init } = await launch({ hash: "#/workspace/one" });
+  open();
+  init([conversation("one"), conversation("two")]);
+  fireEvent.click(screen.getByRole("button", { name: "two" }));
+  expect(openTabNames()).toEqual(["one", "two"]);
+  expect(editorTabs().getByRole("tab", { name: "two", selected: true })).toBeTruthy();
+});
+
+it.each(["bloom", "one-dark"])(
+  "preserves automatic session selection for %s with empty Workbench tabs",
+  async (theme) => {
+    localStorage.setItem(tabsKey, "[]");
+    localStorage.setItem(appearanceKey, JSON.stringify({ theme }));
+    const { open, init } = await launch({ mobile: theme === "bloom", hash: "#/" });
+    open();
+    init([conversation("first")]);
+    expect(document.documentElement.dataset.theme).toBe(theme);
+    expect(location.hash).toBe("#/workspace/first");
+    expect(screen.queryByRole("tablist", { name: "Workspace tabs" })).toBeNull();
+  },
+);
 
 it("uses the Workbench palette on the shell and the standalone Settings dialog", async () => {
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
@@ -520,11 +719,13 @@ it("starts a conversation on the chosen device and recalls its model and effort"
   ]);
   receive({
     type: "workspace_created",
-    workspace: conversation("study", { name: "Study", hostId: "mac" }),
+    workspace: conversation("study", { name: "Temporary conversation", hostId: "mac" }),
   });
   await waitFor(() => expect(location.hash).toBe("#/workspace/study"));
   const conversations = within(screen.getByRole("region", { name: "Conversations" }));
-  expect(conversations.getByRole("button", { name: "Study" }).textContent).toContain("Mac");
+  expect(
+    conversations.getByRole("button", { name: "Temporary conversation" }).textContent,
+  ).toContain("Mac");
   fireEvent.click(screen.getByRole("button", { name: "Devices · Mac" }));
   fireEvent.click(screen.getByRole("button", { name: "New chat on Mac" }));
   expect(location.hash).toBe("#/start/conversation?device=mac");
@@ -672,7 +873,9 @@ it("upgrades a conversation in place and returns from Board Ask Lead to the focu
       name: "Study",
     }),
   ).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: "Board" }));
+  const editor = within(screen.getByRole("tablist", { name: "Workspace tabs" }));
+  expect(editor.getAllByRole("tab")).toEqual([editor.getByRole("tab", { name: "Study" })]);
+  fireEvent.click(editor.getByRole("button", { name: "Show Board for Study", pressed: false }));
   expect(location.hash).toBe("#/project/p1/board");
   expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
   act(() => history.back());
@@ -689,4 +892,12 @@ it("upgrades a conversation in place and returns from Board Ask Lead to the focu
   expect(input.selectionStart).toBe(input.value.length);
   expect(input.selectionEnd).toBe(input.value.length);
   expect(socket.frames().some((frame) => frame.type === "send_message")).toBe(false);
+  fireEvent.click(editor.getByRole("button", { name: "Show Board for Study", pressed: false }));
+  expect(screen.getByRole("region", { name: "Research board" })).toBeTruthy();
+  receive({ type: "workspace_updated", workspace: session });
+  receive({ type: "project_deleted", projectId: project.id });
+  expect(editor.getByRole("tab", { name: "Study", selected: true })).toBeTruthy();
+  expect(editor.queryByRole("button", { name: "Show Board for Study" })).toBeNull();
+  expect(location.hash).toBe("#/workspace/study");
+  expect(draft().value).toBe(input.value);
 });

@@ -27,6 +27,7 @@ export function useWorkspaceControllers(
   server: WorkspaceContext["server"],
   nav: Navigation,
   filterMembers: boolean,
+  autoSelectWorkspace = true,
 ) {
   const drafts = useDrafts(server.workspaces, nav);
   const activeWs = server.workspaces.find((w) => w.id === drafts.activeWsId);
@@ -74,7 +75,13 @@ export function useWorkspaceControllers(
     notify,
   };
   const inspector = useInspectorController(context);
-  const session = useSessionController(context, drafts, inspector, filterMembers);
+  const session = useSessionController(
+    context,
+    drafts,
+    inspector,
+    filterMembers,
+    autoSelectWorkspace,
+  );
   const composer = useComposerController(context, drafts, session, inspector);
   const tree = useWorkspaceTree(context, session);
   return {

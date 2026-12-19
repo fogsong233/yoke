@@ -5,18 +5,21 @@ import { workCount } from "../../panels/SessionTasks";
 import { AgentGlyph } from "../../workspace/avatar";
 import { FolderActivity } from "../../workspace/FolderActivity";
 import { AgentPopover, toggleAgentPopover } from "./AgentPopover";
+import { EditorTabs } from "./EditorTabs";
 import { WbIcon } from "./icons";
+import type { EditorTabsModel } from "./useEditorTabs";
 
 export function StageHeader({
+  tabs,
   tasksOpen,
   onToggleTasks,
   ...props
-}: ThemeProps & { tasksOpen: boolean; onToggleTasks: () => void }) {
+}: ThemeProps & { tabs: EditorTabsModel; tasksOpen: boolean; onToggleTasks: () => void }) {
   const { controllers, nav, server } = props;
   const { session, inspector, tree, notify } = controllers;
   const ws = session.activeWs;
   const project = inspector.boardProject ?? session.activeProject;
-  if (!ws && !project) return null;
+  if (!ws && !project && !tabs.entries.length) return null;
 
   const boardOpen = !!nav.route.board;
   const agents = ws?.agents ?? [];
@@ -33,59 +36,7 @@ export function StageHeader({
     <>
       <header className="wb-stage-header">
         <div className="wb-editor-strip">
-          <div
-            className="wb-editor-tabs"
-            role="tablist"
-            aria-label="Workspace view"
-            onKeyDown={(event) => {
-              if (
-                !project ||
-                !ws ||
-                !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
-              )
-                return;
-              const tabs = event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]");
-              const moveToBoard = event.key === "End" || (event.key !== "Home" && !boardOpen);
-              event.preventDefault();
-              tabs[Number(moveToBoard)]?.focus();
-              tabs[Number(moveToBoard)]?.click();
-            }}
-          >
-            {ws && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!boardOpen}
-                tabIndex={boardOpen && project ? -1 : 0}
-                className="wb-editor-tab wb-chat-tab"
-                title={ws.name}
-                onClick={() => {
-                  if (boardOpen) inspector.closeBoard();
-                }}
-              >
-                <span
-                  className="wb-session-dot"
-                  data-running={session.isAnyRunning}
-                  aria-hidden="true"
-                />
-                <span className="wb-stream-clip">{ws.name}</span>
-              </button>
-            )}
-            {project && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={boardOpen}
-                tabIndex={!boardOpen && ws ? -1 : 0}
-                className="wb-editor-tab"
-                onClick={() => {
-                  if (!boardOpen) inspector.openBoard(project.id);
-                }}
-              >
-                <WbIcon name="board" size={14} /> Board
-              </button>
-            )}
-          </div>
+          <EditorTabs tabs={tabs} connected={server.connected} hosts={server.hosts} />
           {ws && (
             <div className="wb-editor-actions">
               {git?.branch && (
@@ -168,7 +119,7 @@ export function StageHeader({
             </div>
           )}
         </div>
-        <div className="wb-breadcrumbs">
+        <div className="wb-breadcrumbs" hidden={!ws && !project}>
           <div className="wb-crumb-path">
             {project && <span className="wb-stream-clip">{project.name}</span>}
             {project && (ws?.cwd || ws?.task) && <span aria-hidden="true">›</span>}

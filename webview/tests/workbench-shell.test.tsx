@@ -21,6 +21,7 @@ import { Sidebar, usePrimarySidebar } from "../src/themes/workbench/Sidebar";
 import { StartStage, WorkspaceDialogs } from "../src/themes/workbench/StartStage";
 import { StatusBar } from "../src/themes/workbench/StatusBar";
 import { Titlebar } from "../src/themes/workbench/Titlebar";
+import streamCss from "../src/themes/workbench/stream.css?raw";
 import tokens from "../src/themes/workbench/tokens.css?raw";
 import css from "../src/themes/workbench/workbench.css?raw";
 import { FakeSocket } from "./fakeSocket";
@@ -67,11 +68,16 @@ const lead = () =>
     cwd: project.root,
     projectLink: { projectId: project.id, role: "lead" },
   });
+const atlasWorker = () =>
+  workspace("worker", {
+    name: "Atlas Worker",
+    projectLink: { projectId: project.id, role: "worker" },
+  });
 
 function Harness({ children }: { children: (props: ThemeProps) => ReactNode }) {
   const server = useServer();
   const { nav } = useNavigation(null);
-  const { controllers, drafts } = useWorkspaceControllers(server, nav, true);
+  const { controllers, drafts } = useWorkspaceControllers(server, nav, true, false);
   return (
     <NavigationContext.Provider value={nav}>
       <div className="wb-root">
@@ -118,6 +124,14 @@ function boot(
 
 const activity = () => within(screen.getByRole("navigation", { name: "Activity Bar" }));
 const breadcrumb = () => within(screen.getByRole("navigation", { name: "Project breadcrumb" }));
+const editor = () => within(screen.getByRole("tablist", { name: "Workspace tabs" }));
+const tab = (name: string) => editor().getByRole("tab", { name });
+const tabTools = (name: string) => within(tab(name).parentElement!);
+const tabNames = () =>
+  editor()
+    .getAllByRole("tab")
+    .map((button) => button.textContent);
+const selectedTab = () => editor().getByRole("tab", { selected: true });
 
 function runCommand(query: string, name: string | RegExp = query) {
   fireEvent.click(screen.getByRole("button", { name: "Command Palette" }));
@@ -265,6 +279,8 @@ it("shrinks and restores the primary dock and opens it over the stage at 860px",
           onDismiss={dismiss}
           onShowProject={() => {}}
           onStartWorker={() => {}}
+          onOpenWorkspace={props.controllers.session.onSelectWorkspace}
+          onOpenBoard={props.controllers.inspector.openBoard}
           onSearchHit={() => {}}
           onRenameProject={() => {}}
           onDeleteWorkspace={() => {}}
@@ -449,6 +465,227 @@ it("splits unread badges and keeps Settings and the replay command in their inte
   expect(conversations.getAttribute("aria-pressed")).toBe("true");
 });
 
+it("opens session tabs in order, reuses them, and scrolls keyboard and sidebar selections into view", () => {
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  const scroll = vi.fn();
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
+  const title = "A long running session with a title that overflows the editor tab";
+  try {
+    boot(
+      (props) => (
+        <>
+          <style>{tokens + css + streamCss}</style>
+          <Shell {...props} />
+        </>
+      ),
+      {
+        allWorkspaces: [
+          workspace("first"),
+          workspace("running", {
+            name: title,
+            unread: 4,
+            agents: [{ ...agent, state: "working" }],
+          }),
+          workspace("offline", { hostId: "cold" }),
+        ],
+        hash: "#/workspace/first",
+      },
+    );
+    const sidebar = within(screen.getByRole("complementary", { name: "Conversations" }));
+    fireEvent.click(sidebar.getByRole("button", { name: title }));
+    expect(scroll.mock.contexts.at(-1)).toBe(tab(title));
+    expect(scroll).toHaveBeenLastCalledWith({ block: "nearest", inline: "nearest" });
+    runCommand("offline", /^offline/);
+    fireEvent.click(sidebar.getByRole("button", { name: "first" }));
+    expect(tabNames()).toEqual(["first", title, "offline"]);
+    expect(selectedTab()).toBe(tab("first"));
+    expect(tab(title).title).toContain(title);
+    expect(tab(title).getAttribute("data-unread")).toBe("true");
+    expect(tab(title).getAttribute("aria-description")).toContain("4 unread");
+    const dot = tab(title).querySelector(".wb-dot")!;
+    expect(dot.getAttribute("data-tone")).toBe("working");
+    expect(getComputedStyle(dot).animation).toContain("wb-quiet-pulse");
+    expect(tab("offline").querySelector('.wb-dot[data-tone="offline"]')).toBeTruthy();
+    expect(
+      getComputedStyle(screen.getByRole("tablist", { name: "Workspace tabs" })).overflowX,
+    ).toBe("auto");
+    expect(getComputedStyle(tab(title).querySelector(".wb-editor-name")!).textOverflow).toBe(
+      "ellipsis",
+    );
+    expect(tabTools(title).getAllByRole("button")).toEqual([
+      tabTools(title).getByRole("button", { name: `Close ${title} tab` }),
+    ]);
+    fireEvent.keyDown(tab("first"), { key: "End" });
+    expect(selectedTab()).toBe(tab("offline"));
+    expect(document.activeElement).toBe(tab("offline"));
+    fireEvent.keyDown(tab("offline"), { key: "ArrowLeft" });
+    expect(selectedTab()).toBe(tab(title));
+    expect(scroll.mock.contexts.at(-1)).toBe(tab(title));
+    runCommand(title, /^A long running session/);
+    expect(scroll.mock.contexts.at(-1)).toBe(tab(title));
+    expect(location.hash).toBe("#/workspace/running");
+  } finally {
+    if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
+});
+
+it("keeps each project tab's mode and switches from another tab's action buttons", () => {
+  const other = { ...project, id: "second", name: "Second", leadWorkspaceId: "second-lead" };
+  boot((props) => <Shell {...props} />, {
+    allWorkspaces: [
+      workspace("scratch", { agents: [agent] }),
+      lead(),
+      workspace("second-lead", {
+        name: "Second Lead",
+        projectLink: { projectId: other.id, role: "lead" },
+      }),
+    ],
+    projects: [project, other],
+    hash: "#/workspace/scratch",
+  });
+  runCommand("Atlas Lead", /^Atlas Lead/);
+  runCommand("Second Lead", /^Second Lead/);
+  const atlas = tabTools("Atlas Lead");
+  const second = tabTools("Second Lead");
+  expect(tab("Atlas Lead").querySelector("button")).toBeNull();
+  fireEvent.click(atlas.getByRole("button", { name: "Show Board for Atlas Lead", pressed: false }));
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  expect(tab("Atlas Lead").querySelector("svg")).toBeTruthy();
+  expect(
+    atlas.getByRole("button", { name: "Show Board for Atlas Lead", pressed: true }),
+  ).toBeTruthy();
+  expect(
+    atlas.getByRole("button", { name: "Show conversation for Atlas Lead", pressed: false }),
+  ).toBeTruthy();
+  fireEvent.click(tab("Second Lead"));
+  expect(screen.queryByRole("region", { name: "Atlas board" })).toBeNull();
+  fireEvent.click(second.getByRole("button", { name: "Show Board for Second Lead" }));
+  expect(screen.getByRole("region", { name: "Second board" })).toBeTruthy();
+  fireEvent.click(tab("scratch"));
+  expect(screen.queryByRole("region", { name: "Second board" })).toBeNull();
+  fireEvent.click(tab("Atlas Lead"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  fireEvent.click(second.getByRole("button", { name: "Show conversation for Second Lead" }));
+  expect(selectedTab()).toBe(tab("Second Lead"));
+  expect(location.hash).toBe("#/workspace/second-lead");
+  expect(
+    second.getByRole("button", { name: "Show conversation for Second Lead", pressed: true }),
+  ).toBeTruthy();
+  fireEvent.click(tab("Atlas Lead"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  fireEvent.click(tab("Second Lead"));
+  expect(screen.queryByRole("region", { name: "Second board" })).toBeNull();
+  expect(tabNames()).toEqual(["scratch", "Atlas Lead", "Second Lead"]);
+});
+
+it("closes background tabs and restores the adjacent Board on either side of the selected tab", () => {
+  const worker = workspace("worker", { projectLink: { projectId: project.id, role: "worker" } });
+  const { frames } = boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("scratch"), lead(), worker],
+    projects: [project],
+    hash: "#/workspace/scratch",
+  });
+  runCommand("Atlas Lead", /^Atlas Lead/);
+  runCommand("worker", /^worker/);
+  fireEvent.click(tabTools("worker").getByRole("button", { name: "Show Board for worker" }));
+  fireEvent.click(tab("Atlas Lead"));
+  fireEvent.click(tabTools("scratch").getByRole("button", { name: "Close scratch tab" }));
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  expect(location.hash).toBe("#/workspace/lead");
+  fireEvent.click(tabTools("Atlas Lead").getByRole("button", { name: "Close Atlas Lead tab" }));
+  expect(selectedTab()).toBe(tab("worker"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  runCommand("scratch", /^scratch/);
+  const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 1 });
+  fireEvent(tab("scratch"), down);
+  expect(down.defaultPrevented).toBe(true);
+  fireEvent(tab("scratch"), new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+  expect(tabNames()).toEqual(["worker"]);
+  expect(selectedTab()).toBe(tab("worker"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  expect(
+    frames().filter((frame) =>
+      ["archive_workspace", "delete_workspace"].includes(String(frame.type)),
+    ),
+  ).toEqual([]);
+});
+
+it("opens the leader tab from a project row and reuses project tabs from Activity Bar and the palette", () => {
+  boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("scratch"), lead(), atlasWorker()],
+    projects: [project],
+    hash: "#/workspace/scratch",
+  });
+  const projects = () => within(screen.getByRole("complementary", { name: "Projects" }));
+  fireEvent.click(activity().getByRole("button", { name: "Projects" }));
+  fireEvent.click(projects().getByRole("button", { name: "Open Atlas Board" }));
+  expect(tabNames()).toEqual(["scratch", "Atlas Lead"]);
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  expect(
+    tabTools("Atlas Lead").getByRole("button", {
+      name: "Show Board for Atlas Lead",
+      pressed: true,
+    }),
+  ).toBeTruthy();
+  fireEvent.click(projects().getByRole("button", { name: "Atlas Worker" }));
+  fireEvent.click(activity().getByRole("button", { name: "Project Board" }));
+  expect(selectedTab()).toBe(tab("Atlas Worker"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  fireEvent.click(tab("scratch"));
+  runCommand("Atlas Board", /^Atlas Board/);
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  expect(tabNames()).toEqual(["scratch", "Atlas Lead", "Atlas Worker"]);
+});
+
+it("opens Board from the project breadcrumb on an existing worker tab", () => {
+  boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("scratch"), lead(), atlasWorker()],
+    projects: [project],
+    hash: "#/workspace/scratch",
+  });
+  runCommand("Atlas Worker", /^Atlas Worker/);
+  fireEvent.click(tab("scratch"));
+  fireEvent.click(activity().getByRole("button", { name: "Projects" }));
+  const sidebar = within(screen.getByRole("complementary", { name: "Projects" }));
+  fireEvent.click(sidebar.getByRole("button", { name: "Atlas" }));
+  const breadcrumbBoard = sidebar.getByRole("button", { name: "Open Atlas Board" });
+  expect(breadcrumbBoard.closest(".wb-side-tools")).toBeTruthy();
+  fireEvent.click(breadcrumbBoard);
+  expect(tabNames()).toEqual(["scratch", "Atlas Worker"]);
+  expect(selectedTab()).toBe(tab("Atlas Worker"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+});
+
+it("opens Board for projects without a leader or any sessions", () => {
+  const withoutLeader = { ...project, id: "orchid", name: "Orchid", leadWorkspaceId: null };
+  const empty = { ...project, id: "empty", name: "Empty", leadWorkspaceId: null };
+  boot((props) => <Shell {...props} />, {
+    allWorkspaces: [
+      workspace("scratch"),
+      workspace("orchid-worker", {
+        name: "Orchid Worker",
+        projectLink: { projectId: withoutLeader.id, role: "worker" },
+      }),
+    ],
+    projects: [withoutLeader, empty],
+    hash: "#/workspace/scratch",
+  });
+  runCommand("Orchid Board", /^Orchid Board/);
+  expect(selectedTab()).toBe(tab("Orchid Worker"));
+  expect(screen.getByRole("region", { name: "Orchid board" })).toBeTruthy();
+  runCommand("Empty Board", /^Empty Board/);
+  expect(selectedTab()).toBe(tab("Empty"));
+  expect(screen.getByRole("region", { name: "Empty board" })).toBeTruthy();
+  expect(tabTools("Empty").getAllByRole("button")).toEqual([
+    tabTools("Empty").getByRole("button", { name: "Close Empty tab" }),
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "Close board" }));
+  expect(selectedTab()).toBe(tab("Orchid Worker"));
+  expect(screen.getByRole("region", { name: "Orchid board" })).toBeTruthy();
+});
+
 it("creates projects and workers and keeps archived projects available for Board and Restore", async () => {
   const past: Project = {
     ...project,
@@ -507,7 +744,10 @@ it("creates projects and workers and keeps archived projects available for Board
   expect(frames()).toContainEqual({ type: "archive_project", projectId: "past", archived: false });
   fireEvent.click(sidebar.getByRole("button", { name: "Open Past project Board" }));
   expect(location.hash).toBe("#/project/past/board");
-  expect(screen.getByRole("tab", { name: "Board", selected: true })).toBeTruthy();
+  expect(selectedTab()).toBe(tab("past-lead"));
+  expect(
+    tabTools("past-lead").getByRole("button", { name: "Show Board for past-lead", pressed: true }),
+  ).toBeTruthy();
   fireEvent.click(breadcrumb().getByRole("button", { name: "Projects" }));
   fireEvent.click(sidebar.getByRole("button", { name: "Atlas" }));
   fireEvent.click(sidebar.getByRole("button", { name: "New worker in Atlas" }));
@@ -638,6 +878,7 @@ it("jumps from Board to a history hit on another host and restores the query on 
     projects: [project],
     hash: "#/project/atlas/board",
   });
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
   fireEvent.click(activity().getByRole("button", { name: "Search" }));
   const input = screen.getByRole<HTMLInputElement>("searchbox", {
     name: "Search workspace history",
@@ -661,10 +902,13 @@ it("jumps from Board to a history hit on another host and restores the query on 
   expect(within(hit).getByText("palette").tagName).toBe("MARK");
   fireEvent.click(hit);
   expect(location.hash).toBe("#/workspace/history/message/result");
+  expect(tabNames()).toEqual(["Atlas Lead", "Remote history"]);
+  expect(selectedTab()).toBe(tab("Remote history"));
   expect(input.value).toBe("");
   expect(screen.getByRole("complementary", { name: "Conversations" })).toBeTruthy();
   act(() => history.back());
   await waitFor(() => expect(location.hash).toBe("#/project/atlas/board"));
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
   await waitFor(() =>
     expect(
       screen.getByRole<HTMLInputElement>("searchbox", { name: "Search workspace history" }).value,

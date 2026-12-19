@@ -17,13 +17,15 @@ export { useDrafts } from "./core/controllers/useDrafts";
 
 export function App() {
   const server = useServer();
-  const { nav, route } = useNavigation(readSetting("activeWsId"));
   const { theme } = useSyncExternalStore(subscribeAppearance, getAppearance);
+  const workbench = theme.id === "workbench";
+  const { nav, route } = useNavigation(workbench ? null : readSetting("activeWsId"));
   const standalone = !!(theme.standalone && theme.Root);
   const { drafts, controllers } = useWorkspaceControllers(
     server,
     nav,
     standalone || theme.layout === "expressive",
+    !workbench,
   );
   const activeId = route.file?.owner ?? route.workspace;
   const active = server.workspaces.find((ws) => ws.id === activeId && !ws.archivedAt);

@@ -18,6 +18,7 @@ import { Composer } from "../src/themes/workbench/Composer";
 import { StageHeader } from "../src/themes/workbench/StageHeader";
 import { StreamView } from "../src/themes/workbench/StreamView";
 import styles from "../src/themes/workbench/stream.css?raw";
+import { useEditorTabs } from "../src/themes/workbench/useEditorTabs";
 import { mockOutbox, picture } from "./ack-store";
 import { FakeSocket } from "./fakeSocket";
 
@@ -103,14 +104,16 @@ const workspace = (options: Partial<Workspace> = {}): Workspace => ({
 function StageProbe() {
   const server = useServer();
   const { nav, route } = useNavigation("ws-main");
-  const { controllers, drafts } = useWorkspaceControllers(server, nav, true);
+  const { controllers, drafts } = useWorkspaceControllers(server, nav, true, false);
   const [tasksOpen, setTasksOpen] = useState(false);
   const props: ThemeProps = { nav, server, controllers, drafts, openSettings: () => undefined };
+  const tabs = useEditorTabs(props);
   return (
     <NavigationContext.Provider value={nav}>
       <main className="wb-root">
         <StageHeader
           {...props}
+          tabs={tabs}
           tasksOpen={tasksOpen}
           onToggleTasks={() => setTasksOpen((open) => !open)}
         />
@@ -486,7 +489,7 @@ it("opens and switches Board, Agents and Tasks, and dispatches live member and p
     ],
     { projects: [project] },
   );
-  const board = screen.getByRole("tab", { name: "Board" });
+  const board = screen.getByRole("button", { name: "Show Board for Long session name" });
   fireEvent.click(board);
   expect(location.hash).toBe("#/project/proj-test/board");
   fireEvent.click(screen.getByRole("button", { name: "Session agents" }));
@@ -514,7 +517,7 @@ it("opens and switches Board, Agents and Tasks, and dispatches live member and p
   fireEvent.click(board);
   expect(screen.queryByRole("dialog", { name: "Session agents" })).toBeNull();
   expect(location.hash).toBe("#/project/proj-test/board");
-  fireEvent.click(screen.getByRole("tab", { name: "Long session name" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show conversation for Long session name" }));
   fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
   expect(screen.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: /Git changes/ }));

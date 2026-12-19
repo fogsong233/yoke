@@ -98,6 +98,8 @@ export function Sidebar({
   onDismiss,
   onShowProject,
   onStartWorker,
+  onOpenWorkspace,
+  onOpenBoard,
   onSearchHit,
   onRenameProject,
   onDeleteWorkspace,
@@ -109,6 +111,8 @@ export function Sidebar({
   onDismiss: () => void;
   onShowProject: (id?: string) => void;
   onStartWorker: (project: Project) => void;
+  onOpenWorkspace: (id: string) => void;
+  onOpenBoard: (id: string) => void;
   onSearchHit: (workspaceId: string, messageId: string) => void;
   onRenameProject: (project: Project) => void;
   onDeleteWorkspace: (workspace: Workspace) => void;
@@ -231,7 +235,7 @@ export function Sidebar({
             .join(", ")}
           title={[w.name, w.cwd, deviceStatus].filter(Boolean).join("\n")}
           onClick={() => {
-            session.onSelectWorkspace(w.id);
+            onOpenWorkspace(w.id);
             if (floating) onDismiss();
           }}
         >
@@ -335,7 +339,7 @@ export function Sidebar({
           icon="board"
           label={`Open ${pr.name} Board`}
           onClick={() => {
-            inspector.openBoard(pr.id);
+            onOpenBoard(pr.id);
             if (floating) onDismiss();
           }}
         />

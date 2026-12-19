@@ -12,7 +12,6 @@
 
 .wb-root .wb-editor-strip {
   display: flex;
-  justify-content: space-between;
   height: var(--tabbar-h);
   background: var(--bg-chrome);
   border-bottom: 1px solid var(--border);
@@ -27,47 +26,98 @@
   min-width: 0;
 }
 
+.wb-root .wb-editor-tabs {
+  flex: 1 1 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
 .wb-root .wb-editor-tab {
+  --tab-background: var(--bg-chrome);
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 0 14px;
+  display: flex;
+  flex: 0 0 auto;
+  min-width: min(114px, 100%);
+  max-width: min(224px, 100%);
+  background: var(--tab-background);
   border-right: 1px solid var(--border);
   font-size: 12.5px;
   color: var(--text-secondary);
   white-space: nowrap;
 }
 
-.wb-root .wb-editor-tab:hover {
+.wb-root .wb-editor-tab:is(:hover, :focus-within) {
+  --tab-background: var(--bg-surface);
   color: var(--text-primary);
-  background: var(--bg-hover);
 }
 
-.wb-root .wb-editor-tab[aria-selected="true"] {
+.wb-root .wb-editor-tab[data-active="true"] {
+  --tab-background: var(--bg-canvas);
   color: var(--text-strong);
-  background: var(--bg-canvas);
-  box-shadow:
-    inset 0 1.5px var(--accent),
-    0 1px var(--bg-canvas);
+  box-shadow: inset 0 2px var(--accent);
 }
 
-.wb-root .wb-session-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.wb-root .wb-editor-select {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 25px 0 12px;
+}
+
+.wb-root .wb-editor-tab[data-active="true"] .wb-dot[data-tone="idle"] {
   background: var(--accent);
-  opacity: 0.6;
 }
 
-.wb-root .wb-session-dot[data-running="true"] {
+.wb-root .wb-editor-select[data-unread="true"] .wb-editor-name,
+.wb-root .wb-editor-select > svg {
+  color: var(--accent-hover);
+}
+
+.wb-root .wb-tab-tools {
+  position: absolute;
+  inset: 2px 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 4px 0 12px;
+  background: linear-gradient(to right, transparent, var(--tab-background) 12px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.wb-root .wb-editor-tab:is(:hover, :focus-within) .wb-tab-tools {
   opacity: 1;
 }
 
+.wb-root .wb-tab-tools button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+}
+
+.wb-root .wb-editor-tab:is(:hover, :focus-within) .wb-tab-tools button {
+  pointer-events: auto;
+}
+
+.wb-root .wb-tab-tools button[aria-pressed="true"] {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+}
+
+.wb-root .wb-tab-tools button:hover {
+  color: var(--text-strong);
+  background: var(--bg-active);
+}
+
 .wb-root .wb-editor-actions {
-  flex: 0 1 auto;
+  flex: none;
+  max-width: 65%;
   align-items: center;
   gap: 2px;
   padding: 0 10px;
@@ -1404,18 +1454,7 @@
 }
 
 @container wb-stage-header (max-width: 510px) {
-  .wb-root .wb-editor-tabs {
-    flex: 1 1 0;
-  }
-  .wb-root .wb-editor-tab {
-    flex: none;
-    padding-inline: 7px;
-  }
-  .wb-root .wb-editor-tab.wb-chat-tab {
-    flex: 1 1 0;
-  }
   .wb-root .wb-editor-actions {
-    flex: none;
     gap: 1px;
     padding-inline: 3px;
   }

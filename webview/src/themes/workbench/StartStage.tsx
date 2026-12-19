@@ -1,7 +1,7 @@
-import { useId, useRef, useState, type RefObject, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type RefObject, type ReactNode } from "react";
 import type { ThemeProps } from "../../appearance";
 import { useTransient } from "../../core/navigation";
-import type { Project } from "../../state/useServer";
+import type { Project, Workspace } from "../../state/useServer";
 import { CreateWorkspaceDialog, useDialogKeys, useOverlayDismiss } from "../../workspace/dialogs";
 import { TaskDialog } from "../../workspace/TaskDialog";
 import { WbIcon } from "./icons";
@@ -194,12 +194,51 @@ export function WorkspaceDialogs({
   onCloseOperation: () => void;
 }) {
   const {
-    controllers: { tree, session },
+    controllers: { tree, session, inspector },
+    drafts: { workspaceIds },
     server,
   } = props;
   const { start, closeStart, workerProject, workerTargets, startHost, showCreate } = tree;
-  const { initialized, connected } = server;
+  const { initialized, connected, projects, workspaces, lastError } = server;
+  const { activeWsId, onSelectWorkspace } = session;
+  const { boardProjectId } = inspector;
   const cancel = useRef<HTMLButtonElement>(null);
+  const pendingCreation = useRef<{
+    previous: ReadonlySet<string>;
+    matches: (workspace: Workspace, projects: Project[]) => boolean;
+    previousError: string | null;
+  } | null>(null);
+  useEffect(() => {
+    const pending = pendingCreation.current;
+    if (!pending) return;
+    if (
+      !connected ||
+      (lastError && lastError !== pending.previousError) ||
+      activeWsId ||
+      boardProjectId
+    ) {
+      pendingCreation.current = null;
+      return;
+    }
+    const created = workspaces.find(
+      (w) => !pending.previous.has(w.id) && pending.matches(w, projects),
+    );
+    if (created) {
+      pendingCreation.current = null;
+      onSelectWorkspace(created.id);
+    }
+  }, [activeWsId, boardProjectId, connected, lastError, onSelectWorkspace, projects, workspaces]);
+
+  function openCreated(
+    sent: boolean,
+    matches: (workspace: Workspace, projects: Project[]) => boolean,
+  ) {
+    if (sent && !activeWsId && !boardProjectId) {
+      pendingCreation.current = { previous: workspaceIds, matches, previousError: lastError };
+    }
+    return sent;
+  }
+
   const targetProject =
     operation?.kind === "rename-project"
       ? tree.projects.find((p) => p.id === operation.id)
@@ -251,7 +290,7 @@ export function WorkspaceDialogs({
         confirmLabel="Delete workspace"
         connected={connected}
         onClose={onCloseOperation}
-        onConfirm={() => session.onDeleteWorkspace(targetWorkspace.id)}
+        onConfirm={() => server.deleteWorkspace(targetWorkspace.id)}
       />
     );
 
@@ -282,7 +321,19 @@ export function WorkspaceDialogs({
         preferredHostId={startHost ?? workerTargets.preferred}
         connected={connected}
         models={server.models}
-        onCreate={tree.canCreateConversation ? tree.createConversation : undefined}
+        onCreate={
+          tree.canCreateConversation
+            ? (name, host, model, effort) =>
+                openCreated(
+                  tree.createConversation(name, host, model, effort),
+                  (w) =>
+                    !!w.task &&
+                    w.name === name &&
+                    w.hostId === host &&
+                    w.projectLink?.projectId === workerProject,
+                )
+            : undefined
+        }
         onClose={closeStart}
       />
     );
@@ -304,7 +355,19 @@ export function WorkspaceDialogs({
           hosts={hosts}
           projectOnly={projectOnly}
           onClose={projectOnly ? closeStart : () => tree.setShowCreate(false)}
-          onCreate={projectOnly ? tree.createProject : tree.createWorkspace}
+          onCreate={(name, path, hostId, projectName) =>
+            openCreated(
+              projectOnly
+                ? tree.createProject(name, path, hostId)
+                : tree.createWorkspace(name, path, hostId, projectName),
+              (w, projects) =>
+                !w.task &&
+                (!hostId || w.hostId === hostId) &&
+                (projectOnly
+                  ? projects.some((p) => p.leadWorkspaceId === w.id && p.name === name)
+                  : w.projectLink?.role !== "lead" && w.name === name),
+            )
+          }
           onListDirs={tree.listDirs}
           dirSuggestions={tree.dirSuggestions}
           initialPath={projectOnly ? undefined : tree.createInPath}
