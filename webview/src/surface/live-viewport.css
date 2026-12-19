@@ -1,0 +1,203 @@
+.live-viewport {
+  --live-viewport-panel: var(--bg-secondary, #161b22);
+  --live-viewport-ink: var(--text-primary, #e6edf3);
+  --live-viewport-muted: var(--text-secondary, #8b949e);
+  --live-viewport-border: var(--border, #30363d);
+  --live-viewport-accent: var(--accent, #58a6ff);
+  --live-viewport-danger: var(--error, #f85149);
+  --live-viewport-cap: min(58dvh, 36rem);
+  min-inline-size: 0;
+  color: var(--live-viewport-ink);
+  background: var(--live-viewport-panel);
+  border: 1px solid var(--live-viewport-border);
+  border-radius: var(--radius-md, 8px);
+}
+
+.live-viewport-heading,
+.live-viewport-tools,
+.live-viewport-status,
+.live-viewport-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.live-viewport-heading {
+  justify-content: space-between;
+  padding: 0.55rem 0.65rem;
+}
+
+.live-viewport-heading strong,
+.live-viewport-body strong {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.live-viewport-body {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.65rem;
+  border-block-start: 1px solid var(--live-viewport-border);
+}
+
+.live-viewport button,
+.live-viewport input {
+  min-block-size: 2rem;
+  box-sizing: border-box;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--live-viewport-border);
+  border-radius: var(--radius-sm, 5px);
+  color: inherit;
+  background: var(--bg-tertiary, #0d1117);
+  font: inherit;
+}
+
+.live-viewport button:enabled {
+  cursor: pointer;
+}
+
+.live-viewport button:enabled:hover {
+  background: var(--bg-hover, #21262d);
+  border-color: var(--border-strong, #484f58);
+}
+
+.live-viewport button:disabled {
+  opacity: 0.48;
+}
+
+.live-viewport .live-viewport-takeover:enabled {
+  border-color: var(--live-viewport-accent);
+  color: var(--live-viewport-accent);
+}
+
+.live-viewport .live-viewport-stop:enabled,
+.live-viewport-error {
+  color: var(--live-viewport-danger);
+}
+
+.live-viewport .live-viewport-stop:enabled {
+  border-color: currentColor;
+}
+
+.live-viewport :is(button, input, .live-viewport-canvas):focus-visible {
+  outline: 2px solid var(--live-viewport-accent);
+  outline-offset: 2px;
+}
+
+.live-viewport-status {
+  color: var(--live-viewport-muted);
+  font-size: 0.875em;
+}
+
+.live-viewport-status [role="timer"] {
+  font-variant-numeric: tabular-nums;
+}
+
+.live-viewport-tier {
+  padding-inline: 0.35rem;
+  border: 1px solid var(--live-viewport-border);
+  border-radius: var(--radius-sm, 5px);
+}
+
+.live-viewport-tier[data-tier="relay"] {
+  color: var(--warning, #d29922);
+}
+
+.live-viewport-canvas {
+  position: relative;
+  isolation: isolate;
+  justify-self: center;
+  inline-size: min(100%, calc(var(--live-viewport-cap) * var(--live-viewport-ratio)));
+  aspect-ratio: var(--live-viewport-ratio);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--bg-primary, #0d1117);
+  border-radius: var(--radius-sm, 5px);
+}
+
+.live-viewport-canvas[data-interactive="true"] {
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.live-viewport-canvas img,
+.live-viewport-overlay {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+}
+
+.live-viewport-placeholder {
+  padding-inline: 0.4rem;
+  color: var(--live-viewport-muted);
+}
+
+.live-viewport-overlay :is(rect, circle, line) {
+  stroke: var(--live-viewport-accent);
+  stroke-width: 2;
+  fill: var(--accent-soft, rgb(56 139 253 / 0.15));
+}
+
+.live-viewport-overlay marker path {
+  fill: var(--live-viewport-accent);
+}
+
+.live-viewport-caption {
+  color: var(--live-viewport-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .live-viewport-ripple {
+    transform-origin: center;
+    transform-box: fill-box;
+    animation: live-viewport-tap 440ms ease-out;
+  }
+
+  @keyframes live-viewport-tap {
+    from {
+      transform: scale(0.55);
+    }
+    to {
+      transform: scale(1);
+    }
+  }
+}
+
+.live-viewport-inputs {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.live-viewport-text input {
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+}
+
+.live-viewport-modal {
+  --live-viewport-cap: min(64dvh, 56rem);
+  box-sizing: border-box;
+  inline-size: min(96vw, 70rem);
+  max-block-size: 94dvh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--live-viewport-border);
+  border-radius: var(--radius-lg, 14px);
+  color: var(--live-viewport-ink);
+  background: var(--live-viewport-panel);
+}
+
+.live-viewport-modal .live-viewport-body {
+  border: 0;
+}
+
+.live-viewport-modal::backdrop {
+  background: color-mix(in srgb, var(--bg-chrome, #010409) 72%, transparent);
+}

@@ -1,0 +1,303 @@
+import { useEffect, useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
+import type { SurfaceEvent, SurfaceHumanInput } from "./types";
+
+type Point = { x: number; y: number };
+type SendInput = (input: SurfaceHumanInput, leaseId?: string) => boolean;
+type Size = { width: number; height: number };
+type OverlayEvent = Extract<SurfaceEvent, { type: "overlay" }>;
+
+function surfacePoint(
+  bounds: DOMRect,
+  size: Size,
+  x: number,
+  y: number,
+  clamp = false,
+): Point | undefined {
+  const px = (x - bounds.left) / bounds.width;
+  const py = (y - bounds.top) / bounds.height;
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+  if (!clamp && (px < 0 || px >= 1 || py < 0 || py >= 1)) return;
+  return {
+    x: Math.max(0, Math.min(size.width - 1, Math.floor(px * size.width))),
+    y: Math.max(0, Math.min(size.height - 1, Math.floor(py * size.height))),
+  };
+}
+
+function Overlay({ overlay, coordinateSpace, width, height }: Size & OverlayEvent) {
+  const marker = useId();
+  const { point, endPoint, rect, action } = overlay;
+  const corners = rect ? [rect, { x: rect.x + rect.w, y: rect.y + rect.h }] : [];
+  const points = [...corners, point, endPoint];
+  const normalized =
+    coordinateSpace === "normalized" ||
+    (coordinateSpace === undefined &&
+      points.every((p) => !p || (p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) &&
+      points.some((p) => p && (!Number.isInteger(p.x) || !Number.isInteger(p.y))));
+  const scaleX = normalized ? width : 1;
+  const scaleY = normalized ? height : 1;
+  const radius = Math.min(width, height) * 0.022;
+  return (
+    <svg
+      className="live-viewport-overlay"
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      {rect && (
+        <rect
+          x={rect.x * scaleX}
+          y={rect.y * scaleY}
+          width={rect.w * scaleX}
+          height={rect.h * scaleY}
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
+      {point && endPoint && (
+        <>
+          <defs>
+            <marker
+              id={marker}
+              viewBox="0 0 8 8"
+              refX="7"
+              refY="4"
+              markerWidth="5"
+              markerHeight="5"
+              orient="auto"
+            >
+              <path d="M 0 0 L 8 4 L 0 8 Z" />
+            </marker>
+          </defs>
+          <line
+            x1={point.x * scaleX}
+            y1={point.y * scaleY}
+            x2={endPoint.x * scaleX}
+            y2={endPoint.y * scaleY}
+            markerEnd={`url(#${marker})`}
+            vectorEffect="non-scaling-stroke"
+          />
+        </>
+      )}
+      {point && (action === "click" || action === "tap") && (
+        <circle
+          className="live-viewport-ripple"
+          cx={point.x * scaleX}
+          cy={point.y * scaleY}
+          r={radius}
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
+    </svg>
+  );
+}
+
+function keyboardInput(event: KeyboardEvent): SurfaceHumanInput | undefined {
+  const { key, code, altKey, ctrlKey, metaKey, shiftKey } = event;
+  if (
+    event.defaultPrevented ||
+    event.nativeEvent.isComposing ||
+    [
+      "Tab",
+      "Escape",
+      "Shift",
+      "Control",
+      "Alt",
+      "Meta",
+      "Dead",
+      "Process",
+      "Unidentified",
+    ].includes(key)
+  )
+    return;
+  if (key === "BrowserBack" || (altKey && key === "ArrowLeft"))
+    return { type: "nav", action: "back" };
+  if (key === "BrowserForward" || (altKey && key === "ArrowRight"))
+    return { type: "nav", action: "forward" };
+  if (key === "BrowserHome") return { type: "nav", action: "home" };
+  if (key === "BrowserRefresh" || key === "F5") return { type: "nav", action: "reload" };
+  if ((ctrlKey || metaKey) && key.toLowerCase() === "v") return;
+  if ([...key].length === 1 && !ctrlKey && !altKey && !metaKey) return { type: "text", text: key };
+  if (!key) return;
+  const modifiers: string[] = [];
+  if (altKey) modifiers.push("Alt");
+  if (ctrlKey) modifiers.push("Control");
+  if (metaKey) modifiers.push("Meta");
+  if (shiftKey) modifiers.push("Shift");
+  return { type: "key", key, code: code || undefined, modifiers };
+}
+
+type Gesture = {
+  pointerId: number;
+  leaseId: string;
+  size: Size;
+  bounds: DOMRect;
+  point: Point;
+  x: number;
+  y: number;
+  time: number;
+  button: "left" | "middle" | "right";
+  moved: boolean;
+};
+
+function dragDistance(gesture: Gesture, x: number, y: number) {
+  return Math.hypot(gesture.x - x, gesture.y - y);
+}
+
+export function SurfaceCanvas({
+  size,
+  frame,
+  overlay,
+  title,
+  leaseId,
+  sendInput,
+  placeholder,
+}: {
+  size: Size;
+  frame?: { url: string; meta: Size };
+  overlay?: OverlayEvent;
+  title: string;
+  leaseId?: string;
+  sendInput: SendInput;
+  placeholder: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const gesture = useRef<Gesture | undefined>(undefined);
+  const send = useRef(sendInput);
+  send.current = sendInput;
+  const { width, height } = size;
+  const pointEnabled = Boolean(leaseId && frame);
+
+  useEffect(() => {
+    const stage = ref.current;
+    if (!stage || !pointEnabled || !leaseId) return;
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.defaultPrevented) return;
+      const bounds = stage.getBoundingClientRect();
+      const point = surfacePoint(bounds, { width, height }, event.clientX, event.clientY);
+      if (!point) return;
+      const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1;
+      const deltaX = Math.max(-32_768, Math.min(32_768, event.deltaX * factor));
+      const deltaY = Math.max(-32_768, Math.min(32_768, event.deltaY * factor));
+      if (send.current({ type: "scroll", ...point, deltaX, deltaY }, leaseId)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    stage.addEventListener("wheel", wheel, { passive: false });
+    return () => stage.removeEventListener("wheel", wheel);
+  }, [pointEnabled, leaseId, width, height]);
+
+  const box = frame?.meta ?? size;
+  return (
+    <div
+      ref={ref}
+      role="group"
+      aria-label={`${title}画面`}
+      tabIndex={leaseId ? 0 : undefined}
+      className="live-viewport-canvas"
+      data-interactive={pointEnabled || undefined}
+      style={{ "--live-viewport-ratio": box.width / box.height } as CSSProperties}
+      onPointerDown={(event) => {
+        if (!pointEnabled || !leaseId || event.isPrimary === false || gesture.current) return;
+        const button = (["left", "middle", "right"] as const)[event.button];
+        if (!button) return;
+        const { currentTarget, pointerId, clientX: x, clientY: y, timeStamp: time } = event;
+        const bounds = currentTarget.getBoundingClientRect();
+        const point = surfacePoint(bounds, size, x, y);
+        if (!point) return;
+        event.preventDefault();
+        currentTarget.focus({ preventScroll: true });
+        currentTarget.setPointerCapture?.(pointerId);
+        gesture.current = {
+          pointerId,
+          leaseId,
+          size,
+          bounds,
+          point,
+          x,
+          y,
+          time,
+          button,
+          moved: false,
+        };
+      }}
+      onPointerMove={(event) => {
+        const active = gesture.current;
+        if (
+          active?.pointerId === event.pointerId &&
+          dragDistance(active, event.clientX, event.clientY) >= 5
+        )
+          active.moved = true;
+      }}
+      onPointerUp={(event) => {
+        const active = gesture.current;
+        if (!active || active.pointerId !== event.pointerId) return;
+        gesture.current = undefined;
+        if (
+          !pointEnabled ||
+          active.leaseId !== leaseId ||
+          active.size.width !== width ||
+          active.size.height !== height
+        )
+          return;
+        const { clientX, clientY, currentTarget } = event;
+        const bounds = currentTarget.getBoundingClientRect();
+        if (
+          bounds.x !== active.bounds.x ||
+          bounds.y !== active.bounds.y ||
+          bounds.width !== active.bounds.width ||
+          bounds.height !== active.bounds.height
+        )
+          return;
+        const dragged = dragDistance(active, clientX, clientY) >= 5;
+        const point = surfacePoint(bounds, size, clientX, clientY, dragged);
+        if (!point) return;
+        if (dragged && active.button === "left") {
+          sendInput(
+            {
+              type: "swipe",
+              x1: active.point.x,
+              y1: active.point.y,
+              x2: point.x,
+              y2: point.y,
+              durationMs: Math.max(1, Math.min(2000, Math.round(event.timeStamp - active.time))),
+            },
+            leaseId,
+          );
+        } else if (!dragged && !active.moved) {
+          sendInput({ type: "click", ...point, button: active.button }, leaseId);
+        }
+      }}
+      onPointerCancel={() => {
+        gesture.current = undefined;
+      }}
+      onLostPointerCapture={() => {
+        gesture.current = undefined;
+      }}
+      onContextMenu={(event) => {
+        if (pointEnabled) event.preventDefault();
+      }}
+      onKeyDown={(event) => {
+        if (!leaseId) return;
+        const input = keyboardInput(event);
+        if (input && sendInput(input, leaseId)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+      onPaste={(event) => {
+        const text = event.clipboardData.getData("text/plain");
+        if (leaseId && text && sendInput({ type: "text", text }, leaseId)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    >
+      {frame ? (
+        <img src={frame.url} alt={`${title}的远程画面`} draggable={false} />
+      ) : (
+        <span className="live-viewport-placeholder">{placeholder}</span>
+      )}
+      {overlay && <Overlay key={overlay.overlay.seq} {...overlay} width={width} height={height} />}
+    </div>
+  );
+}

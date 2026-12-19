@@ -1,0 +1,399 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { PeerPool } from "../../service/src/transport/pool";
+import { LinkLost, type Route } from "../../service/src/transport/route";
+import {
+  connectPooledSurface,
+  createSurfaceTransport,
+  detectLocalNode,
+  type LocalNodeBridge,
+  type SurfaceCenter,
+} from "../src/surface/transport";
+import type { SurfaceEvent, SurfaceFrameMeta, SurfaceRequest } from "../src/surface/types";
+
+const local = { hostId: "phone", surfaceId: "android:screen" };
+const remote = { hostId: "desktop", surfaceId: "browser:default" };
+const bytes = new Uint8Array([40, 21, 10]).buffer;
+
+function center() {
+  let online = true;
+  let connectionChanged: ((connected: boolean) => void) | undefined;
+  let receive: ((packet: unknown) => void) | undefined;
+  const link = {
+    connected: () => online,
+    send: vi.fn((_request: SurfaceRequest) => online),
+    subscribe: vi.fn<SurfaceCenter["subscribe"]>((listener, connected) => {
+      receive = listener;
+      connectionChanged = connected;
+      return () => {
+        receive = undefined;
+        connectionChanged = undefined;
+      };
+    }),
+  };
+  return {
+    link,
+    packets: () => link.send.mock.calls.map(([packet]) => packet),
+    receive: (packet: unknown) => receive?.(packet),
+    connect(value: boolean) {
+      online = value;
+      connectionChanged?.(value);
+    },
+  };
+}
+
+function installBridge() {
+  type Input = Parameters<LocalNodeBridge["postMessage"]>[0];
+  const messages = new Set<(payload: Input) => void>();
+  const disconnected = new Set<() => void>();
+  const node = {
+    hostId: local.hostId,
+    postMessage: vi.fn<LocalNodeBridge["postMessage"]>(),
+    onMessage(handler: (payload: Input) => void) {
+      messages.add(handler);
+      return () => messages.delete(handler);
+    },
+    onDisconnect(handler: () => void) {
+      disconnected.add(handler);
+      return () => disconnected.delete(handler);
+    },
+  };
+  window.__ARTEAM_LOCAL_NODE__ = node;
+  return {
+    node,
+    messages,
+    receive: (packet: Input) => messages.forEach((handler) => handler(packet)),
+    drop: () => disconnected.forEach((handler) => handler()),
+    packets: () =>
+      node.postMessage.mock.calls.map(([packet]) => JSON.parse(packet as string) as unknown),
+  };
+}
+
+function frame(
+  target: typeof local,
+  tier: SurfaceFrameMeta["tier"],
+  seq: number,
+  msgId = "frame-" + seq,
+) {
+  return {
+    type: "surface_frame",
+    hostId: target.hostId,
+    msgId,
+    meta: {
+      surfaceId: target.surfaceId,
+      seq,
+      timestamp: 1,
+      mime: "image/webp",
+      width: 360,
+      height: 640,
+      tier,
+      bytes: bytes.byteLength,
+    },
+  };
+}
+
+afterEach(() => {
+  delete window.__ARTEAM_LOCAL_NODE__;
+  vi.unstubAllGlobals();
+});
+
+it("routes a matching native host through its bridge and pairs binary frames on that channel", () => {
+  const localNode = installBridge();
+  const central = center();
+  const connectPeer = vi.fn();
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(local, seen);
+  expect(localNode.packets()).toEqual([{ type: "surface_watch", ...local, tier: "direct" }]);
+  expect(central.link.send).not.toHaveBeenCalled();
+  expect(central.link.subscribe).not.toHaveBeenCalled();
+  expect(connectPeer).not.toHaveBeenCalled();
+
+  const header = frame(local, "direct", 1);
+  localNode.receive(JSON.stringify(frame(remote, "direct", 1)));
+  localNode.receive(bytes);
+  localNode.receive(JSON.stringify(header));
+  localNode.receive(new ArrayBuffer(2));
+  localNode.receive(JSON.stringify(header));
+  localNode.receive(bytes);
+
+  const input = { type: "nav" as const, action: "home" as const };
+  expect(watch.send({ type: "surface_human_input", leaseId: "test", input })).toBe(true);
+  watch.close();
+  watch.close();
+  expect(localNode.packets().slice(1)).toEqual([
+    { type: "surface_human_input", ...local, leaseId: "test", input },
+    { type: "surface_unwatch", ...local },
+  ]);
+  expect(seen.mock.calls.flat()).toEqual([
+    { type: "route", tier: "direct" },
+    { type: "frame", meta: header.meta, bytes },
+  ]);
+  expect(localNode.messages.size).toBe(0);
+});
+
+it("deduplicates msgId and seq across a native disconnect and Center fallback", () => {
+  const localNode = installBridge();
+  const central = center();
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const watch = createSurfaceTransport({ center: central.link }).watch(local, seen);
+  localNode.receive(JSON.stringify(frame(local, "direct", 300)));
+  localNode.receive(bytes);
+  const overlay = {
+    type: "surface_overlay",
+    hostId: local.hostId,
+    msgId: "click-1",
+    overlay: { surfaceId: local.surfaceId, seq: 300, timestamp: 3, action: "tap", label: "Tap" },
+  };
+  localNode.receive(JSON.stringify(overlay));
+  localNode.receive(JSON.stringify({ ...overlay, msgId: "duplicate-seq" }));
+  localNode.drop();
+  central.receive({ ...overlay, msgId: undefined });
+  central.receive({ ...overlay, overlay: { ...overlay.overlay, seq: 301, timestamp: 4 } });
+  central.receive({
+    ...overlay,
+    msgId: undefined,
+    overlay: { ...overlay.overlay, seq: 299, timestamp: 2 },
+  });
+  central.receive({
+    ...overlay,
+    msgId: "click-2",
+    overlay: { ...overlay.overlay, seq: 1, timestamp: 4 },
+  });
+  central.receive({ ...frame(local, "server", 1), data: "KBUK" });
+  expect(central.packets()).toEqual([
+    { type: "surface_watch", ...local, tier: "server" },
+    { type: "surface_snapshot", ...local },
+  ]);
+  expect(seen.mock.calls.flat().map((event) => event.type)).toEqual([
+    "route",
+    "frame",
+    "overlay",
+    "disconnected",
+    "route",
+    "overlay",
+    "frame",
+  ]);
+  expect(
+    seen.mock.calls
+      .flat()
+      .flatMap((event) => (event.type === "overlay" ? [event.overlay.seq] : [])),
+  ).toEqual([300, 1]);
+  watch.close();
+});
+
+it("unwatches a local bridge that throws during an input before starting the fallback", () => {
+  const localNode = installBridge();
+  const central = center();
+  const watch = createSurfaceTransport({ center: central.link }).watch(local, vi.fn());
+  localNode.node.postMessage.mockImplementation((payload) => {
+    if (typeof payload === "string" && payload.includes('"type":"surface_human_input"'))
+      throw new Error("Native bridge rejected the payload");
+  });
+  expect(
+    watch.send({
+      type: "surface_human_input",
+      leaseId: "test",
+      input: { type: "text", text: "discarded" },
+    }),
+  ).toBe(false);
+  expect(localNode.packets().at(-1)).toEqual({ type: "surface_unwatch", ...local });
+  expect(central.packets()).toEqual([
+    { type: "surface_watch", ...local, tier: "server" },
+    { type: "surface_snapshot", ...local },
+  ]);
+  watch.close();
+});
+
+it("receives through an injected MessagePort and releases listeners when viewing ends", () => {
+  const port = Object.assign(new EventTarget(), { start: vi.fn(), postMessage: vi.fn() });
+  window.__ARTEAM_LOCAL_NODE__ = { hostId: local.hostId, port: port as unknown as MessagePort };
+  const central = center();
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const watch = createSurfaceTransport({ center: central.link }).watch(local, seen);
+  const header = frame(local, "direct", 1);
+  port.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(header) }));
+  port.dispatchEvent(new MessageEvent("message", { data: bytes }));
+  expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: header.meta, bytes });
+  expect(port.start).toHaveBeenCalledOnce();
+  watch.close();
+  port.dispatchEvent(new Event("close"));
+  expect(seen).toHaveBeenCalledTimes(2);
+  expect(central.link.send).not.toHaveBeenCalled();
+});
+
+it("authenticates an optional loopback through its WebSocket protocol and falls back on close", () => {
+  class Socket {
+    static last: Socket;
+    protocol = "arteam-surface";
+    send = vi.fn();
+    close = vi.fn();
+    onopen?: () => void;
+    onclose?: () => void;
+    constructor(
+      readonly url: string,
+      readonly protocols: string[],
+    ) {
+      Socket.last = this;
+    }
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  window.__ARTEAM_LOCAL_NODE__ = {
+    hostId: local.hostId,
+    baseUrl: "http://127.0.0.1:7777/surface",
+    token: "test-local-token",
+  };
+  const central = center();
+  const watch = createSurfaceTransport({ center: central.link }).watch(local, vi.fn());
+  expect(Socket.last.url).toBe("ws://127.0.0.1:7777/surface");
+  expect(Socket.last.protocols).toEqual(["arteam-surface", "bearer.test-local-token"]);
+  Socket.last.onopen?.();
+  expect(Socket.last.send).toHaveBeenCalledWith(
+    JSON.stringify({
+      type: "surface_watch",
+      ...local,
+      tier: "direct",
+    }),
+  );
+  expect(central.link.send).not.toHaveBeenCalled();
+  Socket.last.onclose?.();
+  expect(Socket.last.close).toHaveBeenCalledOnce();
+  expect(central.packets()[0]).toEqual({ type: "surface_watch", ...local, tier: "server" });
+  watch.close();
+  window.__ARTEAM_LOCAL_NODE__.baseUrl = "https://example.com/socket";
+  expect(detectLocalNode()).toBeUndefined();
+});
+
+it("uses a peer-pool TURN path on another host and downgrades to a snapshot if its channel is lost", async () => {
+  const localNode = installBridge();
+  const central = center();
+  const pool = new PeerPool<string, { route: Route; available: boolean; close(): void }>();
+  const dial = vi.fn(async (route: Route) => {
+    await Promise.resolve();
+    if (route === "direct") throw new LinkLost();
+    return { route, available: true, close: vi.fn() };
+  });
+  let packet: ((packet: unknown) => void) | undefined;
+  let drop: (() => void) | undefined;
+  const detach = vi.fn();
+  const connectPeer = connectPooledSurface(
+    (hostId) => pool.acquire(hostId, dial),
+    (_path, target, receive, disconnected) => {
+      expect(target).toEqual(remote);
+      packet = receive;
+      drop = disconnected;
+      return Promise.resolve(detach);
+    },
+  );
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(remote, seen);
+  try {
+    await vi.waitFor(() =>
+      expect(central.packets()).toEqual([{ type: "surface_watch", ...remote, tier: "relay" }]),
+    );
+    const header = frame(remote, "relay", 1);
+    packet?.(header);
+    packet?.(bytes);
+    expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: header.meta, bytes });
+    drop?.();
+    expect(central.packets().slice(1)).toEqual([
+      { type: "surface_unwatch", ...remote },
+      { type: "surface_watch", ...remote, tier: "server" },
+      { type: "surface_snapshot", ...remote },
+    ]);
+    expect(seen.mock.calls.flat().slice(-2)).toEqual([
+      { type: "disconnected" },
+      { type: "route", tier: "server" },
+    ]);
+    expect(detach).toHaveBeenCalledOnce();
+    expect(localNode.node.postMessage).not.toHaveBeenCalled();
+  } finally {
+    watch.close();
+    pool.close();
+  }
+});
+
+it("cancels peer negotiation when folded and ignores a late peer connection", async () => {
+  const central = center();
+  const close = vi.fn();
+  let finish: (() => void) | undefined;
+  let active: AbortSignal | undefined;
+  const watch = createSurfaceTransport({
+    center: central.link,
+    connectPeer: (_target, _receive, _lost, signal) =>
+      new Promise((resolve) => {
+        active = signal;
+        finish = () => resolve({ route: "direct", close });
+      }),
+  }).watch(remote, vi.fn());
+  await Promise.resolve();
+  watch.close();
+  expect(active?.aborted).toBe(true);
+  finish?.();
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(central.link.send).not.toHaveBeenCalled();
+});
+
+it("shares one watch among views of the same surface and stops it after the final view closes", () => {
+  const central = center();
+  const transport = createSurfaceTransport({ center: central.link });
+  const first = transport.watch(remote, vi.fn());
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const header = frame(remote, "server", 1);
+  central.receive({ ...header, data: "KBUK" });
+  const second = transport.watch(remote, seen);
+  expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: header.meta, bytes });
+  expect(central.link.subscribe).toHaveBeenCalledOnce();
+  first.close();
+  expect(first.send({ type: "surface_snapshot" })).toBe(false);
+  expect(central.packets().map(({ type }) => type)).toEqual(["surface_watch", "surface_snapshot"]);
+  second.close();
+  expect(central.packets().at(-1)).toEqual({ type: "surface_unwatch", ...remote });
+});
+
+it("resubscribes after an execution node reconnect without reusing its frame watermark", () => {
+  const central = center();
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const transport = createSurfaceTransport({ center: central.link });
+  const watch = transport.watch(remote, seen);
+  const surface = {
+    id: remote.surfaceId,
+    hostId: remote.hostId,
+    title: "Browser",
+    kind: "browser",
+    width: 640,
+    height: 480,
+    controlMode: "idle",
+  };
+  central.receive({ ...frame(remote, "server", 42), data: "KBUK" });
+  central.receive({ type: "surface_state", surface: { ...surface, available: false } });
+  central.receive({ type: "surface_state", surface: { ...surface, available: true } });
+  const restarted = frame(remote, "server", 1);
+  central.receive({ ...restarted, data: "KBUK" });
+  expect(central.packets().map(({ type }) => type)).toEqual([
+    "surface_watch",
+    "surface_snapshot",
+    "surface_watch",
+    "surface_snapshot",
+  ]);
+  expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: restarted.meta, bytes });
+  watch.close();
+});
+
+it("shows Direct for its own peer path when the node encodes for a concurrent TURN viewer", async () => {
+  const central = center();
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  let packet: ((value: unknown) => void) | undefined;
+  const watch = createSurfaceTransport({
+    center: central.link,
+    connectPeer: (_target, receive) => {
+      packet = receive;
+      return Promise.resolve({ route: "direct", close: vi.fn() });
+    },
+  }).watch(remote, seen);
+  await vi.waitFor(() => expect(seen).toHaveBeenLastCalledWith({ type: "route", tier: "direct" }));
+  const header = frame(remote, "relay", 1);
+  packet?.(header);
+  packet?.(bytes);
+  expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: header.meta, bytes });
+  expect(central.packets()).toEqual([{ type: "surface_watch", ...remote, tier: "direct" }]);
+  watch.close();
+});
