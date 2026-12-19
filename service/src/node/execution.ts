@@ -15,7 +15,6 @@ import { loadConfig, nodeProxy, type NodeConfig } from "../config/config";
 import { sessionEnvironment } from "./environment";
 import { loadSettings, saveSettings } from "../workspace/state";
 import { completeDirs, resolveWorkspacePath } from "./repo/dirs";
-import { fromMsysPath } from "./platform/paths";
 import {
   gitHead,
   gitCommitsSince,
@@ -433,9 +432,10 @@ export class ExecutionNode {
       case "dirs":
         return completeDirs(cwd);
       case "resolve": {
-        const dir =
-          resolveWorkspacePath(cwd) ??
-          (root ? resolveWorkspacePath(path.resolve(root, fromMsysPath(cwd))) : null);
+        const dir = resolveWorkspacePath(cwd, {
+          root,
+          createIfMissing: (data as { createIfMissing?: unknown }).createIfMissing === true,
+        });
         if (!dir) throw Error("Not a directory: " + cwd);
         return { cwd: dir, root: repositoryRoot(dir) };
       }

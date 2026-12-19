@@ -468,9 +468,10 @@ describe("server websocket", () => {
     const { ws, next } = await connect();
     // Its own folder: the base dir already is a project, brought by a workspace there.
     const root = path.join(base, "demo");
-    fs.mkdirSync(root, { recursive: true });
+    expect(fs.existsSync(root)).toBe(false);
     ws.send(JSON.stringify({ type: "create_project", name: "demo", path: root }));
     const created = (await next("workspace_created")).workspace as Record<string, unknown>;
+    expect(fs.statSync(root).isDirectory()).toBe(true);
     const agent = (await next("agent_added")).agent as Record<string, unknown>;
     const project = (await next("project_updated")).project as Record<string, unknown>;
     ws.close();

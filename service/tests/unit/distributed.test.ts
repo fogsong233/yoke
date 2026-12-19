@@ -554,6 +554,18 @@ async function rig(portable = false, secondToken?: string, shareRepo = false) {
     url,
   };
 }
+it("allows creation only on a project resolve request sent to the execution node", async () => {
+  const { remote, repo } = await rig();
+  const request = { root: fs.realpathSync(repo), cwd: "project" };
+  const cwd = path.join(request.root, request.cwd);
+  await expect(remote.request("resolve", request)).rejects.toThrow("Not a directory");
+  expect(fs.existsSync(cwd)).toBe(false);
+  await expect(
+    remote.request("resolve", { ...request, createIfMissing: true }),
+  ).resolves.toMatchObject({ cwd });
+  expect(fs.statSync(cwd).isDirectory()).toBe(true);
+});
+
 it("keeps the portable task but revokes its search grant when the node changes centers", async () => {
   const first = await rig(true, undefined, true);
   const { root, base, repo, server, node, host, remote, wait } = first;

@@ -675,6 +675,23 @@ function database(t: TestContext) {
   return { db, state };
 }
 
+void test("only a new project requests directory creation on its device", async (t) => {
+  const { state } = database(t);
+  const host = new RemoteHost("phone", "Phone", undefined, () => {});
+  Object.defineProperty(host, "connected", { value: true });
+  const requests: unknown[] = [];
+  t.mock.method(host, "request", (method: string, data: unknown) => {
+    assert.equal(method, "resolve");
+    requests.push(data);
+    return Promise.resolve({ cwd: "/project", root: null });
+  });
+  const panel = new Panel(new Map([[host.id, host]]), new Store(state));
+  for (const type of ["create_project", "create_workspace"]) {
+    await panel.projects.handle({ type, path: "/project", hostId: host.id }, () => true);
+  }
+  assert.deepEqual(requests, [{ cwd: "/project", createIfMissing: true }, { cwd: "/project" }]);
+});
+
 void test("does not route a promoted project into another device's empty portable library", async (t) => {
   const { state } = database(t);
   const devices = ["alpha", "beta"].map((id) => {

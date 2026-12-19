@@ -311,6 +311,7 @@ export class Projects {
     const host = this.target(m.hostId);
     const { cwd, root } = await host.request<{ cwd: string; root: string }>("resolve", {
       cwd: m.path ?? "",
+      ...(m.type === "create_project" && { createIfMissing: true }),
     });
     if (!cwd || !host.connected || !live()) throw Error("Device or browser disconnected");
     const name = m.name?.trim() || cwd.split(/[\\/]/).at(-1) || cwd;

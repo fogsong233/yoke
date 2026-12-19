@@ -1030,8 +1030,13 @@ export abstract class LocalWorkspaces {
     hostId = this.target(hostId).id;
     const remote = this.remote(hostId);
     const root = remote
-      ? (await remote.request<{ cwd: string }>("resolve", { cwd: pathInput })).cwd
-      : resolveWorkspacePath(pathInput ?? "");
+      ? (
+          await remote.request<{ cwd: string }>("resolve", {
+            cwd: pathInput,
+            createIfMissing: true,
+          })
+        ).cwd
+      : resolveWorkspacePath(pathInput ?? "", { createIfMissing: true });
     if (!root) {
       ws({ type: "error", message: `Not a directory: ${pathInput}` });
       return;
