@@ -39,6 +39,9 @@ internal class ScreenCaptureManager(
     private val epoch = AtomicLong()
     private var activeGeneration = 0L
     private var captureSeq = 0L
+    private var geometryEpoch = 1L
+    private var sourceWidth = 0
+    private var sourceHeight = 0
     private val pending = mutableListOf<SnapshotRequest>()
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
@@ -86,13 +89,20 @@ internal class ScreenCaptureManager(
         }
     }
 
-    fun screenChanged() {
-        worker.post(::updateDemand)
+    fun screenChanged(epoch: Long) {
+        worker.post {
+            geometryEpoch = epoch
+            detachReader()
+            pacer.refresh()
+            updateDemand()
+        }
     }
 
-    fun watch(owner: String, tier: SurfaceTier) {
+    fun watch(owner: String, tier: SurfaceTier, refresh: Boolean = false) {
         worker.post {
-            if (pacer.watch(owner, tier) && latestImage != null) pacer.offerFrame(SystemClock.elapsedRealtime())
+            val added = pacer.watch(owner, tier)
+            if (refresh) pacer.refresh(tier)
+            if ((added || refresh) && latestImage != null) pacer.offerFrame(SystemClock.elapsedRealtime())
             updateDemand()
         }
     }
@@ -173,7 +183,7 @@ internal class ScreenCaptureManager(
         val scale = minOf(1.0, 1280.0 / width, 2160.0 / height)
         val w = (width * scale).roundToInt().coerceAtLeast(1)
         val h = (height * scale).roundToInt().coerceAtLeast(1)
-        if (reader?.width == w && reader?.height == h) {
+        if (reader?.width == w && reader?.height == h && sourceWidth == width && sourceHeight == height) {
             if (latestImage != null) {
                 val next = pacer.nextFrameAt(now)
                 if (next != null) worker.postDelayed(flushFrame, (next - now).coerceAtLeast(0))
@@ -186,6 +196,8 @@ internal class ScreenCaptureManager(
             if (resized) pacer.refresh()
             val next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
             reader = next
+            sourceWidth = width
+            sourceHeight = height
             next.setOnImageAvailableListener(::onImage, worker)
             val existing = display
             if (existing == null) {
@@ -310,7 +322,8 @@ internal class ScreenCaptureManager(
                     scaled = smaller
                 }
             }
-            return ScreenFrame(captureSeq, tier, latestTimestamp, scaled.width, scaled.height, output.toByteArray())
+            return ScreenFrame(captureSeq, tier, latestTimestamp, scaled.width, scaled.height, output.toByteArray(),
+                geometryEpoch, sourceWidth, sourceHeight)
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }

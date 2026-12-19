@@ -1,18 +1,10 @@
 package com.arteam.node
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionConfig
-import android.media.projection.MediaProjectionManager
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -21,45 +13,24 @@ import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
-import android.text.InputType
-import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageButton
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.IOException
-import java.net.URI
 import java.util.Base64
-import java.util.Locale
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
-
-internal data class CenterAddress(val url: String, val origin: String) {
-    companion object {
-        fun parse(value: String): CenterAddress? = runCatching {
-            val uri = URI(value.trim())
-            val scheme = requireNotNull(uri.scheme).lowercase(Locale.ROOT)
-            val host = requireNotNull(uri.host).lowercase(Locale.ROOT)
-            require(scheme == "https" || (scheme == "http" && host in setOf("127.0.0.1", "localhost")))
-            require(uri.rawUserInfo == null && (uri.port == -1 || uri.port in 1..65535))
-            val port = uri.port.takeIf { it != -1 && it != if (scheme == "https") 443 else 80 }
-            CenterAddress(uri.toASCIIString(), "$scheme://$host${port?.let { ":$it" }.orEmpty()}")
-        }.getOrNull()
-    }
-}
 
 @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
 internal class MainActivity : Activity() {
@@ -67,18 +38,18 @@ internal class MainActivity : Activity() {
         val id: String, val document: String, val bridge: JavaScriptReplyProxy, val lifetime: ParcelFileDescriptor,
     )
 
-    private val preferences by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    private val ui by lazy { DarkUi(this) }
     private val main = Handler(Looper.getMainLooper())
     private val reconnect = Runnable(::bindNode)
-    private val guide by lazy { DeviceSetupGuide(this) }
     private lateinit var layout: FrameLayout
     private var connection: NodeConnection? = null
     private var closing = false
     private var hostId: String? = null
     private var center: CenterAddress? = null
+    private var fallback: View? = null
+    private var failedUrl: String? = null
     private var webView: WebView? = null
     private var page: Page? = null
-    private var settingsDialog: AlertDialog? = null
     private var consentDialog: AlertDialog? = null
     private var visible = false
     private var resumed = false
@@ -108,26 +79,17 @@ internal class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         layout = FrameLayout(this)
+        ui.window(layout)
         setContentView(layout)
-        layout.addView(ImageButton(this).apply {
-            setImageResource(android.R.drawable.ic_menu_preferences)
-            contentDescription = "本机设置"
-            setOnClickListener { showSettings() }
-        }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END))
-        center = preferences.getString("center", null)?.let(CenterAddress::parse)
+        showFallback()
         startNode(NodeIpc.START)
         bindNode()
-        if (center == null || intent.action == NodeIpc.OPEN_SETTINGS) showSettings()
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.action == NodeIpc.OPEN_SETTINGS) showSettings()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
+        send(NodeIpc.DESCRIBE)
     }
 
     override fun onStart() {
@@ -158,15 +120,22 @@ internal class MainActivity : Activity() {
 
     override fun onBackPressed() {
         val view = webView
-        if (view?.canGoBack() == true) view.goBack() else showSettings()
+        if (view == null) super.onBackPressed()
+        else if (view.canGoBack()) view.goBack() else showSettings()
     }
 
     private fun receive(msg: Message): Boolean {
         val data = msg.data
         when (msg.what) {
             NodeIpc.READY -> {
-                hostId = data.getString("hostId")
-                openCenter()
+                val host = data.getString("hostId") ?: return true
+                val address = data.getString("center")?.let(CenterAddress::parse)
+                val changed = hostId != host || center != address
+                hostId = host
+                center = address
+                if (address == null) {
+                    if (changed) showFallback(data.getString("name"))
+                } else if (changed || (webView == null && failedUrl != address.url)) openCenter()
             }
             NodeIpc.PACKET -> {
                 val current = page ?: return true
@@ -177,6 +146,11 @@ internal class MainActivity : Activity() {
                 if (!post(current, envelope)) closePage()
             }
             NodeIpc.ASK_CONSENT -> askConsent(data)
+            NodeIpc.BRIDGE_STATUS -> {
+                val current = page?.takeIf { it.id == data.getString("page") } ?: return true
+                val payload = data.getString("text")?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return true
+                if (!post(current, jsonArray(listOf("native", data.getInt("request"), payload)))) closePage()
+            }
             NodeIpc.NATIVE_STATUS -> toast(data.getString("text").orEmpty())
             else -> return false
         }
@@ -186,7 +160,9 @@ internal class MainActivity : Activity() {
     private fun openCenter() {
         val address = center ?: return
         val host = hostId ?: return
+        clearFallback()
         disposeWebView()
+        failedUrl = null
         val view = WebView(this)
         webView = view
         view.settings.apply {
@@ -212,9 +188,19 @@ internal class MainActivity : Activity() {
                 if (view === webView) closePage()
             }
 
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (view === webView && request.isForMainFrame) loadFailed("暂时无法打开 Center，请检查网络和地址。")
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                val loginForm = response.statusCode == 401 && request.url.path == "/login"
+                if (view === webView && request.isForMainFrame && !loginForm) {
+                    loadFailed("Center 返回 HTTP ${response.statusCode}，请重试或检查本机设置。")
+                }
+            }
+
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                disposeWebView()
-                layout.post { if (!isDestroyed) openCenter() }
+                if (view === webView) loadFailed("网页进程已退出，可以重新打开 Center。")
                 return true
             }
         }
@@ -235,6 +221,52 @@ internal class MainActivity : Activity() {
         }
         layout.addView(view, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         view.loadUrl(address.url)
+    }
+
+    private fun loadFailed(message: String) {
+        failedUrl = center?.url
+        showFallback(problem = message)
+    }
+
+    private fun showFallback(deviceName: String? = null, problem: String? = null) {
+        disposeWebView()
+        clearFallback()
+        val content = ui.column()
+        ui.stack(content, ui.label("Arteam", 32f, strong = true), 12)
+        ui.stack(content, ui.label(problem ?: "连接 Center，在手机上打开 Arteam 工作台。", 15f, ui.muted), 8)
+        val card = ui.panel(if (problem == null) "连接你的 Center" else "无法打开 Center")
+        ui.stack(content, card, 20)
+        if (problem == null) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            val form = CenterForm(ui, card)
+            val host = hostId
+            form.initial(CenterConfig(null, host.orEmpty(), deviceName ?: "Android", ""))
+            ui.stack(card, ui.action("保存并打开 Center", true) {
+                if (!send(NodeIpc.SETTINGS_SAVE_CENTER) { putString("text", form.value().toString()) }) {
+                    toast("本机节点正在启动")
+                }
+            }.apply { isEnabled = host != null }, 14)
+        } else {
+            ui.stack(card, ui.label(center?.origin.orEmpty(), color = ui.muted))
+            ui.stack(card, ui.action("重新打开 Center", true, ::openCenter), 14)
+        }
+        ui.stack(card, ui.action("打开本机设置") { showSettings() }, 8)
+        fallback = ui.scroll(content).also { layout.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+    }
+
+    private fun clearFallback() {
+        fallback?.let(layout::removeView)
+        fallback = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    private fun showSettings(mode: LoginMode? = null): Boolean {
+        consentDialog?.dismiss()
+        return runCatching {
+            startActivity(Intent(this, SettingsActivity::class.java).apply {
+                mode?.let { putExtra(NodeIpc.LOGIN_MODE, it.wire) }
+            })
+        }.isSuccess
     }
 
     private fun fromWeb(raw: String, bridge: JavaScriptReplyProxy) {
@@ -275,6 +307,18 @@ internal class MainActivity : Activity() {
         val current = page?.takeIf { it.document == document } ?: return
         when (command) {
             "close" -> closePage()
+            "status", "openSettings", "startLogin" -> {
+                val request = (event.opt(2) as? Number)?.toInt()?.takeIf { it > 0 } ?: return
+                if (command == "status") {
+                    if (!send(NodeIpc.BRIDGE_STATUS) { putString("page", current.id); putInt("request", request) }) {
+                        nativeReply(current, request, false)
+                    }
+                } else {
+                    val mode = LoginMode.fromWeb(event.opt(3) as? String)
+                    val allowed = resumed && (command == "openSettings" || mode != null)
+                    nativeReply(current, request, allowed && showSettings(mode))
+                }
+            }
             "ack" -> send(NodeIpc.FRAME_ACK) {
                 putString("page", current.id)
                 putLong("seq", event.optLong(2))
@@ -299,6 +343,10 @@ internal class MainActivity : Activity() {
 
     private fun post(page: Page, message: JSONArray): Boolean =
         runCatching { page.bridge.postMessage(message.toString()) }.isSuccess
+
+    private fun nativeReply(page: Page, request: Int, ok: Boolean) {
+        if (!post(page, jsonArray(listOf("native", request, ok)))) closePage()
+    }
 
     private fun closePage() {
         val current = detachPage() ?: return
@@ -325,7 +373,7 @@ internal class MainActivity : Activity() {
                 putBoolean("allowed", allowed)
             }
         }
-        if (!resumed || settingsDialog?.isShowing == true || consentDialog?.isShowing == true) {
+        if (!resumed || consentDialog?.isShowing == true) {
             respond(false)
             return
         }
@@ -353,119 +401,9 @@ internal class MainActivity : Activity() {
         dialog.window?.decorView?.postDelayed({ if (consentDialog === dialog) dialog.dismiss() }, 30_000)
     }
 
-    private fun showSettings() {
-        if (settingsDialog?.isShowing == true) return
-        consentDialog?.dismiss()
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(12))
-        }
-        val centerInput = EditText(this).apply {
-            hint = "Center URL"
-            setSingleLine()
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(preferences.getString("center", ""))
-        }
-        panel.addView(centerInput)
-        fun button(caption: String, click: () -> Unit) {
-            panel.addView(Button(this).apply {
-                text = caption
-                isAllCaps = false
-                setOnClickListener { click() }
-            })
-        }
-        button("保存并打开 Center") {
-            val address = CenterAddress.parse(centerInput.text.toString())
-            if (address == null) {
-                centerInput.error = "请输入 HTTPS 地址，或本机 HTTP 地址"
-            } else {
-                preferences.edit().putString("center", address.url).apply()
-                center = address
-                openCenter()
-                settingsDialog?.dismiss()
-            }
-        }
-        button("开启屏幕分享", ::requestProjection)
-        button("停止屏幕分享") { startNode(NodeIpc.STOP_PROJECTION) }
-        button("启用无障碍服务", guide::accessibility)
-        button("允许悬浮急停", guide::overlay)
-        button("选择只读目录") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
-            ), PICK_TREE)
-        }
-        button("撤销目录授权") { send(NodeIpc.TREE) }
-        button("配置 Codex API 密钥", ::showLogin)
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            button("允许后台任务通知") { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3) }
-        }
-        button("电池优化设置", guide::battery)
-        button("应用设置与厂商自启动选项", guide::appDetails)
-        guide.developerHint?.let { hint ->
-            panel.addView(TextView(this).apply { text = hint })
-            button("打开开发者选项", guide::developerOptions)
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Arteam 本机设置")
-            .setView(ScrollView(this).apply { addView(panel) })
-            .setNegativeButton("关闭", null)
-            .create()
-        settingsDialog = dialog
-        dialog.setOnDismissListener { settingsDialog = null }
-        dialog.show()
-    }
-
-    private fun showLogin() {
-        val key = EditText(this).apply {
-            hint = "OpenAI API key"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine()
-        }
-        val dialog = AlertDialog.Builder(this).setTitle("Codex 登录")
-            .setView(key)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("保存") { _, _ ->
-                val secret = key.text.toString().trim()
-                if (secret.isNotEmpty()) {
-                    if (!send(NodeIpc.LOGIN) { putString("key", secret) }) toast("本机 Node 正在启动")
-                    key.text.clear()
-                }
-            }.create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.show()
-    }
-
-    private fun requestProjection() {
-        val manager = getSystemService(MediaProjectionManager::class.java)
-        val intent = if (Build.VERSION.SDK_INT >= 34) {
-            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        } else manager.createScreenCaptureIntent()
-        try {
-            startActivityForResult(intent, CAPTURE)
-        } catch (_: ActivityNotFoundException) {
-            toast("系统屏幕分享不可用")
-        }
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK || data == null) return
-        when (requestCode) {
-            CAPTURE -> startNode(NodeIpc.PROJECTION, data)
-            PICK_TREE -> {
-                val uri = data.data ?: return
-                runCatching {
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    check(send(NodeIpc.TREE) { putString("uri", uri.toString()) })
-                }.onFailure { toast("无法保存目录授权，请重新选择。") }
-            }
-        }
-    }
-
-    private fun startNode(action: String, projection: Intent? = null) {
+    private fun startNode(action: String) {
         val intent = Intent(this, AndroidNodeService::class.java).setAction(action)
-        if (projection != null) intent.putExtra("projection", projection)
-        startForegroundService(intent)
+        runCatching { startForegroundService(intent) }.onFailure { toast("无法启动本机节点") }
     }
 
     private fun bindNode() {
@@ -502,8 +440,6 @@ internal class MainActivity : Activity() {
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-    private fun dp(pixels: Int) = (pixels * resources.displayMetrics.density).toInt()
-
     private fun disposeWebView() {
         closePage()
         val view = webView ?: return
@@ -515,15 +451,10 @@ internal class MainActivity : Activity() {
     override fun onDestroy() {
         closing = true
         main.removeCallbacks(reconnect)
-        settingsDialog?.dismiss()
         consentDialog?.dismiss()
         disposeWebView()
         connection?.let(::dropBinding)
         super.onDestroy()
     }
 
-    companion object {
-        private const val CAPTURE = 1
-        private const val PICK_TREE = 2
-    }
 }

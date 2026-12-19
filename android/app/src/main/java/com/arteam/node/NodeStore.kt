@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.util.UUID
+import org.json.JSONObject
 
 internal data class NodeMessage(
     val seq: Long,
@@ -57,6 +58,22 @@ internal class NodeStore(context: Context, name: String = "node.db") :
     }
 
     fun documentTree(): String? = setting(readableDatabase, "document_tree")
+
+    fun centerConfig(): CenterConfig? = setting(readableDatabase, "center")?.let {
+        CenterConfig.parse(JSONObject(it))
+    }
+
+    fun setCenterConfig(config: CenterConfig) {
+        setSetting(writableDatabase, "center", config.wire().toString())
+    }
+
+    fun codexSelection(): CodexSelection = CodexSelection.parse(
+        setting(readableDatabase, "codex_selection")?.let(::JSONObject),
+    )
+
+    fun setCodexSelection(selection: CodexSelection) {
+        setSetting(writableDatabase, "codex_selection", selection.wire().toString())
+    }
 
     fun setDocumentTree(uri: String?) {
         setSetting(writableDatabase, "document_tree", uri)

@@ -19,7 +19,7 @@ internal class McpEndpoint(val url: String, val token: String)
 internal data class RuntimePaths(val binary: File, val home: File, val codexHome: File, val temp: File, val caBundle: File)
 
 private const val ANDROID_PERMISSION_PROFILE = "arteam_android"
-private const val ANDROID_MODEL = "gpt-5.4-mini"
+private const val FILE_CREDENTIALS = "cli_auth_credentials_store=\"file\""
 
 internal fun writeAndroidCaBundle(file: File) {
     val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
@@ -37,7 +37,7 @@ internal fun writeAndroidCaBundle(file: File) {
     }
 }
 
-internal fun runtimeEnvironment(paths: RuntimePaths, proxyUrl: String, endpoint: McpEndpoint): Map<String, String> =
+internal fun runtimeEnvironment(paths: RuntimePaths, proxyUrl: String, endpoint: McpEndpoint?): Map<String, String> =
     mapOf(
         "HOME" to paths.home.absolutePath,
         "CODEX_HOME" to paths.codexHome.absolutePath,
@@ -48,24 +48,24 @@ internal fun runtimeEnvironment(paths: RuntimePaths, proxyUrl: String, endpoint:
         "HTTPS_PROXY" to proxyUrl,
         "NO_PROXY" to "127.0.0.1,localhost",
         "CODEX_CA_CERTIFICATE" to paths.caBundle.absolutePath,
-        "ARTEAM_MCP_TOKEN" to endpoint.token,
-    )
+        "SSL_CERT_FILE" to paths.caBundle.absolutePath,
+    ) + (endpoint?.let { mapOf("ARTEAM_MCP_TOKEN" to it.token) } ?: emptyMap())
 
-internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint): List<String> =
+internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint?): List<String> =
     listOf(paths.binary.absolutePath, "app-server", "--listen", "stdio://") +
-        listOf("shell_tool", "shell_snapshot", "unified_exec", "unified_exec_tty", "multi_agent",
-            "browser_use", "browser_use_external", "code_mode_host", "apps", "plugins", "view_image",
-            "image_generation", "hooks", "memories", "remote_plugin", "multi_agent_v2", "goals",
-            "skill_mcp_dependency_install")
+        listOf("shell_tool", "shell_snapshot", "unified_exec", "unified_exec_tty")
             .flatMap { listOf("--disable", it) } +
         listOf(
+            "--enable", "memories",
+            "--enable", "multi_agent_v2",
             "-c", "permissions={$ANDROID_PERMISSION_PROFILE={filesystem={\":root\"=\"deny\"},network={enabled=false}}}",
             "-c", "default_permissions=\"$ANDROID_PERMISSION_PROFILE\"",
             "-c", "approval_policy=\"never\"",
-            "-c", "cli_auth_credentials_store=\"file\"",
-            "-c", "web_search=\"disabled\"",
+            "-c", FILE_CREDENTIALS,
+            "-c", "web_search=\"live\"",
             "-c", "project_doc_max_bytes=0",
             "-c", "features.skip_host_skill_discovery=true",
+        ) + if (endpoint == null) emptyList() else listOf(
             "-c", "mcp_servers.android.url=\"${endpoint.url}\"",
             "-c", "mcp_servers.android.bearer_token_env_var=\"ARTEAM_MCP_TOKEN\"",
             "-c", "mcp_servers.android.required=true",
@@ -73,18 +73,35 @@ internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint): List<St
             "-c", "mcp_servers.android.enabled_tools=[\"android_snapshot\",\"android_act\",\"android_files_list\",\"android_files_read\"]",
         )
 
+internal fun RuntimePaths.startCodex(
+    proxy: LocalProxy, endpoint: McpEndpoint?, command: List<String>, mergeError: Boolean = false,
+): Process {
+    require(binary.isFile && binary.canExecute()) { "Codex ARM64 runtime is missing" }
+    listOf(home, codexHome, temp).forEach {
+        check(it.isDirectory || it.mkdirs()) { "Could not create a private Codex directory" }
+    }
+    return ProcessBuilder(command).directory(home).redirectErrorStream(mergeError).apply {
+        environment().clear()
+        environment().putAll(runtimeEnvironment(this@startCodex, proxy.url, endpoint))
+    }.start()
+}
+
+internal fun RuntimePaths.startDeviceLogin(proxy: LocalProxy): Process =
+    startCodex(proxy, null, listOf(binary.absolutePath, "login", "--device-auth", "-c", FILE_CREDENTIALS), mergeError = true)
+
 internal class CodexRpcError(val code: Int, message: String) : IOException(message)
 
 internal fun openAndroidThread(
     rpc: (String, JSONObject) -> JSONObject,
     cwd: String,
     savedThread: String?,
+    model: String? = null,
     missingRollout: () -> Unit,
 ): String {
     fun params() = json(
-        "cwd" to cwd, "model" to ANDROID_MODEL, "approvalPolicy" to "never", "permissions" to ANDROID_PERMISSION_PROFILE,
+        "cwd" to cwd, "approvalPolicy" to "never", "permissions" to ANDROID_PERMISSION_PROFILE,
         "developerInstructions" to "Use the Android MCP tools for authorized Android access. Request an Android snapshot before referencing node IDs.",
-    )
+    ).apply { model?.let { put("model", it) } }
     fun verify(reply: JSONObject): String {
         val sandbox = reply.optJSONObject("sandbox")
         check(reply.string("approvalPolicy") == "never" &&
@@ -129,7 +146,7 @@ internal fun rpcFrame(line: String): RpcFrame? {
 internal class CodexRuntime(
     private val paths: RuntimePaths,
     private val proxy: LocalProxy,
-    private val mcp: LocalMcpServer,
+    private val mcp: LocalMcpServer?,
     private val event: (RpcFrame.Notification) -> Unit,
     private val exited: () -> Unit,
 ) : Closeable {
@@ -141,21 +158,10 @@ internal class CodexRuntime(
 
     init {
         try {
-            require(paths.binary.isFile && paths.binary.canExecute()) {
-                "Codex ARM64 runtime is missing. Package it with scripts/fetch-codex-android.mjs."
-            }
-            listOf(paths.home, paths.codexHome, paths.temp).forEach {
-                check(it.isDirectory || it.mkdirs()) { "Could not create a private Codex directory" }
-            }
-            process = ProcessBuilder(runtimeCommand(paths, mcp.endpoint))
-                .directory(paths.home)
-                .apply {
-                    environment().clear()
-                    environment().putAll(runtimeEnvironment(paths, proxy.url, mcp.endpoint))
-                }.start()
+            process = paths.startCodex(proxy, mcp?.endpoint, runtimeCommand(paths, mcp?.endpoint))
             writer = process.outputStream.bufferedWriter(Charsets.UTF_8)
         } catch (error: Exception) {
-            mcp.close()
+            mcp?.close()
             proxy.close()
             throw error
         }
@@ -201,19 +207,21 @@ internal class CodexRuntime(
 
     fun initialize() {
         request("initialize", json(
-            "clientInfo" to json("name" to "arteam-android", "version" to "0.1.0"),
+            "clientInfo" to json("name" to "arteam-android", "version" to "0.2.0"),
             "capabilities" to json("experimentalApi" to true, "requestAttestation" to false),
         ))
         write(json("method" to "initialized"))
     }
 
-    fun request(method: String, params: JSONObject): JSONObject {
+    fun request(method: String, params: JSONObject): JSONObject = request(method, params, 45)
+
+    fun request(method: String, params: JSONObject, timeoutSeconds: Long): JSONObject {
         val id = ids.incrementAndGet()
         val response = CompletableFuture<JSONObject>()
         pending[id] = response
         try {
             write(json("id" to id, "method" to method, "params" to params))
-            return response.get(45, TimeUnit.SECONDS)
+            return response.get(timeoutSeconds, TimeUnit.SECONDS)
         } catch (error: java.util.concurrent.ExecutionException) {
             throw error.cause ?: error
         } finally {
@@ -237,7 +245,7 @@ internal class CodexRuntime(
 
     override fun close() {
         if (!shuttingDown.compareAndSet(false, true)) return
-        mcp.close()
+        mcp?.close()
         proxy.close()
         pending.values.forEach { it.completeExceptionally(IOException("Codex runtime closed")) }
         thread(name = "codex-stop", isDaemon = true) {

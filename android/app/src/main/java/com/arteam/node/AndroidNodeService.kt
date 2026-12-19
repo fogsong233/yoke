@@ -25,6 +25,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import android.view.Display
 import java.io.File
 import java.io.FileDescriptor
 import java.util.Base64
@@ -98,8 +99,14 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
     private val ipc = Messenger(Handler(main.looper, ::receive))
     private val queryWorker = Executors.newFixedThreadPool(2)
     private val clients = mutableMapOf<IBinder, Client>()
+    private val settingsObservers = mutableMapOf<IBinder, Messenger>()
     private lateinit var store: NodeStore
     private lateinit var hostId: String
+    private lateinit var centerConfig: CenterConfig
+    private lateinit var center: CenterConnection
+    private lateinit var remote: RemoteSurface
+    private var centerStatus = CenterStatus()
+    private lateinit var selection: CodexSelection
     private lateinit var documents: ScopedDocuments
     private lateinit var driver: AndroidDriver
     private lateinit var overlay: EmergencyOverlay
@@ -107,21 +114,32 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
     private lateinit var keepAlive: KeepAliveController
     private lateinit var sessions: NodeSessions
     @Volatile private var treeGrant: TreeGrant? = null
+    private var directoryName: String? = null
     private var consent: Consent? = null
     private var authorizedProjection: Long? = null
     private val projection: Boolean get() = authorizedProjection?.let(capture::isCurrent) == true
     private var foreground = false
     private var destroyed = false
     private var frameSeq = 0L
+    private var geometryEpoch = 1L
+    private lateinit var geometry: ScreenBounds
+    private var rotation: Int? = null
+    private var centerQueries = 0
     private val leaseClock = Runnable { leases.current() }
     private val leases = ControlLeases(SystemClock::elapsedRealtime, changed = ::leaseChanged)
     private val appOpsListener = AppOpsManager.OnOpChangedListener { _, _ ->
-        main.post { if (!destroyed && !Settings.canDrawOverlays(this)) leases.revoke() }
+        main.post {
+            if (!destroyed) {
+                if (!Settings.canDrawOverlays(this)) leases.revoke()
+                publishSettings()
+            }
+        }
     }
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             leases.revoke()
             consent = null
+            remote.cancelConsent("Android screen was locked", reset = true)
             stopCapture()
         }
     }
@@ -129,18 +147,21 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId == android.view.Display.DEFAULT_DISPLAY) {
-                capture.screenChanged()
-                publishState()
-            }
+            if (displayId == Display.DEFAULT_DISPLAY) updateGeometry()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         store = NodeStore(this)
-        hostId = store.hostId()
+        centerConfig = store.centerConfig() ?: CenterConfig(
+            getSharedPreferences("settings", MODE_PRIVATE).getString("center", null)?.let(CenterAddress::parse),
+            store.hostId(), Build.MODEL.take(80).ifBlank { "Android" }, "",
+        )
+        hostId = centerConfig.id
+        selection = store.codexSelection()
         treeGrant = store.documentTree()?.let { TreeGrant(Uri.parse(it)) }
+        updateDirectoryName()
         documents = ScopedDocuments {
             treeGrant?.let { grant -> SafTree(contentResolver, grant.uri) { treeGrant === grant } }
         }
@@ -153,11 +174,15 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
             }
         })
         driver = AndroidDriver(this, main, leases, capture, overlay, {
-            consent != null || (authorizedProjection != null && !projection)
+            consent != null || remote.waitingForConsent || (authorizedProjection != null && !projection)
         }) { action ->
-            sendWatchers(json("type" to "surface_overlay", "hostId" to hostId,
-                "coordinateSpace" to "viewport", "overlay" to action))
+            val packet = json("type" to "surface_overlay", "hostId" to hostId,
+                "coordinateSpace" to "viewport", "overlay" to action)
+            sendWatchers(packet)
+            remote.trace(packet)
         }
+        geometry = driver.size()
+        rotation = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation
         keepAlive = KeepAliveController(this, main, { sessions.releaseIdle() }, ::heartbeat)
         val paths = RuntimePaths(File(applicationInfo.nativeLibraryDir, "libcodex.so"),
             File(filesDir, "home"), File(filesDir, "codex"), File(cacheDir, "codex"), File(cacheDir, "codex-roots.pem"))
@@ -166,10 +191,35 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
                 keepAlive.task(busy, status)
                 heartbeat()
             }
-        }, ::publishMessage)
+        }, ::publishMessage) { account ->
+            if (!destroyed) {
+                if (!sessions.busy) {
+                    val active = account.login != null
+                    keepAlive.task(active, if (active) "等待 Codex 登录" else "等待本地任务")
+                }
+                publishSettings()
+            }
+        }
+        center = CenterConnection(main, { centerCapabilities(selection) }, ::centerChanged, ::centerCall)
+        val remoteNotification = RemoteControlNotification(this)
+        remote = RemoteSurface(
+            main, center, { hostId }, { screenSurface(hostId, geometry, surfaceAvailable(), null, "") },
+            { geometryEpoch }, { projection }, { foreground },
+            { consent == null && ArteamAccessibilityService.instance != null }, capture, driver, overlay, leases,
+            { token, offer ->
+                (offer.holder != LeaseHolder.AI || Settings.canDrawOverlays(this)) &&
+                    remoteNotification.show(token, offer, centerConfig.address?.origin.orEmpty())
+            },
+            remoteNotification::dismiss, ::frameDelivery,
+        )
+        center.configure(centerConfig)
         ArteamAccessibilityService.changed = { available ->
-            if (!available) leases.revoke()
+            if (!available) {
+                leases.revoke()
+                remote.cancelConsent("Android accessibility was disabled", reset = true)
+            }
             publishState()
+            publishSettings()
         }
         getSystemService(AppOpsManager::class.java).startWatchingMode(
             AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, appOpsListener,
@@ -178,6 +228,7 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(screenOff, filter)
+        sessions.accounts.refresh()
     }
 
     override fun onBind(intent: Intent?): IBinder = ipc.binder
@@ -186,6 +237,10 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == NodeIpc.EMERGENCY_STOP) {
             emergency()
+            return START_STICKY
+        }
+        if (intent?.action == NodeIpc.REMOTE_DECISION) {
+            remote.confirm(intent.getStringExtra("token"), intent.getBooleanExtra("allowed", false))
             return START_STICKY
         }
         foreground = true
@@ -221,7 +276,7 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         val client = clients[reply.binder]?.takeIf { it.id == page && it.connected }
         try {
             when (msg.what) {
-                NodeIpc.DESCRIBE -> send(reply, NodeIpc.READY) { putString("hostId", hostId) }
+                NodeIpc.DESCRIBE -> describe(reply)
                 NodeIpc.CONNECT -> connect(reply, requireNotNull(page), data.getBoolean("visible"),
                     requireNotNull(data.getParcelable<ParcelFileDescriptor>(NodeIpc.LIFETIME)))
                 NodeIpc.DISCONNECT -> if (client != null) disconnect(client)
@@ -242,8 +297,34 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
                 }
                 NodeIpc.TREE -> updateTree(reply, data.getString("uri")?.let(Uri::parse))
                 NodeIpc.LOGIN -> {
-                    val key = requireNotNull(data.getString("key")?.takeIf { it.isNotBlank() && it.length <= 1_024 })
-                    sessions.login(key) { nativeStatus(reply, it) }
+                    check(!sessions.busy) { "请等待当前 Codex 任务结束" }
+                    val mode = requireNotNull(LoginMode.parse(data.getString("mode")))
+                    val id = requireNotNull(data.getString("id")?.takeIf { it.length in 1..64 })
+                    val key = if (mode == LoginMode.API_KEY) requireNotNull(
+                        data.getString("key")?.trim()?.takeIf { it.isNotBlank() && it.length <= 1_024 },
+                    ) { "请输入有效的 API Key" } else null
+                    sessions.accounts.start(id, mode, key)
+                }
+                NodeIpc.SETTINGS_SUBSCRIBE -> {
+                    settingsObservers[reply.binder] = reply
+                    sendSettings(reply)
+                    if (!sessions.busy) sessions.accounts.refresh()
+                }
+                NodeIpc.SETTINGS_UNSUBSCRIBE -> settingsObservers.remove(reply.binder)
+                NodeIpc.SETTINGS_REFRESH -> {
+                    sendSettings(reply)
+                    if (!sessions.busy) sessions.accounts.refresh(force = data.getBoolean("account"))
+                }
+                NodeIpc.SETTINGS_SAVE_CENTER -> saveCenter(reply, JSONObject(requireNotNull(data.getString("text"))))
+                NodeIpc.SETTINGS_SAVE_MODEL -> saveModel(CodexSelection.parse(JSONObject(requireNotNull(data.getString("text")))))
+                NodeIpc.SETTINGS_CANCEL_LOGIN -> sessions.accounts.cancel()
+                NodeIpc.BRIDGE_STATUS -> if (client != null) {
+                    send(reply, NodeIpc.BRIDGE_STATUS) {
+                        putString("page", client.id)
+                        putInt("request", data.getInt("request"))
+                        putString("text", snapshot().wire(native = false).toString())
+                    }
+                    if (!sessions.busy) sessions.accounts.refresh()
                 }
                 else -> return false
             }
@@ -252,10 +333,110 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
                 is IllegalStateException, is IllegalArgumentException -> error.message ?: "Invalid request"
                 else -> "Android Node could not handle the request"
             }
-            if (msg.what == NodeIpc.LOGIN || msg.what == NodeIpc.TREE) nativeStatus(reply, reason)
+            if (msg.what == NodeIpc.LOGIN || msg.what == NodeIpc.TREE ||
+                msg.what == NodeIpc.SETTINGS_SAVE_CENTER || msg.what == NodeIpc.SETTINGS_SAVE_MODEL
+            ) nativeStatus(reply, reason)
             else if (client != null) fail(client, reason)
         }
         return true
+    }
+
+    private fun describe(reply: Messenger) = send(reply, NodeIpc.READY) {
+        putString("hostId", hostId)
+        putString("name", centerConfig.name)
+        putString("center", centerConfig.address?.url)
+    }
+
+    private fun saveCenter(reply: Messenger, value: JSONObject) {
+        val next = CenterConfig.parse(value, centerConfig)
+        store.setCenterConfig(next)
+        if (next.id != hostId || next.address?.origin != centerConfig.address?.origin) {
+            clients.values.toList().forEach(::disconnect)
+            sessions.interrupt()
+        }
+        centerConfig = next
+        hostId = next.id
+        center.configure(next)
+        describe(reply)
+        publishSettings()
+    }
+
+    private fun saveModel(next: CodexSelection) {
+        val catalog = sessions.accounts.status.catalog
+        require(next.model == null || catalog.models.any { it.name == next.model }) { "此模型当前不可用" }
+        require(next.effort == null || catalog.selectedModel(next)?.efforts?.contains(next.effort) == true) {
+            "此模型不支持所选推理档位"
+        }
+        store.setCodexSelection(next)
+        selection = next
+        center.publishCapabilities()
+        publishSettings()
+    }
+
+    private fun centerChanged(status: CenterStatus) {
+        val wasOnline = centerStatus.phase == CenterPhase.ONLINE
+        centerStatus = status
+        if (status.phase == CenterPhase.ONLINE) {
+            remote.connected()
+            centerSyncAvailable()
+        } else if (wasOnline) remote.disconnect()
+        keepAlive.connection(centerStatus)
+        publishSettings()
+    }
+
+    private fun centerCall(call: CenterCall, reply: CenterReply) {
+        val request = requireNotNull(call.payload) { "Invalid Android node request" }
+        when (call.method) {
+            "surface_watch", "surface_unwatch", "surface_lease_grant", "surface_lease_revoke",
+            "surface_human_input", "surface_snapshot" -> remote.handle(call, request, reply)
+            "node_sync_pull", "node_sync_ack" -> {
+                require(call.id != null && centerQueries < 4) { "Too many Android sync requests" }
+                val requestId = request.requiredString("requestId")
+                centerQueries++
+                queryWorker.execute {
+                    val result = runCatching { syncResult(call.method, request) }
+                    main.post {
+                        centerQueries--
+                        val data = result.getOrNull()
+                        if (data != null) reply(json("type" to call.method, "requestId" to requestId, "result" to data), null)
+                        else reply(null, "Android sync request failed")
+                    }
+                }
+            }
+            else -> reply(null, "This operation is unavailable on the Android node")
+        }
+    }
+
+    private fun syncResult(method: String, request: JSONObject) = when (method) {
+        "node_sync_pull" -> json("messages" to records(store.pendingSync(request.cursor())))
+        else -> {
+            val seq = requireNotNull(request.integer("seq")?.takeIf { it > 0 })
+            json("acknowledged" to store.acknowledge(seq, request.requiredString("msgId")))
+        }
+    }
+
+    private fun centerSyncAvailable() = center.notify("node_sync_available", json("type" to "node_sync_available", "hostId" to hostId))
+
+    private fun snapshot(): SettingsSnapshot {
+        val hasDirectory = treeGrant?.let { grant ->
+            contentResolver.persistedUriPermissions.any { it.uri == grant.uri && it.isReadPermission }
+        } == true
+        return SettingsSnapshot(
+            centerConfig, centerStatus, sessions.accounts.status, selection,
+            DevicePermissions.read(this, ArteamAccessibilityService.instance != null, projection, hasDirectory,
+                directoryName.takeIf { hasDirectory }),
+            sessions.busy,
+        )
+    }
+
+    private fun sendSettings(reply: Messenger) {
+        if (!send(reply, NodeIpc.SETTINGS_STATE) { putString("text", snapshot().wire(native = true).toString()) }) {
+            settingsObservers.remove(reply.binder)
+        }
+    }
+
+    private fun publishSettings() {
+        if (!destroyed && settingsObservers.isNotEmpty()) settingsObservers.values.toList().forEach(::sendSettings)
     }
 
     private fun connect(reply: Messenger, page: String, visible: Boolean, lifetime: ParcelFileDescriptor) {
@@ -305,7 +486,8 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
             require(target == hostId && request.string("surfaceId") == SCREEN_ID) { "Unknown Android surface" }
         }
         when (type) {
-            "surface_list" -> send(client, json("type" to "surface_list", "surfaces" to jsonArray(listOf(surface(client)))).apply {
+            "surface_list" -> send(client, json("type" to "surface_list", "surfaces" to jsonArray(listOf(surface(client))),
+                "geometryEpoch" to geometryEpoch).apply {
                 request.string("requestId")?.let { put("requestId", it) }
             })
             "surface_watch" -> {
@@ -333,7 +515,7 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
                     main.post { if (error != null || ok != true) fail(client, "Android did not accept the input") }
                 }
             }
-            "surface_snapshot" -> snapshot(client)
+            "surface_snapshot" -> snapshot(client, request.string("requestId")?.takeIf { it.length in 1..256 })
             "node_files_list" -> query(client, request) { documents.list(request.string("path") ?: "") }
             "node_files_read" -> query(client, request) { documents.read(request.requiredString("path", 2_048)) }
             "node_history" -> {
@@ -342,17 +524,13 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
                 client.workspaces.add(workspace)
                 query(client, request) { json("messages" to records(store.history(workspace, request.cursor()))) }
             }
-            "node_sync_pull" -> query(client, request) { json("messages" to records(store.pendingSync(request.cursor()))) }
-            "node_sync_ack" -> query(client, request) {
-                val seq = requireNotNull(request.integer("seq")?.takeIf { it > 0 })
-                json("acknowledged" to store.acknowledge(seq, request.requiredString("msgId")))
-            }
+            "node_sync_pull", "node_sync_ack" -> query(client, request) { syncResult(type, request) }
             "node_turn_start" -> {
                 val workspace = request.requiredString("workspaceId")
                 require(client.workspaces.size < 64 || workspace in client.workspaces)
                 client.workspaces.add(workspace)
                 sessions.submit(workspace, request.requiredString("requestId"), request.requiredString("text", NodeStore.TEXT_LIMIT),
-                    leases.forTurn(client.id, workspace), { client.connected }) { body ->
+                    leases.forTurn(client.id, workspace), { client.connected }, selection) { body ->
                     send(client, body.put("requestId", request.string("requestId")))
                 }
             }
@@ -387,11 +565,13 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
             if (record.workspaceId in client.workspaces) send(client, event)
             send(client, json("type" to "node_sync_available", "hostId" to hostId))
         }
+        centerSyncAvailable()
     }
 
     private fun heartbeat() {
         val state = json("type" to "node_status", "hostId" to hostId, "busy" to sessions.busy)
         clients.values.toList().forEach { send(it, state) }
+        publishSettings()
     }
 
     private fun askConsent(client: Client, request: JSONObject) {
@@ -403,7 +583,9 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         require(workspace == null || (workspace.length in 1..256 && workspace.none(Char::isWhitespace)))
         val ttl = requireNotNull(request.integer("ttlMs")?.takeIf { it > 0 }).coerceAtMost(ControlLeases.MAX_TTL_MS)
         val previous = consent
-        check(previous == null || SystemClock.elapsedRealtime() >= previous.deadline) { "A control confirmation is already pending" }
+        check(!remote.waitingForConsent && (previous == null || SystemClock.elapsedRealtime() >= previous.deadline)) {
+            "A control confirmation is already pending"
+        }
         val next = Consent(client, UUID.randomUUID().toString(), holder, workspace, ttl, SystemClock.elapsedRealtime() + 30_000)
         consent = next
         main.postDelayed({ if (consent === next) consent = null }, 30_000)
@@ -440,10 +622,12 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         capture.humanControl(lease?.permit?.holder == LeaseHolder.HUMAN)
         keepAlive.control(lease?.permit?.holder == LeaseHolder.AI)
         publishState()
+        remote.leaseChanged(lease)
     }
 
     private fun emergency() {
         consent = null
+        remote.cancelConsent("Android emergency stop", reset = true)
         leases.revoke()
         sessions.interrupt()
     }
@@ -470,12 +654,14 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         if (!projection) {
             leases.revoke()
             clients.values.forEach { it.viewer.clearPending() }
+            remote.clearCapture()
         }
         if (foreground) keepAlive.foreground(projection)
         publishState()
+        publishSettings()
     }
 
-    private fun snapshot(client: Client) {
+    private fun snapshot(client: Client, requestId: String?) {
         val watch = requireNotNull(client.viewer.snapshotWatch()) { "Snapshot requires an active watch" }
         val generation = capture.generation()
         fun valid() = client.connected && client.viewer.watch === watch && capture.isCurrent(generation)
@@ -486,27 +672,32 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         capture.snapshot(watch.tier, ::valid).whenComplete { frame, _ ->
             main.post {
                 if (valid() && projection) {
-                    if (frame == null) fail(client, "Screen capture is unavailable")
-                    else sendFrame(client, frameDelivery(frame))
+                    if (frame == null || !matchesGeometry(frame)) fail(client, "Screen capture is unavailable")
+                    else sendFrame(client, frameDelivery(frame, requestId))
                 }
             }
         }
     }
 
     private fun pushFrame(frame: ScreenFrame) {
-        if (destroyed || !projection) return
+        if (destroyed || !projection || !matchesGeometry(frame)) return
         val viewers = clients.values.filter { it.viewer.watch?.tier == frame.tier }
-        if (viewers.isEmpty()) return
-        val delivery = frameDelivery(frame)
+        val remoteWatching = remote.wantsFrame(frame.tier)
+        if (viewers.isEmpty() && !remoteWatching) return
+        val delivery = frameDelivery(frame, null)
         viewers.forEach { sendFrame(it, delivery) }
+        if (remoteWatching) remote.stream(delivery)
     }
 
-    private fun frameDelivery(frame: ScreenFrame): SurfaceViewer.Delivery {
+    private fun matchesGeometry(frame: ScreenFrame) =
+        frame.geometryEpoch == geometryEpoch && frame.sourceWidth == geometry.width && frame.sourceHeight == geometry.height
+
+    private fun frameDelivery(frame: ScreenFrame, requestId: String?): SurfaceViewer.Delivery {
         val seq = ++frameSeq
         val packet = json(
-            "type" to "surface_frame", "hostId" to hostId, "meta" to frame.meta(seq),
+            "type" to "surface_frame", "hostId" to hostId, "meta" to frame.meta(seq), "geometryEpoch" to frame.geometryEpoch,
             "data" to Base64.getEncoder().encodeToString(frame.data),
-        )
+        ).apply { requestId?.let { put("requestId", it) } }
         return SurfaceViewer.Delivery(packet, seq, frame.captureSeq)
     }
 
@@ -515,17 +706,31 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         client.viewer.offer(delivery)?.let { send(client, it.packet, it.seq) }
     }
 
+    private fun surfaceAvailable() = projection || ArteamAccessibilityService.instance != null
+
+    private fun updateGeometry() {
+        val size = driver.size()
+        val nextRotation = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+        if (size == geometry && rotation == nextRotation) return
+        geometry = size
+        rotation = nextRotation
+        capture.screenChanged(++geometryEpoch)
+        clients.values.forEach { it.viewer.clearPending() }
+        publishState()
+    }
+
     private fun surface(client: Client, lease: ControlLease? = leases.current()) = screenSurface(
-        hostId, driver.size(), projection || ArteamAccessibilityService.instance != null, lease, client.id,
-    )
+        hostId, geometry, surfaceAvailable(), lease, client.id,
+    ).put("geometryEpoch", geometryEpoch)
 
     private fun state(client: Client, lease: ControlLease? = leases.current()) =
-        json("type" to "surface_state", "surface" to surface(client, lease))
+        json("type" to "surface_state", "surface" to surface(client, lease), "geometryEpoch" to geometryEpoch)
 
     private fun publishState() {
         if (destroyed) return
         val lease = leases.current()
         clients.values.toList().forEach { send(it, state(it, lease)) }
+        remote.register()
     }
 
     private fun sendWatchers(payload: JSONObject) {
@@ -562,13 +767,34 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
             }
         }
         val old = treeGrant?.uri
-        treeGrant = null
+        store.setDocumentTree(uri?.toString())
+        treeGrant = uri?.let(::TreeGrant)
         if (old != null && old != uri) runCatching {
             contentResolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        store.setDocumentTree(uri?.toString())
-        treeGrant = uri?.let(::TreeGrant)
+        updateDirectoryName()
+        publishSettings()
         nativeStatus(reply, if (uri == null) "已撤销目录授权" else "已保存目录只读授权")
+    }
+
+    private fun updateDirectoryName() {
+        directoryName = null
+        val grant = treeGrant ?: return
+        queryWorker.execute {
+            val name = runCatching {
+                val id = DocumentsContract.getTreeDocumentId(grant.uri)
+                val document = DocumentsContract.buildDocumentUriUsingTree(grant.uri, id)
+                contentResolver.query(document, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    ?: id.substringAfterLast('/').substringAfterLast(':')
+            }.getOrNull()?.take(160)
+            main.post {
+                if (!destroyed && treeGrant === grant) {
+                    directoryName = name
+                    publishSettings()
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -579,9 +805,12 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displays)
         getSystemService(AppOpsManager::class.java).stopWatchingMode(appOpsListener)
         clients.values.toList().forEach(::disconnect)
+        remote.disconnect()
         leases.revoke()
         capture.close()
         overlay.hide()
+        center.close()
+        settingsObservers.clear()
         keepAlive.close()
         sessions.close()
         queryWorker.shutdown()

@@ -18,7 +18,8 @@ internal class DeviceSetupGuide(private val activity: Activity) {
 
     fun overlay() = open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, app))
 
-    fun appDetails() = open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app))
+    fun notifications() = open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName), Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app))
 
     fun developerOptions() = open(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), Intent(Settings.ACTION_SETTINGS))
 

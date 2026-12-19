@@ -80,6 +80,9 @@ internal data class ScreenFrame(
     val width: Int,
     val height: Int,
     val data: ByteArray,
+    val geometryEpoch: Long = 1L,
+    val sourceWidth: Int = width,
+    val sourceHeight: Int = height,
 ) {
     fun meta(seq: Long) = json(
         "surfaceId" to SCREEN_ID,
@@ -116,8 +119,8 @@ internal class SurfaceViewer {
     private var inFlight: Long? = null
     private var pending: Delivery? = null
 
-    fun select(tier: SurfaceTier?) {
-        if (tier == watch?.tier) return
+    fun select(tier: SurfaceTier?, refresh: Boolean = false) {
+        if (tier == watch?.tier && !refresh) return
         watch = tier?.let(::Watch)
         lastCaptureSeq = 0L
         clearPending()
@@ -166,6 +169,10 @@ internal class FramePacer {
         watchers[owner] = tier
         if (tier != SurfaceTier.SERVER) groups.getOrPut(tier, ::Sample).initial = true
         return true
+    }
+
+    fun refresh(tier: SurfaceTier) {
+        groups[tier]?.initial = true
     }
 
     fun unwatch(owner: String) {

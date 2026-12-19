@@ -81,6 +81,7 @@ class CaptureFramesTest {
 
         draw()
         val captured = requireNotNull(snapshot.get(1, TimeUnit.SECONDS))
+        assertEquals(1L, captured.geometryEpoch)
         assertEquals(1, frames.size)
         looper.idleFor(304, TimeUnit.MILLISECONDS)
         assertEquals(2, frames.size)
@@ -108,6 +109,8 @@ class CaptureFramesTest {
         val reader = ImageReader.newInstance(metrics.widthPixels, metrics.heightPixels, PixelFormat.RGBA_8888, 3)
         try {
             ReflectionHelpers.setField(capture, "reader", reader)
+            ReflectionHelpers.setField(capture, "sourceWidth", metrics.widthPixels)
+            ReflectionHelpers.setField(capture, "sourceHeight", metrics.heightPixels)
             ReflectionHelpers.setField(capture, "projection", Shadow.newInstanceOf(MediaProjection::class.java))
             reader.setOnImageAvailableListener({ source ->
                 ReflectionHelpers.callInstanceMethod<Unit>(capture, "onImage", ClassParameter.from(ImageReader::class.java, source))

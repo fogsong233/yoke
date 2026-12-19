@@ -47,7 +47,11 @@ class CodexRuntimeTest {
         assertEquals(listOf(paths.binary.absolutePath, "app-server", "--listen", "stdio://"), command.take(4))
         assertTrue(command.contains("default_permissions=\"arteam_android\""))
         assertTrue(command.any { it.contains("\":root\"=\"deny\"") })
-        assertTrue(command.contains("view_image"))
+        val disabled = command.zipWithNext().filter { it.first == "--disable" }.map { it.second }.toSet()
+        assertEquals(setOf("shell_tool", "shell_snapshot", "unified_exec", "unified_exec_tty"), disabled)
+        val enabled = command.zipWithNext().filter { it.first == "--enable" }.map { it.second }.toSet()
+        assertEquals(setOf("memories", "multi_agent_v2"), enabled)
+        assertTrue(command.contains("web_search=\"live\""))
         assertTrue(command.contains("approval_policy=\"never\""))
         assertTrue(command.contains("mcp_servers.android.url=\"${endpoint.url}\""))
         assertTrue(command.contains("mcp_servers.android.bearer_token_env_var=\"ARTEAM_MCP_TOKEN\""))
@@ -60,7 +64,7 @@ class CodexRuntimeTest {
         val thread = openAndroidThread({ method, params ->
             calls.add(method)
             assertEquals("arteam_android", params.getString("permissions"))
-            assertEquals("gpt-5.4-mini", params.getString("model"))
+            assertFalse(params.has("model"))
             if (method == "thread/resume") throw CodexRpcError(-32600, "no rollout found for thread id old")
             assertEquals(0, params.getJSONArray("environments").length())
             threadResult("new")
@@ -75,7 +79,10 @@ class CodexRuntimeTest {
     }
 
     @Test fun requiresVerifiedProfileAndTheExpectedResumedThread() {
-        assertEquals("old", openAndroidThread({ _, _ -> threadResult("old") }, "/app/home", "old") {})
+        assertEquals("old", openAndroidThread({ _, params ->
+            assertEquals("selected-model", params.getString("model"))
+            threadResult("old")
+        }, "/app/home", "old", "selected-model") {})
         assertThrows(IllegalStateException::class.java) {
             openAndroidThread({ _, _ -> threadResult("wrong") }, "/app/home", "old") {}
         }

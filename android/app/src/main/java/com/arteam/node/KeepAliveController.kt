@@ -32,6 +32,7 @@ internal class KeepAliveController(
     private var status = "等待本地任务"
     private var active = false
     private var control = false
+    private var center = CenterStatus()
     private val idle = Runnable { idleRuntime() }
     private val tick = object : Runnable {
         override fun run() {
@@ -77,6 +78,11 @@ internal class KeepAliveController(
         publish()
     }
 
+    fun connection(status: CenterStatus) {
+        center = status
+        if (!active) publish()
+    }
+
     private fun publish() {
         if (foregroundTypes != -1) manager.notify(NOTIFICATION_ID, notification())
     }
@@ -86,14 +92,17 @@ internal class KeepAliveController(
         val open = PendingIntent.getActivity(service, 0, Intent(service, MainActivity::class.java), flags)
         val stop = PendingIntent.getService(service, 1,
             Intent(service, AndroidNodeService::class.java).setAction(NodeIpc.EMERGENCY_STOP), flags)
+        val settings = PendingIntent.getActivity(service, 2,
+            Intent(service, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
         return Notification.Builder(service, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle(if (control) "Arteam Node · AI 控制中" else "Arteam Node")
-            .setContentText(status)
+            .setContentText(if (active) status else "Center ${center.phase.label} · $status")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(0, 0, active)
+            .addAction(Notification.Action.Builder(null, "本机设置", settings).build())
             .addAction(Notification.Action.Builder(null, "急停", stop).build())
             .build()
     }

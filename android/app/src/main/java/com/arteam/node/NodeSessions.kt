@@ -17,6 +17,7 @@ internal class NodeSessions(
     private val documents: ScopedDocuments,
     private val progress: (Boolean, String) -> Unit,
     private val message: (NodeMessage) -> Unit,
+    accountChanged: (CodexStatus) -> Unit,
 ) : AutoCloseable {
     private data class TurnInput(val workspace: String, val request: String, val text: String)
 
@@ -34,10 +35,11 @@ internal class NodeSessions(
         var finished = false
     }
 
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newSingleThreadScheduledExecutor()
     private val runtime = AtomicReference<CodexRuntime?>()
     private val closed = AtomicBoolean()
     private val roots by lazy { writeAndroidCaBundle(paths.caBundle) }
+    val accounts = CodexAccounts(main, worker, paths, ::stopRuntime, ::newProxy, accountChanged)
     private var running: Work? = null
     val busy: Boolean get() = running != null
 
@@ -51,6 +53,7 @@ internal class NodeSessions(
         prompt: String,
         permit: LeasePermit?,
         connected: () -> Boolean,
+        selection: CodexSelection,
         reply: (JSONObject) -> Unit,
     ) {
         val input = TurnInput(workspaceId, requestId, prompt)
@@ -72,6 +75,8 @@ internal class NodeSessions(
             }
             return
         }
+        check(accounts.status.login == null) { "请先完成或取消 Codex 登录" }
+        val options = accounts.status.catalog.resolve(selection)
         val work = begin(permit, connected, "正在启动 Codex", input)
         worker.execute {
             try {
@@ -86,7 +91,7 @@ internal class NodeSessions(
                 changed(stored)
                 val current = open(work)
                 val savedThreadId = store.threadId(workspaceId)
-                val threadId = openAndroidThread(current::request, paths.home.absolutePath, savedThreadId) {
+                val threadId = openAndroidThread(current::request, paths.home.absolutePath, savedThreadId, options.model) {
                     changed(store.reportMissingRollout(stored))
                 }
                 store.setThreadId(workspaceId, threadId)
@@ -97,7 +102,10 @@ internal class NodeSessions(
                     "clientUserMessageId" to stored.msgId,
                     "environments" to jsonArray(emptyList()),
                     "input" to jsonArray(listOf(json("type" to "text", "text" to prompt, "text_elements" to jsonArray(emptyList())))),
-                )).optJSONObject("turn")
+                ).apply {
+                    options.model?.let { put("model", it) }
+                    options.effort?.let { put("effort", it) }
+                }).optJSONObject("turn")
                 work.turnId = requireNotNull(turn?.string("id")) { "Codex returned no turn ID" }
                 main.post { if (running === work) progress(true, "Codex 正在处理任务") }
             } catch (error: Exception) {
@@ -105,21 +113,6 @@ internal class NodeSessions(
                 val reason = reason(error, work)
                 if (work.prompt == null) main.post { reply(json("type" to "node_error", "error" to reason)) }
                 finish(work, reason)
-            }
-        }
-    }
-
-    fun login(key: String, reply: (String) -> Unit) {
-        val work = begin(null, { false }, "正在配置 Codex 账号")
-        worker.execute {
-            try {
-                val current = open(work)
-                current.request("account/login/start", json("type" to "apiKey", "apiKey" to key))
-                main.post { reply("Codex API 密钥已保存") }
-                finish(work, null)
-            } catch (_: Exception) {
-                main.post { reply("Codex 登录失败。请检查设备是否包含 ARM64 运行时和网络是否可用。") }
-                finish(work, "Codex sign-in failed")
             }
         }
     }
@@ -135,15 +128,23 @@ internal class NodeSessions(
     private fun accepted(stored: NodeMessage, duplicate: Boolean) =
         json("type" to "node_turn_accepted", "message" to stored.wire(), "duplicate" to duplicate)
 
-    private fun open(work: Work): CodexRuntime {
+    private fun stopRuntime() {
         runtime.getAndSet(null)?.let {
             it.close()
             it.awaitStop()
         }
-        check(work.active.get() && !closed.get()) { "Task was stopped" }
-        require(paths.binary.isFile) { "Codex ARM64 runtime is missing. Package it with scripts/fetch-codex-android.mjs." }
+    }
+
+    private fun newProxy(): LocalProxy {
+        require(paths.binary.isFile && paths.binary.canExecute()) { "Codex ARM64 runtime is missing" }
         roots
-        val proxy = LocalProxy(LocalProxy.OPENAI_DOMAINS, { Log.i("ArteamNode", it) })
+        return LocalProxy(LocalProxy.OPENAI_DOMAINS, { Log.i("ArteamNode", it) })
+    }
+
+    private fun open(work: Work): CodexRuntime {
+        stopRuntime()
+        check(work.active.get() && !closed.get()) { "Task was stopped" }
+        val proxy = newProxy()
         val scope = ToolScope(work.permit) { work.active.get() && work.connected() && !closed.get() }
         val mcp = try {
             LocalMcpServer(driver, documents, scope)
@@ -243,6 +244,7 @@ internal class NodeSessions(
         if (!closed.compareAndSet(false, true)) return
         interrupt()
         runtime.get()?.close()
+        accounts.close()
         worker.shutdown()
     }
 

@@ -1,7 +1,6 @@
 package com.arteam.node
 
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -46,9 +45,12 @@ class MainBridgeTest {
 
     private class WebPort : JavaScriptReplyProxy() {
         val events = mutableListOf<String>()
+        val replies = mutableListOf<JSONArray>()
 
         override fun postMessage(message: String) {
-            events.add(JSONArray(message).getString(0))
+            val envelope = JSONArray(message)
+            events.add(envelope.getString(0))
+            replies.add(envelope)
         }
 
         override fun postMessage(arrayBuffer: ByteArray) = Unit
@@ -104,19 +106,57 @@ class MainBridgeTest {
         assertEquals(NodeIpc.PACKET, ShadowMessenger.getLastMessageSent().what)
     }
 
+    @Test fun nativeSettingsAndLoginUseTheCurrentDocumentAndOnlySubscriptionModes() = withActivity { activity, _, port ->
+        fromWeb(activity, port, "openSettings", 1, document = "10000000000000000000000000000001")
+        assertNull(shadowOf(activity).nextStartedActivity)
+        fromWeb(activity, port, "openSettings", 2)
+        val settings = shadowOf(activity).nextStartedActivity
+        assertEquals(SettingsActivity::class.java.name, settings.component?.className)
+        assertEquals(true, port.replies.last().getBoolean(2))
+
+        fromWeb(activity, port, "startLogin", 3, "device")
+        val login = shadowOf(activity).nextStartedActivity
+        assertEquals("device", login.getStringExtra(NodeIpc.LOGIN_MODE))
+        fromWeb(activity, port, "startLogin", 4, "apiKey")
+        assertFalse(port.replies.last().getBoolean(2))
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test fun nativeStatusIsCorrelatedToTheActiveDocumentAndStopsOnDisconnect() = withActivity { activity, _, port ->
+        fromWeb(activity, port, "status", 7)
+        shadowOf(Looper.getMainLooper()).idle()
+        val reply = port.replies.last()
+        assertEquals("native", reply.getString(0))
+        assertEquals(7, reply.getInt(1))
+        assertEquals("android-test", reply.getJSONObject(2).getString("hostId"))
+        fromWeb(activity, port, "close")
+        fromWeb(activity, port, "status", 8)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("disconnect", port.events.last())
+    }
+
     private fun withActivity(block: (MainActivity, ShadowApplication, WebPort) -> Unit) {
         FailingMessenger.failOn = emptySet()
         val context = RuntimeEnvironment.getApplication()
         val app = shadowOf(context)
         val binder = Messenger(Handler(Looper.getMainLooper()) { message ->
             if (message.what == NodeIpc.DESCRIBE) {
-                message.replyTo.send(Message.obtain(null, NodeIpc.READY).apply { data.putString("hostId", "android-test") })
+                message.replyTo.send(Message.obtain(null, NodeIpc.READY).apply {
+                    data.putString("hostId", "android-test")
+                    data.putString("center", "https://center.example/")
+                })
+            }
+            if (message.what == NodeIpc.BRIDGE_STATUS) {
+                val request = message.data
+                message.replyTo.send(Message.obtain(null, NodeIpc.BRIDGE_STATUS).apply {
+                    data.putString("page", request.getString("page"))
+                    data.putInt("request", request.getInt("request"))
+                    data.putString("text", json("hostId" to "android-test").toString())
+                })
             }
             true
         })
         app.setComponentNameAndServiceForBindService(ComponentName(context, AndroidNodeService::class.java), binder.binder)
-        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
-            .putString("center", "https://center.example/").commit()
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
@@ -131,8 +171,11 @@ class MainBridgeTest {
         }
     }
 
-    private fun fromWeb(activity: MainActivity, port: WebPort, command: String, body: String? = null) {
-        val message = JSONArray().put(command).put("00000000000000000000000000000001").put(body).toString()
+    private fun fromWeb(
+        activity: MainActivity, port: WebPort, command: String, body: Any? = null, mode: String? = null,
+        document: String = "00000000000000000000000000000001",
+    ) {
+        val message = JSONArray().put(command).put(document).put(body).put(mode).toString()
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "fromWeb",
             ClassParameter.from(String::class.java, message), ClassParameter.from(JavaScriptReplyProxy::class.java, port))
     }

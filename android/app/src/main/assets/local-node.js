@@ -6,17 +6,53 @@
   ).join("");
   const messages = new Set();
   const disconnects = new Set();
+  const requests = new Map();
   let closed = false;
   let ready = false;
+  let requestId = 0;
 
-  function signal(kind, value) {
-    port.postMessage(JSON.stringify([kind, documentId, value]));
+  function signal(kind, value, mode) {
+    port.postMessage(JSON.stringify([kind, documentId, value, mode]));
+  }
+
+  function nativeRequest(kind, mode) {
+    if (closed) return Promise.reject(new Error("Android Node is disconnected"));
+    if (requests.size >= 16) return Promise.reject(new Error("Android Node is busy"));
+    const id = ++requestId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        requests.delete(id);
+        reject(new Error("Android Node did not respond"));
+      }, 6000);
+      requests.set(id, { resolve, reject, timer });
+      try {
+        signal(kind, id, mode);
+      } catch (error) {
+        clearTimeout(timer);
+        requests.delete(id);
+        reject(error);
+      }
+    });
   }
 
   function lost() {
     if (closed) return;
     closed = true;
+    for (const { reject, timer } of requests.values()) {
+      clearTimeout(timer);
+      reject(new Error("Android Node is disconnected"));
+    }
+    requests.clear();
     for (const handler of disconnects) handler();
+  }
+
+  function disconnect() {
+    if (closed) return;
+    try {
+      signal("close");
+    } finally {
+      lost();
+    }
   }
 
   port.onmessage = ({ data }) => {
@@ -25,6 +61,12 @@
       lost();
     } else if (kind === "ready") {
       ready = true;
+    } else if (!closed && kind === "native") {
+      const request = requests.get(payload);
+      if (!request) return;
+      requests.delete(payload);
+      clearTimeout(request.timer);
+      request.resolve(seq);
     } else if (!closed && (kind === "data" || kind === "frame")) {
       try {
         for (const handler of messages) handler(payload);
@@ -37,6 +79,10 @@
   Object.defineProperty(window, "__ARTEAM_LOCAL_NODE__", {
     value: Object.freeze({
       hostId: __ARTEAM_HOST_ID__,
+      openSettings: () => nativeRequest("openSettings"),
+      getStatus: () => nativeRequest("status"),
+      startLogin: (mode) => nativeRequest("startLogin", mode),
+      disconnect,
       postMessage(payload) {
         if (closed) throw new Error("Android Node is disconnected");
         if (typeof payload === "string") {
@@ -71,8 +117,5 @@
       signal("ready");
     }
   });
-  window.addEventListener("pagehide", () => {
-    signal("close");
-    lost();
-  });
+  window.addEventListener("pagehide", disconnect);
 })();
