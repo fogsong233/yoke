@@ -1,0 +1,95 @@
+export type SurfaceKind = "browser" | "android" | "desktop";
+export type SurfaceRouteTier = "direct" | "relay" | "server";
+export type SurfaceControlMode = "idle" | "ai" | "human";
+
+export interface SurfaceInfo {
+  id: string;
+  hostId: string;
+  kind: SurfaceKind;
+  title: string;
+  width: number;
+  height: number;
+  available: boolean;
+  controlMode: SurfaceControlMode;
+  lease?: SurfaceLease;
+}
+
+export interface SurfaceLease {
+  leaseId: string;
+  holder: "ai" | "human";
+  workspaceId?: string;
+  grantedAt: number;
+  expiresAt: number;
+}
+
+export interface SurfaceFrameMeta {
+  surfaceId: string;
+  seq: number;
+  timestamp: number;
+  mime: "image/webp" | "image/jpeg";
+  width: number;
+  height: number;
+  tier: SurfaceRouteTier;
+  bytes: number;
+}
+
+export interface SurfaceOverlay {
+  surfaceId: string;
+  seq: number;
+  timestamp: number;
+  action: "click" | "tap" | "swipe" | "type" | "navigate" | "scroll" | "wait";
+  label: string;
+  rect?: { x: number; y: number; w: number; h: number };
+  point?: { x: number; y: number };
+  endPoint?: { x: number; y: number };
+}
+
+export type SurfaceHumanInput =
+  | { type: "click"; x: number; y: number; button?: "left" | "right" | "middle" }
+  | { type: "move"; x: number; y: number }
+  | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
+  | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number }
+  | { type: "text"; text: string }
+  | { type: "key"; key: string; code?: string; modifiers?: string[] }
+  | { type: "nav"; action: "back" | "forward" | "reload" | "home" | "recents" };
+
+export interface SurfaceTarget {
+  hostId: string;
+  surfaceId: string;
+}
+
+export type SurfaceAction =
+  | {
+      type: "surface_lease_grant";
+      holder: SurfaceLease["holder"];
+      workspaceId?: string;
+      ttlMs: number;
+    }
+  | { type: "surface_lease_revoke"; leaseId?: string; reason: string }
+  | { type: "surface_human_input"; leaseId: string; input: SurfaceHumanInput }
+  | { type: "surface_snapshot" };
+
+export type SurfaceRequest =
+  | (SurfaceTarget &
+      (
+        | SurfaceAction
+        | { type: "surface_watch"; tier: SurfaceRouteTier }
+        | { type: "surface_unwatch" }
+      ))
+  | { type: "surface_list"; hostId: string; requestId?: string };
+
+export type SurfaceEvent =
+  | { type: "connected" }
+  | { type: "listed"; surface: SurfaceInfo; geometryEpoch?: number; requestId?: string }
+  | { type: "route"; tier: SurfaceRouteTier }
+  | { type: "disconnected" }
+  | { type: "state"; surface: SurfaceInfo; geometryEpoch?: number }
+  | { type: "frame-invalidated" }
+  | {
+      type: "frame";
+      meta: SurfaceFrameMeta;
+      bytes: ArrayBuffer;
+      geometryEpoch?: number;
+      coordinatesReady?: boolean;
+    }
+  | { type: "overlay"; overlay: SurfaceOverlay; coordinateSpace?: "normalized" | "viewport" };
