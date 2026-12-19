@@ -119,7 +119,12 @@ export interface PanelApi {
     fromChar: number,
   ): Promise<string>;
   queryHistory(projectId: string, query: string, project?: string): Promise<string>;
-  messageSession(projectId: string, sessionId: string, text: string): string;
+  messageSession(
+    projectId: string,
+    sessionId: string,
+    text: string,
+    delivery?: "queue" | "steer",
+  ): string;
   stopSession(projectId: string, sessionId: string): string;
   archiveSession(projectId: string, sessionId: string): string;
   listObjectives(
@@ -291,9 +296,26 @@ export function leadToolset(
       {
         name: "message_session",
         description:
-          "Message a worker (queued if busy), in the cases your instructions name; its answer comes back as a report or a notice from the panel.",
-        shape: { session_id: z.string(), message: z.string() },
-        handler: (a) => run(() => api.messageSession(id, String(a.session_id), String(a.message))),
+          "Message a worker (queued if busy by default; set delivery='steer' to interrupt a busy turn and pivot immediately while keeping context), in the cases your instructions name; its answer comes back as a report or a notice from the panel.",
+        shape: {
+          session_id: z.string(),
+          message: z.string(),
+          delivery: z
+            .enum(["queue", "steer"])
+            .optional()
+            .describe(
+              "Defaults to 'queue' (wait for the current turn, or steer natively if supported). Set 'steer' when the worker must stop its current direction and act on this message immediately.",
+            ),
+        },
+        handler: (a) =>
+          run(() =>
+            api.messageSession(
+              id,
+              String(a.session_id),
+              String(a.message),
+              a.delivery === "steer" ? "steer" : "queue",
+            ),
+          ),
       },
       {
         name: "stop_session",

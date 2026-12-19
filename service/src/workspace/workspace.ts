@@ -1599,16 +1599,39 @@ export class Workspace {
   }
 
   // A message from another session, to the default agent: the panel shows
-  // `text` with its sender, the model reads `prompt`. It waits in the queue
-  // behind a running turn, earlier queued messages or a rate-limit pause,
-  // unless it can be steered into the running turn.
-  deliver(text: string, from: MessageOrigin, prompt: string): "sent" | "queued" | "steered" {
+  // `text` with its sender, the model reads `prompt`. By default it waits in
+  // the queue behind a running turn, earlier queued messages or a rate-limit
+  // pause unless it can be steered natively; with `delivery === "steer"` it
+  // interrupts a busy non-native turn (keeping context) and preempts queued
+  // lead messages.
+  deliver(
+    text: string,
+    from: MessageOrigin,
+    prompt: string,
+    delivery: "queue" | "steer" = "queue",
+  ): "sent" | "queued" | "steered" | "interrupted" {
     const agent = this.resolveAgent();
     if (!agent) throw new Error(`"${this.name}" has no agent to take the message`);
     const paused = this.held(agent);
     const waiting = this.hasQueued(agent);
     const queued = !this.online || agent.session.isRunning || paused || waiting;
-    const steering = queued && this.online && this.steerable(agent);
+    const wantSteer = delivery === "steer";
+    const nativeSteer =
+      queued &&
+      this.online &&
+      !paused &&
+      (wantSteer
+        ? this.hasNativeSteer(agent) && this.steerable(agent, true)
+        : this.steerable(agent));
+    const interruptSteer =
+      wantSteer &&
+      queued &&
+      this.online &&
+      !paused &&
+      agent.session.isRunning &&
+      !this.hasNativeSteer(agent);
+    const preemptQueue =
+      wantSteer && queued && this.online && !paused && !nativeSteer && (interruptSteer || waiting);
     const msg: Message = {
       id: genId("msg"),
       kind: "user",
@@ -1618,16 +1641,29 @@ export class Workspace {
       status: queued ? "queued" : "done",
       from,
       ...(queued && { queuedFor: agent.info.id, queuedPrompt: prompt }),
-      ...(steering && { steering: true }),
+      ...(nativeSteer && { steering: true }),
     };
+    if (delivery === "queue" && queued && !paused && from.role === "lead")
+      (agent.explicitQueue ??= new Set()).add(msg.id);
+    if (wantSteer && nativeSteer) (agent.userSteers ??= new Set()).add(msg.id);
+    if (preemptQueue) (agent.priorityQueue ??= []).push(msg.id);
     this.pushMessage(msg);
     if (!queued) {
       void this.dispatchPrompt(agent, prompt, msg);
       return "sent";
     }
-    if (!steering) return "queued";
-    void this.steer(agent, msg);
-    return "steered";
+    if (nativeSteer) {
+      void this.steer(agent, msg);
+      return "steered";
+    }
+    if (interruptSteer) {
+      void this.interruptForSteer(agent);
+      return "interrupted";
+    }
+    if (preemptQueue && !agent.session.isRunning) {
+      this.dequeueNext(agent.info.id);
+    }
+    return "queued";
   }
 
   // `banner` opens the reply of a turn no message of the user's started.

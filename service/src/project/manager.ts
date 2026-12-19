@@ -1208,10 +1208,11 @@ export class ProjectManager {
     text: string,
     from: MessageOrigin,
     prompt: string,
-  ): "sent" | "queued" | "steered" {
+    delivery: "queue" | "steer" = "queue",
+  ): "sent" | "queued" | "steered" | "interrupted" {
     if (target.agents.size === 0) throw new Error(`"${target.name}" has no agent`);
     if (!this.host.restoreWorkspace(target)) throw new Error(`"${target.name}" cannot be loaded`);
-    const outcome = target.deliver(text, from, prompt);
+    const outcome = target.deliver(text, from, prompt, delivery);
     this.host.persistWorkspace(target);
     return outcome;
   }
@@ -2174,19 +2175,21 @@ export class ProjectManager {
     readEntry: (pid, entry, from, count, fromChar) =>
       this.readEntry(pid, entry, from, count, fromChar),
     queryHistory: (pid, query, project) => this.queryHistory(pid, query, project),
-    messageSession: (pid, sid, text) => {
+    messageSession: (pid, sid, text, delivery = "queue") => {
       const w = this.managed(pid, sid);
       const delay = this.spaceStart(w);
-      const outcome = this.deliver(w, text, ...this.fromLead(pid, text));
+      const outcome = this.deliver(w, text, ...this.fromLead(pid, text), delivery);
       if (delay > 0) {
         return `Sent to "${w.name}"; it goes out in ${Math.ceil(delay / 1000)} s: starts are spaced out.`;
       }
       const note =
         outcome === "queued"
           ? " (queued: it is busy)"
-          : outcome === "steered"
-            ? " (it is working: the message goes into its running turn)"
-            : "";
+          : outcome === "interrupted"
+            ? " (interrupting its current turn to steer with your message)"
+            : outcome === "steered"
+              ? " (it is working: the message goes into its running turn)"
+              : "";
       return `Sent to "${w.name}"${note}.`;
     },
     stopSession: (pid, sid) => {

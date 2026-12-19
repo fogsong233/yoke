@@ -15,6 +15,7 @@ import { RemoteHost } from "../../src/server/core/remote";
 import { ExecutionNode } from "../../src/node/execution";
 import { LocalWorkspaces } from "../../src/workspace/local";
 import { closeHistory } from "../../src/workspace/state";
+import { leadToolset, type PanelApi } from "../../src/project/tools";
 
 const emptyUsage: UsageStats = {
   input_tokens: 0,
@@ -301,6 +302,89 @@ describe("default busy-time steer", () => {
     session.finishNormal();
     await tick(20);
     expect(session.sent).toEqual(["worker task", "[From the project lead]\n\ncheck this later"]);
+  });
+
+  it("allows Lead deliver(..., 'steer') to interrupt a busy non-native worker and preempt queued lead messages", async () => {
+    const { ws, session } = makeWorkspace("claude");
+    session.autoSettleInterrupt = false;
+    const lead = { workspaceId: "lead-1", name: "lead", role: "lead" as const };
+    await ws.sendMessage("worker task");
+
+    const queued = ws.deliver(
+      "later follow-up",
+      lead,
+      "[From the project lead]\n\nlater follow-up",
+    );
+    expect(queued).toBe("queued");
+    expect(session.interrupts).toBe(0);
+
+    const urgent = ws.deliver("pivot now", lead, "[From the project lead]\n\npivot now", "steer");
+    await tick(20);
+    expect(urgent).toBe("interrupted");
+    expect(session.interrupts).toBe(1);
+    expect(session.aborts).toBe(0);
+
+    session.finishInterrupt("waiting");
+    await tick(20);
+    expect(session.sent).toEqual(["worker task", "[From the project lead]\n\npivot now"]);
+
+    session.finishNormal();
+    await tick(20);
+    expect(session.sent).toEqual([
+      "worker task",
+      "[From the project lead]\n\npivot now",
+      "[From the project lead]\n\nlater follow-up",
+    ]);
+  });
+
+  it("allows Lead deliver(..., 'steer') on Codex to steer past a queued lead message and preempt on fallback", async () => {
+    const { ws, session } = makeWorkspace("codex");
+    const codex = session as NativeSteerSession;
+    const lead = { workspaceId: "lead-1", name: "lead", role: "lead" as const };
+    await ws.sendMessage("first");
+
+    // Queue a non-urgent lead message while canSteer is temporarily false, then send an urgent steer
+    codex.canSteer = false;
+    expect(ws.deliver("queued-lead", lead, "[From the project lead]\n\nqueued-lead")).toBe(
+      "queued",
+    );
+    codex.canSteer = true;
+    codex.acceptSteer = false;
+    expect(ws.deliver("urgent-lead", lead, "[From the project lead]\n\nurgent-lead", "steer")).toBe(
+      "steered",
+    );
+    await tick(20);
+    expect(codex.steeredCalls).toHaveLength(1);
+
+    codex.finishNormal();
+    await tick(20);
+    expect(codex.sent).toEqual(["first", "[From the project lead]\n\nurgent-lead"]);
+
+    codex.finishNormal();
+    await tick(20);
+    expect(codex.sent).toEqual([
+      "first",
+      "[From the project lead]\n\nurgent-lead",
+      "[From the project lead]\n\nqueued-lead",
+    ]);
+  });
+
+  it("exposes optional delivery='queue'|'steer' on lead message_session tool defaulting to queue", async () => {
+    const messageSession = vi.fn(() => "Sent.");
+    const toolset = leadToolset(
+      { messageSession } as unknown as PanelApi,
+      { id: "proj-1", name: "demo", root: "/tmp", leadWorkspaceId: "lead-1", createdAt: 1 },
+      "/tmp/notes",
+      [],
+    );
+    const tool = toolset.tools.find((t) => t.name === "message_session")!;
+    expect(tool).toBeDefined();
+
+    await tool.handler({ session_id: "ws-1", message: "normal" });
+    await tool.handler({ session_id: "ws-1", message: "urgent", delivery: "steer" });
+
+    expect(messageSession).toHaveBeenNthCalledWith(1, "proj-1", "ws-1", "normal", "queue");
+    expect(messageSession).toHaveBeenNthCalledWith(2, "proj-1", "ws-1", "urgent", "steer");
   });
 
   it("routes @mentions per agent without interrupting an unrelated agent", async () => {
