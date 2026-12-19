@@ -2,6 +2,8 @@ package com.arteam.node
 
 import android.app.Activity
 import android.os.Build
+import android.view.View
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -124,6 +126,49 @@ internal fun configureDarkWindow(activity: Activity) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+    }
+    applySystemBarAppearance(activity, isLight = false)
+}
+
+@Suppress("DEPRECATION")
+internal fun configureImmersiveEdgeToEdge(activity: Activity) {
+    activity.window.apply {
+        statusBarColor = android.graphics.Color.TRANSPARENT
+        navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 28) {
+            attributes = attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            isStatusBarContrastEnforced = false
+            isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            setDecorFitsSystemWindows(false)
+        } else {
+            decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+    }
+    applySystemBarAppearance(activity, isLight = false)
+}
+
+@Suppress("DEPRECATION")
+internal fun applySystemBarAppearance(activity: Activity, isLight: Boolean) {
+    val window = activity.window
+    // Ensure PhoneWindow has installed its DecorView before touching insetsController (avoids NPE before setContentView).
+    val decor = window.decorView
+    if (Build.VERSION.SDK_INT >= 30) {
+        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(if (isLight) mask else 0, mask)
+    } else {
+        var flags = decor.systemUiVisibility
+        val lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        flags = if (isLight) flags or lightFlags else flags and lightFlags.inv()
+        decor.systemUiVisibility = flags
     }
 }
 

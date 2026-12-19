@@ -13,6 +13,8 @@
   let ready = false;
   let requestId = 0;
   let downloadSeq = 0;
+  let lastReportedLight = null;
+  let themeSyncScheduled = false;
 
   function signal(kind, value, mode, extra) {
     const frame = extra === undefined ? [kind, documentId, value, mode] : [kind, documentId, value, mode, extra];
@@ -140,12 +142,120 @@
     },
   });
 
+  function parseCssColor(raw) {
+    if (!raw || typeof raw !== "string") return null;
+    const text = raw.trim().toLowerCase();
+    if (!text || text === "transparent" || text === "none") return null;
+    const hex = text.match(/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+    if (hex) {
+      const value = hex[1];
+      if (value.length === 3) {
+        return [
+          parseInt(value[0] + value[0], 16),
+          parseInt(value[1] + value[1], 16),
+          parseInt(value[2] + value[2], 16),
+          1,
+        ];
+      }
+      const r = parseInt(value.slice(0, 2), 16);
+      const g = parseInt(value.slice(2, 4), 16);
+      const b = parseInt(value.slice(4, 6), 16);
+      const a = value.length === 8 ? parseInt(value.slice(6, 8), 16) / 255 : 1;
+      return a <= 0.01 ? null : [r, g, b, a];
+    }
+    const rgb = text.match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/);
+    if (rgb) {
+      const a = rgb[4] === undefined ? 1 : Number(rgb[4]);
+      if (!Number.isFinite(a) || a <= 0.01) return null;
+      return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), a];
+    }
+    return null;
+  }
+
+  function detectLightTheme() {
+    try {
+      const metas = document.querySelectorAll('meta[name="theme-color"]');
+      let chosenMeta = null;
+      for (const meta of metas) {
+        const media = meta.getAttribute("media");
+        if (!media || (window.matchMedia && window.matchMedia(media).matches)) {
+          chosenMeta = meta.getAttribute("content");
+        }
+      }
+      let color = parseCssColor(chosenMeta);
+      if (!color && document.body) {
+        color = parseCssColor(getComputedStyle(document.body).backgroundColor);
+      }
+      if (!color && document.documentElement) {
+        color = parseCssColor(getComputedStyle(document.documentElement).backgroundColor);
+      }
+      if (color) {
+        const luminance = (0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]) / 255;
+        return luminance > 0.55;
+      }
+      if (document.documentElement) {
+        const scheme = (getComputedStyle(document.documentElement).colorScheme || "").trim().toLowerCase();
+        if (scheme === "light") return true;
+        if (scheme === "dark") return false;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function syncSystemBars(force) {
+    if (closed) return;
+    const isLight = detectLightTheme();
+    if (isLight === null) return;
+    if (!force && isLight === lastReportedLight) return;
+    lastReportedLight = isLight;
+    try {
+      signal("systemBars", isLight);
+    } catch (_) {}
+  }
+
+  function scheduleSystemBarsSync(force) {
+    if (force) lastReportedLight = null;
+    if (themeSyncScheduled) return;
+    themeSyncScheduled = true;
+    const run = () => {
+      themeSyncScheduled = false;
+      syncSystemBars(false);
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+
+  function startThemeObserver() {
+    syncSystemBars(true);
+    if (typeof MutationObserver !== "function") return;
+    const observer = new MutationObserver(() => scheduleSystemBarsSync(false));
+    if (document.documentElement) {
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["class", "style", "data-theme", "data-color-scheme"],
+      });
+    }
+    if (document.head) {
+      observer.observe(document.head, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["content", "media", "name"],
+      });
+    }
+    if (window.matchMedia) {
+      const media = window.matchMedia("(prefers-color-scheme: light)");
+      if (media.addEventListener) media.addEventListener("change", () => scheduleSystemBarsSync(false));
+    }
+  }
+
   port.onmessage = ({ data }) => {
     const [kind, payload, seq] = JSON.parse(data);
     if (kind === "disconnect") {
       lost();
     } else if (kind === "ready") {
       ready = true;
+      scheduleSystemBarsSync(true);
     } else if (!closed && kind === "native") {
       const request = requests.get(payload);
       if (!request) return;
@@ -190,12 +300,19 @@
   });
 
   signal("ready");
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startThemeObserver, { once: true });
+  } else {
+    startThemeObserver();
+  }
+  window.addEventListener("load", () => scheduleSystemBarsSync(false));
   window.addEventListener("pageshow", () => {
     if (closed || !ready) {
       closed = false;
       ready = false;
       signal("ready");
     }
+    scheduleSystemBarsSync(true);
   });
   window.addEventListener("pagehide", disconnect);
 })();

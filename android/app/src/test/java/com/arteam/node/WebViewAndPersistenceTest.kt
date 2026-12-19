@@ -4,15 +4,23 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Insets
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.webkit.JavaScriptReplyProxy
 import java.util.Base64
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -213,6 +221,147 @@ class WebViewAndPersistenceTest {
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "cancelPendingFileChooser")
             assertTrue("Pending filePathCallback must always receive completion", received)
             assertNull("Cancelled filePathCallback must receive null to prevent WebView deadlock", value)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun mainActivityUsesTrueEdgeToEdgeAndOnlyPadsForImeWhileForwardingSystemBars() {
+        val context = RuntimeEnvironment.getApplication()
+        val app = shadowOf(context)
+        val binder = Messenger(Handler(Looper.getMainLooper()) { message ->
+            if (message.what == NodeIpc.DESCRIBE) {
+                message.replyTo.send(Message.obtain(null, NodeIpc.READY).apply {
+                    data.putString("hostId", "android-immersive")
+                    data.putString("name", "Pixel")
+                    data.putString("center", "https://center.example/workbench")
+                })
+            }
+            true
+        })
+        app.setComponentNameAndServiceForBindService(ComponentName(context, AndroidNodeService::class.java), binder.binder)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(Color.TRANSPARENT, activity.window.statusBarColor)
+            assertEquals(Color.TRANSPARENT, activity.window.navigationBarColor)
+            assertFalse(activity.window.isStatusBarContrastEnforced)
+            assertFalse(activity.window.isNavigationBarContrastEnforced)
+            assertEquals(
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES,
+                activity.window.attributes.layoutInDisplayCutoutMode,
+            )
+
+            val layout: FrameLayout = ReflectionHelpers.getField(activity, "layout")
+            val webView: WebView = ReflectionHelpers.getField(activity, "webView")
+            var webViewTopInset = -1
+            var webViewBottomInset = -1
+            webView.setOnApplyWindowInsetsListener { _, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                webViewTopInset = bars.top
+                webViewBottomInset = bars.bottom
+                insets
+            }
+
+            // Dispatch systemBars with no IME: root padding must remain 0 on all edges
+            // and WebView must receive unmodified systemBars insets.
+            val barsOnly = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.systemBars(), Insets.of(12, 118, 12, 72))
+                .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, 0))
+                .build()
+            val returned1 = layout.dispatchApplyWindowInsets(barsOnly)
+            assertEquals(0, layout.paddingLeft)
+            assertEquals(0, layout.paddingTop)
+            assertEquals(0, layout.paddingRight)
+            assertEquals(0, layout.paddingBottom)
+            assertEquals(118, webViewTopInset)
+            assertEquals(72, webViewBottomInset)
+            assertEquals(118, returned1.getInsets(WindowInsets.Type.systemBars()).top)
+            assertEquals(72, returned1.getInsets(WindowInsets.Type.systemBars()).bottom)
+
+            // When soft keyboard opens, only bottom IME padding is applied while top remains 0 (immersive).
+            val withIme = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.systemBars(), Insets.of(12, 118, 12, 72))
+                .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, 620))
+                .build()
+            layout.dispatchApplyWindowInsets(withIme)
+            assertEquals(0, layout.paddingLeft)
+            assertEquals(0, layout.paddingTop)
+            assertEquals(0, layout.paddingRight)
+            assertEquals(620, layout.paddingBottom)
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun webThemeReportsDynamicallyToggleSystemBarAppearanceAndResetOnNativeFallback() {
+        val context = RuntimeEnvironment.getApplication()
+        val app = shadowOf(context)
+        val binder = Messenger(Handler(Looper.getMainLooper()) { message ->
+            if (message.what == NodeIpc.DESCRIBE) {
+                message.replyTo.send(Message.obtain(null, NodeIpc.READY).apply {
+                    data.putString("hostId", "android-theme")
+                    data.putString("name", "Pixel")
+                    data.putString("center", "https://center.example/workbench")
+                })
+            }
+            true
+        })
+        app.setComponentNameAndServiceForBindService(ComponentName(context, AndroidNodeService::class.java), binder.binder)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val port = object : JavaScriptReplyProxy() {
+            override fun postMessage(message: String) = Unit
+            override fun postMessage(arrayBuffer: ByteArray) = Unit
+        }
+        try {
+            val activity = controller.get()
+            shadowOf(Looper.getMainLooper()).idle()
+            val docId = "00000000000000000000000000000002"
+            fun sendWeb(vararg args: Any) {
+                val msg = JSONArray().apply { args.forEach(::put) }.toString()
+                ReflectionHelpers.callInstanceMethod<Unit>(
+                    activity,
+                    "fromWeb",
+                    ReflectionHelpers.ClassParameter.from(String::class.java, msg),
+                    ReflectionHelpers.ClassParameter.from(JavaScriptReplyProxy::class.java, port),
+                )
+            }
+
+            sendWeb("ready", docId)
+            assertFalse(ReflectionHelpers.getField(activity, "lightSystemBars"))
+
+            // Wrong document ID must be ignored.
+            sendWeb("systemBars", "ffffffffffffffffffffffffffffffff", true)
+            assertFalse(ReflectionHelpers.getField(activity, "lightSystemBars"))
+
+            // Light theme (e.g. Bloom) switches to dark status/nav bar icons.
+            sendWeb("systemBars", docId, true)
+            assertTrue(ReflectionHelpers.getField(activity, "lightSystemBars"))
+            val expectedMask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            activity.window.insetsController?.let { controller ->
+                assertEquals(expectedMask, controller.systemBarsAppearance and expectedMask)
+            }
+
+            // Dark theme switches back to light icons.
+            sendWeb("systemBars", docId, false)
+            assertFalse(ReflectionHelpers.getField(activity, "lightSystemBars"))
+            activity.window.insetsController?.let { controller ->
+                assertEquals(0, controller.systemBarsAppearance and expectedMask)
+            }
+
+            // Returning to native dark error/setup screen resets lightSystemBars to false.
+            sendWeb("systemBars", docId, true)
+            assertTrue(ReflectionHelpers.getField(activity, "lightSystemBars"))
+            ReflectionHelpers.callInstanceMethod<Unit>(
+                activity,
+                "loadFailed",
+                ReflectionHelpers.ClassParameter.from(String::class.java, "network error"),
+            )
+            assertFalse(ReflectionHelpers.getField(activity, "lightSystemBars"))
         } finally {
             controller.pause().stop().destroy()
         }

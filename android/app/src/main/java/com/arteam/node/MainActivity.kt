@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -127,6 +128,7 @@ internal class MainActivity : ComponentActivity() {
     private var webOrigin: String? = null
     private var page: Page? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var lightSystemBars = false
     private var visible = false
     private var resumed = false
 
@@ -172,7 +174,7 @@ internal class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureDarkWindow(this)
+        configureImmersiveEdgeToEdge(this)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         downloads = WebViewDownloadManager(this) { msg ->
             main.post { if (!closing) toast(msg) }
@@ -180,15 +182,13 @@ internal class MainActivity : ComponentActivity() {
         layout = FrameLayout(this).apply {
             setBackgroundColor(0xFF0D1117.toInt())
             if (Build.VERSION.SDK_INT >= 30) {
-                window.setDecorFitsSystemWindows(false)
                 setOnApplyWindowInsetsListener { view, insets ->
-                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                    val ime = insets.getInsets(WindowInsets.Type.ime())
-                    view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+                    // Let WebView extend edge-to-edge under status/nav bars and receive full safe-area insets;
+                    // only pad the bottom when the soft keyboard (IME) is open.
+                    val imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
+                    view.setPadding(0, 0, 0, imeBottom)
                     insets
                 }
-            } else {
-                fitsSystemWindows = true
             }
         }
         setContentView(layout)
@@ -327,6 +327,7 @@ internal class MainActivity : ComponentActivity() {
         failedUrl = null
         webHostId = host
         webOrigin = address.origin
+        updateSystemBars(false)
         updateOverlay(OverlayState.Web)
 
         val view = WebView(this)
@@ -449,7 +450,13 @@ internal class MainActivity : ComponentActivity() {
 
     private fun updateOverlay(next: OverlayState) {
         overlayState = next
+        if (next != OverlayState.Web) updateSystemBars(false)
         syncComposeOverlayVisibility()
+    }
+
+    private fun updateSystemBars(isLight: Boolean) {
+        lightSystemBars = isLight
+        applySystemBarAppearance(this, isLight)
     }
 
     private fun syncComposeOverlayVisibility() {
@@ -464,7 +471,10 @@ internal class MainActivity : ComponentActivity() {
             view.filterTouchesWhenObscured = consentPrompt != null
             view.bringToFront()
         } else {
-            composeOverlay?.visibility = View.GONE
+            composeOverlay?.let {
+                layout.removeView(it)
+                composeOverlay = null
+            }
         }
     }
 
@@ -591,6 +601,10 @@ internal class MainActivity : ComponentActivity() {
             "downloadAbort" -> {
                 val id = event.opt(2) as? String ?: return
                 downloads.abortBlob(id)
+            }
+            "systemBars" -> {
+                val isLight = event.opt(2) as? Boolean ?: return
+                if (overlayState == OverlayState.Web) updateSystemBars(isLight)
             }
         }
     }
@@ -736,7 +750,12 @@ internal class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .systemBarsPadding(),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(strokeWidth = 3.dp)
                             Spacer(Modifier.height(14.dp))
@@ -762,6 +781,7 @@ internal class MainActivity : ComponentActivity() {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .systemBarsPadding()
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 20.dp, vertical = 24.dp),
                         contentAlignment = Alignment.TopCenter,
@@ -842,6 +862,7 @@ internal class MainActivity : ComponentActivity() {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .systemBarsPadding()
                             .padding(24.dp),
                         contentAlignment = Alignment.Center,
                     ) {
