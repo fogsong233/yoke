@@ -139,13 +139,16 @@ class LocalProxyTest {
     }
 
     @Test fun dialUpstreamUsesSystemHttpProxyWhenConfigured() {
+        // Coalesce the CONNECT response and early TLS/tunnel payload into a single TCP write
+        // to prove connectViaHttpProxy never swallows early tunnel bytes via buffered pre-reading.
         server { proxyConn ->
             val input = BufferedInputStream(proxyConn.getInputStream())
             val head = requireNotNull(input.readHead())
             assertEquals("CONNECT", head.method)
             assertEquals("auth.openai.com:443", head.target)
-            proxyConn.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
-            proxyConn.getOutputStream().write("via-proxy".toByteArray())
+            val coalesced = "HTTP/1.1 200 Connection Established\r\nProxy-Agent: test\r\n\r\nvia-proxy-early-bytes"
+            proxyConn.getOutputStream().write(coalesced.toByteArray(Charsets.ISO_8859_1))
+            proxyConn.getOutputStream().flush()
             proxyConn.shutdownOutput()
         }.use { (proxyServer, done) ->
             val systemProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyServer.localPort))
@@ -158,7 +161,7 @@ class LocalProxyTest {
                 proxies = { _, _, _ -> listOf(systemProxy) },
             )
             socket.use {
-                assertEquals("via-proxy", it.getInputStream().readBytes().toString(Charsets.UTF_8))
+                assertEquals("via-proxy-early-bytes", it.getInputStream().readBytes().toString(Charsets.UTF_8))
             }
             assertTrue(audit.any { it.contains("via HTTP") })
             done.get()

@@ -374,7 +374,8 @@ internal class MainActivity : ComponentActivity() {
         }
 
         view.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-            downloads.handleDownload(url, userAgent, contentDisposition, mimetype) { blobUrl, name, mime ->
+            if (view !== webView) return@setDownloadListener
+            downloads.handleDownload(url, userAgent, contentDisposition, mimetype, view.url, address.origin) { blobUrl, name, mime ->
                 val js = "window.__arteamFetchBlobDownload && window.__arteamFetchBlobDownload(" +
                     "${JSONObject.quote(blobUrl)}, ${JSONObject.quote(name)}, ${JSONObject.quote(mime)});"
                 view.evaluateJavascript(js, null)

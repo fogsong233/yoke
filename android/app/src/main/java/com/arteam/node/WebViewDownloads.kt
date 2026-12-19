@@ -130,6 +130,23 @@ internal object WebViewFileHelper {
         return if (!ext.isNullOrBlank()) "$base.$ext" else base
     }
 
+    fun isAllowedDownload(url: String, pageUrl: String?, allowedOrigin: String): Boolean {
+        val currentOrigin = pageUrl?.let(CenterAddress::parse)?.origin ?: return false
+        if (currentOrigin != allowedOrigin) return false
+        return when {
+            url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
+                CenterAddress.parse(url)?.origin == allowedOrigin
+            }
+            url.startsWith("blob:", ignoreCase = true) -> {
+                val inner = url.substring(5)
+                inner.lowercase(Locale.ROOT).startsWith("${allowedOrigin.lowercase(Locale.ROOT)}/") &&
+                    CenterAddress.parse(inner)?.origin == allowedOrigin
+            }
+            url.startsWith("data:", ignoreCase = true) -> true
+            else -> false
+        }
+    }
+
     fun parseDataUrl(url: String, maxBytes: Int = 32 * 1024 * 1024): Pair<String, ByteArray> {
         require(url.startsWith("data:", ignoreCase = true)) { "Not a data URL" }
         val comma = url.indexOf(',')
@@ -177,8 +194,14 @@ internal class WebViewDownloadManager(
         userAgent: String?,
         contentDisposition: String?,
         mimeType: String?,
+        pageUrl: String?,
+        allowedOrigin: String,
         requestBlobFetch: (String, String, String) -> Unit,
-    ) {
+    ): Boolean {
+        if (!WebViewFileHelper.isAllowedDownload(url, pageUrl, allowedOrigin)) {
+            onStatus("已拦截非当前 Center 同源的下载请求")
+            return false
+        }
         val guessed = runCatching { URLUtil.guessFileName(url, contentDisposition, mimeType) }.getOrNull()
         val fileName = WebViewFileHelper.sanitizeFileName(guessed, mimeType)
         val cleanMime = mimeType?.substringBefore(';')?.trim()?.ifBlank { null } ?: "application/octet-stream"
@@ -200,8 +223,12 @@ internal class WebViewDownloadManager(
             url.startsWith("blob:", ignoreCase = true) -> {
                 requestBlobFetch(url, fileName, cleanMime)
             }
-            else -> onStatus("暂不支持此下载链接")
+            else -> {
+                onStatus("暂不支持此下载链接")
+                return false
+            }
         }
+        return true
     }
 
     private fun enqueueHttpDownload(url: String, userAgent: String?, fileName: String, mimeType: String) {

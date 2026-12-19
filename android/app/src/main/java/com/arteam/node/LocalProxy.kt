@@ -243,7 +243,8 @@ internal fun connectViaHttpProxy(proxyAddress: InetSocketAddress, host: String, 
         val out = socket.getOutputStream()
         out.write("CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\nProxy-Connection: keep-alive\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
         out.flush()
-        val input = BufferedInputStream(socket.getInputStream())
+        // Read directly from the raw socket stream so buffered pre-read never swallows early tunnel bytes.
+        val input = socket.getInputStream()
         val status = input.line(4_096) ?: throw IOException("System HTTP proxy closed connection")
         val code = status.split(' ').getOrNull(1)?.toIntOrNull()
         while (true) {

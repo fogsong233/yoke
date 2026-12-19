@@ -87,6 +87,47 @@ class WebViewAndPersistenceTest {
         }
     }
 
+    @Test fun downloadOriginGuardAllowsOnlySameOriginMainFrameAndBlocksCrossOriginOrSubframeDownloads() {
+        val origin = "https://center.example"
+        val mainPage = "https://center.example/workbench"
+
+        // Same-origin HTTP/HTTPS, blob, and main-frame data URLs are allowed
+        assertTrue(WebViewFileHelper.isAllowedDownload("https://center.example/api/files/1.pdf", mainPage, origin))
+        assertTrue(WebViewFileHelper.isAllowedDownload("blob:https://center.example/550e8400-e29b-41d4-a716-446655440000", mainPage, origin))
+        assertTrue(WebViewFileHelper.isAllowedDownload("data:text/plain;base64,aGk=", mainPage, origin))
+
+        // Cross-origin HTTP/HTTPS, lookalike subdomain, cross-origin blob, opaque blob, and non-HTTP schemes are blocked
+        assertFalse(WebViewFileHelper.isAllowedDownload("https://evil.example/payload.apk", mainPage, origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("https://center.example.evil.com/a.zip", mainPage, origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("http://center.example/a.zip", mainPage, origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("blob:https://evil.example/uuid", mainPage, origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("blob:http://evil.example/uuid", mainPage, origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("blob:https://center.example.evil.com/uuid", mainPage, origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("blob:null/uuid", mainPage, origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("file:///etc/hosts", mainPage, origin))
+
+        // Off-origin or missing main-frame URL blocks everything including data: and same-origin links
+        assertFalse(WebViewFileHelper.isAllowedDownload("data:text/plain;base64,aGk=", "https://evil.example/frame", origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("https://center.example/api/files/1.pdf", "https://evil.example/", origin))
+        assertFalse(WebViewFileHelper.isAllowedDownload("data:text/plain;base64,aGk=", null, origin))
+
+        // WebViewDownloadManager refuses cross-origin downloads without triggering blob fetch
+        val statuses = mutableListOf<String>()
+        var blobFetched = false
+        WebViewDownloadManager(RuntimeEnvironment.getApplication()) { statuses.add(it) }.use { mgr ->
+            assertFalse(mgr.handleDownload(
+                url = "blob:https://evil.example/uuid",
+                userAgent = null,
+                contentDisposition = null,
+                mimeType = "application/octet-stream",
+                pageUrl = mainPage,
+                allowedOrigin = origin,
+            ) { _, _, _ -> blobFetched = true })
+            assertFalse(blobFetched)
+            assertTrue(statuses.any { it.contains("拦截") })
+        }
+    }
+
     @Test fun nodeStorePersistsCenterConfigAndCodexSelectionAcrossRestart() {
         val context = RuntimeEnvironment.getApplication()
         val dbName = "persist-test-${System.nanoTime()}.db"

@@ -115,6 +115,7 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
     private lateinit var sessions: NodeSessions
     private var consent: Consent? = null
     private var authorizedProjection: Long? = null
+    private var authorizingProjection = false
     private var projectionRequestPending = false
     private val projectionPromptTimeout = Runnable { clearProjectionPrompt() }
     private val projection: Boolean get() = authorizedProjection?.let(capture::isCurrent) == true
@@ -175,7 +176,7 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
             }
         })
         driver = AndroidDriver(this, main, leases, capture, overlay, {
-            consent != null || remote.waitingForConsent || (authorizedProjection != null && !projection)
+            consent != null || remote.waitingForConsent || authorizingProjection || (authorizedProjection != null && !projection)
         }, { action ->
             val packet = json("type" to "surface_overlay", "hostId" to hostId,
                 "coordinateSpace" to "viewport", "overlay" to action)
@@ -263,14 +264,16 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
                 clearProjectionPrompt()
                 val data = intent.getParcelableExtra<Intent>("projection")
                 if (data != null && hasCaptureDemand()) {
-                    if (authorizedProjection != null) {
+                    if (authorizedProjection != null || authorizingProjection) {
                         leases.revoke()
                         stopCapture()
                     }
                     try {
+                        authorizingProjection = true
                         keepAlive.foreground(capturing = true)
                         capture.authorize(data)
                     } catch (_: SecurityException) {
+                        authorizingProjection = false
                         keepAlive.foreground(capturing = projection)
                     }
                 } else {
@@ -297,7 +300,7 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
     private fun releaseCaptureIfIdle() {
         if (!hasCaptureDemand()) {
             clearProjectionPrompt()
-            if (projection || authorizedProjection != null) {
+            if (projection || authorizedProjection != null || authorizingProjection) {
                 stopCapture()
             }
         }
@@ -767,11 +770,17 @@ internal class AndroidNodeService(private val pipeMonitor: PagePipeMonitor = And
     }
 
     private fun stopCapture() {
+        authorizingProjection = false
         capture.stop()
         captureState(null)
     }
 
     private fun captureState(generation: Long?) {
+        authorizingProjection = false
+        if (generation != null && !hasCaptureDemand()) {
+            stopCapture()
+            return
+        }
         authorizedProjection = generation
         if (!projection) {
             leases.revoke()

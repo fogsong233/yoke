@@ -401,4 +401,89 @@ class RemoteSurfaceAndProjectionTest {
             runCatching { writeEnd.close() }
         }
     }
+
+    @Test fun asyncProjectionAuthorizationRaceReleasesImmediatelyWhenLastWatcherLeaves() {
+        val monitor = TestPipeMonitor()
+        val controller = ServiceController.of(AndroidNodeService(monitor), null).create()
+        val node = controller.get()
+        val endpoint = Messenger(node.onBind(Intent(node, AndroidNodeService::class.java)))
+        val reply = Messenger(Handler(Looper.getMainLooper()) { true })
+        val (readEnd, writeEnd) = ParcelFileDescriptor.createPipe()
+        try {
+            node.onStartCommand(Intent(node, AndroidNodeService::class.java).setAction(NodeIpc.START), 0, 1)
+            val keepAlive: KeepAliveController = ReflectionHelpers.getField(node, "keepAlive")
+            val capture: ScreenCaptureManager = ReflectionHelpers.getField(node, "capture")
+
+            // Connect visible viewer and start watching.
+            endpoint.send(Message.obtain(null, NodeIpc.CONNECT).apply {
+                replyTo = reply
+                data.putString("page", "race-viewer")
+                data.putBoolean("visible", true)
+                data.putParcelable(NodeIpc.LIFETIME, readEnd)
+            })
+            shadowOf(Looper.getMainLooper()).idle()
+            val hostId: String = ReflectionHelpers.getField(node, "hostId")
+            endpoint.send(Message.obtain(null, NodeIpc.PACKET).apply {
+                replyTo = reply
+                data.putString("page", "race-viewer")
+                data.putString("text", json(
+                    "type" to "surface_watch",
+                    "hostId" to hostId,
+                    "surfaceId" to SCREEN_ID,
+                    "tier" to "direct",
+                ).toString())
+            })
+            shadowOf(Looper.getMainLooper()).idle()
+
+            // Case 1: Projection is mid-async-authorization (authorizingProjection=true, authorizedProjection=null,
+            // FGS already elevated to MEDIA_PROJECTION) when the last watcher unwatches.
+            val genBeforeUnwatch = capture.generation()
+            ReflectionHelpers.setField(node, "authorizingProjection", true)
+            keepAlive.foreground(capturing = true)
+            assertEquals(
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                ReflectionHelpers.getField<Int>(keepAlive, "foregroundTypes"),
+            )
+
+            endpoint.send(Message.obtain(null, NodeIpc.PACKET).apply {
+                replyTo = reply
+                data.putString("page", "race-viewer")
+                data.putString("text", json(
+                    "type" to "surface_unwatch",
+                    "hostId" to hostId,
+                    "surfaceId" to SCREEN_ID,
+                ).toString())
+            })
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse("authorizingProjection must be cleared on unwatch", ReflectionHelpers.getField(node, "authorizingProjection"))
+            assertNotEquals("capture.stop() must bump generation to cancel in-flight authorize()", genBeforeUnwatch, capture.generation())
+            assertEquals(
+                "FGS must immediately drop MEDIA_PROJECTION when last watcher leaves during async authorize",
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                ReflectionHelpers.getField<Int>(keepAlive, "foregroundTypes"),
+            )
+
+            // Case 2: Stale/late captureState(generation) arrives on main when hasCaptureDemand() is false.
+            val staleGen = capture.generation()
+            keepAlive.foreground(capturing = true)
+            ReflectionHelpers.callInstanceMethod<Unit>(
+                node,
+                "captureState",
+                ReflectionHelpers.ClassParameter.from(Long::class.javaObjectType, staleGen),
+            )
+
+            assertNull("captureState must reject and stop projection when demand is gone", ReflectionHelpers.getField<Long?>(node, "authorizedProjection"))
+            assertFalse("Stale generation must be invalidated by stopCapture()", capture.isCurrent(staleGen))
+            assertEquals(
+                "FGS must stay DATA_SYNC only after idle captureState callback",
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                ReflectionHelpers.getField<Int>(keepAlive, "foregroundTypes"),
+            )
+        } finally {
+            controller.destroy()
+            runCatching { readEnd.close() }
+            runCatching { writeEnd.close() }
+        }
+    }
 }
