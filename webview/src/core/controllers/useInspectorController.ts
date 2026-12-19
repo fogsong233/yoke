@@ -137,7 +137,7 @@ export function useInspectorController({
   const boardProjectId = nav.route.board;
   const boardProject = projects.find((p) => p.id === boardProjectId);
   useEffect(() => {
-    if (server.initialized && boardProjectId && !boardProject)
+    if (server.initialized && boardProjectId && !boardProject && nav.route.board === boardProjectId)
       nav.patch({ board: undefined }, "replace");
   }, [server.initialized, boardProjectId, boardProject, nav]);
   const openBoard = useCallback(

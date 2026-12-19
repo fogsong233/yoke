@@ -413,6 +413,71 @@ it("restores tabs and their modes, adds a session deep link, and prunes missing 
   }
 });
 
+it("honors a valid Board URL on reload when its previous workspace was deleted", async () => {
+  const project: Project = {
+    id: "atlas",
+    name: "Atlas",
+    root: "/atlas",
+    leadWorkspaceId: "lead",
+    createdAt: 1,
+    objectives: [],
+  };
+  const lead = workspace("lead", { projectLink: { projectId: project.id, role: "lead" } });
+  const worker = workspace("worker", { projectLink: { projectId: project.id, role: "worker" } });
+  const first = await launch({ hash: "#/workspace/worker" });
+  first.open();
+  first.init([lead, worker], [project]);
+  fireEvent.click(editorTabs().getByRole("button", { name: "Show Board for worker" }));
+  expect(editorTabs().getByRole("tab", { name: "worker", selected: true })).toBeTruthy();
+  expect(location.hash).toBe("#/project/atlas/board");
+
+  cleanup();
+  stopAppearance?.();
+  const reload = await launch();
+  reload.open();
+  reload.init([lead], [project]);
+  expect(location.hash).toBe("#/project/atlas/board");
+  expect(openTabNames()).toEqual(["lead"]);
+  expect(editorTabs().getByRole("tab", { name: "lead", selected: true })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+});
+
+it.each(["#/devices", "#/drawer"])(
+  "keeps the cold %s deep link when a Board tab was selected",
+  async (hash) => {
+    const project: Project = {
+      id: "atlas",
+      name: "Atlas",
+      root: "/atlas",
+      leadWorkspaceId: "lead",
+      createdAt: 1,
+      objectives: [],
+    };
+    const lead = workspace("lead", { projectLink: { projectId: project.id, role: "lead" } });
+    const saved = JSON.stringify([
+      { kind: "workspace", id: "scratch", mode: "chat" },
+      { kind: "workspace", id: lead.id, mode: "board" },
+    ]);
+    localStorage.setItem(tabsKey, saved);
+    localStorage.setItem("activeWsId", lead.id);
+    const { open, init } = await launch({ hash });
+    open();
+    init([conversation("scratch"), lead], [project]);
+
+    expect(location.hash).toBe(hash);
+    expect(openTabNames()).toEqual(["scratch", "lead"]);
+    expect(localStorage.getItem(tabsKey)).toBe(saved);
+    if (hash === "#/devices") {
+      const inspector = within(screen.getByRole("complementary", { name: "Inspector" }));
+      expect(inspector.getByRole("tab", { name: "Devices", selected: true })).toBeTruthy();
+      expect(editorTabs().getByRole("tab", { name: "lead", selected: true })).toBeTruthy();
+      fireEvent.click(inspector.getByRole("button", { name: "Close inspector" }));
+    } else fireEvent.click(editorTabs().getByRole("tab", { name: "lead" }));
+    expect(location.hash).toBe("#/project/atlas/board");
+    expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  },
+);
+
 it.each(["damaged", "blocked"])("opens Workbench tabs with %s stored data", async (storage) => {
   if (storage === "damaged") localStorage.setItem(tabsKey, "{broken");
   else {

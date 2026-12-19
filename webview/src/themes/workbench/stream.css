@@ -72,8 +72,16 @@
 }
 
 .wb-root .wb-editor-select[data-unread="true"] .wb-editor-name,
-.wb-root .wb-editor-select > svg {
+.wb-root .wb-editor-mode {
   color: var(--accent-hover);
+}
+
+.wb-root .wb-editor-mode {
+  position: absolute;
+  inset: 0 8px 0 auto;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
 }
 
 .wb-root .wb-tab-tools {

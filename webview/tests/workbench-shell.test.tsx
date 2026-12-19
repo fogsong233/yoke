@@ -132,6 +132,12 @@ const tabNames = () =>
     .getAllByRole("tab")
     .map((button) => button.textContent);
 const selectedTab = () => editor().getByRole("tab", { selected: true });
+const editorTabsKey = "agent-team.workbench.tabs";
+const savedWorkspaceTab = (id: string, mode: "chat" | "board" = "chat") => ({
+  kind: "workspace",
+  id,
+  mode,
+});
 
 function runCommand(query: string, name: string | RegExp = query) {
   fireEvent.click(screen.getByRole("button", { name: "Command Palette" }));
@@ -610,6 +616,161 @@ it("closes background tabs and restores the adjacent Board on either side of the
       ["archive_workspace", "delete_workspace"].includes(String(frame.type)),
     ),
   ).toEqual([]);
+});
+
+it("selects the tab to the right when a Board leader and project are deleted in separate frames", () => {
+  const orchid = { ...project, id: "orchid", name: "Orchid", leadWorkspaceId: "orchid-lead" };
+  const scratch = savedWorkspaceTab("scratch");
+  const survivor = savedWorkspaceTab("orchid-lead", "board");
+  localStorage.setItem(
+    editorTabsKey,
+    JSON.stringify([scratch, savedWorkspaceTab("lead", "board"), survivor]),
+  );
+  const { receive } = boot((props) => <Shell {...props} />, {
+    allWorkspaces: [
+      workspace("scratch"),
+      lead(),
+      workspace("orchid-lead", {
+        name: "Orchid Lead",
+        projectLink: { projectId: orchid.id, role: "lead" },
+      }),
+    ],
+    projects: [project, orchid],
+    hash: "#/project/atlas/board",
+  });
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  receive({ type: "workspace_deleted", workspaceId: "lead" });
+  receive({ type: "project_deleted", projectId: project.id });
+  expect(tabNames()).toEqual(["scratch", "Orchid Lead"]);
+  expect(location.hash).toBe("#/project/orchid/board");
+  expect(selectedTab()).toBe(tab("Orchid Lead"));
+  expect(screen.getByRole("region", { name: "Orchid board" })).toBeTruthy();
+  expect(localStorage.getItem(editorTabsKey)).toBe(JSON.stringify([scratch, survivor]));
+});
+
+it("selects the Board tab to the left when the selected empty project is deleted", () => {
+  const empty = { ...project, id: "empty", name: "Empty", leadWorkspaceId: null };
+  localStorage.setItem(
+    editorTabsKey,
+    JSON.stringify([
+      savedWorkspaceTab("lead", "board"),
+      { kind: "project", id: empty.id, mode: "board" },
+    ]),
+  );
+  const { receive } = boot((props) => <Shell {...props} />, {
+    allWorkspaces: [lead()],
+    projects: [project, empty],
+    hash: "#/project/empty/board",
+  });
+  expect(selectedTab()).toBe(tab("Empty"));
+  receive({ type: "project_deleted", projectId: empty.id });
+  expect(location.hash).toBe("#/project/atlas/board");
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+});
+
+it("restores a saved Board tab when the Board deep link points to a missing project", () => {
+  localStorage.setItem(
+    editorTabsKey,
+    JSON.stringify([savedWorkspaceTab("scratch"), savedWorkspaceTab("lead", "board")]),
+  );
+  localStorage.setItem("activeWsId", "lead");
+  boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("scratch"), lead()],
+    projects: [project],
+    hash: "#/project/missing/board",
+  });
+  expect(location.hash).toBe("#/project/atlas/board");
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+});
+
+it("opens a valid Board on Back after its prior worker was deleted while in another tab", async () => {
+  localStorage.setItem(
+    editorTabsKey,
+    JSON.stringify([savedWorkspaceTab("scratch"), savedWorkspaceTab("worker", "board")]),
+  );
+  const { receive } = boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("scratch"), lead(), atlasWorker()],
+    projects: [project],
+    hash: "#/workspace/scratch",
+  });
+  fireEvent.click(tab("Atlas Worker"));
+  expect(location.hash).toBe("#/project/atlas/board");
+  fireEvent.click(tab("scratch"));
+  receive({ type: "workspace_deleted", workspaceId: "worker" });
+  expect(tabNames()).toEqual(["scratch"]);
+  act(() => history.back());
+  await waitFor(() => expect(location.hash).toBe("#/project/atlas/board"));
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+});
+
+it("keeps the start stage when the last Board tab's project is deleted", () => {
+  const empty = { ...project, leadWorkspaceId: null };
+  const { receive } = boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("unopened")],
+    projects: [empty],
+    hash: "#/project/atlas/board",
+  });
+  expect(selectedTab()).toBe(tab("Atlas"));
+  receive({ type: "project_deleted", projectId: empty.id });
+  expect(location.hash).toBe("#/");
+  expect(screen.getByRole("region", { name: "Start a workspace" })).toBeTruthy();
+  expect(screen.queryByRole("tablist", { name: "Workspace tabs" })).toBeNull();
+});
+
+it("keeps keyboard focus in the editor tabs while moving through a Board tab", () => {
+  localStorage.setItem(
+    editorTabsKey,
+    JSON.stringify([
+      savedWorkspaceTab("scratch"),
+      savedWorkspaceTab("lead", "board"),
+      savedWorkspaceTab("next"),
+    ]),
+  );
+  boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("scratch"), lead(), workspace("next")],
+    projects: [project],
+    hash: "#/workspace/scratch",
+  });
+  act(() => tab("scratch").focus());
+  for (const [key, name] of [
+    ["ArrowRight", "Atlas Lead"],
+    ["ArrowRight", "next"],
+    ["ArrowLeft", "Atlas Lead"],
+    ["ArrowLeft", "scratch"],
+  ]) {
+    fireEvent.keyDown(document.activeElement!, { key });
+    expect(selectedTab()).toBe(tab(name));
+    expect(document.activeElement).toBe(tab(name));
+    if (name === "Atlas Lead")
+      expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  }
+});
+
+it("returns focus to the selected tab when Esc closes a Board shared by two tabs", () => {
+  localStorage.setItem(
+    editorTabsKey,
+    JSON.stringify([
+      savedWorkspaceTab("scratch"),
+      savedWorkspaceTab("lead", "board"),
+      savedWorkspaceTab("worker", "board"),
+    ]),
+  );
+  boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("scratch"), lead(), atlasWorker()],
+    projects: [project],
+    hash: "#/workspace/scratch",
+  });
+  act(() => tab("scratch").focus());
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(selectedTab()).toBe(tab("Atlas Worker"));
+  act(() => screen.getByRole("region", { name: "Atlas board" }).focus());
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(location.hash).toBe("#/workspace/worker");
+  expect(document.activeElement).toBe(tab("Atlas Worker"));
 });
 
 it("opens the leader tab from a project row and reuses project tabs from Activity Bar and the palette", () => {

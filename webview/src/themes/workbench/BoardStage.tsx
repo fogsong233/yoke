@@ -185,12 +185,16 @@ function ProjectBoard({
 
   useEffect(() => {
     const opener = document.activeElement;
+    const tabs = opener?.closest(".wb-editor-tabs");
     const requests = opening.current;
-    root.current?.focus({ preventScroll: true });
+    if (!tabs) root.current?.focus({ preventScroll: true });
     return () => {
       requests.sequence++;
-      if (document.activeElement === document.body && opener instanceof HTMLElement)
-        opener.focus({ preventScroll: true });
+      if (document.activeElement !== document.body || !(opener instanceof HTMLElement)) return;
+      const selected = tabs?.querySelector<HTMLButtonElement>("[role=tab][aria-selected=true]");
+      const target =
+        selected && !opener.closest(".wb-editor-tab")?.contains(selected) ? selected : opener;
+      target.focus({ preventScroll: true });
     };
   }, []);
 

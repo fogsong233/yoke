@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThemeProps } from "../../appearance";
+import { routeHash, type Route } from "../../core/navigation";
 import { readSetting, writeSetting } from "../../core/settings";
 import type { Project, Workspace } from "../../state/useServer";
 
@@ -77,19 +78,21 @@ function rememberTab(tabs: Tab[], active: Tab, projectId?: string) {
   return next;
 }
 
-export function useEditorTabs({
-  nav,
-  server,
-  controllers: { session, inspector },
-  drafts,
-}: ThemeProps) {
+function adjacentTab(tabs: Tab[], key: string, available: Tab[]) {
+  const index = tabs.findIndex((tab) => tabKey(tab) === key);
+  if (index === -1) return undefined;
+  const survivors = new Map(available.map((tab) => [tabKey(tab), tab]));
+  const neighbors = [...tabs.slice(index + 1), ...tabs.slice(0, index).reverse()];
+  return neighbors.map((tab) => survivors.get(tabKey(tab))).find((tab) => tab !== undefined);
+}
+
+export function useEditorTabs({ nav, server, controllers: { session, inspector } }: ThemeProps) {
   const [storedTabs, setTabs] = useState(readTabs);
   const [revealRequests, setRevealRequests] = useState(0);
-  const restored = useRef(false);
+  const synchronizedRoute = useRef<Route | undefined>(undefined);
   const route = nav.route;
   const { activeWs, sortedWorkspaces, onSelectWorkspace } = session;
   const { boardProject, openBoard: showBoard, closeBoard: hideBoard, fileForWorkspace } = inspector;
-  const { setActiveWsId } = drafts;
   const workspaces = useMemo(
     () => new Map(server.workspaces.map((w) => [w.id, w])),
     [server.workspaces],
@@ -110,6 +113,7 @@ export function useEditorTabs({
     retained.every((tab, i) => tab === tabsBeforeSync[i])
       ? tabsBeforeSync
       : retained;
+  const missingProject = server.initialized && !!route.board && !boardProject;
   const detached =
     !!boardProject &&
     !!activeWs &&
@@ -117,64 +121,78 @@ export function useEditorTabs({
     tabsBeforeSync.some(
       (tab) => tab.kind === "workspace" && tab.id === activeWs.id && tab.mode === "board",
     );
-  const active =
-    boardProject && !detached
+  const active = missingProject
+    ? undefined
+    : boardProject && !detached
       ? boardTab(boardProject, activeWs, available, workspaces)
       : activeWs && workspaceTab(activeWs.id);
   const activeKey = active && tabKey(active);
   const tabs = active ? rememberTab(available, active, boardProject?.id) : available;
 
   const navigateTo = useCallback(
-    (tab: Tab | undefined, replace = false) => {
-      if (!tab) {
+    (tab: Tab | undefined, transition: "open" | "replace" | "restore" = "open") => {
+      if (!tab && transition !== "restore") {
         nav.navigate({}, "replace");
         return;
       }
-      const workspace = tab.kind === "workspace" ? workspaces.get(tab.id) : undefined;
+      const workspace = tab?.kind === "workspace" ? workspaces.get(tab.id) : undefined;
       const id = workspace?.id;
       const board =
-        tab.kind === "project"
+        tab?.kind === "project"
           ? tab.id
-          : tab.mode === "board"
+          : tab?.mode === "board"
             ? workspace?.projectLink?.projectId
             : undefined;
-      const { workspace: previous, drawer, devices } = nav.route;
-      if (!replace && !drawer && !devices && previous === id && board) {
+      const current = nav.route;
+      const { workspace: previous, drawer, devices } = current;
+      const opening = transition === "open";
+      if (opening && !drawer && !devices && previous === id && board) {
         showBoard(board);
         return;
       }
-      if (id && !board && !replace) {
-        if (previous === id && nav.route.board && !drawer && !devices) hideBoard();
+      if (id && !board && opening) {
+        if (previous === id && current.board && !drawer && !devices) hideBoard();
         else onSelectWorkspace(id);
         return;
       }
-      const panel = workspace && !workspace.task ? nav.route.panel : undefined;
-      nav.patch(
-        {
-          workspace: id,
-          board,
-          panel,
-          file: id && panel === "files" ? fileForWorkspace(id) : undefined,
-          drawer: undefined,
-          devices: undefined,
-          agents: undefined,
-          sent: undefined,
-          message: undefined,
-          maximized: undefined,
-        },
-        replace || drawer || devices ? "replace" : "push",
-      );
+      const restoring = transition === "restore";
+      const panel = workspace && !workspace.task ? current.panel : undefined;
+      const next = {
+        ...current,
+        workspace: id,
+        board,
+        panel,
+        file: id && panel === "files" ? fileForWorkspace(id) : undefined,
+        drawer: restoring ? drawer : undefined,
+        devices: restoring ? devices : undefined,
+        add: undefined,
+        agents: undefined,
+        sent: undefined,
+        message: undefined,
+        maximized: undefined,
+      };
+      if (restoring && routeHash(next) !== routeHash(current)) return;
+      nav.navigate(next, opening && !drawer && !devices ? "push" : "replace");
     },
     [nav, workspaces, showBoard, hideBoard, onSelectWorkspace, fileForWorkspace],
   );
 
   useLayoutEffect(() => {
     if (!server.initialized || nav.route !== route) return;
-    const restoring = !restored.current;
-    restored.current = true;
-    if (tabs !== storedTabs) setTabs(tabs);
+    const previous = synchronizedRoute.current;
+    synchronizedRoute.current = route;
+    const restoring = !previous;
+    const removedBoardWorkspace =
+      !!route.board &&
+      !!route.workspace &&
+      !activeWs &&
+      previous?.board === route.board &&
+      previous.workspace === route.workspace;
+    const invalidBoard = missingProject || removedBoardWorkspace;
+    const surviving = invalidBoard ? available : tabs;
+    if (surviving !== storedTabs) setTabs(surviving);
     if (detached) nav.patch({ board: undefined }, "replace");
-    else if (boardProject && active) {
+    else if (!invalidBoard && boardProject && active) {
       const id = active.kind === "workspace" ? active.id : undefined;
       if (id !== route.workspace) {
         const panel = id && !workspaces.get(id)?.task ? route.panel : undefined;
@@ -187,18 +205,29 @@ export function useEditorTabs({
           "replace",
         );
       }
-    } else if (!route.board && !activeWs && (route.workspace || restoring)) {
-      const remembered = readSetting("activeWsId");
+    } else if (invalidBoard || (!route.board && !activeWs && (route.workspace || restoring))) {
+      const remembered = activeWs?.id ?? readSetting("activeWsId");
       const preferred =
-        restoring && !route.workspace
-          ? tabs.find((tab) => tab.kind === "workspace" && tab.id === remembered)
+        invalidBoard || (restoring && !route.workspace)
+          ? surviving.find((tab) => tab.kind === "workspace" && tab.id === remembered)
           : undefined;
-      const next = preferred ?? tabs[0];
-      if (next?.mode === "board") navigateTo(next, true);
-      else if (next) setActiveWsId(next.id);
-      else if (route.workspace || storedTabs === null) {
+      const neighbor =
+        invalidBoard && !activeWs
+          ? adjacentTab(
+              tabsBeforeSync,
+              route.workspace ? `workspace:${route.workspace}` : `project:${route.board}`,
+              surviving,
+            )
+          : undefined;
+      let next: Tab | undefined = neighbor ?? preferred ?? surviving[0];
+      if (!next && !invalidBoard && (route.workspace || storedTabs === null)) {
         const fallback = workspaces.get(remembered ?? "") ?? sortedWorkspaces[0];
-        setActiveWsId(fallback?.id ?? null);
+        if (fallback) next = workspaceTab(fallback.id);
+      }
+      if (next || invalidBoard || route.workspace) {
+        const hash = routeHash(route);
+        const layer = routeHash({ ...route, workspace: undefined, board: undefined });
+        navigateTo(next, hash === layer && hash !== "#/" ? "restore" : "replace");
       }
     }
   }, [
@@ -206,15 +235,17 @@ export function useEditorTabs({
     nav,
     route,
     tabs,
+    tabsBeforeSync,
+    available,
     storedTabs,
     active,
     activeWs,
     boardProject,
     detached,
+    missingProject,
     workspaces,
     fileForWorkspace,
     navigateTo,
-    setActiveWsId,
     sortedWorkspaces,
   ]);
 
@@ -237,7 +268,7 @@ export function useEditorTabs({
     const index = tabs.findIndex((tab) => tabKey(tab) === key);
     if (index < 0) return;
     setTabs(tabs.filter((_, i) => i !== index));
-    if (key === activeKey) navigateTo(tabs[index + 1] ?? tabs[index - 1], true);
+    if (key === activeKey) navigateTo(tabs[index + 1] ?? tabs[index - 1], "replace");
   }
 
   return {

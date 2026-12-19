@@ -111,7 +111,11 @@ export function EditorTabs({
               onClick={() => select(key)}
             >
               <span className="wb-dot" data-tone={tone} aria-hidden="true" />
-              {mode === "board" && <WbIcon name="board" size={13} />}
+              {mode === "board" && (
+                <span className="wb-editor-mode">
+                  <WbIcon name="board" size={13} />
+                </span>
+              )}
               <span className="wb-stream-clip wb-editor-name">{name}</span>
             </button>
             <div className="wb-tab-tools">
