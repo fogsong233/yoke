@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -8,7 +9,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +25,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -53,10 +54,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import com.arteam.node.data.model.ChatMessage
 import com.arteam.node.ui.theme.BloomEase
 import com.arteam.node.ui.theme.LocalBloomColors
@@ -78,10 +82,22 @@ internal fun SentMessagesView(
     modifier: Modifier = Modifier,
 ) {
     val bloom = LocalBloomColors.current
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 84.dp.toPx() }
+    val fadeRangePx = with(density) { 260.dp.toPx() }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     val focusRequester = remember { FocusRequester() }
+
+    BackHandler(enabled = true) {
+        if (searchOpen) {
+            query = ""
+            searchOpen = false
+        } else {
+            onDismiss()
+        }
+    }
 
     val filtered = remember(sentMessages, query) {
         val q = query.trim().lowercase()
@@ -98,26 +114,51 @@ internal fun SentMessagesView(
             .fillMaxSize()
             .graphicsLayer {
                 translationX = dragOffsetX
-                alpha = (1f - (dragOffsetX / 680f)).coerceIn(0.35f, 1f)
+                alpha = (1f - (dragOffsetX / fadeRangePx)).coerceIn(0.35f, 1f)
             }
             .background(bloom.bg)
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        if (dragOffsetX > 110f) onDismiss()
-                        dragOffsetX = 0f
-                    },
-                    onDragCancel = { dragOffsetX = 0f },
-                    onHorizontalDrag = { _, dragAmount ->
-                        dragOffsetX = (dragOffsetX + dragAmount).coerceAtLeast(0f)
-                    },
-                )
+            .pointerInput(dismissThresholdPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val slop = viewConfiguration.touchSlop
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var lockedRight = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (lockedRight && dragOffsetX >= dismissThresholdPx) {
+                                onDismiss()
+                            }
+                            dragOffsetX = 0f
+                            break
+                        }
+                        val delta = change.positionChange()
+                        if (!lockedRight) {
+                            if (change.isConsumed) break
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                            if (totalDx < -slop) break
+                            if (totalDx > slop && abs(totalDx) > abs(totalDy)) {
+                                lockedRight = true
+                                change.consume()
+                                dragOffsetX = (totalDx - slop).coerceAtLeast(0f)
+                            }
+                        } else {
+                            change.consume()
+                            dragOffsetX = (dragOffsetX + delta.x).coerceAtLeast(0f)
+                        }
+                    }
+                    dragOffsetX = 0f
+                }
             },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .navigationBarsPadding(),
         ) {
             // Bloom Sent Header
             Row(

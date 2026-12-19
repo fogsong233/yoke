@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -91,7 +92,7 @@ internal fun FilesScreen(
     LaunchedEffect(tab, workspace.id, reloadTick) { if (tab == 1) viewModel.loadDiffList() }
     LaunchedEffect(selectedDiffFile, diffAgainst) { if (selectedDiffFile != null) viewModel.loadSelectedDiff() }
 
-    Column(modifier = Modifier.fillMaxSize().background(bloom.bg)) {
+    Column(modifier = Modifier.fillMaxSize().background(bloom.bg).navigationBarsPadding()) {
         // Bloom Panel Header
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),

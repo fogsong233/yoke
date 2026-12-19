@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -123,7 +122,7 @@ internal fun WorkspaceDrawerSheet(
         drawerContentColor = bloom.ink,
         drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
     ) {
-        Column(modifier = Modifier.fillMaxHeight().statusBarsPadding()) {
+        Column(modifier = Modifier.fillMaxHeight()) {
             // 1. Bloom Drawer Header (rotating clover mark + title + Devices + Settings)
             Row(
                 modifier = Modifier

@@ -14,7 +14,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,9 +23,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,7 +79,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.abs
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -271,6 +279,7 @@ internal fun ChatScreen(
                     onOpenDrawer = onOpenDrawer,
                 )
             } else {
+                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 Surface(
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     color = bloom.pane,
@@ -278,23 +287,51 @@ internal fun ChatScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .pointerInput(workspace.id, sentMessages.size) {
-                            detectHorizontalDragGestures(
-                                onDragEnd = {
-                                    if (swipePhase >= 0.38f && sentMessages.isNotEmpty()) {
-                                        chatViewModel.setShowSentOverlay(true)
-                                    }
-                                    swipeLeftPx = 0f
-                                },
-                                onDragCancel = { swipeLeftPx = 0f },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    if (sentMessages.isNotEmpty()) {
-                                        val next = swipeLeftPx - dragAmount
-                                        if (next > 0f || swipeLeftPx > 0f) {
-                                            swipeLeftPx = next.coerceIn(0f, stageWidthPx * 0.6f)
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (sentMessages.isEmpty()) return@awaitEachGesture
+                                val slop = viewConfiguration.touchSlop
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var lockedLeft = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (lockedLeft) {
+                                            val phase = (swipeLeftPx / (stageWidthPx * 0.42f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                            if (phase >= 0.38f) {
+                                                chatViewModel.setShowSentOverlay(true)
+                                            }
+                                            swipeLeftPx = 0f
                                         }
+                                        break
                                     }
-                                },
-                            )
+                                    val delta = change.positionChange()
+                                    if (!lockedLeft) {
+                                        if (change.isConsumed) break
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
+                                            // Vertical scroll — do not consume
+                                            break
+                                        }
+                                        if (totalDx > slop) {
+                                            // Rightward drag belongs to ModalNavigationDrawer — do not consume
+                                            break
+                                        }
+                                        if (totalDx < -slop && abs(totalDx) > abs(totalDy)) {
+                                            lockedLeft = true
+                                            change.consume()
+                                            swipeLeftPx = (-totalDx - slop).coerceIn(0f, stageWidthPx * 0.6f)
+                                        }
+                                    } else {
+                                        change.consume()
+                                        swipeLeftPx = (swipeLeftPx - delta.x).coerceIn(0f, stageWidthPx * 0.6f)
+                                    }
+                                }
+                                swipeLeftPx = 0f
+                            }
                         },
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -326,7 +363,7 @@ internal fun ChatScreen(
                                         start = 16.dp,
                                         end = 16.dp,
                                         top = 14.dp,
-                                        bottom = if (composerExpanded || draftText.isNotEmpty()) 104.dp else 90.dp,
+                                        bottom = navBottom + if (composerExpanded || draftText.isNotEmpty()) 108.dp else 94.dp,
                                     ),
                                     verticalArrangement = Arrangement.spacedBy(if (prefs.compactMode) 12.dp else 18.dp),
                                 ) {
@@ -438,6 +475,8 @@ internal fun ChatScreen(
                             exit = scaleOut(tween(180)) + fadeOut(tween(140)),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
+                                .navigationBarsPadding()
+                                .imePadding()
                                 .padding(end = 20.dp, bottom = if (composerExpanded || draftText.isNotEmpty()) 92.dp else 82.dp),
                         ) {
                             Surface(
