@@ -113,7 +113,7 @@ export function LiveViewport({
           type="button"
           className="live-viewport-takeover"
           onClick={live.takeOver}
-          disabled={!controlAvailable || !!leaseId || !!live.pending || live.waitingForControlState}
+          disabled={!controlAvailable || !live.takeoverAllowed}
         >
           接管
         </button>
@@ -161,6 +161,9 @@ export function LiveViewport({
           </span>
         )}
         {live.waitingForControlState && <span role="status">正在确认控制状态</span>}
+        {leaseId && live.frame?.coordinatesReady === false && (
+          <span role="status">等待当前布局确认</span>
+        )}
         {live.pending && (
           <span role="status">
             {
@@ -185,6 +188,7 @@ export function LiveViewport({
         frame={live.frame}
         overlay={live.overlay}
         sendInput={live.sendInput}
+        imageLoaded={live.imageLoaded}
         placeholder={
           !info.available ? "设备画面不可用" : live.offline ? "等待设备重连" : "等待画面"
         }

@@ -80,10 +80,16 @@ export type SurfaceRequest =
 
 export type SurfaceEvent =
   | { type: "connected" }
-  | { type: "control-sync"; waiting: boolean }
-  | { type: "listed"; surface: SurfaceInfo }
+  | { type: "listed"; surface: SurfaceInfo; geometryEpoch?: number }
   | { type: "route"; tier: SurfaceRouteTier }
   | { type: "disconnected" }
-  | { type: "state"; surface: SurfaceInfo }
-  | { type: "frame"; meta: SurfaceFrameMeta; bytes: ArrayBuffer }
+  | { type: "state"; surface: SurfaceInfo; geometryEpoch?: number }
+  | { type: "frame-invalidated" }
+  | {
+      type: "frame";
+      meta: SurfaceFrameMeta;
+      bytes: ArrayBuffer;
+      geometryEpoch?: number;
+      coordinatesReady?: boolean;
+    }
   | { type: "overlay"; overlay: SurfaceOverlay; coordinateSpace?: "normalized" | "viewport" };

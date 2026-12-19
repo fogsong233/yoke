@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, type CSSProperties, type KeyboardEvent } from
 import type { SurfaceEvent, SurfaceHumanInput } from "./types";
 
 type Point = { x: number; y: number };
-type SendInput = (input: SurfaceHumanInput, leaseId?: string) => boolean;
+type SendInput = (input: SurfaceHumanInput, leaseId?: string, frameUrl?: string) => boolean;
 type Size = { width: number; height: number };
 type OverlayEvent = Extract<SurfaceEvent, { type: "overlay" }>;
 
@@ -128,6 +128,7 @@ function keyboardInput(event: KeyboardEvent): SurfaceHumanInput | undefined {
 type Gesture = {
   pointerId: number;
   leaseId: string;
+  generation: number;
   size: Size;
   bounds: DOMRect;
   point: Point;
@@ -149,14 +150,22 @@ export function SurfaceCanvas({
   title,
   leaseId,
   sendInput,
+  imageLoaded,
   placeholder,
 }: {
   size: Size;
-  frame?: { url: string; meta: Size };
+  frame?: {
+    url: string;
+    meta: Size;
+    generation: number;
+    decoded: boolean;
+    coordinatesReady: boolean;
+  };
   overlay?: OverlayEvent;
   title: string;
   leaseId?: string;
   sendInput: SendInput;
+  imageLoaded: (url: string, width: number, height: number) => void;
   placeholder: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -164,11 +173,12 @@ export function SurfaceCanvas({
   const send = useRef(sendInput);
   send.current = sendInput;
   const { width, height } = size;
-  const pointEnabled = Boolean(leaseId && frame);
+  const pointFrame = leaseId && frame?.decoded && frame.coordinatesReady ? frame : undefined;
+  const frameUrl = pointFrame?.url;
 
   useEffect(() => {
     const stage = ref.current;
-    if (!stage || !pointEnabled || !leaseId) return;
+    if (!stage || !frameUrl || !leaseId) return;
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.defaultPrevented) return;
       const bounds = stage.getBoundingClientRect();
@@ -177,14 +187,14 @@ export function SurfaceCanvas({
       const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1;
       const deltaX = Math.max(-32_768, Math.min(32_768, event.deltaX * factor));
       const deltaY = Math.max(-32_768, Math.min(32_768, event.deltaY * factor));
-      if (send.current({ type: "scroll", ...point, deltaX, deltaY }, leaseId)) {
+      if (send.current({ type: "scroll", ...point, deltaX, deltaY }, leaseId, frameUrl)) {
         event.preventDefault();
         event.stopPropagation();
       }
     };
     stage.addEventListener("wheel", wheel, { passive: false });
     return () => stage.removeEventListener("wheel", wheel);
-  }, [pointEnabled, leaseId, width, height]);
+  }, [frameUrl, leaseId, width, height]);
 
   const box = frame?.meta ?? size;
   return (
@@ -194,10 +204,10 @@ export function SurfaceCanvas({
       aria-label={`${title}画面`}
       tabIndex={leaseId ? 0 : undefined}
       className="live-viewport-canvas"
-      data-interactive={pointEnabled || undefined}
+      data-interactive={Boolean(pointFrame) || undefined}
       style={{ "--live-viewport-ratio": box.width / box.height } as CSSProperties}
       onPointerDown={(event) => {
-        if (!pointEnabled || !leaseId || event.isPrimary === false || gesture.current) return;
+        if (!pointFrame || !leaseId || event.isPrimary === false || gesture.current) return;
         const button = (["left", "middle", "right"] as const)[event.button];
         if (!button) return;
         const { currentTarget, pointerId, clientX: x, clientY: y, timeStamp: time } = event;
@@ -210,6 +220,7 @@ export function SurfaceCanvas({
         gesture.current = {
           pointerId,
           leaseId,
+          generation: pointFrame.generation,
           size,
           bounds,
           point,
@@ -233,8 +244,9 @@ export function SurfaceCanvas({
         if (!active || active.pointerId !== event.pointerId) return;
         gesture.current = undefined;
         if (
-          !pointEnabled ||
+          !pointFrame ||
           active.leaseId !== leaseId ||
+          active.generation !== pointFrame.generation ||
           active.size.width !== width ||
           active.size.height !== height
         )
@@ -262,9 +274,10 @@ export function SurfaceCanvas({
               durationMs: Math.max(1, Math.min(2000, Math.round(event.timeStamp - active.time))),
             },
             leaseId,
+            pointFrame.url,
           );
         } else if (!dragged && !active.moved) {
-          sendInput({ type: "click", ...point, button: active.button }, leaseId);
+          sendInput({ type: "click", ...point, button: active.button }, leaseId, pointFrame.url);
         }
       }}
       onPointerCancel={() => {
@@ -274,7 +287,7 @@ export function SurfaceCanvas({
         gesture.current = undefined;
       }}
       onContextMenu={(event) => {
-        if (pointEnabled) event.preventDefault();
+        if (pointFrame) event.preventDefault();
       }}
       onKeyDown={(event) => {
         if (!leaseId) return;
@@ -293,7 +306,19 @@ export function SurfaceCanvas({
       }}
     >
       {frame ? (
-        <img src={frame.url} alt={`${title}的远程画面`} draggable={false} />
+        <img
+          key={frame.url}
+          src={frame.url}
+          alt={`${title}的远程画面`}
+          draggable={false}
+          onLoad={({ currentTarget: image }) => {
+            const loaded = () => imageLoaded(frame.url, image.naturalWidth, image.naturalHeight);
+            if (!image.naturalWidth || !image.naturalHeight || typeof image.decode !== "function")
+              loaded();
+            else void image.decode().then(loaded, () => imageLoaded(frame.url, 0, 0));
+          }}
+          onError={() => imageLoaded(frame.url, 0, 0)}
+        />
       ) : (
         <span className="live-viewport-placeholder">{placeholder}</span>
       )}

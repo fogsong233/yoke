@@ -5,6 +5,7 @@ export interface LocalNodeBridge {
   postMessage(payload: LocalPayload): void;
   onMessage(handler: (payload: LocalPayload) => void): () => void;
   onDisconnect?(handler: () => void): () => void;
+  disconnect?(): void;
   baseUrl?: string;
   token?: string;
 }
@@ -42,6 +43,7 @@ function fromPort(hostId: string, port: MessagePort): LocalNodeBridge {
   return {
     hostId,
     postMessage: (payload) => port.postMessage(payload),
+    disconnect: () => port.close(),
     onMessage(handler) {
       const receive = ({ data }: MessageEvent<unknown>) => {
         if (typeof data === "string" || data instanceof ArrayBuffer) handler(data);

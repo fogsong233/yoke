@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { SurfaceControlView } from "./control";
 import type { SurfaceTransport } from "./transport";
-import { surfaceFrameFits } from "./wire";
 import type {
-  SurfaceAction,
   SurfaceControlMode,
   SurfaceEvent,
   SurfaceFrameMeta,
@@ -11,11 +10,7 @@ import type {
   SurfaceLease,
   SurfaceRouteTier,
 } from "./types";
-
-const leaseTtlMs = 60_000;
-const controlConfirmationMs = 35_000;
-
-type Frame = Extract<SurfaceEvent, { type: "frame" }>;
+import { surfaceFrameFits } from "./wire";
 
 interface View {
   tier?: SurfaceRouteTier;
@@ -24,12 +19,18 @@ interface View {
   offline?: boolean;
   surface?: SurfaceInfo;
   mode?: SurfaceControlMode;
-  lease?: SurfaceLease;
   ownedLeaseId?: string;
+  takeoverAllowed?: boolean;
   secondsLeft?: number;
-  frame?: { meta: SurfaceFrameMeta; url: string };
+  frame?: {
+    meta: SurfaceFrameMeta;
+    url: string;
+    generation: number;
+    decoded: boolean;
+    coordinatesReady: boolean;
+  };
   overlay?: Extract<SurfaceEvent, { type: "overlay" }>;
-  pending?: "takeover" | "handoff" | "stop";
+  pending?: SurfaceControlView["pending"];
   error?: string;
 }
 
@@ -41,252 +42,150 @@ interface Scope {
   canControl: boolean;
 }
 
-type Pending =
-  | { kind: "takeover"; previous?: string }
-  | { kind: "handoff"; releasing: string }
-  | { kind: "handoff"; granting: true }
-  | { kind: "stop" };
-
 function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) => void) {
   const { hostId, surfaceId, transport, workspaceId, canControl } = scope;
   let view: View = {};
+  let generation = 0;
   let stopped = false;
-  let pending: Pending | undefined;
-  let nextFrame: Frame | undefined;
-  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let leaseTimer: ReturnType<typeof setTimeout> | undefined;
+
   function update(changes: View) {
     view = { ...view, ...changes };
     publish(view);
-  }
-
-  function send(action: SurfaceAction) {
-    return watch.send(action);
-  }
-
-  function setPending(next?: Pending) {
-    clearTimeout(pendingTimer);
-    pending = next;
-    update({ pending: next?.kind });
-    if (next)
-      pendingTimer = setTimeout(() => {
-        setPending();
-        update({ error: "设备尚未确认控制权变更。" });
-      }, controlConfirmationMs);
-  }
-
-  function setLease(
-    lease?: SurfaceLease,
-    ownedLeaseId?: string,
-    mode: SurfaceControlMode = lease?.holder ?? "idle",
-  ) {
-    clearTimeout(leaseTimer);
-    const remaining = lease ? lease.expiresAt - Date.now() : 0;
-    if (!lease || remaining <= 0 || remaining > 5 * 60_000) {
-      update({
-        mode: lease ? "idle" : mode,
-        lease: undefined,
-        ownedLeaseId: undefined,
-        secondsLeft: undefined,
-      });
-      return;
-    }
-    update({ mode, lease, ownedLeaseId, secondsLeft: Math.ceil(remaining / 1000) });
-    leaseTimer = setTimeout(() => setLease(lease, ownedLeaseId), ((remaining - 1) % 1000) + 1);
-  }
-
-  function humanLease() {
-    const lease = view.lease;
-    if (
-      canControl &&
-      view.tier &&
-      view.surface?.available !== false &&
-      !pending &&
-      lease?.holder === "human" &&
-      lease.leaseId === view.ownedLeaseId &&
-      lease.expiresAt > Date.now()
-    )
-      return lease;
   }
 
   function releaseFrame() {
     if (view.frame) URL.revokeObjectURL(view.frame.url);
   }
 
-  function showFrame({ meta, bytes }: Frame) {
-    nextFrame = undefined;
-    const url = URL.createObjectURL(new Blob([bytes], { type: meta.mime }));
+  function invalidateFrame() {
+    generation++;
     releaseFrame();
-    update({ frame: { meta, url } });
+    update({ frame: undefined, overlay: undefined });
   }
 
-  function grant(holder: SurfaceLease["holder"]) {
-    if (!send({ type: "surface_lease_grant", holder, workspaceId, ttlMs: leaseTtlMs })) {
-      setPending();
-      update({ error: "控制请求发送失败。" });
-    }
+  function countDown(lease: SurfaceLease | undefined) {
+    clearTimeout(leaseTimer);
+    const remaining = lease ? lease.expiresAt - Date.now() : 0;
+    update({ secondsLeft: remaining > 0 ? Math.ceil(remaining / 1000) : undefined });
+    if (remaining > 0)
+      leaseTimer = setTimeout(() => countDown(lease), ((remaining - 1) % 1000) + 1);
   }
 
-  function stateChanged(surface: SurfaceInfo) {
-    const previous = view.surface ?? initial;
-    if (
-      !surface.available ||
-      surface.width !== previous.width ||
-      surface.height !== previous.height
-    ) {
-      releaseFrame();
-      update({ frame: undefined, overlay: undefined });
-    }
-    update({ surface });
-    if (!surface.available) {
-      nextFrame = undefined;
-      setPending();
-      setLease();
-      return;
-    }
-    if (nextFrame && surfaceFrameFits(nextFrame.meta, surface)) showFrame(nextFrame);
-    const announced = surface.lease;
-    const lease = announced && announced.expiresAt > Date.now() ? announced : undefined;
-    const mode = announced && !lease ? "idle" : surface.controlMode;
-    if (pending?.kind === "stop") {
-      if (mode === "idle") setPending();
-      else return;
-    }
-    if (pending?.kind === "handoff" && "releasing" in pending) {
-      if (lease?.leaseId === pending.releasing) return;
-      if (mode === "idle" && surface.available) {
-        setPending({ kind: "handoff", granting: true });
-        grant("ai");
-        return;
-      }
-      setPending();
-    }
-    let owned = lease?.leaseId === view.ownedLeaseId ? view.ownedLeaseId : undefined;
-    if (
-      pending?.kind === "takeover" &&
-      lease?.holder === "human" &&
-      lease.leaseId !== pending.previous &&
-      lease.workspaceId === workspaceId
-    ) {
-      owned = lease.leaseId;
-      setPending();
-    } else if (pending?.kind === "handoff" && lease?.holder === "ai") {
-      setPending();
-    }
-    setLease(lease, owned, mode);
+  function controlChanged(control: SurfaceControlView) {
+    if (stopped) return;
+    update({
+      mode: control.mode,
+      ownedLeaseId: control.ownedLeaseId,
+      takeoverAllowed: control.takeoverAllowed,
+      waitingForControlState: control.waitingForState,
+      pending: control.pending,
+      error: control.error,
+    });
+    countDown(control.lease);
   }
 
   function receive(event: SurfaceEvent) {
     if (stopped) return;
     switch (event.type) {
-      case "disconnected": {
-        const lease = humanLease();
-        nextFrame = undefined;
-        clearTimeout(leaseTimer);
-        setPending();
-        releaseFrame();
-        view = { offline: true };
-        publish(view);
-        if (lease)
-          send({ type: "surface_lease_revoke", leaseId: lease.leaseId, reason: "disconnected" });
+      case "disconnected":
+        invalidateFrame();
+        update({ connected: false, offline: true, tier: undefined });
         break;
-      }
       case "route":
         update({ connected: true, tier: event.tier, offline: false });
         break;
       case "connected":
         update({ connected: true, offline: false });
         break;
-      case "control-sync":
-        update({ waitingForControlState: event.waiting });
+      case "state": {
+        const source = view.surface ?? initial;
+        const { surface } = event;
+        if (
+          !surface.available ||
+          source.width !== surface.width ||
+          source.height !== surface.height
+        )
+          invalidateFrame();
+        update({ surface });
         break;
-      case "listed":
-        break;
-      case "state":
-        stateChanged(event.surface);
+      }
+      case "frame-invalidated":
+        invalidateFrame();
         break;
       case "frame": {
         const source = view.surface ?? initial;
-        if (!source.available) break;
-        if (surfaceFrameFits(event.meta, source)) showFrame(event);
-        else {
-          nextFrame = event;
-          releaseFrame();
-          update({ frame: undefined, overlay: undefined });
-        }
+        if (!source.available || !surfaceFrameFits(event.meta, source)) break;
+        const url = URL.createObjectURL(new Blob([event.bytes], { type: event.meta.mime }));
+        releaseFrame();
+        update({
+          frame: {
+            meta: event.meta,
+            url,
+            generation,
+            decoded: false,
+            coordinatesReady: event.coordinatesReady !== false,
+          },
+        });
         break;
       }
       case "overlay":
         if (view.surface?.available !== false) update({ overlay: event });
         break;
+      case "listed":
+        break;
     }
   }
 
-  setLease(initial.lease, undefined, initial.controlMode);
-  const watch = transport.watch({ hostId, surfaceId }, receive);
-
+  const watch = transport.watch({ hostId, surfaceId }, receive, {
+    surface: initial,
+    workspaceId,
+    onControl: controlChanged,
+  });
   return {
-    input(input: SurfaceHumanInput, expectedLeaseId?: string) {
-      const lease = humanLease();
-      if (!lease || (expectedLeaseId !== undefined && expectedLeaseId !== lease.leaseId))
-        return false;
+    imageLoaded(url: string, width: number, height: number) {
+      const frame = view.frame;
+      if (stopped || !frame || frame.url !== url || frame.generation !== generation) return;
+      if (width > 0 && height > 0 && width === frame.meta.width && height === frame.meta.height)
+        update({ frame: { ...frame, decoded: true } });
+      else invalidateFrame();
+    },
+    input(input: SurfaceHumanInput, leaseId?: string, frameUrl?: string) {
+      if (!canControl || !leaseId || view.ownedLeaseId !== leaseId) return false;
+      if ("x" in input || input.type === "swipe") {
+        const frame = view.frame;
+        if (
+          !frame?.decoded ||
+          !frame.coordinatesReady ||
+          frame.generation !== generation ||
+          frame.url !== frameUrl
+        )
+          return false;
+      }
       if (input.type === "text" && input.text.length > 16_384) {
         update({ error: "远程文字最多可发送 16384 个字符。" });
         return false;
       }
-      return send({ type: "surface_human_input", leaseId: lease.leaseId, input });
+      return watch.input(leaseId, input);
     },
     snapshot() {
-      if (view.tier === "server" && !send({ type: "surface_snapshot" }))
-        update({ error: "快照请求发送失败。" });
+      if (view.tier === "server" && !watch.snapshot()) update({ error: "快照请求发送失败。" });
     },
     takeOver() {
-      if (
-        !canControl ||
-        !view.tier ||
-        view.waitingForControlState ||
-        pending ||
-        humanLease() ||
-        view.surface?.available === false
-      )
-        return;
-      update({ error: undefined });
-      const previous = view.surface ? view.surface.lease : initial.lease;
-      setPending({ kind: "takeover", previous: previous?.leaseId });
-      grant("human");
+      if (canControl && view.tier && view.takeoverAllowed) watch.takeOver();
     },
     handBack() {
-      const lease = humanLease();
-      if (!lease) return;
-      update({ error: undefined });
-      setPending({ kind: "handoff", releasing: lease.leaseId });
-      setLease();
-      if (!send({ type: "surface_lease_revoke", leaseId: lease.leaseId, reason: "hand-back" })) {
-        setPending();
-        update({ error: "交回请求发送失败。" });
-      }
+      if (canControl) watch.handBack();
     },
     stop() {
-      if (!canControl || !view.connected) return;
-      update({ error: undefined });
-      setPending({ kind: "stop" });
-      setLease();
-      if (!send({ type: "surface_lease_revoke", reason: "emergency-stop" })) {
-        setPending();
-        update({ error: "急停指令发送失败。" });
-      }
+      if (canControl && view.connected) watch.stop();
     },
     close() {
       if (stopped) return;
-      const lease = humanLease();
       stopped = true;
-      nextFrame = undefined;
       clearTimeout(leaseTimer);
-      clearTimeout(pendingTimer);
       releaseFrame();
-      if (lease)
-        send({ type: "surface_lease_revoke", leaseId: lease.leaseId, reason: "preview-closed" });
-      watch.close({ cancelPendingTakeover: pending?.kind === "takeover" });
+      watch.close();
     },
   };
 }
@@ -349,8 +248,10 @@ export function useLiveSurface(
   return {
     ...view,
     surface: view?.surface ?? surface,
-    sendInput: (input: SurfaceHumanInput, leaseId?: string) =>
-      session()?.input(input, leaseId) ?? false,
+    imageLoaded: (url: string, width: number, height: number) =>
+      session()?.imageLoaded(url, width, height),
+    sendInput: (input: SurfaceHumanInput, leaseId?: string, frameUrl?: string) =>
+      session()?.input(input, leaseId, frameUrl) ?? false,
     takeOver: () => session()?.takeOver(),
     handBack: () => session()?.handBack(),
     stop: () => session()?.stop(),

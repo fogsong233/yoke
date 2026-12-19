@@ -33,9 +33,17 @@ function setup(tier: SurfaceRouteTier = "server") {
   let receivePeer: ((packet: unknown) => void) | undefined;
   let peerLost: (() => void) | undefined;
   const send = vi.fn<SurfaceCenter["send"]>(() => true);
+  const disconnectCenter = vi.fn();
+  const queries = new Map<"surface_list" | "surface_snapshot", (packet: unknown) => void>();
   const center: SurfaceCenter = {
     connected: () => true,
     send,
+    disconnect: disconnectCenter,
+    request(query, reply) {
+      if (!send(query)) return false;
+      queries.set(query.type, reply);
+      return true;
+    },
     subscribe(listener) {
       receive = listener;
       return () => {
@@ -56,44 +64,77 @@ function setup(tier: SurfaceRouteTier = "server") {
             },
           });
         };
-  const transport = createSurfaceTransport({ center, connectPeer, localNode: null });
+  const anotherTransport = () => createSurfaceTransport({ center, connectPeer, localNode: null });
+  const transport = anotherTransport();
+  const respond = (type: "surface_list" | "surface_snapshot", packet: unknown) => {
+    const reply = queries.get(type);
+    queries.delete(type);
+    reply?.(packet);
+  };
   const packets = () => send.mock.calls.map(([packet]) => packet);
-  const state = (lease?: SurfaceLease, surface = phone) =>
+  const state = (lease?: SurfaceLease, surface = phone, geometryEpoch?: number) =>
     act(() =>
       receive?.({
         type: "surface_state",
+        geometryEpoch,
         surface: { ...surface, lease, controlMode: lease?.holder ?? surface.controlMode },
       }),
     );
   return {
     transport,
+    anotherTransport,
+    send,
+    disconnectCenter,
     packets,
     state,
-    list: (surface = phone) => act(() => receive?.({ type: "surface_list", surfaces: [surface] })),
+    list: (surface = phone) =>
+      act(() => respond("surface_list", { type: "surface_list", surfaces: [surface] })),
+    enumeration: (surface = phone) =>
+      act(() => receive?.({ type: "surface_list", surfaces: [surface] })),
     disconnect: () => act(() => peerLost?.()),
     inputs: () =>
       packets().filter(
         (packet): packet is Extract<SurfaceRequest, { type: "surface_human_input" }> =>
           packet.type === "surface_human_input",
       ),
-    frame: (seq: number, activeTier = tier, size = { width: 360, height: 640 }) =>
-      act(() => {
+    frame: (
+      seq: number,
+      activeTier = tier,
+      size = { width: 360, height: 640 },
+      {
+        mime = "image/webp",
+        geometryEpoch,
+        snapshot = false,
+      }: {
+        mime?: string;
+        geometryEpoch?: number;
+        snapshot?: boolean;
+      } = {},
+    ) => {
+      const previous = new Set(screen.queryAllByRole("img"));
+      void act(() => {
         const packet = {
           type: "surface_frame",
           hostId: phone.hostId,
+          geometryEpoch,
           meta: {
             surfaceId: phone.id,
             seq,
             timestamp: Date.now(),
-            mime: "image/webp",
+            mime,
             ...size,
             tier: activeTier,
             bytes: 3,
           },
           data: "KBUK",
         };
-        (activeTier === "server" ? receive : receivePeer)?.(packet);
-      }),
+        if (snapshot) respond("surface_snapshot", packet);
+        else (activeTier === "server" ? receive : receivePeer)?.(packet);
+      });
+      if (mime === "image/webp")
+        for (const image of screen.queryAllByRole<HTMLImageElement>("img"))
+          if (!previous.has(image)) loadImage(image, size);
+    },
     overlay: (seq: number, fields: Record<string, unknown>, coordinateSpace?: string) =>
       act(() =>
         receive?.({
@@ -119,10 +160,51 @@ function button(name: string) {
   return screen.getByRole<HTMLButtonElement>("button", { name });
 }
 
+function pair(
+  live: ReturnType<typeof setup>,
+  otherWorkspace = workspaceId,
+  transport = live.transport,
+) {
+  render(
+    <>
+      <div data-testid="first">
+        <LiveViewport
+          surface={phone}
+          transport={live.transport}
+          workspaceId={workspaceId}
+          canControl
+          defaultOpen
+        />
+      </div>
+      <div data-testid="second">
+        <LiveViewport
+          surface={phone}
+          transport={transport}
+          workspaceId={otherWorkspace}
+          canControl
+          defaultOpen
+        />
+      </div>
+    </>,
+  );
+  return {
+    first: within(screen.getByTestId("first")),
+    second: within(screen.getByTestId("second")),
+  };
+}
+
 function canvas() {
   const element = screen.getByRole("group", { name: "Android画面" });
   vi.spyOn(element, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 40, 270, 480));
   return element;
+}
+
+function loadImage(image: HTMLImageElement, { width, height }: { width: number; height: number }) {
+  Object.defineProperties(image, {
+    naturalWidth: { configurable: true, value: width },
+    naturalHeight: { configurable: true, value: height },
+  });
+  fireEvent.load(image);
 }
 
 function pointer(
@@ -341,7 +423,9 @@ it("waits for the rotated surface dimensions when a new frame arrives first", ()
   tap(stage, 155, 280);
   expect(live.inputs()).toHaveLength(0);
   live.state(human, { ...phone, width: 1920, height: 1080 });
-  expect(screen.getByRole("img").getAttribute("src")).toBe("blob:frame-2");
+  const image = screen.getByRole<HTMLImageElement>("img");
+  expect(image.getAttribute("src")).toBe("blob:frame-2");
+  loadImage(image, { width: 640, height: 360 });
   tap(stage, 155, 280);
   expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 960, y: 540 });
 });
@@ -412,7 +496,7 @@ it("cancels a folded takeover and waits for fresh control state before allowing 
   expect(first.getByRole<HTMLButtonElement>("button", { name: "交回 AI" }).disabled).toBe(false);
 });
 
-it("revokes immediately, including when a pointer gesture and an old state are in flight", () => {
+it("revokes immediately, including when a pointer gesture and an old state are in flight", async () => {
   const live = setup();
   render(
     <LiveViewport
@@ -442,13 +526,23 @@ it("revokes immediately, including when a pointer gesture and an old state are i
   expect(screen.queryByRole("timer")).toBeNull();
   expect(live.inputs()).toEqual([]);
   live.state();
+  await vi.waitFor(() =>
+    expect(live.packets().at(-1)).toEqual({ type: "surface_list", hostId: phone.hostId }),
+  );
+  live.list();
   expect(button("接管").disabled).toBe(false);
 });
 
 it("can revoke the current controller over Center before a peer tier is selected", () => {
   const send = vi.fn<SurfaceCenter["send"]>(() => true);
   const transport = createSurfaceTransport({
-    center: { send, connected: () => true, subscribe: () => () => {} },
+    center: {
+      send,
+      connected: () => true,
+      disconnect: vi.fn(),
+      request: () => true,
+      subscribe: () => () => {},
+    },
     connectPeer: () => new Promise(() => {}),
   });
   render(
@@ -608,4 +702,235 @@ it("uses a modal dialog when enlarged and preserves the underlying watch and foc
       else Reflect.deleteProperty(prototype, key);
     }
   }
+});
+
+it.each([false, true])(
+  "cancels a shared handoff before emergency revoke (different factory %s)",
+  (separate) => {
+    const live = setup();
+    const { first, second } = pair(
+      live,
+      workspaceId,
+      separate ? live.anotherTransport() : live.transport,
+    );
+    fireEvent.click(first.getByRole("button", { name: "接管" }));
+    live.state(lease("human"));
+    fireEvent.click(first.getByRole("button", { name: "交回 AI" }));
+    fireEvent.click(second.getByRole("button", { name: "急停撤权" }));
+    live.state();
+    expect(
+      live
+        .packets()
+        .filter((packet) => packet.type === "surface_lease_grant" && packet.holder === "ai"),
+    ).toEqual([]);
+  },
+);
+
+it("rejects a late human confirmation after a second viewport stops the surface", () => {
+  const live = setup();
+  const { first, second } = pair(live);
+  fireEvent.click(first.getByRole("button", { name: "接管" }));
+  fireEvent.click(second.getByRole("button", { name: "急停撤权" }));
+  live.state(lease("human"));
+  fireEvent.keyDown(first.getByRole("group", { name: "Android画面" }), { key: "x" });
+  expect(live.inputs()).toEqual([]);
+  expect(first.getByRole<HTMLButtonElement>("button", { name: "交回 AI" }).disabled).toBe(true);
+});
+
+it("synchronously locks the owning viewport before writing the emergency command", () => {
+  const live = setup();
+  const { first, second } = pair(live);
+  fireEvent.click(first.getByRole("button", { name: "接管" }));
+  live.state(lease("human"));
+  const stage = first.getByRole("group", { name: "Android画面" });
+  live.send.mockImplementationOnce((packet) => {
+    expect(packet.type).toBe("surface_lease_revoke");
+    fireEvent.keyDown(stage, { key: "x" });
+    return true;
+  });
+  fireEvent.click(second.getByRole("button", { name: "急停撤权" }));
+  expect(live.inputs()).toEqual([]);
+});
+
+it("assigns one human confirmation to one viewport when both request the same workspace", () => {
+  const live = setup();
+  const { first, second } = pair(live);
+  fireEvent.click(first.getByRole("button", { name: "接管" }));
+  fireEvent.click(second.getByRole("button", { name: "接管" }));
+  live.state(lease("human"));
+  fireEvent.keyDown(first.getByRole("group", { name: "Android画面" }), { key: "a" });
+  fireEvent.keyDown(second.getByRole("group", { name: "Android画面" }), { key: "b" });
+  expect(live.inputs().map(({ input }) => input)).toEqual([{ type: "text", text: "a" }]);
+  expect(live.packets().filter(({ type }) => type === "surface_lease_grant")).toHaveLength(1);
+});
+
+it("keeps the owner's lease when a different workspace folds a non-owning viewport", () => {
+  const live = setup();
+  const { first, second } = pair(live, "other-workspace");
+  fireEvent.click(first.getByRole("button", { name: "接管" }));
+  live.state(lease("human"));
+  fireEvent.click(second.getByRole("button", { name: "接管" }));
+  fireEvent.click(second.getByRole("button", { name: "收起预览" }));
+  fireEvent.keyDown(first.getByRole("group", { name: "Android画面" }), { key: "a" });
+  expect(
+    live
+      .packets()
+      .filter(({ type }) => type === "surface_unwatch" || type === "surface_lease_revoke"),
+  ).toEqual([]);
+  expect(live.inputs().map(({ input }) => input)).toEqual([{ type: "text", text: "a" }]);
+});
+
+it("unwatches and disconnects the control link when an emergency write fails on Direct", async () => {
+  const live = setup("direct");
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  await screen.findByText("Direct");
+  fireEvent.click(button("接管"));
+  live.state(lease("human"));
+  live.send.mockReturnValueOnce(false);
+  fireEvent.click(button("急停撤权"));
+  fireEvent.click(button("收起预览"));
+  expect(live.packets()).toContainEqual({ type: "surface_unwatch", ...target });
+  expect(live.disconnectCenter).toHaveBeenCalledOnce();
+});
+
+it("rejects coordinate input for an undecoded or damaged JPEG and releases its URL", () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  fireEvent.click(button("接管"));
+  live.state(lease("human"));
+  live.frame(1, "server", { width: 360, height: 640 }, { mime: "image/jpeg" });
+  const stage = canvas();
+  tap(stage, 155, 280);
+  fireEvent.wheel(stage, { clientX: 155, clientY: 280, deltaY: 120 });
+  const image = screen.getByRole<HTMLImageElement>("img");
+  expect(image.naturalWidth).toBe(0);
+  fireEvent.error(image);
+  tap(stage, 155, 280);
+  expect(live.inputs()).toEqual([]);
+  expect(revoke).toHaveBeenCalledWith("blob:frame-1");
+  expect(screen.queryByRole("img")).toBeNull();
+});
+
+it("does not let a replaced image's decode unlock the current frame", async () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  fireEvent.click(button("接管"));
+  live.state(lease("human"));
+  const size = { width: 360, height: 640 };
+  live.frame(1, "server", size, { mime: "image/jpeg" });
+  const first = screen.getByRole<HTMLImageElement>("img");
+  let finish: (() => void) | undefined;
+  const decoding = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  Object.defineProperty(first, "decode", { value: () => decoding });
+  loadImage(first, size);
+  const stage = canvas();
+  tap(stage, 155, 280);
+  live.frame(2, "server", size, { mime: "image/jpeg" });
+  await act(async () => {
+    finish?.();
+    await decoding;
+  });
+  tap(stage, 155, 280);
+  expect(live.inputs()).toEqual([]);
+  expect(revoke).toHaveBeenCalledWith("blob:frame-1");
+  loadImage(screen.getByRole<HTMLImageElement>("img"), size);
+  tap(stage, 155, 280);
+  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 540, y: 960 });
+});
+
+it("blocks unversioned portrait frames after returning to portrait until a requested snapshot arrives", () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  fireEvent.click(button("接管"));
+  const human = lease("human");
+  live.state(human);
+  live.frame(1);
+  live.state(human, { ...phone, width: 1920, height: 1080 });
+  live.frame(2);
+  live.state(human);
+  tap(canvas(), 155, 280);
+  expect(live.inputs()).toEqual([]);
+  expect(screen.queryByRole("img")).toBeNull();
+  live.frame(3);
+  tap(canvas(), 155, 280);
+  expect(live.inputs()).toEqual([]);
+  fireEvent.click(button("获取快照"));
+  live.frame(4, "server", { width: 360, height: 640 }, { snapshot: true });
+  tap(canvas(), 155, 280);
+  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 540, y: 960 });
+});
+
+it("accepts an early frame with the next layout epoch and rejects a delayed old frame of the same size", () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  fireEvent.click(button("接管"));
+  const human = lease("human");
+  const portrait = { width: 360, height: 640 };
+  live.state(human, phone, 1);
+  live.frame(1, "server", portrait, { geometryEpoch: 1 });
+  live.state(human, { ...phone, width: 1920, height: 1080 }, 2);
+  live.frame(2, "server", portrait, { geometryEpoch: 3 });
+  expect(screen.queryByRole("img")).toBeNull();
+  live.state(human, phone, 3);
+  const image = screen.getByRole<HTMLImageElement>("img");
+  loadImage(image, portrait);
+  live.frame(3, "server", portrait, { geometryEpoch: 1 });
+  expect(screen.getByRole("img")).toBe(image);
+  tap(canvas(), 155, 280);
+  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 540, y: 960 });
+});
+
+it("confirms a successful emergency revoke from an idle surface that emits no state broadcast", async () => {
+  const live = setup();
+  render(<LiveViewport surface={phone} transport={live.transport} canControl defaultOpen />);
+  fireEvent.click(button("急停撤权"));
+  await vi.waitFor(() =>
+    expect(live.packets()).toContainEqual({ type: "surface_list", hostId: phone.hostId }),
+  );
+  live.enumeration();
+  expect(button("接管").disabled).toBe(true);
+  live.list();
+  expect(button("接管").disabled).toBe(false);
 });

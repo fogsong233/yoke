@@ -8,9 +8,13 @@ import type {
 } from "./types";
 
 type SurfacePacket = Extract<SurfaceEvent, { type: "state" | "frame" | "overlay" | "listed" }>;
-type FrameHeader = { meta: SurfaceFrameMeta; msgId?: string };
+type FrameHeader = { meta: SurfaceFrameMeta; msgId?: string; geometryEpoch?: number };
+const maximumClockSkewMs = 5 * 60_000;
 
-export function surfaceFrameFits(frame: SurfaceFrameMeta, source: SurfaceInfo) {
+export function surfaceFrameFits(
+  frame: Pick<SurfaceFrameMeta, "width" | "height">,
+  source: Pick<SurfaceInfo, "width" | "height">,
+) {
   return (
     Math.abs(frame.width * source.height - frame.height * source.width) <=
     2 * Math.max(source.width, source.height)
@@ -29,6 +33,10 @@ function sequence(value: unknown): value is number {
   return number(value) && Number.isSafeInteger(value) && value >= 0;
 }
 
+function timestamp(value: unknown): value is number {
+  return sequence(value) && value <= Date.now() + maximumClockSkewMs;
+}
+
 function dimensions(value: Record<string, unknown>) {
   return sequence(value.width) && value.width > 0 && sequence(value.height) && value.height > 0;
 }
@@ -40,9 +48,10 @@ function lease(value: unknown): value is SurfaceLease {
     value.leaseId.length > 0 &&
     (value.holder === "ai" || value.holder === "human") &&
     (value.workspaceId === undefined || typeof value.workspaceId === "string") &&
-    number(value.grantedAt) &&
-    number(value.expiresAt) &&
-    value.expiresAt > value.grantedAt
+    timestamp(value.grantedAt) &&
+    sequence(value.expiresAt) &&
+    value.expiresAt > value.grantedAt &&
+    value.expiresAt - value.grantedAt <= maximumClockSkewMs
   );
 }
 
@@ -65,7 +74,7 @@ function frame(value: unknown): value is SurfaceFrameMeta {
     record(value) &&
     typeof value.surfaceId === "string" &&
     sequence(value.seq) &&
-    number(value.timestamp) &&
+    timestamp(value.timestamp) &&
     (value.mime === "image/webp" || value.mime === "image/jpeg") &&
     dimensions(value) &&
     (value.tier === "direct" || value.tier === "relay" || value.tier === "server") &&
@@ -94,7 +103,7 @@ function overlay(value: unknown): value is SurfaceOverlay {
     record(value) &&
     typeof value.surfaceId === "string" &&
     sequence(value.seq) &&
-    number(value.timestamp) &&
+    timestamp(value.timestamp) &&
     typeof value.action === "string" &&
     ["click", "tap", "swipe", "type", "navigate", "scroll", "wait"].includes(value.action) &&
     typeof value.label === "string" &&
@@ -109,7 +118,15 @@ export function surfaceDeduper() {
   const sequences = new Map<SurfacePacket["type"], number>();
   const timestamps = new Map<SurfacePacket["type"], number>();
   return {
-    resetSequences: () => sequences.clear(),
+    switchMediaRoute() {
+      sequences.clear();
+      timestamps.delete("frame");
+    },
+    resetEpoch() {
+      sequences.clear();
+      timestamps.clear();
+      seen.clear();
+    },
     accept(type: SurfacePacket["type"], msgId?: string, seq?: number, timestamp?: number) {
       const keys: string[] = [];
       if (msgId) keys.push(JSON.stringify([type, "msgId", msgId]));
@@ -148,9 +165,19 @@ export function surfaceReceiver(
 ) {
   let pending: FrameHeader | undefined;
 
-  function deliver({ meta, msgId }: FrameHeader, bytes: ArrayBuffer) {
+  function deliver({ meta, msgId, geometryEpoch }: FrameHeader, bytes: ArrayBuffer) {
     if (meta.bytes === bytes.byteLength)
-      receive({ type: "frame", meta, bytes }, msgId, meta.seq, meta.timestamp);
+      receive(
+        {
+          type: "frame",
+          meta,
+          bytes,
+          ...(geometryEpoch === undefined ? {} : { geometryEpoch }),
+        },
+        msgId,
+        meta.seq,
+        meta.timestamp,
+      );
   }
 
   return (raw: unknown) => {
@@ -167,14 +194,17 @@ export function surfaceReceiver(
       return;
     }
     if (!record(message)) return;
-    const { hostId, type, msgId: id, seq } = message;
+    const { hostId, type, msgId: id, seq, timestamp: time, geometryEpoch } = message;
+    if ((seq !== undefined && !sequence(seq)) || (time !== undefined && !timestamp(time))) return;
+    if (geometryEpoch !== undefined && !sequence(geometryEpoch)) return;
+    const layout = geometryEpoch === undefined ? {} : { geometryEpoch };
     const msgId = typeof id === "string" ? id : undefined;
     if (type === "surface_list" && Array.isArray(message.surfaces)) {
       const listed = (message.surfaces as unknown[]).find(
         (item): item is SurfaceInfo =>
           surface(item) && item.hostId === target.hostId && item.id === target.surfaceId,
       );
-      if (listed) receive({ type: "listed", surface: listed }, msgId);
+      if (listed) receive({ type: "listed", surface: listed, ...layout }, msgId);
       return;
     }
     if (type === "surface_state" && surface(message.surface)) {
@@ -183,12 +213,7 @@ export function surfaceReceiver(
         message.surface.hostId === target.hostId &&
         message.surface.id === target.surfaceId
       )
-        receive(
-          { type: "state", surface: message.surface },
-          msgId,
-          sequence(seq) ? seq : undefined,
-          number(message.timestamp) ? message.timestamp : undefined,
-        );
+        receive({ type: "state", surface: message.surface, ...layout }, msgId, seq, time);
       return;
     }
     if (hostId !== target.hostId && !(scoped && hostId === undefined)) return;
@@ -212,7 +237,7 @@ export function surfaceReceiver(
     }
     if (type === "surface_frame" && frame(message.meta)) {
       if (message.meta.surfaceId !== target.surfaceId) return;
-      const next = { meta: message.meta, msgId };
+      const next = { meta: message.meta, msgId, geometryEpoch };
       if (typeof message.data === "string") {
         const bytes = fromBase64(message.data, next.meta.bytes);
         if (bytes) deliver(next, bytes);

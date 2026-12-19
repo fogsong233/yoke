@@ -7,8 +7,14 @@ import {
   detectLocalNode,
   type LocalNodeBridge,
   type SurfaceCenter,
+  type SurfaceWatch,
 } from "../src/surface/transport";
-import type { SurfaceEvent, SurfaceFrameMeta, SurfaceRequest } from "../src/surface/types";
+import type {
+  SurfaceEvent,
+  SurfaceFrameMeta,
+  SurfaceInfo,
+  SurfaceRequest,
+} from "../src/surface/types";
 
 const local = { hostId: "phone", surfaceId: "android:screen" };
 const remote = { hostId: "desktop", surfaceId: "browser:default" };
@@ -18,9 +24,19 @@ function center() {
   let online = true;
   let connectionChanged: ((connected: boolean) => void) | undefined;
   let receive: ((packet: unknown) => void) | undefined;
+  const replies = new Map<string, (packet: unknown) => void>();
   const link = {
     connected: () => online,
     send: vi.fn((_request: SurfaceRequest) => online),
+    request: vi.fn<SurfaceCenter["request"]>((request, reply) => {
+      if (!link.send(request)) return false;
+      replies.set(request.type, reply);
+      return true;
+    }),
+    disconnect: vi.fn(() => {
+      online = false;
+      connectionChanged?.(false);
+    }),
     subscribe: vi.fn<SurfaceCenter["subscribe"]>((listener, connected) => {
       receive = listener;
       connectionChanged = connected;
@@ -34,6 +50,11 @@ function center() {
     link,
     packets: () => link.send.mock.calls.map(([packet]) => packet),
     receive: (packet: unknown) => receive?.(packet),
+    reply(type: string, packet: unknown) {
+      const reply = replies.get(type);
+      replies.delete(type);
+      reply?.(packet);
+    },
     connect(value: boolean) {
       online = value;
       connectionChanged?.(value);
@@ -91,6 +112,24 @@ function frame(
   };
 }
 
+function humanState() {
+  const grantedAt = Date.now();
+  return {
+    type: "surface_state",
+    surface: {
+      id: local.surfaceId,
+      hostId: local.hostId,
+      title: "Android",
+      kind: "android",
+      width: 1080,
+      height: 1920,
+      available: true,
+      controlMode: "human",
+      lease: { leaseId: "test", holder: "human", grantedAt, expiresAt: grantedAt + 60_000 },
+    },
+  };
+}
+
 afterEach(() => {
   delete window.__ARTEAM_LOCAL_NODE__;
   vi.unstubAllGlobals();
@@ -116,16 +155,22 @@ it("routes a matching native host through its bridge and pairs binary frames on 
   localNode.receive(bytes);
 
   const input = { type: "nav" as const, action: "home" as const };
-  expect(watch.send({ type: "surface_human_input", leaseId: "test", input })).toBe(true);
+  watch.takeOver();
+  const state = humanState();
+  localNode.receive(JSON.stringify(state));
+  expect(watch.input("test", input)).toBe(true);
   watch.close();
   watch.close();
   expect(localNode.packets().slice(1)).toEqual([
+    { type: "surface_lease_grant", ...local, holder: "human", ttlMs: 60_000 },
     { type: "surface_human_input", ...local, leaseId: "test", input },
+    { type: "surface_lease_revoke", ...local, leaseId: "test", reason: "preview-closed" },
     { type: "surface_unwatch", ...local },
   ]);
   expect(seen.mock.calls.flat()).toEqual([
     { type: "route", tier: "direct" },
     { type: "frame", meta: header.meta, bytes },
+    { type: "state", surface: state.surface },
   ]);
   expect(localNode.messages.size).toBe(0);
 });
@@ -135,7 +180,13 @@ it("deduplicates msgId and seq across a native disconnect and Center fallback", 
   const central = center();
   const seen = vi.fn<(event: SurfaceEvent) => void>();
   const watch = createSurfaceTransport({ center: central.link }).watch(local, seen);
-  localNode.receive(JSON.stringify(frame(local, "direct", 300)));
+  const nativeFrame = frame(local, "direct", 300);
+  localNode.receive(
+    JSON.stringify({
+      ...nativeFrame,
+      meta: { ...nativeFrame.meta, timestamp: Date.now() + 45_000 },
+    }),
+  );
   localNode.receive(bytes);
   const overlay = {
     type: "surface_overlay",
@@ -184,17 +235,13 @@ it("unwatches a local bridge that throws during an input before starting the fal
   const localNode = installBridge();
   const central = center();
   const watch = createSurfaceTransport({ center: central.link }).watch(local, vi.fn());
+  watch.takeOver();
+  localNode.receive(JSON.stringify(humanState()));
   localNode.node.postMessage.mockImplementation((payload) => {
     if (typeof payload === "string" && payload.includes('"type":"surface_human_input"'))
       throw new Error("Native bridge rejected the payload");
   });
-  expect(
-    watch.send({
-      type: "surface_human_input",
-      leaseId: "test",
-      input: { type: "text", text: "discarded" },
-    }),
-  ).toBe(false);
+  expect(watch.input("test", { type: "text", text: "discarded" })).toBe(false);
   expect(localNode.packets().at(-1)).toEqual({ type: "surface_unwatch", ...local });
   expect(central.packets()).toEqual([
     { type: "surface_watch", ...local, tier: "server" },
@@ -343,7 +390,7 @@ it("shares one watch among views of the same surface and stops it after the fina
   expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: header.meta, bytes });
   expect(central.link.subscribe).toHaveBeenCalledOnce();
   first.close();
-  expect(first.send({ type: "surface_snapshot" })).toBe(false);
+  expect(first.snapshot()).toBe(false);
   expect(central.packets().map(({ type }) => type)).toEqual(["surface_watch", "surface_snapshot"]);
   second.close();
   expect(central.packets().at(-1)).toEqual({ type: "surface_unwatch", ...remote });
@@ -359,8 +406,8 @@ it("resubscribes after an execution node reconnect without reusing its frame wat
     hostId: remote.hostId,
     title: "Browser",
     kind: "browser",
-    width: 640,
-    height: 480,
+    width: 1080,
+    height: 1920,
     controlMode: "idle",
   };
   central.receive({ ...frame(remote, "server", 42), data: "KBUK" });
@@ -396,4 +443,138 @@ it("shows Direct for its own peer path when the node encodes for a concurrent TU
   expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: header.meta, bytes });
   expect(central.packets()).toEqual([{ type: "surface_watch", ...remote, tier: "direct" }]);
   watch.close();
+});
+
+it("disconnects the Center control link when its unwatch cannot be delivered", () => {
+  const central = center();
+  const watch = createSurfaceTransport({ center: central.link }).watch(remote, vi.fn());
+  central.link.send.mockReturnValueOnce(false);
+  watch.close();
+  expect(central.packets().at(-1)).toEqual({ type: "surface_unwatch", ...remote });
+  expect(central.link.disconnect).toHaveBeenCalledOnce();
+});
+
+it("rejects a surface state whose explicit sequence is negative or fractional", () => {
+  const central = center();
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const watch = createSurfaceTransport({ center: central.link }).watch(remote, seen);
+  const surface = {
+    id: remote.surfaceId,
+    hostId: remote.hostId,
+    title: "Browser",
+    kind: "browser",
+    width: 640,
+    height: 480,
+    controlMode: "idle",
+    available: true,
+  };
+  central.receive({ type: "surface_state", surface, seq: 5 });
+  central.receive({
+    type: "surface_state",
+    surface: { ...surface, controlMode: "human" },
+    seq: -1,
+  });
+  central.receive({
+    type: "surface_state",
+    surface: { ...surface, controlMode: "human" },
+    seq: 5.5,
+  });
+  expect(seen.mock.calls.flat().filter((event) => event.type === "state")).toEqual([
+    { type: "state", surface },
+  ]);
+  watch.close();
+});
+
+it("rejects implausible timestamps and uses a fresh frame watermark after Center reconnects", () => {
+  const central = center();
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const watch = createSurfaceTransport({ center: central.link }).watch(remote, seen);
+  const header = frame(remote, "server", 9, "previous-connection");
+  const initial = { ...header.meta, timestamp: 500 };
+  central.receive({ ...header, meta: initial, data: "KBUK" });
+  central.receive({
+    ...header,
+    msgId: "poison",
+    meta: { ...initial, seq: 10, timestamp: 1e30 },
+    data: "KBUK",
+  });
+  central.connect(false);
+  central.connect(true);
+  const fresh = { ...initial, seq: 1, timestamp: 100 };
+  central.receive({ ...header, meta: fresh, data: "KBUK" });
+  expect(seen.mock.calls.flat().filter((event) => event.type === "frame")).toEqual([
+    { type: "frame", meta: initial, bytes },
+    { type: "frame", meta: fresh, bytes },
+  ]);
+  watch.close();
+});
+
+it.each([true, false])(
+  "restores a device that was unavailable before the Center reconnect (available during outage %s)",
+  (recoveredOffline) => {
+    const central = center();
+    const seen = vi.fn<(event: SurfaceEvent) => void>();
+    const watch = createSurfaceTransport({ center: central.link }).watch(remote, seen);
+    const surface = {
+      id: remote.surfaceId,
+      hostId: remote.hostId,
+      title: "Browser",
+      kind: "browser",
+      width: 1080,
+      height: 1920,
+      controlMode: "idle",
+      available: true,
+    };
+    central.receive({ type: "surface_state", surface: { ...surface, available: false } });
+    central.connect(false);
+    central.connect(true);
+    expect(central.packets().at(-1)).toEqual({ type: "surface_list", hostId: remote.hostId });
+    expect(central.packets().filter((packet) => packet.type === "surface_watch")).toHaveLength(1);
+    central.reply("surface_list", {
+      type: "surface_list",
+      surfaces: recoveredOffline ? [surface] : [],
+    });
+    if (!recoveredOffline) {
+      expect(central.packets().filter((packet) => packet.type === "surface_watch")).toHaveLength(1);
+      central.receive({ type: "surface_state", surface });
+    }
+    expect(central.packets().slice(-2)).toEqual([
+      { type: "surface_watch", ...remote, tier: "server" },
+      { type: "surface_snapshot", ...remote },
+    ]);
+    const header = frame(remote, "server", 1);
+    central.receive({ ...header, data: "KBUK" });
+    expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: header.meta, bytes });
+    watch.close();
+  },
+);
+
+it("releases the owner when it closes synchronously during its handoff notification", () => {
+  const central = center();
+  const transport = createSurfaceTransport({ center: central.link, localNode: null });
+  const granted = humanState();
+  const initial: SurfaceInfo = {
+    ...granted.surface,
+    kind: "android",
+    controlMode: "idle",
+    lease: undefined,
+  };
+  const owner: SurfaceWatch = transport.watch(local, vi.fn(), {
+    surface: initial,
+    onControl(control) {
+      if (control.pending === "handoff") owner.close();
+    },
+  });
+  const observer = transport.watch(local, vi.fn());
+  owner.takeOver();
+  central.receive(granted);
+  owner.handBack();
+  expect(central.packets().at(-1)).toEqual({
+    type: "surface_lease_revoke",
+    ...local,
+    leaseId: "test",
+    reason: "preview-closed",
+  });
+  expect(central.packets().filter((packet) => packet.type === "surface_unwatch")).toEqual([]);
+  observer.close();
 });
