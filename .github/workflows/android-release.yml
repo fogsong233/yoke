@@ -62,9 +62,13 @@ jobs:
           MINOR="${BASH_REMATCH[2]}"
           PATCH="${BASH_REMATCH[3]}"
           PRERELEASE="${BASH_REMATCH[4]:-}"
+          if [ "$((10#$MINOR))" -ge 100 ] || [ "$((10#$PATCH))" -ge 100 ]; then
+            echo "Minor and patch components must be < 100 for versionCode encoding: $VERSION" >&2
+            exit 1
+          fi
           VERSION_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
-          if [ "$VERSION_CODE" -le 0 ]; then
-            echo "Computed versionCode must be positive: $VERSION_CODE" >&2
+          if [ "$VERSION_CODE" -le 0 ] || [ "$VERSION_CODE" -gt 2147483647 ]; then
+            echo "Computed versionCode out of Android Int32 range: $VERSION_CODE" >&2
             exit 1
           fi
           {
