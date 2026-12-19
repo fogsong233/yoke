@@ -17,7 +17,10 @@
   let themeSyncScheduled = false;
 
   function signal(kind, value, mode, extra) {
-    const frame = extra === undefined ? [kind, documentId, value, mode] : [kind, documentId, value, mode, extra];
+    const frame =
+      extra === undefined
+        ? [kind, documentId, value, mode]
+        : [kind, documentId, value, mode, extra];
     port.postMessage(JSON.stringify(frame));
   }
 
@@ -87,7 +90,9 @@
       }
       signal("downloadEnd", id);
     } catch (_) {
-      try { signal("downloadAbort", id); } catch (_) {}
+      try {
+        signal("downloadAbort", id);
+      } catch (_) {}
     } finally {
       activeBlobDownloads.delete(url);
       const revoke = pendingRevokes.get(url);
@@ -121,12 +126,16 @@
     return false;
   }
 
-  document.addEventListener("click", (event) => {
-    const target = event.target && event.target.closest ? event.target.closest("a[href]") : null;
-    if (target && interceptAnchor(target)) {
-      event.preventDefault();
-    }
-  }, true);
+  document.addEventListener(
+    "click",
+    (event) => {
+      const target = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+      if (target && interceptAnchor(target)) {
+        event.preventDefault();
+      }
+    },
+    true,
+  );
 
   const originalAnchorClick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () {
@@ -163,7 +172,9 @@
       const a = value.length === 8 ? parseInt(value.slice(6, 8), 16) / 255 : 1;
       return a <= 0.01 ? null : [r, g, b, a];
     }
-    const rgb = text.match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/);
+    const rgb = text.match(
+      /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/,
+    );
     if (rgb) {
       const a = rgb[4] === undefined ? 1 : Number(rgb[4]);
       if (!Number.isFinite(a) || a <= 0.01) return null;
@@ -194,7 +205,9 @@
         return luminance > 0.55;
       }
       if (document.documentElement) {
-        const scheme = (getComputedStyle(document.documentElement).colorScheme || "").trim().toLowerCase();
+        const scheme = (getComputedStyle(document.documentElement).colorScheme || "")
+          .trim()
+          .toLowerCase();
         if (scheme === "light") return true;
         if (scheme === "dark") return false;
       }
@@ -245,7 +258,8 @@
     }
     if (window.matchMedia) {
       const media = window.matchMedia("(prefers-color-scheme: light)");
-      if (media.addEventListener) media.addEventListener("change", () => scheduleSystemBarsSync(false));
+      if (media.addEventListener)
+        media.addEventListener("change", () => scheduleSystemBarsSync(false));
     }
   }
 
