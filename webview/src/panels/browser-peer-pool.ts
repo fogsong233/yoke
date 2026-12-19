@@ -1,18 +1,21 @@
 import type { FileTarget } from "../../../service/src/protocol/shares";
 import { fileQuery } from "./file-target";
 import { MultiplexPeer } from "../../../service/src/transport/multiplex";
+import { receivePeerPacket } from "../../../service/src/transport/peer-packet";
 import type { RtcFactory } from "../../../service/src/transport/peer";
-import { PeerPool } from "../../../service/src/transport/pool";
+import { PeerPool, untilAborted } from "../../../service/src/transport/pool";
 import { channelClient, peerId } from "../../../service/src/transport/pooled-client";
 import { peerClientHeader, parsePeerReply } from "../../../service/src/transport/peer-reply";
 import type { PeerRequest } from "../../../service/src/transport/pool-signal";
 import { LinkLost, type Route, type StatusCallback } from "../../../service/src/transport/route";
+import { connectPooledSurface, type ConnectSurfacePeer } from "../surface/transport";
 
 type BrowserPath = Pick<MultiplexPeer, "route" | "available" | "open" | "close"> & {
   id: string;
   connection: RTCPeerConnection;
 };
 type KnownWorkspace = { id: string; hostId: string; archivedAt?: number | null };
+type PeerTarget = FileTarget | { surfaceHost: string };
 let workspaces = new Map<string, string>();
 let devices = new Set<string>();
 let centerOnline = false;
@@ -82,10 +85,14 @@ function waitForNetwork(signal: AbortSignal, delay: number) {
   });
 }
 
-async function post(ws: FileTarget, request: PeerRequest, signal?: AbortSignal, keepalive = false) {
+async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, keepalive = false) {
   const limit = AbortSignal.timeout(17000);
   if (!keepalive && !navigator.onLine) throw new SignalingOffline("Browser offline");
-  const response = await fetch("api/peer?" + fileQuery(ws), {
+  const query =
+    typeof ws !== "string" && "surfaceHost" in ws
+      ? new URLSearchParams(ws).toString()
+      : fileQuery(ws);
+  const response = await fetch("api/peer?" + query, {
     method: "POST",
     mode: "same-origin",
     redirect: "manual",
@@ -123,24 +130,26 @@ async function post(ws: FileTarget, request: PeerRequest, signal?: AbortSignal, 
   return reply;
 }
 
-function dial(ws: FileTarget, host: string) {
+function dial(ws: PeerTarget, host: string) {
+  const isSurface = typeof ws !== "string" && "surfaceHost" in ws;
   async function connect(
     route: Route,
     signal: AbortSignal,
     checking: () => void,
   ): Promise<BrowserPath> {
-    if (unsupported.has(host)) throw new PeerUnsupported();
+    if (!isSurface && unsupported.has(host)) throw new PeerUnsupported();
     const id = peerId();
     let peer: MultiplexPeer | undefined;
     let connected = false;
     let closing = false;
     const stop = () => {
       const active = focused.get(host)?.ws;
-      const workspace =
-        active ??
-        (typeof ws !== "string" || workspaces.get(ws) === host
-          ? ws
-          : ([...workspaces].find(([, device]) => device === host)?.[0] ?? ws));
+      const workspace = isSurface
+        ? ws
+        : (active ??
+          (typeof ws !== "string" || workspaces.get(ws) === host
+            ? ws
+            : ([...workspaces].find(([, device]) => device === host)?.[0] ?? ws)));
       void post(workspace, { op: "close", link: id }, undefined, true).catch(() => undefined);
     };
     try {
@@ -178,7 +187,7 @@ function dial(ws: FileTarget, host: string) {
         get available() {
           return link.available;
         },
-        open: (label, ended) => link.open(label, ended),
+        open: (label, ended, respond) => link.open(label, ended, respond),
         close() {
           closing = true;
           link.close();
@@ -187,7 +196,7 @@ function dial(ws: FileTarget, host: string) {
     } catch (error) {
       if (peer) peer.close();
       else if (!(error instanceof PeerUnsupported)) stop();
-      if (error instanceof PeerUnsupported) unsupported.add(host);
+      if (!isSurface && error instanceof PeerUnsupported) unsupported.add(host);
       throw error;
     }
   }
@@ -203,6 +212,39 @@ function dial(ws: FileTarget, host: string) {
     }
   };
 }
+
+const pooledSurface = connectPooledSurface<BrowserPath>(
+  (host) => pool.acquire(host, dial({ surfaceHost: host }, host)),
+  async (path, _target, receive, disconnected, signal) => {
+    const label = peerId();
+    let closed = false;
+    const channel = path.open(
+      label,
+      () => {
+        if (!closed) disconnected();
+      },
+      receivePeerPacket(receive),
+    );
+    const close = () => {
+      closed = true;
+      channel.close();
+    };
+    try {
+      await untilAborted(channel.ready(), signal);
+      return {
+        close,
+        ref: { page: peerClientHeaders()[peerClientHeader], link: path.id, channel: label },
+      };
+    } catch (error) {
+      close();
+      throw error;
+    }
+  },
+);
+export const connectSurfacePeer: ConnectSurfacePeer = (target, receive, lost, signal) =>
+  typeof RTCPeerConnection === "undefined"
+    ? Promise.reject(new PeerUnsupported())
+    : pooledSurface(target, receive, lost, signal);
 
 export function focusPeer(ws: FileTarget, host: string) {
   if (typeof RTCPeerConnection === "undefined") return;

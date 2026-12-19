@@ -2,6 +2,8 @@ import { MultiplexPeer, type Respond } from "./multiplex";
 import type { Block, BlockChannel, RtcFactory } from "./peer";
 import { directIdle, peerTimer, relayIdle } from "./pool";
 import { LinkLost, type IceServer, type Route } from "./route";
+import type { PoolLinkCommand } from "./pool-signal";
+import type { RtcResponse } from "../protocol/transfer";
 
 export const leaseTime = 20_000;
 export const setupTime = 18_000;
@@ -13,7 +15,7 @@ export class ChannelLease {
   private stop?: () => void;
   private readonly abort = () => this.close();
   private sender?: BlockChannel;
-  private opening?: Promise<void>;
+  private opening?: Promise<BlockChannel>;
 
   constructor(
     private ended: () => void,
@@ -80,6 +82,7 @@ export class ChannelLease {
 export class DeviceLink {
   readonly peer: MultiplexPeer;
   private readonly channels = new Map<string, { owner: object; lease: ChannelLease }>();
+  private readonly streams = new Map<string, ReturnType<MultiplexPeer["listen"]>>();
   private timer?: ReturnType<typeof peerTimer>;
 
   constructor(
@@ -92,6 +95,7 @@ export class DeviceLink {
     this.peer = new MultiplexPeer(factory, route, servers, () => {
       clearTimeout(this.timer);
       for (const { lease } of this.channels.values()) lease.close();
+      for (const stream of this.streams.values()) stream.close();
       ended();
     });
     this.timer = peerTimer(() => this.close(), setupTime);
@@ -107,11 +111,22 @@ export class DeviceLink {
 
   private idle() {
     clearTimeout(this.timer);
-    if (!this.channels.size && this.peer.available)
+    if (!this.channels.size && !this.streams.size && this.peer.available)
       this.timer = peerTimer(
         () => this.close(),
         this.peer.route === "relay" ? relayIdle : directIdle,
       );
+  }
+
+  stream(id: string, ended: () => void) {
+    const stream = this.peer.listen(id, undefined, () => {
+      this.streams.delete(id);
+      this.idle();
+      ended();
+    });
+    this.streams.set(id, stream);
+    this.idle();
+    return stream;
   }
 
   bind(id: string, owner: object, signal: AbortSignal, receive?: Respond) {
@@ -141,6 +156,33 @@ export class DevicePool {
     private readonly signal: AbortSignal,
   ) {
     signal.addEventListener("abort", () => this.close(), { once: true });
+  }
+
+  async negotiate(owner: string, q: PoolLinkCommand): Promise<RtcResponse> {
+    if (q.op === "drop") {
+      this.drop(q.link, owner);
+      return { op: "ok" };
+    }
+    if (q.op === "accept") {
+      const link = this.link(q.link, owner);
+      await link.peer.accept(q.sdp);
+      await link.peer.ready();
+      link.connected();
+      return { op: "ok" };
+    }
+    const link = await this.create(q.link, owner, q.route, q.servers);
+    try {
+      const sdp = await link.peer.describe(q.op === "answer" ? q.sdp : undefined);
+      if (q.op === "answer")
+        void link.peer.ready().then(
+          () => link.connected(),
+          () => link.close(),
+        );
+      return { op: "description", sdp };
+    } catch {
+      link.close();
+      throw new LinkLost();
+    }
   }
 
   async create(id: string, owner: string, route: Route, servers: IceServer[]) {

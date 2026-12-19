@@ -31,7 +31,9 @@ interface IssuedResponse {
 
 interface Frame {
   type: string;
+  requestId?: string;
   hosts?: { id: string; label: string; connected: boolean }[];
+  surfaces?: { hostId: string; id: string }[];
 }
 
 const secret = () => randomBytes(32).toString("base64url");
@@ -328,6 +330,33 @@ void test("dynamic device registry supports issuance, dual-source auth, persiste
     );
   });
 
+  // Dynamically registered device immediately attaches live surfaces without restart
+  phoneConn.ws.send(
+    JSON.stringify({
+      seq: 2,
+      method: "surface_register",
+      payload: {
+        surface: {
+          hostId: "android-phone",
+          id: "android:screen",
+          kind: "android",
+          title: "Android",
+          available: true,
+          width: 720,
+          height: 1280,
+        },
+        geometryEpoch: 1,
+      },
+    }),
+  );
+  await waitFor(() => frames.some((f) => f.type === "surface_state"));
+  ui.send(JSON.stringify({ type: "surface_list", hostId: "android-phone", requestId: "dyn-list" }));
+  await waitFor(() => frames.some((f) => f.requestId === "dyn-list"));
+  assert.deepEqual(
+    frames.find((f) => f.requestId === "dyn-list")?.surfaces?.map((s) => `${s.hostId}/${s.id}`),
+    ["android-phone/android:screen"],
+  );
+
   const onlineList = (await (
     await fetch(origin + "/api/registered-nodes", { headers: basic })
   ).json()) as ListResponse;
@@ -365,6 +394,25 @@ void test("dynamic device registry supports issuance, dual-source auth, persiste
       Boolean(latest?.find((h) => h.id === "android-phone")?.connected)
     );
   });
+  afterRestartPhone.ws.send(
+    JSON.stringify({
+      seq: 2,
+      method: "surface_register",
+      payload: {
+        surface: {
+          hostId: "android-phone",
+          id: "android:screen",
+          kind: "android",
+          title: "Android",
+          available: true,
+          width: 720,
+          height: 1280,
+        },
+        geometryEpoch: 1,
+      },
+    }),
+  );
+  await waitFor(() => frames.some((f) => f.type === "surface_state"));
 
   // Revoking dynamic device immediately disconnects its active WebSocket with close code 1008
   const revokeRes = await fetch(origin + "/api/registered-nodes/android-phone", {
@@ -378,7 +426,7 @@ void test("dynamic device registry supports issuance, dual-source auth, persiste
   const closeEvent = await afterRestartPhone.closed;
   assert.equal(closeEvent.code, 1008);
 
-  // Static desktop stays online while revoked device is gone from hosts and rejected with 401
+  // Static desktop stays online while revoked device is gone from hosts, surfaces, and rejected with 401
   await waitFor(() => {
     const latest = [...frames].reverse().find((f) => f.hosts)?.hosts;
     return (
@@ -386,6 +434,11 @@ void test("dynamic device registry supports issuance, dual-source auth, persiste
       !latest?.some((h) => h.id === "android-phone")
     );
   });
+  ui.send(
+    JSON.stringify({ type: "surface_list", hostId: "android-phone", requestId: "revoked-list" }),
+  );
+  await waitFor(() => frames.some((f) => f.requestId === "revoked-list"));
+  assert.deepEqual(frames.find((f) => f.requestId === "revoked-list")?.surfaces, []);
   await rejectNode({
     "x-agent-node": "android-phone",
     Authorization: "Bearer " + created.token,

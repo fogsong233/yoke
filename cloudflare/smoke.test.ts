@@ -20,9 +20,13 @@ import { test } from "node:test";
 import WebSocket from "ws";
 import { ExecutionNode } from "../service/src/node/execution";
 import { FakeHost } from "../service/tests/unit/fakes";
+import { Channel } from "../service/src/protocol/channel";
+import type { SurfaceInfo } from "../service/src/protocol/surface";
 
 type Frame = {
   type: string;
+  requestId?: string;
+  surfaces?: SurfaceInfo[];
   clientId?: string;
   ok?: boolean;
   error?: string;
@@ -194,6 +198,93 @@ void test("Cloudflare authenticates both sockets and restores history and queued
       .reverse()
       .find((f) => f.hosts)?.hosts?.[0]?.connected;
   assert.equal(connected(), false);
+  const androidSocket = new WebSocket(ws + "/api/node", {
+    headers: { Authorization: "Bearer " + twin, "x-agent-node": "twin" },
+  });
+  sockets.push(androidSocket);
+  const android = {
+    hostId: "twin",
+    id: "android:screen",
+    kind: "android",
+    title: "Android",
+    available: true,
+    width: 720,
+    height: 1280,
+  } as const;
+  const snapshot = {
+    type: "surface_frame",
+    hostId: android.hostId,
+    geometryEpoch: 1,
+    meta: {
+      surfaceId: android.id,
+      tier: "server",
+      width: 360,
+      height: 640,
+      mime: "image/jpeg",
+      seq: 1,
+      timestamp: Date.now(),
+      bytes: 3,
+    },
+    data: "AAAA",
+  };
+  const watch: string[] = [];
+  const row = {
+    msgId: "android-msg",
+    seq: 8,
+    workspaceId: "mobile",
+    role: "assistant",
+    text: "Synced",
+    timestamp: 100,
+  };
+  let acknowledged = false;
+  const androidChannel = new Channel(
+    (method, body) => {
+      const request = body as { requestId: string; msgId?: string; seq?: number };
+      if (method === "node_sync_pull")
+        return {
+          type: method,
+          requestId: request.requestId,
+          result: { messages: acknowledged ? [] : [row] },
+        };
+      if (method === "node_sync_ack") {
+        assert.equal(request.msgId, row.msgId);
+        assert.equal(request.seq, row.seq);
+        acknowledged = true;
+        return { type: method, requestId: request.requestId, result: { acknowledged } };
+      }
+      watch.push(method);
+      if (method === "surface_snapshot") return snapshot;
+    },
+    (online) => {
+      if (!online) return;
+      androidChannel.notify("settings", {
+        accounts: [],
+        defaultAccount: null,
+        projects: {},
+        quota: [],
+      });
+      androidChannel.notify("surface_register", { surface: android, geometryEpoch: 1 });
+      androidChannel.notify("node_sync_available", { hostId: android.hostId });
+    },
+  );
+  androidSocket.once("open", () => androidChannel.attach(androidSocket));
+  await wait(() => acknowledged && frames.some((f) => f.type === "surface_state"));
+  send("surface_list", { hostId: android.hostId, requestId: "android-list" });
+  await wait(() => frames.some((f) => f.requestId === "android-list"));
+  assert.deepEqual(frames.find((f) => f.requestId === "android-list")?.surfaces, [
+    { ...android, controlMode: "idle", geometryEpoch: 1 },
+  ]);
+  const target = { hostId: android.hostId, surfaceId: android.id };
+  send("surface_watch", { ...target, tier: "server" });
+  send("surface_snapshot", { ...target, requestId: "android-frame" });
+  await wait(() => frames.some((f) => f.requestId === "android-frame"));
+  assert.deepEqual(
+    frames.find((f) => f.requestId === "android-frame"),
+    { ...snapshot, requestId: "android-frame" },
+  );
+  send("surface_unwatch", target);
+  await wait(() => watch.includes("surface_unwatch"));
+  androidChannel.close();
   const attach = async (host: FakeHost) => {
     await writeFile(
       join(root, "config.toml"),

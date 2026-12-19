@@ -104,3 +104,8 @@ type = "local"
 # background_new_pages = true
 # redact_network_headers = true
 # idle_timeout = "30m"
+
+# [live_browser]
+# enabled = true
+# mode = "isolated"
+# executable_path = "/usr/bin/chromium"

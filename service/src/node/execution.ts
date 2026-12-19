@@ -33,8 +33,9 @@ import { localEndpoint } from "./transfer";
 import { DeviceShares } from "./shares";
 import { sharedRead, shareRef } from "../protocol/shares";
 import { rtcCommand, type TransferRequest } from "../protocol/transfer";
-import { peerOwner, poolCommand, principalId } from "../transport/pool-signal";
+import { peerOwner, poolCommand, poolLinkCommand, principalId } from "../transport/pool-signal";
 import { Source } from "./library/source";
+import { DesktopSurface } from "./browser/surface";
 
 function nodeAgent(node: NodeConfig) {
   if (new URL(node.url).protocol === "ws:") return new http.Agent();
@@ -58,6 +59,7 @@ export class ExecutionNode {
   private channel: Channel;
   private sessions = new Map<string, Entry>();
   private browser: BrowserController;
+  private surface?: DesktopSurface;
   private quota: QuotaMonitor;
   private system = new SystemMonitor();
   private metrics: DeviceSettings["metrics"];
@@ -116,6 +118,8 @@ export class ExecutionNode {
       (method, data) => this.handle(method, data),
       (online, reset) => {
         if (!online) {
+          this.surface?.close();
+          this.surface = undefined;
           for (const stop of this.searches.values()) stop();
           this.transferScope.abort();
           this.transferScope = new AbortController();
@@ -130,6 +134,7 @@ export class ExecutionNode {
           this.delay = 500;
           this.refresh = setInterval(() => this.publish(true), 10000);
           this.publish(true);
+          this.openSurface();
         }
       },
     );
@@ -147,6 +152,8 @@ export class ExecutionNode {
         const move = next.node.url !== this.config.node.url || next.node.id !== this.config.node.id;
         const rotate = next.node.token !== this.config.node.token;
         const reroute = next.node.proxy !== this.config.node.proxy;
+        const surfaceChanged =
+          JSON.stringify(next.liveBrowser) !== JSON.stringify(this.config.liveBrowser);
         if (move && !rotate) throw Error("Use separate credentials for each center");
         if (move || reroute) this.agent = nodeAgent(next.node);
         this.config = next;
@@ -160,7 +167,7 @@ export class ExecutionNode {
           this.disposeSessions();
           this.channel = this.newChannel();
           this.connect();
-        } else if (rotate || reroute) this.ws?.terminate();
+        } else if (rotate || reroute || surfaceChanged) this.ws?.terminate();
         this.quota.invalidate();
         void this.browser
           .apply(this.config.browser)
@@ -215,6 +222,25 @@ export class ExecutionNode {
       },
       { replay: false },
     );
+  }
+  private openSurface() {
+    const config = this.config.liveBrowser;
+    if (!config?.enabled) return;
+    const channel = this.channel;
+    const surface = new DesktopSurface(
+      this.base,
+      this.config.node.id,
+      config,
+      this.transferScope.signal,
+      (message) => {
+        if (channel.connected && this.surface === surface) channel.notify(message.type, message);
+      },
+      () => {
+        if (this.surface === surface) channel.disconnect();
+      },
+    );
+    this.surface = surface;
+    surface.announce();
   }
   private apply() {
     this.source?.apply();
@@ -274,6 +300,17 @@ export class ExecutionNode {
     this.channel.notify("library_event", { id: this.source.id, frame });
   }
   private handle(method: string, data: unknown): unknown {
+    if (method.startsWith("surface_")) {
+      const surface = this.surface;
+      if (!surface) throw Error("Browser surface is disabled");
+      if (method === "surface_peer_pool") {
+        const { owner, command } = z
+          .object({ owner: peerOwner, command: poolLinkCommand })
+          .parse(data);
+        return surface.signal(owner, command);
+      }
+      return surface.handle({ ...z.record(z.string(), z.unknown()).parse(data), type: method });
+    }
     const { id, state, account, action, args, cwd, root, branch, commit } = data as {
       id: string;
       state: SessionState;

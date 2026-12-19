@@ -1,6 +1,7 @@
 import type { SearchGrant, SearchRun } from "../../../service/src/protocol/task-search";
 import { Outbox, isExpired } from "./outbox";
 import { Delivery } from "./delivery";
+import { createSurfaceCenter } from "../surface/center";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   MOCK_WORKSPACES,
@@ -495,6 +496,7 @@ export function useServer() {
   const ready = useRef<{ socket: WebSocket; sendAck: boolean } | null>(null);
   const [delivery] = useState(() => new Delivery(setLastError));
   const wsRef = useRef<WebSocket | null>(null);
+  const [surfaceCenter] = useState(createSurfaceCenter);
   const demo = useRef<AbortController | null>(null);
   useEffect(() => () => demo.current?.abort(), []);
   const buildIdRef = useRef<string | null>(null);
@@ -1151,6 +1153,7 @@ export function useServer() {
       // A socket we already gave up on (failed probe) must not schedule a
       // second reconnect on top of the replacement.
       if (wsRef.current !== ws) return;
+      surfaceCenter.down(ws);
       markDisconnected();
       wsRef.current = null;
       delivery.cancel();
@@ -1179,12 +1182,24 @@ export function useServer() {
       if (msg.type === "init") {
         const config = msg.config as { capabilities?: { sendAck?: boolean } };
         ready.current = { socket: ws, sendAck: config.capabilities?.sendAck === true };
+        handleServerMessage(msg);
+        surfaceCenter.up(ws);
+        return;
+      }
+      if (surfaceCenter.receive(ws, msg)) {
+        if (
+          msg.type === "surface_error" &&
+          msg.operation !== "surface_watch" &&
+          typeof msg.message === "string"
+        )
+          setLastError(msg.message);
+        return;
       }
       if (msg.type === "send_ack") delivery.acknowledge(msg);
       else handleServerMessage(msg);
     };
     return ws;
-  }, [delivery, handleServerMessage, managedCenter, markDisconnected, settleProbe]);
+  }, [delivery, handleServerMessage, managedCenter, markDisconnected, settleProbe, surfaceCenter]);
 
   // Gives `ws` PROBE_TIMEOUT_MS to show it is alive: any frame, or for an
   // attempt still connecting, opening. Otherwise it is replaced by a new
@@ -1197,6 +1212,7 @@ export function useServer() {
           const dead = wsRef.current === sock && !(attempt && sock.readyState === WebSocket.OPEN);
           if (dead) {
             wsRef.current = null;
+            surfaceCenter.down(sock);
             delivery.cancel();
             sock.close();
             markDisconnected();
@@ -1207,7 +1223,7 @@ export function useServer() {
       };
       watch(ws, connecting);
     },
-    [connect, delivery, markDisconnected, settleProbe],
+    [connect, delivery, markDisconnected, settleProbe, surfaceCenter],
   );
 
   // Check that the socket still carries traffic; reconnect right away if it
@@ -1258,11 +1274,12 @@ export function useServer() {
       // Detached first, or its onclose would schedule a reconnect.
       const ws = wsRef.current;
       wsRef.current = null;
+      if (ws) surfaceCenter.down(ws);
       delivery.cancel(true);
       settleProbe();
       ws?.close();
     };
-  }, [connect, delivery, settleProbe, useMock, useReplay, handleServerMessage]);
+  }, [connect, delivery, settleProbe, useMock, useReplay, handleServerMessage, surfaceCenter]);
 
   useEffect(() => {
     if (useMock || useReplay) return;
@@ -1289,6 +1306,7 @@ export function useServer() {
   }, []);
 
   return {
+    surfaceCenter,
     workspaces,
     projects,
     issues,

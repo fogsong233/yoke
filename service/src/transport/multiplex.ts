@@ -85,13 +85,17 @@ export class MultiplexPeer {
     this.link.close();
   }
 
-  open(id: string, ended?: () => void) {
+  open(id: string, ended?: () => void, respond?: Respond) {
     this.reserve(id);
     try {
-      const channel = new BlockChannel(this.link.channel(id), () => {
-        this.forget(id);
-        ended?.();
-      });
+      const channel = new BlockChannel(
+        this.link.channel(id),
+        () => {
+          this.forget(id);
+          ended?.();
+        },
+        respond,
+      );
       this.channels.set(id, () => channel.close());
       return channel;
     } catch (error) {
@@ -100,9 +104,9 @@ export class MultiplexPeer {
     }
   }
 
-  listen(id: string, respond: Respond, ended: () => void = () => {}) {
+  listen(id: string, respond?: Respond, ended: () => void = () => {}) {
     this.reserve(id);
-    const ready = new Promise<void>((resolve, reject) => {
+    const ready = new Promise<BlockChannel>((resolve, reject) => {
       const attach = (channel: Channel) => {
         this.bindings.delete(id);
         const blocks = new BlockChannel(
@@ -114,7 +118,7 @@ export class MultiplexPeer {
           respond,
         );
         this.channels.set(id, () => blocks.close());
-        resolve();
+        resolve(blocks);
       };
       this.channels.set(id, () => {
         this.forget(id);

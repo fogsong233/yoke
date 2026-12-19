@@ -19,6 +19,10 @@ const packet = z.union([
 ]);
 type Handler = (method: string, payload: unknown) => unknown;
 
+function connectionScoped(method: string) {
+  return method.startsWith("surface_") || method.startsWith("node_sync_");
+}
+
 export class DeviceUnavailable extends Error {
   constructor(readonly status: 503 | 504) {
     super(
@@ -31,7 +35,7 @@ export class DeviceUnavailable extends Error {
 }
 
 export interface ChannelSocket {
-  send(data: string): void;
+  send(data: string, callback?: (error?: Error) => void): void;
   terminate(): void;
   close?(code: number): void;
   ping?(): void;
@@ -109,18 +113,26 @@ export class Channel {
         if (p.seq > this.received) {
           this.received = p.seq;
           if (p.method) {
+            const method = p.method;
+            const scoped = connectionScoped(method);
             const peer = this.peer;
             const reply = (payload: unknown, error?: string) => {
-              if (p.id && this.peer === peer) {
+              if (p.id && this.peer === peer && (!scoped || this.socket === ws)) {
                 try {
-                  this.enqueue({ id: p.id, payload, error });
+                  this.enqueue({ id: p.id, payload, error }, { replay: !scoped });
                 } catch {
-                  this.enqueue({ id: p.id, error: "Device response too large" });
+                  this.enqueue(
+                    { id: p.id, error: "Device response too large" },
+                    { replay: !scoped },
+                  );
                 }
               }
             };
             void Promise.resolve()
-              .then(() => this.handle(p.method!, p.payload))
+              .then(() => {
+                if (!scoped || (this.socket === ws && this.connected))
+                  return this.handle(method, p.payload);
+              })
               .then(
                 (v) => reply(v),
                 (e: unknown) => reply(null, e instanceof Error ? e.message : "Operation failed"),
@@ -146,13 +158,21 @@ export class Channel {
     }
   }
   private enqueue(data: object, { rejectOnFailure = false, replay = true } = {}) {
+    if (!replay && rejectOnFailure && !this.connected) throw new DeviceUnavailable(503);
     const msg = JSON.stringify({ ...data, seq: this.sent + 1 });
     if (Buffer.byteLength(msg) > 96 * 1024 * 1024) throw Error("Device message exceeds 96 MiB");
     const seq = ++this.sent;
     this.outbox.set(seq, msg);
     if (!replay) this.discard(seq);
     try {
-      if (this.connected) this.socket?.send(msg);
+      const ws = this.socket;
+      if (this.connected && ws) {
+        if (!replay && rejectOnFailure)
+          ws.send(msg, (error) => {
+            if (error && this.socket === ws) this.disconnect();
+          });
+        else ws.send(msg);
+      }
     } catch {
       if (rejectOnFailure) this.discard(seq);
       this.disconnect();
@@ -164,32 +184,38 @@ export class Channel {
     if (this.outbox.has(seq)) this.outbox.set(seq, JSON.stringify({ seq, payload: null }));
   }
   notify(method: string, payload: unknown, options?: { replay?: boolean }) {
-    this.enqueue({ method, payload }, options);
+    this.enqueue(
+      { method, payload },
+      connectionScoped(method) ? { replay: false, rejectOnFailure: true } : options,
+    );
   }
   call<T>(method: string, payload: unknown, timeout?: number): Promise<T> {
     const id = randomUUID();
+    const scoped = connectionScoped(method);
     return new Promise<T>((resolve, reject) => {
-      this.enqueue({ method, payload, id }, { rejectOnFailure: true });
-      if (timeout === undefined) {
+      this.enqueue({ method, payload, id }, { rejectOnFailure: true, replay: !scoped });
+      if (scoped && !this.connected) throw new DeviceUnavailable(503);
+      if (timeout === undefined && !scoped) {
         this.waiting.set(id, { resolve: (v) => resolve(v as T), reject });
         return;
       }
       const seq = this.sent;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const cancel = (status: 503 | 504 = 503) => {
         if (!this.waiting.delete(id)) return;
         this.discard(seq);
-        clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
         reject(new DeviceUnavailable(status));
       };
-      const timer = setTimeout(() => cancel(504), timeout);
+      if (timeout !== undefined) timer = setTimeout(() => cancel(504), timeout);
       this.waiting.set(id, {
         cancel,
         resolve: (v) => {
-          clearTimeout(timer);
+          if (timer !== undefined) clearTimeout(timer);
           resolve(v as T);
         },
         reject: (e) => {
-          clearTimeout(timer);
+          if (timer !== undefined) clearTimeout(timer);
           reject(e);
         },
       });

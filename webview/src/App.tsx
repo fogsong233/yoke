@@ -8,6 +8,8 @@ import { readSetting } from "./core/settings";
 import { WidgetsContext } from "./ui/widgets";
 import { WorkspaceUI } from "./WorkspaceUI";
 import { closePeerConnections, focusPeer, syncPeerWorkspaces } from "./panels/browser-peer-pool";
+import { SurfaceProvider } from "./surface/SurfaceProvider";
+import { detectLocalNode } from "./surface/local-node";
 import "./standalone-settings.css";
 export { GitBar } from "./workspace/GitBar";
 export { EventItem, SubAgentItem, StepGroup, MessageItem, BannerItem } from "./chat/messages";
@@ -60,36 +62,39 @@ export function App() {
   const Root = theme.Root;
   return (
     <NavigationContext.Provider value={nav}>
-      <WidgetsContext.Provider value={theme.widgets ?? {}}>
-        {Root ? (
-          standalone ? (
-            <Root {...props} />
+      <SurfaceProvider center={server.surfaceCenter}>
+        <WidgetsContext.Provider value={theme.widgets ?? {}}>
+          {Root ? (
+            standalone ? (
+              <Root {...props} />
+            ) : (
+              <Root {...props}>
+                <WorkspaceUI {...props} />
+              </Root>
+            )
           ) : (
-            <Root {...props}>
-              <WorkspaceUI {...props} />
-            </Root>
-          )
-        ) : (
-          <WorkspaceUI {...props} />
-        )}
-        {route.settings && (server.initialized || route.settings === "Appearance") && (
-          <div data-standalone-settings={standalone ? "" : undefined}>
-            <SettingsDialog
-              selectedTab={route.settings}
-              peerWorkspaces={
-                route.settings === "P2P" ? server.workspaces.filter((w) => !w.task) : undefined
-              }
-              activeId={route.file?.owner ?? route.workspace}
-              connected={server.connected}
-              onTab={(settings) => nav.patch({ settings }, "replace")}
-              centerSettings={!server.managedCenter}
-              hosts={server.hosts}
-              models={server.models}
-              onClose={closeSettings}
-            />
-          </div>
-        )}
-      </WidgetsContext.Provider>
+            <WorkspaceUI {...props} />
+          )}
+          {route.settings &&
+            (server.initialized || route.settings === "Appearance" || detectLocalNode()) && (
+              <div data-standalone-settings={standalone ? "" : undefined}>
+                <SettingsDialog
+                  selectedTab={route.settings}
+                  peerWorkspaces={
+                    route.settings === "P2P" ? server.workspaces.filter((w) => !w.task) : undefined
+                  }
+                  activeId={route.file?.owner ?? route.workspace}
+                  connected={server.connected}
+                  onTab={(settings) => nav.patch({ settings }, "replace")}
+                  centerSettings={!server.managedCenter}
+                  hosts={server.hosts}
+                  models={server.models}
+                  onClose={closeSettings}
+                />
+              </div>
+            )}
+        </WidgetsContext.Provider>
+      </SurfaceProvider>
     </NavigationContext.Provider>
   );
 }
