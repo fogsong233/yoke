@@ -78,10 +78,19 @@ function rememberTab(tabs: Tab[], active: Tab, projectId?: string) {
   return next;
 }
 
-function adjacentTab(tabs: Tab[], key: string, available: Tab[]) {
-  const index = tabs.findIndex((tab) => tabKey(tab) === key);
-  if (index === -1) return undefined;
+function adjacentTab(tabs: Tab[], key: string, available: Tab[], rememberedBoard?: string) {
   const survivors = new Map(available.map((tab) => [tabKey(tab), tab]));
+  let index = tabs.findIndex((tab) => tabKey(tab) === key);
+  if (index === -1 && rememberedBoard) {
+    index = tabs.findIndex(
+      (tab) =>
+        tab.kind === "workspace" &&
+        tab.mode === "board" &&
+        tab.id === rememberedBoard &&
+        !survivors.has(tabKey(tab)),
+    );
+  }
+  if (index === -1) return undefined;
   const neighbors = [...tabs.slice(index + 1), ...tabs.slice(0, index).reverse()];
   return neighbors.map((tab) => survivors.get(tabKey(tab))).find((tab) => tab !== undefined);
 }
@@ -190,6 +199,12 @@ export function useEditorTabs({ nav, server, controllers: { session, inspector }
       previous.workspace === route.workspace;
     const invalidBoard = missingProject || removedBoardWorkspace;
     const surviving = invalidBoard ? available : tabs;
+    const returningFromDevices =
+      surviving.length > 0 &&
+      previous?.devices &&
+      !!(previous.workspace || previous.board) &&
+      routeHash(previous) === "#/devices" &&
+      routeHash(route) === "#/";
     if (surviving !== storedTabs) setTabs(surviving);
     if (detached) nav.patch({ board: undefined }, "replace");
     else if (!invalidBoard && boardProject && active) {
@@ -205,10 +220,18 @@ export function useEditorTabs({ nav, server, controllers: { session, inspector }
           "replace",
         );
       }
-    } else if (invalidBoard || (!route.board && !activeWs && (route.workspace || restoring))) {
+    } else if (
+      invalidBoard ||
+      (!route.board && !activeWs && (route.workspace || restoring || returningFromDevices))
+    ) {
       const remembered = activeWs?.id ?? readSetting("activeWsId");
+      const resumed = returningFromDevices
+        ? surviving.find((tab) =>
+            tab.kind === "workspace" ? tab.id === previous.workspace : tab.id === previous.board,
+          )
+        : undefined;
       const preferred =
-        invalidBoard || (restoring && !route.workspace)
+        invalidBoard || (restoring && !route.workspace) || returningFromDevices
           ? surviving.find((tab) => tab.kind === "workspace" && tab.id === remembered)
           : undefined;
       const neighbor =
@@ -217,9 +240,10 @@ export function useEditorTabs({ nav, server, controllers: { session, inspector }
               tabsBeforeSync,
               route.workspace ? `workspace:${route.workspace}` : `project:${route.board}`,
               surviving,
+              route.workspace ? undefined : (remembered ?? undefined),
             )
           : undefined;
-      let next: Tab | undefined = neighbor ?? preferred ?? surviving[0];
+      let next: Tab | undefined = neighbor ?? resumed ?? preferred ?? surviving[0];
       if (!next && !invalidBoard && (route.workspace || storedTabs === null)) {
         const fallback = workspaces.get(remembered ?? "") ?? sortedWorkspaces[0];
         if (fallback) next = workspaceTab(fallback.id);

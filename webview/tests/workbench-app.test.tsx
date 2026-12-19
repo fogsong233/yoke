@@ -442,28 +442,32 @@ it("honors a valid Board URL on reload when its previous workspace was deleted",
   expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
 });
 
+async function openSavedAtlas(hash: string, objectives: Project["objectives"] = []) {
+  const project: Project = {
+    id: "atlas",
+    name: "Atlas",
+    root: "/atlas",
+    leadWorkspaceId: "lead",
+    createdAt: 1,
+    objectives,
+  };
+  const lead = workspace("lead", { projectLink: { projectId: project.id, role: "lead" } });
+  const saved = JSON.stringify([
+    { kind: "workspace", id: "scratch", mode: "chat" },
+    { kind: "workspace", id: lead.id, mode: "board" },
+  ]);
+  localStorage.setItem(tabsKey, saved);
+  localStorage.setItem("activeWsId", lead.id);
+  const { open, init } = await launch({ hash });
+  open();
+  init([conversation("scratch"), lead], [project]);
+  return saved;
+}
+
 it.each(["#/devices", "#/drawer"])(
   "keeps the cold %s deep link when a Board tab was selected",
   async (hash) => {
-    const project: Project = {
-      id: "atlas",
-      name: "Atlas",
-      root: "/atlas",
-      leadWorkspaceId: "lead",
-      createdAt: 1,
-      objectives: [],
-    };
-    const lead = workspace("lead", { projectLink: { projectId: project.id, role: "lead" } });
-    const saved = JSON.stringify([
-      { kind: "workspace", id: "scratch", mode: "chat" },
-      { kind: "workspace", id: lead.id, mode: "board" },
-    ]);
-    localStorage.setItem(tabsKey, saved);
-    localStorage.setItem("activeWsId", lead.id);
-    const { open, init } = await launch({ hash });
-    open();
-    init([conversation("scratch"), lead], [project]);
-
+    const saved = await openSavedAtlas(hash);
     expect(location.hash).toBe(hash);
     expect(openTabNames()).toEqual(["scratch", "lead"]);
     expect(localStorage.getItem(tabsKey)).toBe(saved);
@@ -477,6 +481,98 @@ it.each(["#/devices", "#/drawer"])(
     expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
   },
 );
+
+it("closes cold Devices on the first Esc without sending the background Board to Chat", async () => {
+  const saved = await openSavedAtlas("#/devices", [
+    {
+      id: "delivery/release",
+      area: "delivery",
+      title: "Release the build",
+      goal: "Ship to users",
+      status: "active",
+      priority: "normal",
+      tasks: [],
+      dependsOn: [],
+      decisions: [],
+      sessions: ["lead"],
+      updatedAt: 1,
+    },
+  ]);
+  const board = screen.getByRole("region", { name: "Atlas board" });
+  expect(within(board).getByRole("complementary", { name: "Release the build" })).toBeTruthy();
+  expect(board.contains(document.activeElement)).toBe(false);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(location.hash).toBe("#/project/atlas/board");
+  expect(screen.queryByRole("complementary", { name: "Inspector" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBe(board);
+  expect(localStorage.getItem(tabsKey)).toBe(saved);
+});
+
+it.each([
+  ["#/start/conversation", "New conversation"],
+  ["#/settings/appearance", "Settings"],
+])("leaves focus in the foreground dialog at %s when restoring a Board", async (hash, name) => {
+  const saved = await openSavedAtlas(hash);
+  const dialog = screen.getByRole("dialog", { name });
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(location.hash).toBe(hash);
+  expect(localStorage.getItem(tabsKey)).toBe(saved);
+});
+
+it("restores the selected Board when Back leaves cold Devices for its empty parent route", async () => {
+  const saved = await openSavedAtlas("#/devices");
+  expect(location.hash).toBe("#/devices");
+  const inspector = within(screen.getByRole("complementary", { name: "Inspector" }));
+  expect(inspector.getByRole("tab", { name: "Devices", selected: true })).toBeTruthy();
+
+  act(() => history.back());
+  await waitFor(() => expect(location.hash).toBe("#/project/atlas/board"));
+  expect(editorTabs().getByRole("tab", { name: "lead", selected: true })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "Inspector" })).toBeNull();
+  expect(localStorage.getItem(tabsKey)).toBe(saved);
+
+  fireEvent.click(editorTabs().getByRole("button", { name: "Close scratch tab" }));
+  fireEvent.click(editorTabs().getByRole("button", { name: "Close lead tab" }));
+  expect(location.hash).toBe("#/");
+  expect(screen.getByRole("region", { name: "Start a workspace" })).toBeTruthy();
+  expect(localStorage.getItem(tabsKey)).toBe("[]");
+});
+
+it("keeps the start stage after closing all tabs directly from cold Devices", async () => {
+  await openSavedAtlas("#/devices");
+  fireEvent.click(editorTabs().getByRole("button", { name: "Close scratch tab" }));
+  expect(location.hash).toBe("#/devices");
+  fireEvent.click(editorTabs().getByRole("button", { name: "Close lead tab" }));
+  expect(location.hash).toBe("#/");
+  expect(screen.getByRole("region", { name: "Start a workspace" })).toBeTruthy();
+  expect(screen.queryByRole("tablist", { name: "Workspace tabs" })).toBeNull();
+  expect(localStorage.getItem(tabsKey)).toBe("[]");
+});
+
+it("returns to the start stage when Devices was opened without a selected session", async () => {
+  localStorage.setItem(tabsKey, "[]");
+  const { open, init } = await launch({ hash: "#/" });
+  open();
+  init([conversation("scratch")]);
+  fireEvent.click(screen.getByRole("button", { name: "Command Palette" }));
+  const palette = within(screen.getByRole("dialog", { name: "Command Palette" }));
+  fireEvent.change(palette.getByRole("combobox"), { target: { value: "scratch" } });
+  fireEvent.click(palette.getByRole("option", { name: /scratch/ }));
+  expect(location.hash).toBe("#/workspace/scratch");
+
+  act(() => history.back());
+  const start = await screen.findByRole("region", { name: "Start a workspace" });
+  expect(openTabNames()).toEqual(["scratch"]);
+  fireEvent.click(within(start).getByRole("button", { name: "Browse device files" }));
+  expect(location.hash).toBe("#/devices");
+  act(() => history.back());
+  await waitFor(() => expect(location.hash).toBe("#/"));
+  expect(screen.getByRole("region", { name: "Start a workspace" })).toBeTruthy();
+  expect(editorTabs().queryByRole("tab", { selected: true })).toBeNull();
+  expect(openTabNames()).toEqual(["scratch"]);
+});
 
 it.each(["damaged", "blocked"])("opens Workbench tabs with %s stored data", async (storage) => {
   if (storage === "damaged") localStorage.setItem(tabsKey, "{broken");

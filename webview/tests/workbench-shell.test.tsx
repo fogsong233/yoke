@@ -685,6 +685,28 @@ it("restores a saved Board tab when the Board deep link points to a missing proj
   expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
 });
 
+it("restores the neighbor of a remembered Board deleted while offline without history state", () => {
+  localStorage.setItem(
+    editorTabsKey,
+    JSON.stringify([
+      savedWorkspaceTab("scratch"),
+      savedWorkspaceTab("notes"),
+      savedWorkspaceTab("deleted-lead", "board"),
+      savedWorkspaceTab("lead", "board"),
+    ]),
+  );
+  localStorage.setItem("activeWsId", "deleted-lead");
+  boot((props) => <Shell {...props} />, {
+    allWorkspaces: [workspace("scratch"), workspace("notes"), lead()],
+    projects: [project],
+    hash: "#/project/deleted/board",
+  });
+  expect(tabNames()).toEqual(["scratch", "notes", "Atlas Lead"]);
+  expect(location.hash).toBe("#/project/atlas/board");
+  expect(selectedTab()).toBe(tab("Atlas Lead"));
+  expect(screen.getByRole("region", { name: "Atlas board" })).toBeTruthy();
+});
+
 it("opens a valid Board on Back after its prior worker was deleted while in another tab", async () => {
   localStorage.setItem(
     editorTabsKey,

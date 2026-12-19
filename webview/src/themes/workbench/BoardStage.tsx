@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ThemeProps } from "../../appearance";
 import { FileOpenContext, parseFileRef } from "../../chat/fileRef";
 import { InlineMd, IssueRefContext, MdBlock, NoLinks, ProsePathContext } from "../../chat/markdown";
+import type { Route } from "../../core/navigation";
 import { formatRelative } from "../../format";
 import {
   areaCounts,
@@ -65,6 +66,16 @@ const TASK_MARK: Record<TaskState, string> = {
   dropped: "⊘",
 };
 const statuses = Object.keys(STATUS) as ObjectiveStatus[];
+
+function boardDialogOpen(route: Route) {
+  return !!(
+    route.settings ||
+    route.start ||
+    route.create ||
+    route.agents !== undefined ||
+    document.querySelector(".wb-root :is([role='dialog'], .dialog-overlay)")
+  );
+}
 
 export function BoardStage(props: BoardProps) {
   const project = props.controllers.inspector.boardProject;
@@ -187,7 +198,8 @@ function ProjectBoard({
     const opener = document.activeElement;
     const tabs = opener?.closest(".wb-editor-tabs");
     const requests = opening.current;
-    if (!tabs) root.current?.focus({ preventScroll: true });
+    if (!tabs && !nav.route.devices && !boardDialogOpen(nav.route))
+      root.current?.focus({ preventScroll: true });
     return () => {
       requests.sequence++;
       if (document.activeElement !== document.body || !(opener instanceof HTMLElement)) return;
@@ -196,7 +208,7 @@ function ProjectBoard({
         selected && !opener.closest(".wb-editor-tab")?.contains(selected) ? selected : opener;
       target.focus({ preventScroll: true });
     };
-  }, []);
+  }, [nav]);
 
   useLayoutEffect(() => {
     const detail = root.current?.querySelector(".bp-detail");
@@ -220,12 +232,7 @@ function ProjectBoard({
   const onEscape = useRef<(event: KeyboardEvent) => void>(() => {});
   onEscape.current = (event) => {
     const target = event.target instanceof Element ? event.target : document.activeElement;
-    if (
-      nav.route.settings ||
-      nav.route.agents !== undefined ||
-      document.querySelector(".wb-root :is([role='dialog'], .dialog-overlay)")
-    )
-      return;
+    if (boardDialogOpen(nav.route)) return;
     if (target?.closest("textarea, [contenteditable='true']")) return;
     if (!root.current?.contains(target) && document.querySelector(".wb-root .wb-inspector")) return;
     event.preventDefault();
@@ -479,6 +486,7 @@ function ProjectBoard({
                   : current && (
                       <ObjectiveDetail
                         key={current.id}
+                        nav={nav}
                         objective={current}
                         objectives={objectives}
                         relation={related.get(current.id)!}
@@ -652,6 +660,7 @@ function DependencyGraph({
 }
 
 function ObjectiveDetail({
+  nav,
   objective: o,
   objectives,
   relation,
@@ -663,6 +672,7 @@ function ObjectiveDetail({
   onClose,
   onAskLead,
 }: {
+  nav: ThemeProps["nav"];
   objective: Objective;
   objectives: Objective[];
   relation: Relations;
@@ -681,8 +691,13 @@ function ObjectiveDetail({
   const dropped = o.status === "dropped" && !o.goal && !o.tasks.length && !o.dependsOn.length;
   const detail = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (document.activeElement === document.body) detail.current?.focus({ preventScroll: true });
-  }, []);
+    if (
+      document.activeElement === document.body &&
+      !nav.route.devices &&
+      !boardDialogOpen(nav.route)
+    )
+      detail.current?.focus({ preventScroll: true });
+  }, [nav]);
   const session = (id: string) => {
     const s = sessions.get(id);
     return (
