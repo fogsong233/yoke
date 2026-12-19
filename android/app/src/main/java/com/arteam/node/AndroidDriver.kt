@@ -57,17 +57,18 @@ internal class AndroidDriver(
         val result = CompletableFuture<Boolean>()
         main.post {
             val service = ArteamAccessibilityService.instance
+            fun stillAuthorized() = service != null && service === ArteamAccessibilityService.instance &&
+                !lockScreen.isKeyguardLocked && !controlBlocked() && leases.permits(permit) && allowed()
             fun valid(): Boolean {
-                if (!allowed() || controlBlocked() || !leases.permits(permit) || !interactive() ||
-                    service == null || service !== ArteamAccessibilityService.instance
-                ) return false
-                if (!service.controlWindowAllowed()) return false
-                if (permit.holder == LeaseHolder.HUMAN) return true
-                if (!Settings.canDrawOverlays(context)) {
-                    leases.revoke()
-                    return false
+                if (!stillAuthorized() || service?.controlWindowAllowed() != true) return false
+                if (permit.holder == LeaseHolder.AI) {
+                    if (!Settings.canDrawOverlays(context)) {
+                        leases.revoke()
+                        return false
+                    }
+                    if (!overlay.ready()) return false
                 }
-                return overlay.ready()
+                return stillAuthorized()
             }
             if (!valid() || service == null) {
                 result.complete(false)
@@ -96,7 +97,7 @@ internal class AndroidDriver(
         fun pointInBounds(p: ScreenPoint) =
             p.x >= 0 && p.y >= 0 && p.x < display.width && p.y < display.height
         fun gesture(from: ScreenPoint, to: ScreenPoint, duration: Long, kind: String): CompletableFuture<Boolean> {
-            fun safe() = allowed() && display == size() && (!ai || overlay.protects(from, to))
+            fun safe() = display == size() && (!ai || overlay.protects(from, to)) && allowed()
             require(pointInBounds(from) && pointInBounds(to)) { "Point is outside the Android surface" }
             return service.gesture(from, to, duration, ::safe).thenApply { ok ->
                 if (ok && safe()) trace(kind, point = from, endPoint = to.takeIf { it != from })
@@ -106,7 +107,7 @@ internal class AndroidDriver(
         return when (action) {
             is ScreenAction.Click -> {
                 if (action.nodeId != null) {
-                    val rect = service.click(action.nodeId)
+                    val rect = service.click(action.nodeId, allowed)
                     if (rect != null) trace("click", bounds = rect)
                     CompletableFuture.completedFuture(rect != null)
                 } else {
@@ -124,12 +125,12 @@ internal class AndroidDriver(
                 gesture(action.point, end, 240, "scroll")
             }
             is ScreenAction.Text -> {
-                val rect = service.type(action.nodeId, action.text)
+                val rect = service.type(action.nodeId, action.text, allowed)
                 if (rect != null) trace("type", bounds = rect)
                 CompletableFuture.completedFuture(rect != null)
             }
             is ScreenAction.Key -> {
-                val applied = service.systemKey(action.key)
+                val applied = service.systemKey(action.key, allowed)
                 if (applied) trace("navigate")
                 CompletableFuture.completedFuture(applied)
             }

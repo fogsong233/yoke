@@ -42,9 +42,12 @@ internal class ScreenCaptureManager(
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
+    private var latestImage: Image? = null
+    private var latestTimestamp = 0L
     private var scratch = ByteBuffer.allocate(0)
     private var callback: MediaProjection.Callback? = null
     private val endBurst = Runnable { updateDemand() }
+    private val flushFrame = Runnable { flushAvailableFrame() }
 
     private data class SnapshotRequest(
         val tier: SurfaceTier,
@@ -88,7 +91,7 @@ internal class ScreenCaptureManager(
 
     fun watch(owner: String, tier: SurfaceTier) {
         worker.post {
-            pacer.watch(owner, tier)
+            if (pacer.watch(owner, tier) && latestImage != null) pacer.offerFrame(SystemClock.elapsedRealtime())
             updateDemand()
         }
     }
@@ -151,12 +154,14 @@ internal class ScreenCaptureManager(
     fun isCurrent(generation: Long) = generation == epoch.get()
 
     private fun updateDemand() {
+        worker.removeCallbacks(flushFrame)
         val active = projection ?: return
         if (!isCurrent(activeGeneration)) return
         pending.removeAll { request ->
             (!request.allowed() || request.future.isCancelled).also { if (it) request.future.complete(null) }
         }
-        val wanted = pacer.wantsCapture(SystemClock.elapsedRealtime(), pending.isNotEmpty())
+        val now = SystemClock.elapsedRealtime()
+        val wanted = pacer.wantsCapture(now, pending.isNotEmpty())
         if (!wanted) {
             detachReader()
             return
@@ -167,10 +172,18 @@ internal class ScreenCaptureManager(
         val scale = minOf(1.0, 1280.0 / width, 2160.0 / height)
         val w = (width * scale).roundToInt().coerceAtLeast(1)
         val h = (height * scale).roundToInt().coerceAtLeast(1)
-        if (reader?.width == w && reader?.height == h) return
+        if (reader?.width == w && reader?.height == h) {
+            if (latestImage != null) {
+                val next = pacer.nextFrameAt(now)
+                if (next != null) worker.postDelayed(flushFrame, (next - now).coerceAtLeast(0))
+            }
+            return
+        }
         try {
+            val resized = reader != null
             detachReader()
-            val next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            if (resized) pacer.refresh()
+            val next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
             reader = next
             next.setOnImageAvailableListener(::onImage, worker)
             val existing = display
@@ -189,38 +202,47 @@ internal class ScreenCaptureManager(
     private fun onImage(source: ImageReader) {
         if (source !== reader || !isCurrent(activeGeneration)) return
         val image = source.acquireLatestImage() ?: return
+        latestImage?.close()
+        latestImage = image
+        latestTimestamp = System.currentTimeMillis()
+        pacer.offerFrame(SystemClock.elapsedRealtime())
+        flushAvailableFrame(newImage = true)
+    }
+
+    private fun flushAvailableFrame(newImage: Boolean = false) {
+        val image = latestImage ?: return
+        if (!isCurrent(activeGeneration)) return
         try {
-            image.use {
-                val now = SystemClock.elapsedRealtime()
-                val due = pacer.due(now)
-                val shots = pending.filter { it.allowed() && !it.future.isCancelled }
-                if (due.isEmpty() && shots.isEmpty()) return@use
-                val bitmap = bitmap(image)
-                try {
-                    for (tier in (due + shots.map { it.tier }).distinct()) {
-                        val current = shots.filter { it.tier == tier }
-                        val scale = minOf(1.0, tier.width.toDouble() / bitmap.width)
-                        val sized = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt(),
-                            (bitmap.height * scale).roundToInt().coerceAtLeast(1), true)
-                        try {
-                            val changed = tier in due && pacer.sampled(tier, now, fingerprint(sized))
-                            if (changed || current.isNotEmpty()) {
-                                val result = encode(sized, tier)
-                                if (changed && isCurrent(activeGeneration)) frame(activeGeneration, result)
-                                current.forEach {
-                                    pending.remove(it)
-                                    it.future.complete(result.takeIf { _ -> it.allowed() })
-                                }
+            val now = SystemClock.elapsedRealtime()
+            val due = pacer.due(now)
+            val shots = if (newImage) pending.filter { it.allowed() && !it.future.isCancelled } else emptyList()
+            if (due.isEmpty() && shots.isEmpty()) return
+            val bitmap = bitmap(image)
+            try {
+                for (tier in (due + shots.map { it.tier }).distinct()) {
+                    val current = shots.filter { it.tier == tier }
+                    val scale = minOf(1.0, tier.width.toDouble() / bitmap.width)
+                    val sized = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt(),
+                        (bitmap.height * scale).roundToInt().coerceAtLeast(1), true)
+                    try {
+                        val changed = tier in due && pacer.sampled(tier, now, fingerprint(sized))
+                        if (changed || current.isNotEmpty()) {
+                            val result = encode(sized, tier)
+                            if (changed && isCurrent(activeGeneration)) frame(activeGeneration, result)
+                            current.forEach {
+                                pending.remove(it)
+                                it.future.complete(result.takeIf { _ -> it.allowed() })
                             }
-                        } finally {
-                            if (sized !== bitmap) sized.recycle()
                         }
+                    } finally {
+                        if (sized !== bitmap) sized.recycle()
                     }
-                } finally {
-                    bitmap.recycle()
                 }
+            } finally {
+                bitmap.recycle()
             }
         } catch (_: RuntimeException) {
+            discardFrame()
             pending.toList().forEach { it.future.complete(null) }
             pending.clear()
         } finally {
@@ -286,13 +308,21 @@ internal class ScreenCaptureManager(
                     scaled = smaller
                 }
             }
-            return ScreenFrame(tier, System.currentTimeMillis(), scaled.width, scaled.height, output.toByteArray())
+            return ScreenFrame(tier, latestTimestamp, scaled.width, scaled.height, output.toByteArray())
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }
     }
 
+    private fun discardFrame() {
+        latestImage?.close()
+        latestImage = null
+        pacer.discardFrame()
+    }
+
     private fun detachReader() {
+        worker.removeCallbacks(flushFrame)
+        discardFrame()
         val previous = reader ?: return
         reader = null
         runCatching { display?.surface = null }

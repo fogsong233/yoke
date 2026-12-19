@@ -14,11 +14,17 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Message
+import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import java.io.File
 import java.util.Base64
 import java.util.UUID
@@ -27,9 +33,21 @@ import kotlin.concurrent.thread
 import org.json.JSONObject
 
 internal class AndroidNodeService : Service() {
-    private class Client(val reply: Messenger, val id: String, var visible: Boolean) {
+    private class Client(val reply: Messenger, val id: String, var visible: Boolean, val lifetime: ParcelFileDescriptor) {
         lateinit var death: IBinder.DeathRecipient
-        @Volatile var connected = true
+        @Volatile var closed = false
+        val connected: Boolean get() {
+            if (closed || !lifetime.fileDescriptor.valid()) return false
+            val poll = StructPollfd().apply {
+                fd = lifetime.fileDescriptor
+                events = OsConstants.POLLIN.toShort()
+            }
+            return try {
+                Os.poll(arrayOf(poll), 0) == 0 && !closed
+            } catch (_: ErrnoException) {
+                false
+            }
+        }
         var requestedTier: SurfaceTier? = null
         val viewer = SurfaceViewer()
         var lastSnapshot: Long? = null
@@ -44,7 +62,7 @@ internal class AndroidNodeService : Service() {
     private class TreeGrant(val uri: Uri)
 
     private val main = Handler(Looper.getMainLooper())
-    private val ipc = Messenger(Handler(Looper.getMainLooper(), ::receive))
+    private val ipc = Messenger(Handler(main.looper, ::receive))
     private val queryWorker = Executors.newFixedThreadPool(2)
     private val clients = mutableMapOf<IBinder, Client>()
     private lateinit var store: NodeStore
@@ -161,16 +179,18 @@ internal class AndroidNodeService : Service() {
         return START_STICKY
     }
 
+    @Suppress("DEPRECATION")
     private fun receive(msg: Message): Boolean {
         if (destroyed) return true
         val reply = msg.replyTo ?: return false
         val data = msg.data
         val page = data.getString("page")
-        val client = clients[reply.binder]?.takeIf { it.id == page }
+        val client = clients[reply.binder]?.takeIf { it.id == page && it.connected }
         try {
             when (msg.what) {
                 NodeIpc.DESCRIBE -> send(reply, NodeIpc.READY) { putString("hostId", hostId) }
-                NodeIpc.CONNECT -> connect(reply, requireNotNull(page), data.getBoolean("visible"))
+                NodeIpc.CONNECT -> connect(reply, requireNotNull(page), data.getBoolean("visible"),
+                    requireNotNull(data.getParcelable<ParcelFileDescriptor>(NodeIpc.LIFETIME)))
                 NodeIpc.DISCONNECT -> if (client != null) disconnect(client)
                 NodeIpc.PACKET -> if (client != null) {
                     val text = data.getString("text") ?: data.getByteArray("bytes")?.decodeUtf8()
@@ -205,23 +225,43 @@ internal class AndroidNodeService : Service() {
         return true
     }
 
-    private fun connect(reply: Messenger, page: String, visible: Boolean) {
-        if (clients[reply.binder]?.id == page) return
-        clients[reply.binder]?.let(::disconnect)
-        require(clients.size < 4 && page.length <= 64 && clients.values.none { it.id == page })
-        val client = Client(reply, page, visible)
-        client.death = IBinder.DeathRecipient {
-            client.connected = false
-            main.post { if (clients[reply.binder] === client) disconnect(client) }
+    private fun connect(reply: Messenger, page: String, visible: Boolean, lifetime: ParcelFileDescriptor) {
+        val client = Client(reply, page, visible, lifetime)
+        try {
+            if (clients[reply.binder]?.let { it.id == page && it.connected } == true) return
+            require(client.connected)
+            clients.values.filter { !it.connected }.forEach(::disconnect)
+            clients[reply.binder]?.let(::disconnect)
+            require(clients.size < 4 && page.length <= 64 && clients.values.none { it.id == page })
+            client.death = IBinder.DeathRecipient {
+                client.closed = true
+                main.post { disconnect(client) }
+            }
+            reply.binder.linkToDeath(client.death, 0)
+            clients[reply.binder] = client
+            try {
+                // The pipe delivers page closure even when Binder cannot enqueue a revoke or unbind.
+                main.looper.queue.addOnFileDescriptorEventListener(lifetime.fileDescriptor,
+                    OnFileDescriptorEventListener.EVENT_INPUT or OnFileDescriptorEventListener.EVENT_ERROR) { _, _ ->
+                    disconnect(client)
+                    0
+                }
+            } catch (error: RuntimeException) {
+                disconnect(client)
+                throw error
+            }
+            send(client, state(client))
+        } finally {
+            if (clients[reply.binder] !== client) runCatching { lifetime.close() }
         }
-        reply.binder.linkToDeath(client.death, 0)
-        clients[reply.binder] = client
-        send(client, state(client))
     }
 
     private fun disconnect(client: Client) {
+        if (clients[client.reply.binder] !== client) return
         clients.remove(client.reply.binder)
-        client.connected = false
+        client.closed = true
+        runCatching { main.looper.queue.removeOnFileDescriptorEventListener(client.lifetime.fileDescriptor) }
+        runCatching { client.lifetime.close() }
         runCatching { client.reply.binder.unlinkToDeath(client.death, 0) }
         if (consent?.client === client) consent = null
         leases.revoke(owner = client.id)
@@ -406,14 +446,14 @@ internal class AndroidNodeService : Service() {
     }
 
     private fun snapshot(client: Client) {
-        val watch = requireNotNull(client.viewer.snapshotWatch()) { "Server snapshot requires a server watch" }
+        val watch = requireNotNull(client.viewer.snapshotWatch()) { "Snapshot requires an active watch" }
         val generation = capture.generation()
         fun valid() = client.connected && client.viewer.watch === watch && capture.isCurrent(generation)
         require(projection) { "Screen capture is unavailable" }
         val now = SystemClock.elapsedRealtime()
         require(client.lastSnapshot?.let { now - it >= 250 } ?: true) { "Snapshot requested too quickly" }
         client.lastSnapshot = now
-        capture.snapshot(SurfaceTier.SERVER, ::valid).whenComplete { frame, _ ->
+        capture.snapshot(watch.tier, ::valid).whenComplete { frame, _ ->
             main.post {
                 if (valid() && projection) {
                     if (frame == null) fail(client, "Screen capture is unavailable")

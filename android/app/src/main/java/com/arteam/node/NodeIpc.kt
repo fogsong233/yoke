@@ -18,5 +18,6 @@ internal object NodeIpc {
     const val NATIVE_STATUS = 10
     const val FRAME_ACK = 11
     const val VISIBILITY = 12
+    const val LIFETIME = "lifetime"
     const val PAYLOAD_LIMIT = 196_608
 }

@@ -122,7 +122,7 @@ internal class SurfaceViewer {
 
     fun clearPending() { pending = null }
 
-    fun snapshotWatch() = watch?.takeIf { it.tier == SurfaceTier.SERVER }
+    fun snapshotWatch() = watch
 
     fun offer(delivery: Delivery): Delivery? {
         if (inFlight != null) {
@@ -148,13 +148,19 @@ internal class FramePacer {
     private var human = false
     private var lastHumanInput: Long? = null
 
-    private data class Sample(var time: Long? = null, var fingerprint: Long? = null)
+    private data class Sample(
+        var time: Long? = null,
+        var fingerprint: Long? = null,
+        var initial: Boolean = true,
+        var pending: Boolean = false,
+    )
 
-    fun watch(owner: String, tier: SurfaceTier) {
-        if (watchers[owner] == tier) return
+    fun watch(owner: String, tier: SurfaceTier): Boolean {
+        if (watchers[owner] == tier) return false
         unwatch(owner)
         watchers[owner] = tier
-        groups.getOrPut(tier, ::Sample).fingerprint = null
+        if (tier != SurfaceTier.SERVER) groups.getOrPut(tier, ::Sample).initial = true
+        return true
     }
 
     fun unwatch(owner: String) {
@@ -173,29 +179,43 @@ internal class FramePacer {
     }
 
     fun hasStreamingDemand(now: Long): Boolean =
-        streamActive(now) && groups.keys.any { it != SurfaceTier.SERVER }
+        groups.isNotEmpty() && (streamActive(now) || groups.values.any { it.initial || it.pending })
 
     fun wantsCapture(now: Long, requested: Boolean) = requested || hasStreamingDemand(now)
 
-    fun due(now: Long): List<SurfaceTier> = if (streamActive(now)) {
-        groups.filter { (tier, sample) ->
-            val fps = if (human) tier.takeoverFps else tier.watchFps
-            fps > 0 && (sample.time?.let { now - it >= ceil(1_000 / fps).toLong() } ?: true)
-        }.keys.toList()
-    } else {
-        emptyList()
+    fun offerFrame(now: Long) {
+        val active = streamActive(now)
+        groups.values.forEach { if (active || it.initial) it.pending = true }
+    }
+
+    fun due(now: Long): List<SurfaceTier> = groups.filter { (tier, sample) ->
+        sample.pending && nextSample(tier, sample, now) <= now
+    }.keys.toList()
+
+    fun nextFrameAt(now: Long): Long? = groups.entries.filter { it.value.pending }
+        .minOfOrNull { (tier, sample) -> nextSample(tier, sample, now) }
+
+    private fun nextSample(tier: SurfaceTier, sample: Sample, now: Long): Long {
+        val fps = if (human) tier.takeoverFps else tier.watchFps
+        return sample.time?.plus(ceil(1_000 / fps).toLong()) ?: now
     }
 
     fun sampled(tier: SurfaceTier, now: Long, fingerprint: Long): Boolean {
         val sample = groups[tier] ?: return false
         sample.time = now
-        if (sample.fingerprint == fingerprint) return false
+        val changed = sample.initial || sample.fingerprint != fingerprint
+        sample.initial = false
+        sample.pending = false
         sample.fingerprint = fingerprint
-        return true
+        return changed
     }
 
     fun refresh() {
-        groups.values.forEach { it.fingerprint = null }
+        groups.replaceAll { _, _ -> Sample() }
+    }
+
+    fun discardFrame() {
+        groups.values.forEach { it.pending = false }
     }
 
     private fun streamActive(now: Long) =

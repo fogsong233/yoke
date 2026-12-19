@@ -89,11 +89,11 @@ internal class ArteamAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun click(id: String): ScreenBounds? = withNode(id) { node ->
-        bounds(node).takeIf { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+    fun click(id: String, allowed: () -> Boolean): ScreenBounds? = withNode(id) { node ->
+        bounds(node).takeIf { allowed() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
     }
 
-    fun type(id: String?, text: String): ScreenBounds? {
+    fun type(id: String?, text: String, allowed: () -> Boolean): ScreenBounds? {
         fun enter(node: AccessibilityNodeInfo): ScreenBounds? {
             if (!node.isEditable || !node.isEnabled) return null
             val edit = if (id != null || node.isShowingHint()) TextEdit(text, text.length)
@@ -101,7 +101,7 @@ internal class ArteamAccessibilityService : AccessibilityService() {
                 if (node.isPassword && !node.text.isNullOrEmpty()) return null
                 editText(node.text?.toString().orEmpty(), node.textSelectionStart, node.textSelectionEnd, text)
             }
-            return setText(node, edit)
+            return setText(node, edit, allowed)
         }
         if (id != null) return withNode(id, ::enter)
         val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
@@ -112,50 +112,50 @@ internal class ArteamAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun systemKey(key: String): Boolean {
+    fun systemKey(key: String, allowed: () -> Boolean): Boolean {
         val action = when (key.lowercase(Locale.ROOT)) {
             "back", "escape", "browserback" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
             "recents", "appswitch" -> GLOBAL_ACTION_RECENTS
-            "enter" -> return enterKey()
-            "backspace", "delete" -> return deleteKey(key.equals("backspace", ignoreCase = true))
+            "enter" -> return enterKey(allowed)
+            "backspace", "delete" -> return deleteKey(key.equals("backspace", ignoreCase = true), allowed)
             else -> return false
         }
-        return performGlobalAction(action)
+        return allowed() && performGlobalAction(action)
     }
 
-    private fun deleteKey(backward: Boolean): Boolean {
+    private fun deleteKey(backward: Boolean, allowed: () -> Boolean): Boolean {
         val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
         return try {
             if (!node.isEditable || !node.isEnabled || node.isPassword || node.isShowingHint()) return false
             val original = node.text?.toString().orEmpty()
             val edit = editText(original, node.textSelectionStart, node.textSelectionEnd, "", backward)
-            edit.text != original && setText(node, edit) != null
+            edit.text != original && setText(node, edit, allowed) != null
         } finally {
             node.recycle()
         }
     }
 
-    private fun setText(node: AccessibilityNodeInfo, edit: TextEdit): ScreenBounds? {
+    private fun setText(node: AccessibilityNodeInfo, edit: TextEdit, allowed: () -> Boolean): ScreenBounds? {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, edit.text)
         }
-        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return null
+        if (!allowed() || !node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return null
         val selection = Bundle().apply {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, edit.caret)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, edit.caret)
         }
-        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection)
+        if (allowed()) node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection)
         return bounds(node)
     }
 
     private fun AccessibilityNodeInfo.isShowingHint(): Boolean = isShowingHintText
 
-    private fun enterKey(): Boolean {
+    private fun enterKey(allowed: () -> Boolean): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
         val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
         return try {
-            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            allowed() && node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         } finally {
             node.recycle()
         }
@@ -171,9 +171,9 @@ internal class ArteamAccessibilityService : AccessibilityService() {
         val future = CompletableFuture<Boolean>()
         gesture = future
         future.whenComplete { _, _ -> if (gesture === future) gesture = null }
-        val count = if (from == to) 1 else ((duration + 49) / 50).toInt()
-        fun step(index: Int, old: GestureDescription.StrokeDescription?, previous: ScreenPoint) {
-            val continueAction = allowed()
+        val count = ((duration + 49) / 50).toInt()
+        fun step(index: Int, old: GestureDescription.StrokeDescription?, previous: ScreenPoint, releasing: Boolean = false) {
+            val continueAction = !releasing && allowed()
             if (!continueAction && old == null) {
                 future.complete(false)
                 return
@@ -184,10 +184,15 @@ internal class ArteamAccessibilityService : AccessibilityService() {
             } else previous
             val path = Path().apply { moveTo(previous.x, previous.y); lineTo(end.x, end.y) }
             val more = continueAction && index < count
-            val time = if (continueAction) (duration / count).coerceAtLeast(1) else 1L
+            val time = if (continueAction) duration * index / count - duration * (index - 1) / count else 1L
             val stroke = old?.continueStroke(path, 0, time, more)
                 ?: GestureDescription.StrokeDescription(path, 0, time, more)
-            val accepted = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(),
+            val description = GestureDescription.Builder().addStroke(stroke).build()
+            if (continueAction && !allowed()) {
+                step(index, old, previous, releasing = true)
+                return
+            }
+            val accepted = dispatchGesture(description,
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription) {
                         if (more && !future.isDone) step(index + 1, stroke, end)

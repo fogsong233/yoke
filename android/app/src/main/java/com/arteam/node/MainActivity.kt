@@ -19,6 +19,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.text.InputType
 import android.view.Gravity
@@ -38,6 +39,7 @@ import android.widget.Toast
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.io.IOException
 import java.net.URI
 import java.util.Base64
 import java.util.Locale
@@ -61,14 +63,17 @@ internal data class CenterAddress(val url: String, val origin: String) {
 
 @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
 internal class MainActivity : Activity() {
-    private data class Page(val id: String, val document: String, val bridge: JavaScriptReplyProxy)
+    private data class Page(
+        val id: String, val document: String, val bridge: JavaScriptReplyProxy, val lifetime: ParcelFileDescriptor,
+    )
 
     private val preferences by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
-    private val reply = Messenger(Handler(Looper.getMainLooper(), ::receive))
+    private val main = Handler(Looper.getMainLooper())
+    private val reconnect = Runnable(::bindNode)
     private val guide by lazy { DeviceSetupGuide(this) }
     private lateinit var layout: FrameLayout
-    private var service: Messenger? = null
-    private var bound = false
+    private var connection: NodeConnection? = null
+    private var closing = false
     private var hostId: String? = null
     private var center: CenterAddress? = null
     private var webView: WebView? = null
@@ -77,22 +82,26 @@ internal class MainActivity : Activity() {
     private var consentDialog: AlertDialog? = null
     private var visible = false
     private var resumed = false
-    private val connection = object : ServiceConnection {
+    private inner class NodeConnection : ServiceConnection {
+        val reply = Messenger(Handler(main.looper) { if (connection === this) receive(it) else true })
+        var service: Messenger? = null
+
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (connection !== this) return
             service = Messenger(binder)
             send(NodeIpc.DESCRIBE)
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            service = null
-            closePage()
-            hostId = null
+            dropBinding(this)
         }
 
         override fun onBindingDied(name: ComponentName) {
-            onServiceDisconnected(name)
-            if (bound) unbindService(this)
-            bound = bindService(Intent(this@MainActivity, AndroidNodeService::class.java), this, BIND_AUTO_CREATE)
+            dropBinding(this)
+        }
+
+        override fun onNullBinding(name: ComponentName) {
+            dropBinding(this)
         }
     }
 
@@ -107,7 +116,7 @@ internal class MainActivity : Activity() {
         }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END))
         center = preferences.getString("center", null)?.let(CenterAddress::parse)
         startNode(NodeIpc.START)
-        bound = bindService(Intent(this, AndroidNodeService::class.java), connection, BIND_AUTO_CREATE)
+        bindNode()
         if (center == null || intent.action == NodeIpc.OPEN_SETTINGS) showSettings()
     }
 
@@ -192,11 +201,7 @@ internal class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val destination = CenterAddress.parse(request.url.toString())
-                if (destination?.origin == address.origin) {
-                    closePage()
-                    return false
-                }
-                closePage()
+                if (destination?.origin == address.origin) return false
                 if (request.url.scheme in setOf("https", "http")) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url).addCategory(Intent.CATEGORY_BROWSABLE)) }
                 }
@@ -204,7 +209,7 @@ internal class MainActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                closePage()
+                if (view === webView) closePage()
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -242,12 +247,24 @@ internal class MainActivity : Activity() {
             val current = page
             if (current != null && current.document != document) return
             if (current == null) {
+                val (reader, writer) = try {
+                    ParcelFileDescriptor.createPipe()
+                } catch (_: IOException) {
+                    runCatching { bridge.postMessage(jsonArray(listOf("disconnect")).toString()) }
+                    return
+                }
                 val id = UUID.randomUUID().toString()
-                page = Page(id, document, bridge)
-                if (!send(NodeIpc.CONNECT) {
-                    putString("page", id)
-                    putBoolean("visible", visible)
-                }) {
+                page = Page(id, document, bridge, writer)
+                val sent = try {
+                    send(NodeIpc.CONNECT) {
+                        putString("page", id)
+                        putBoolean("visible", visible)
+                        putParcelable(NodeIpc.LIFETIME, reader)
+                    }
+                } finally {
+                    runCatching { reader.close() }
+                }
+                if (!sent) {
                     closePage()
                     return
                 }
@@ -284,17 +301,24 @@ internal class MainActivity : Activity() {
         runCatching { page.bridge.postMessage(message.toString()) }.isSuccess
 
     private fun closePage() {
-        val current = page ?: return
-        page = null
+        val current = detachPage() ?: return
         send(NodeIpc.DISCONNECT) { putString("page", current.id) }
-        consentDialog?.dismiss()
+    }
+
+    private fun detachPage(): Page? {
+        val current = page ?: return null
+        page = null
+        runCatching { current.lifetime.close() }
         post(current, jsonArray(listOf("disconnect")))
+        consentDialog?.dismiss()
+        return current
     }
 
     private fun askConsent(data: Bundle) {
         val current = page?.takeIf { it.id == data.getString("page") } ?: return
         val id = data.getString("consent") ?: return
         fun respond(allowed: Boolean) {
+            if (page !== current) return
             send(NodeIpc.CONFIRM) {
                 putString("page", current.id)
                 putString("consent", id)
@@ -444,15 +468,35 @@ internal class MainActivity : Activity() {
         startForegroundService(intent)
     }
 
+    private fun bindNode() {
+        if (closing || connection != null) return
+        val next = NodeConnection()
+        connection = next
+        val intent = Intent(this, AndroidNodeService::class.java)
+        if (!bindService(intent, next, BIND_AUTO_CREATE)) dropBinding(next)
+    }
+
+    private fun dropBinding(binding: NodeConnection) {
+        if (connection !== binding) return
+        connection = null
+        hostId = null
+        binding.service = null
+        detachPage()
+        unbindService(binding)
+        if (!closing) main.postDelayed(reconnect, 250)
+    }
+
     private fun send(what: Int, data: Bundle.() -> Unit = {}): Boolean {
-        val target = service ?: return false
+        val binding = connection ?: return false
+        val target = binding.service ?: return false
         return try {
             target.send(Message.obtain(null, what).apply {
-                replyTo = reply
+                replyTo = binding.reply
                 this.data = Bundle().apply(data)
             })
             true
         } catch (_: RemoteException) {
+            dropBinding(binding)
             false
         }
     }
@@ -469,10 +513,12 @@ internal class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        closing = true
+        main.removeCallbacks(reconnect)
         settingsDialog?.dismiss()
         consentDialog?.dismiss()
         disposeWebView()
-        if (bound) unbindService(connection)
+        connection?.let(::dropBinding)
         super.onDestroy()
     }
 

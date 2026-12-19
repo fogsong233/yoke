@@ -29,6 +29,7 @@ android {
     }
 
     testOptions.unitTests.all {
+        it.jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
         it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
         it.systemProperty("maven.repo.local", gradle.gradleUserHomeDir.resolve("robolectric-artifacts").absolutePath)
     }
