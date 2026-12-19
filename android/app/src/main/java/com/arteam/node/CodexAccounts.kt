@@ -15,7 +15,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class CodexSelection(val model: String? = null, val effort: String? = null) {
+    // The Center's long-context variant shares its provider model and reasoning levels.
+    val baseModel: String? get() = model?.removeSuffix("[1m]")
+
     fun wire() = json("model" to model, "effort" to effort)
+
+    // DeviceSettings uses optional strings. A JSON null makes RemoteHost reject registration.
+    fun projects() = JSONObject().also { values ->
+        model?.let { values.put("model", it) }
+        effort?.let { values.put("effort", it) }
+    }
 
     companion object {
         fun parse(value: JSONObject?) = CodexSelection(value?.string("model"), value?.string("effort"))
@@ -68,11 +77,12 @@ internal data class CodexCatalog(val account: CodexAccount?, val models: List<Co
     fun defaultModel(): CodexModel? = models.firstOrNull { it.default }
 
     fun selectedModel(selection: CodexSelection): CodexModel? =
-        models.firstOrNull { it.name == selection.model } ?: defaultModel()
+        models.firstOrNull { it.name == selection.baseModel } ?: defaultModel()
 
     fun resolve(selection: CodexSelection): CodexSelection {
         val model = selectedModel(selection) ?: return if (models.isEmpty()) selection else CodexSelection()
-        return CodexSelection(model.name, selection.effort?.takeIf { it in model.efforts } ?: model.defaultEffort)
+        val name = if (selection.baseModel == model.name) selection.model else model.name
+        return CodexSelection(name, selection.effort?.takeIf { it in model.efforts } ?: model.defaultEffort)
     }
 }
 

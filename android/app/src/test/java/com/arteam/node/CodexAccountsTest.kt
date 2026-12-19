@@ -102,6 +102,9 @@ class CodexAccountsTest {
         assertEquals(listOf("other-model", "default-model"), catalog.models.map { it.name })
         assertEquals(CodexSelection("default-model", "medium"), catalog.resolve(CodexSelection()))
         assertEquals(CodexSelection("other-model", "high"), catalog.resolve(CodexSelection("other-model", "high")))
+        val longContext = CodexSelection("other-model[1m]", "high")
+        assertEquals("other-model", catalog.selectedModel(longContext)?.name)
+        assertEquals(longContext, catalog.resolve(longContext))
         assertEquals(CodexSelection("default-model", "medium"), catalog.resolve(CodexSelection("retired", "ultra")))
     }
 }
