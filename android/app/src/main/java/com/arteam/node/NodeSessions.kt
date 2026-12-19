@@ -1,0 +1,252 @@
+package com.arteam.node
+
+import android.os.Handler
+import android.util.Log
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
+
+internal class NodeSessions(
+    private val main: Handler,
+    private val store: NodeStore,
+    private val paths: RuntimePaths,
+    private val driver: ComputerUse,
+    private val documents: ScopedDocuments,
+    private val progress: (Boolean, String) -> Unit,
+    private val message: (NodeMessage) -> Unit,
+) : AutoCloseable {
+    private data class TurnInput(val workspace: String, val request: String, val text: String)
+
+    private class Work(
+        val permit: LeasePermit?,
+        val connected: () -> Boolean,
+        val input: TurnInput?,
+    ) {
+        val active = AtomicBoolean(true)
+        val accepted = CompletableFuture<NodeMessage>()
+        var duplicateWaiters = 0
+        var prompt: NodeMessage? = null
+        var threadId: String? = null
+        var turnId: String? = null
+        var finished = false
+    }
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private val runtime = AtomicReference<CodexRuntime?>()
+    private val closed = AtomicBoolean()
+    private val roots by lazy { writeAndroidCaBundle(paths.caBundle) }
+    private var running: Work? = null
+    val busy: Boolean get() = running != null
+
+    init {
+        worker.execute { store.recoverInterrupted() }
+    }
+
+    fun submit(
+        workspaceId: String,
+        requestId: String,
+        prompt: String,
+        permit: LeasePermit?,
+        connected: () -> Boolean,
+        reply: (JSONObject) -> Unit,
+    ) {
+        val input = TurnInput(workspaceId, requestId, prompt)
+        val current = running
+        if (current != null) {
+            val existing = store.existingPrompt(workspaceId, requestId, prompt)
+            if (existing != null) {
+                reply(accepted(existing, duplicate = true))
+                return
+            }
+            check(current.input == input) { "A Codex task is already active" }
+            check(current.duplicateWaiters < 8) { "Too many duplicate requests" }
+            current.duplicateWaiters++
+            current.accepted.whenComplete { stored, error ->
+                main.post {
+                    if (error == null) reply(accepted(stored, duplicate = true))
+                    else reply(json("type" to "node_error", "error" to "Could not persist the prompt"))
+                }
+            }
+            return
+        }
+        val work = begin(permit, connected, "正在启动 Codex", input)
+        worker.execute {
+            try {
+                val (stored, fresh) = store.beginTurn(workspaceId, requestId, prompt)
+                main.post { reply(accepted(stored, duplicate = !fresh)) }
+                work.accepted.complete(stored)
+                if (!fresh) {
+                    finish(work, null)
+                    return@execute
+                }
+                work.prompt = stored
+                changed(stored)
+                val current = open(work)
+                val savedThreadId = store.threadId(workspaceId)
+                val threadId = openAndroidThread(current::request, paths.home.absolutePath, savedThreadId) {
+                    changed(store.reportMissingRollout(stored))
+                }
+                store.setThreadId(workspaceId, threadId)
+                work.threadId = threadId
+                check(work.active.get()) { "Turn was stopped" }
+                val turn = current.request("turn/start", json(
+                    "threadId" to threadId,
+                    "clientUserMessageId" to stored.msgId,
+                    "environments" to jsonArray(emptyList()),
+                    "input" to jsonArray(listOf(json("type" to "text", "text" to prompt, "text_elements" to jsonArray(emptyList())))),
+                )).optJSONObject("turn")
+                work.turnId = requireNotNull(turn?.string("id")) { "Codex returned no turn ID" }
+                main.post { if (running === work) progress(true, "Codex 正在处理任务") }
+            } catch (error: Exception) {
+                work.accepted.completeExceptionally(error)
+                val reason = reason(error, work)
+                if (work.prompt == null) main.post { reply(json("type" to "node_error", "error" to reason)) }
+                finish(work, reason)
+            }
+        }
+    }
+
+    fun login(key: String, reply: (String) -> Unit) {
+        val work = begin(null, { false }, "正在配置 Codex 账号")
+        worker.execute {
+            try {
+                val current = open(work)
+                current.request("account/login/start", json("type" to "apiKey", "apiKey" to key))
+                main.post { reply("Codex API 密钥已保存") }
+                finish(work, null)
+            } catch (_: Exception) {
+                main.post { reply("Codex 登录失败。请检查设备是否包含 ARM64 运行时和网络是否可用。") }
+                finish(work, "Codex sign-in failed")
+            }
+        }
+    }
+
+    private fun begin(permit: LeasePermit?, connected: () -> Boolean, status: String, input: TurnInput? = null): Work {
+        check(!closed.get() && running == null) { "A Codex task is already active" }
+        return Work(permit, connected, input).also {
+            running = it
+            progress(true, status)
+        }
+    }
+
+    private fun accepted(stored: NodeMessage, duplicate: Boolean) =
+        json("type" to "node_turn_accepted", "message" to stored.wire(), "duplicate" to duplicate)
+
+    private fun open(work: Work): CodexRuntime {
+        runtime.getAndSet(null)?.let {
+            it.close()
+            it.awaitStop()
+        }
+        check(work.active.get() && !closed.get()) { "Task was stopped" }
+        require(paths.binary.isFile) { "Codex ARM64 runtime is missing. Package it with scripts/fetch-codex-android.mjs." }
+        roots
+        val proxy = LocalProxy(LocalProxy.OPENAI_DOMAINS, { Log.i("ArteamNode", it) })
+        val scope = ToolScope(work.permit) { work.active.get() && work.connected() && !closed.get() }
+        val mcp = try {
+            LocalMcpServer(driver, documents, scope)
+        } catch (error: Exception) {
+            proxy.close()
+            throw error
+        }
+        val current = CodexRuntime(paths, proxy, mcp,
+            { notification -> schedule { event(work, notification) } },
+            { schedule { finish(work, "Codex exited before the turn finished") } })
+        runtime.set(current)
+        check(work.active.get() && !closed.get()) {
+            current.close()
+            "Task was stopped"
+        }
+        current.initialize()
+        return current
+    }
+
+    private fun event(work: Work, event: RpcFrame.Notification) {
+        if (work.finished || work.threadId == null || event.params.string("threadId") != work.threadId) return
+        when (event.method) {
+            "item/completed" -> {
+                if (event.params.string("turnId") != work.turnId) return
+                val item = event.params.optJSONObject("item") ?: return
+                if (item.string("type") != "agentMessage") return
+                val id = item.string("id") ?: return
+                val body = item.string("text") ?: return
+                val prompt = work.prompt ?: return
+                try {
+                    store.assistant(prompt.workspaceId, id, body).forEach(::changed)
+                } catch (_: Exception) {
+                    runtime.get()?.close()
+                    finish(work, "Could not persist the Codex response")
+                }
+            }
+            "turn/completed" -> {
+                val turn = event.params.optJSONObject("turn") ?: return
+                if (turn.string("id") != work.turnId) return
+                val error = when (turn.string("status")) {
+                    "completed" -> null
+                    "interrupted" -> "Codex turn was interrupted"
+                    else -> "Codex turn failed"
+                }
+                finish(work, error)
+            }
+        }
+    }
+
+    private fun finish(work: Work, error: String?) {
+        if (work.finished) return
+        work.finished = true
+        work.active.set(false)
+        try {
+            work.prompt?.let { store.finishTurn(it, error)?.let(::changed) }
+        } finally {
+            main.post {
+                if (running === work) {
+                    running = null
+                    progress(false, if (error == null) "等待本地任务" else "上一个 Codex 任务已结束")
+                }
+            }
+        }
+    }
+
+    private fun changed(record: NodeMessage) {
+        main.post { if (!closed.get()) message(record) }
+    }
+
+    private fun reason(error: Exception, work: Work): String = when {
+        !work.active.get() -> "Codex task was stopped"
+        !paths.binary.isFile -> "Codex ARM64 runtime is missing. Package it with scripts/fetch-codex-android.mjs."
+        error is IllegalArgumentException -> error.message ?: "Invalid Codex request"
+        else -> "Codex could not start or resume this turn"
+    }
+
+    private fun schedule(task: () -> Unit) {
+        try {
+            worker.execute(task)
+        } catch (_: RejectedExecutionException) {
+            if (!closed.get()) throw IllegalStateException("Codex worker is closed")
+        }
+    }
+
+    fun interrupt() {
+        val work = running ?: return
+        work.active.set(false)
+        runtime.get()?.close()
+        schedule { finish(work, "Codex task was stopped") }
+    }
+
+    fun releaseIdle() {
+        if (!busy) runtime.get()?.close()
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        interrupt()
+        runtime.get()?.close()
+        worker.shutdown()
+    }
+
+    fun awaitClose() {
+        worker.awaitTermination(50, java.util.concurrent.TimeUnit.SECONDS)
+    }
+}

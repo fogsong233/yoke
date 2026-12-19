@@ -1,0 +1,253 @@
+package com.arteam.node
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+
+@Suppress("DEPRECATION")
+internal class ArteamAccessibilityService : AccessibilityService() {
+    private data class CachedNode(val node: AccessibilityNodeInfo, val signature: List<Any?>)
+
+    private val nodes = mutableMapOf<String, CachedNode>()
+    private var foregroundPackage: String? = null
+    private var gesture: CompletableFuture<Boolean>? = null
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        changed?.invoke(true)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            foregroundPackage = event.packageName?.toString()
+        }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        ) clearTree()
+    }
+
+    override fun onInterrupt() {
+        clearTree()
+        changed?.invoke(false)
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        disconnect()
+        super.onDestroy()
+    }
+
+    fun snapshot(): AccessibleTree {
+        clearTree()
+        val root = rootInActiveWindow ?: return AccessibleTree(emptyList(), false)
+        val nonce = UUID.randomUUID().toString()
+        return compactTree(root, { node, path ->
+            val id = "$nonce:$path"
+            if (node.isVisibleToUser) nodes[id] = CachedNode(AccessibilityNodeInfo.obtain(node), signature(node))
+            AccessibleNode(id, node.text?.toString(), node.contentDescription?.toString(), node.className?.toString(),
+                node.isClickable, node.isEditable, node.isEnabled, node.isVisibleToUser, node.isPassword, bounds(node))
+        }, { node, limit ->
+            (0 until node.childCount).asSequence().mapNotNull { index ->
+                node.getChild(index)?.let { index to it }
+            }.take(limit).toList()
+        }, { it.recycle() })
+    }
+
+    fun controlWindowAllowed(): Boolean {
+        val activeRoot = rootInActiveWindow
+        val activePackage = activeRoot?.packageName?.toString() ?: foregroundPackage
+        activeRoot?.recycle()
+        if (activePackage == null || activePackage == packageName || activePackage in PROTECTED_PACKAGES) return false
+        val windows = windows
+        try {
+            return windows.none { window ->
+                if (window.type != AccessibilityWindowInfo.TYPE_SYSTEM || (!window.isActive && !window.isFocused)) {
+                    false
+                } else {
+                    val root = window.root
+                    val protected = root?.packageName?.toString()?.let { it in PROTECTED_PACKAGES } ?: true
+                    root?.recycle()
+                    protected
+                }
+            }
+        } finally {
+            windows.forEach { it.recycle() }
+        }
+    }
+
+    fun click(id: String): ScreenBounds? = withNode(id) { node ->
+        bounds(node).takeIf { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+    }
+
+    fun type(id: String?, text: String): ScreenBounds? {
+        fun enter(node: AccessibilityNodeInfo): ScreenBounds? {
+            if (!node.isEditable || !node.isEnabled) return null
+            val edit = if (id != null || node.isShowingHint()) TextEdit(text, text.length)
+            else {
+                if (node.isPassword && !node.text.isNullOrEmpty()) return null
+                editText(node.text?.toString().orEmpty(), node.textSelectionStart, node.textSelectionEnd, text)
+            }
+            return setText(node, edit)
+        }
+        if (id != null) return withNode(id, ::enter)
+        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        return try {
+            enter(node)
+        } finally {
+            node.recycle()
+        }
+    }
+
+    fun systemKey(key: String): Boolean {
+        val action = when (key.lowercase(Locale.ROOT)) {
+            "back", "escape", "browserback" -> GLOBAL_ACTION_BACK
+            "home" -> GLOBAL_ACTION_HOME
+            "recents", "appswitch" -> GLOBAL_ACTION_RECENTS
+            "enter" -> return enterKey()
+            "backspace", "delete" -> return deleteKey(key.equals("backspace", ignoreCase = true))
+            else -> return false
+        }
+        return performGlobalAction(action)
+    }
+
+    private fun deleteKey(backward: Boolean): Boolean {
+        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        return try {
+            if (!node.isEditable || !node.isEnabled || node.isPassword || node.isShowingHint()) return false
+            val original = node.text?.toString().orEmpty()
+            val edit = editText(original, node.textSelectionStart, node.textSelectionEnd, "", backward)
+            edit.text != original && setText(node, edit) != null
+        } finally {
+            node.recycle()
+        }
+    }
+
+    private fun setText(node: AccessibilityNodeInfo, edit: TextEdit): ScreenBounds? {
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, edit.text)
+        }
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return null
+        val selection = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, edit.caret)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, edit.caret)
+        }
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection)
+        return bounds(node)
+    }
+
+    private fun AccessibilityNodeInfo.isShowingHint(): Boolean = isShowingHintText
+
+    private fun enterKey(): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        return try {
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        } finally {
+            node.recycle()
+        }
+    }
+
+    fun gesture(
+        from: ScreenPoint,
+        to: ScreenPoint,
+        duration: Long,
+        allowed: () -> Boolean,
+    ): CompletableFuture<Boolean> {
+        if (gesture != null || !allowed()) return CompletableFuture.completedFuture(false)
+        val future = CompletableFuture<Boolean>()
+        gesture = future
+        future.whenComplete { _, _ -> if (gesture === future) gesture = null }
+        val count = if (from == to) 1 else ((duration + 49) / 50).toInt()
+        fun step(index: Int, old: GestureDescription.StrokeDescription?, previous: ScreenPoint) {
+            val continueAction = allowed()
+            if (!continueAction && old == null) {
+                future.complete(false)
+                return
+            }
+            val end = if (continueAction) {
+                val ratio = index.toFloat() / count
+                ScreenPoint(from.x + (to.x - from.x) * ratio, from.y + (to.y - from.y) * ratio)
+            } else previous
+            val path = Path().apply { moveTo(previous.x, previous.y); lineTo(end.x, end.y) }
+            val more = continueAction && index < count
+            val time = if (continueAction) (duration / count).coerceAtLeast(1) else 1L
+            val stroke = old?.continueStroke(path, 0, time, more)
+                ?: GestureDescription.StrokeDescription(path, 0, time, more)
+            val accepted = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(),
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription) {
+                        if (more && !future.isDone) step(index + 1, stroke, end)
+                        else future.complete(continueAction && allowed())
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription) {
+                        future.complete(false)
+                    }
+                }, null)
+            if (!accepted) future.complete(false)
+        }
+        step(1, null, from)
+        return future
+    }
+
+    private fun withNode(id: String, action: (AccessibilityNodeInfo) -> ScreenBounds?): ScreenBounds? {
+        val ref = nodes[id] ?: return null
+        val node = ref.node
+        if (!node.refresh() || !node.isVisibleToUser || !node.isEnabled || signature(node) != ref.signature) return null
+        val active = rootInActiveWindow ?: return null
+        val matches = try {
+            node.windowId == active.windowId && node.packageName == active.packageName
+        } finally {
+            active.recycle()
+        }
+        return if (matches) action(node) else null
+    }
+
+    private fun clearTree() {
+        nodes.values.forEach { it.node.recycle() }
+        nodes.clear()
+    }
+
+    private fun disconnect() {
+        clearTree()
+        gesture?.complete(false)
+        if (instance === this) {
+            instance = null
+            changed?.invoke(false)
+        }
+    }
+
+    private fun signature(node: AccessibilityNodeInfo): List<Any?> = listOf(
+        node.windowId, node.viewIdResourceName, node.className?.toString(), bounds(node),
+        if (node.isPassword) null else node.text?.toString(), node.contentDescription?.toString(),
+    )
+
+    private fun bounds(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen).let {
+        ScreenBounds(it.left, it.top, it.width(), it.height())
+    }
+
+    companion object {
+        private val PROTECTED_PACKAGES = setOf(
+            "android", "com.android.systemui", "com.android.settings", "com.android.packageinstaller",
+            "com.google.android.packageinstaller", "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+        )
+        var instance: ArteamAccessibilityService? = null
+            private set
+        var changed: ((Boolean) -> Unit)? = null
+    }
+}

@@ -1,0 +1,330 @@
+package com.arteam.node
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.CRC32
+import kotlin.math.roundToInt
+
+@Suppress("DEPRECATION")
+internal fun displayMetrics(context: Context): DisplayMetrics = DisplayMetrics().apply {
+    context.getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(this)
+}
+
+internal class ScreenCaptureManager(
+    private val context: Context,
+    private val frame: (Long, ScreenFrame) -> Unit,
+    private val permissionChanged: (Long, Boolean) -> Unit,
+) : AutoCloseable {
+    private val thread = HandlerThread("android-surface-capture").apply { start() }
+    private val worker = Handler(thread.looper)
+    private val pacer = FramePacer()
+    private val epoch = AtomicLong()
+    private var activeGeneration = 0L
+    private val pending = mutableListOf<SnapshotRequest>()
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private var scratch = ByteBuffer.allocate(0)
+    private var callback: MediaProjection.Callback? = null
+    private val endBurst = Runnable { updateDemand() }
+
+    private data class SnapshotRequest(
+        val tier: SurfaceTier,
+        val allowed: () -> Boolean,
+        val future: CompletableFuture<ScreenFrame?>,
+    )
+
+    fun authorize(data: Intent) {
+        val generation = epoch.incrementAndGet()
+        worker.post {
+            if (!isCurrent(generation)) return@post
+            clearProjection()
+            activeGeneration = generation
+            try {
+                val manager = context.getSystemService(MediaProjectionManager::class.java)
+                val next = requireNotNull(manager.getMediaProjection(Activity.RESULT_OK, data))
+                projection = next
+                val listener = object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        if (projection === next) invalidateProjection()
+                    }
+
+                    override fun onCapturedContentResize(width: Int, height: Int) {
+                        if (projection === next) updateDemand()
+                    }
+                }
+                callback = listener
+                next.registerCallback(listener, worker)
+                pacer.refresh()
+                permissionChanged(generation, true)
+                updateDemand()
+            } catch (_: Exception) {
+                invalidateProjection()
+            }
+        }
+    }
+
+    fun screenChanged() {
+        worker.post(::updateDemand)
+    }
+
+    fun watch(owner: String, tier: SurfaceTier) {
+        worker.post {
+            pacer.watch(owner, tier)
+            updateDemand()
+        }
+    }
+
+    fun unwatch(owner: String) {
+        worker.post {
+            pacer.unwatch(owner)
+            updateDemand()
+        }
+    }
+
+    fun humanControl(enabled: Boolean) {
+        worker.post {
+            pacer.humanControl(enabled, SystemClock.elapsedRealtime())
+            worker.removeCallbacks(endBurst)
+            if (enabled) worker.postDelayed(endBurst, 2_000)
+            updateDemand()
+        }
+    }
+
+    fun humanInput() {
+        worker.post {
+            pacer.humanInput(SystemClock.elapsedRealtime())
+            worker.removeCallbacks(endBurst)
+            worker.postDelayed(endBurst, 2_000)
+            updateDemand()
+        }
+    }
+
+    fun snapshot(tier: SurfaceTier, allowed: () -> Boolean): CompletableFuture<ScreenFrame?> {
+        val future = CompletableFuture<ScreenFrame?>()
+        val generation = generation()
+        val valid = { isCurrent(generation) && allowed() }
+        val posted = worker.post {
+            if (projection == null || activeGeneration != generation || pending.size >= 8 || !valid()) {
+                future.complete(null)
+            } else {
+                val request = SnapshotRequest(tier, valid, future)
+                pending.add(request)
+                updateDemand()
+                worker.postDelayed({
+                    if (pending.remove(request)) {
+                        future.complete(null)
+                        updateDemand()
+                    }
+                }, 2_500)
+            }
+        }
+        if (!posted) future.complete(null)
+        return future
+    }
+
+    fun stop() {
+        val generation = epoch.incrementAndGet()
+        worker.post { if (isCurrent(generation)) clearProjection() }
+    }
+
+    fun generation() = epoch.get()
+
+    fun isCurrent(generation: Long) = generation == epoch.get()
+
+    private fun updateDemand() {
+        val active = projection ?: return
+        if (!isCurrent(activeGeneration)) return
+        pending.removeAll { request ->
+            (!request.allowed() || request.future.isCancelled).also { if (it) request.future.complete(null) }
+        }
+        val wanted = pacer.wantsCapture(SystemClock.elapsedRealtime(), pending.isNotEmpty())
+        if (!wanted) {
+            detachReader()
+            return
+        }
+        val metrics = displayMetrics(context)
+        val width = metrics.widthPixels.coerceAtLeast(1)
+        val height = metrics.heightPixels.coerceAtLeast(1)
+        val scale = minOf(1.0, 1280.0 / width, 2160.0 / height)
+        val w = (width * scale).roundToInt().coerceAtLeast(1)
+        val h = (height * scale).roundToInt().coerceAtLeast(1)
+        if (reader?.width == w && reader?.height == h) return
+        try {
+            detachReader()
+            val next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            reader = next
+            next.setOnImageAvailableListener(::onImage, worker)
+            val existing = display
+            if (existing == null) {
+                display = active.createVirtualDisplay("Arteam surface", w, h, metrics.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.surface, null, worker)
+            } else {
+                existing.resize(w, h, metrics.densityDpi)
+                existing.surface = next.surface
+            }
+        } catch (_: RuntimeException) {
+            invalidateProjection()
+        }
+    }
+
+    private fun onImage(source: ImageReader) {
+        if (source !== reader || !isCurrent(activeGeneration)) return
+        val image = source.acquireLatestImage() ?: return
+        try {
+            image.use {
+                val now = SystemClock.elapsedRealtime()
+                val due = pacer.due(now)
+                val shots = pending.filter { it.allowed() && !it.future.isCancelled }
+                if (due.isEmpty() && shots.isEmpty()) return@use
+                val bitmap = bitmap(image)
+                try {
+                    for (tier in (due + shots.map { it.tier }).distinct()) {
+                        val current = shots.filter { it.tier == tier }
+                        val scale = minOf(1.0, tier.width.toDouble() / bitmap.width)
+                        val sized = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt(),
+                            (bitmap.height * scale).roundToInt().coerceAtLeast(1), true)
+                        try {
+                            val changed = tier in due && pacer.sampled(tier, now, fingerprint(sized))
+                            if (changed || current.isNotEmpty()) {
+                                val result = encode(sized, tier)
+                                if (changed && isCurrent(activeGeneration)) frame(activeGeneration, result)
+                                current.forEach {
+                                    pending.remove(it)
+                                    it.future.complete(result.takeIf { _ -> it.allowed() })
+                                }
+                            }
+                        } finally {
+                            if (sized !== bitmap) sized.recycle()
+                        }
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        } catch (_: RuntimeException) {
+            pending.toList().forEach { it.future.complete(null) }
+            pending.clear()
+        } finally {
+            updateDemand()
+        }
+    }
+
+    private fun bitmap(image: Image): Bitmap {
+        val plane = image.planes[0]
+        val source = plane.buffer
+        val rowBytes = image.width * 4
+        val rowStride = plane.rowStride
+        require(plane.pixelStride == 4 && rowStride >= rowBytes)
+        val buffer = buffer(rowBytes * image.height)
+        repeat(image.height) { row ->
+            source.limit(source.capacity())
+            source.position(row * rowStride)
+            source.limit(row * rowStride + rowBytes)
+            buffer.put(source)
+        }
+        buffer.flip()
+        return Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888).apply {
+            copyPixelsFromBuffer(buffer)
+        }
+    }
+
+    private fun buffer(bytes: Int): ByteBuffer {
+        if (scratch.capacity() < bytes) scratch = ByteBuffer.allocate(bytes)
+        scratch.clear()
+        return scratch
+    }
+
+    private fun fingerprint(bitmap: Bitmap): Long {
+        val buffer = buffer(bitmap.byteCount)
+        bitmap.copyPixelsToBuffer(buffer)
+        return CRC32().apply {
+            update(bitmap.width)
+            update(bitmap.height)
+            update(buffer.array(), 0, buffer.position())
+        }.value
+    }
+
+    private fun encode(bitmap: Bitmap, tier: SurfaceTier): ScreenFrame {
+        val output = ByteArrayOutputStream()
+        var scaled = bitmap
+        var quality = when (tier) {
+            SurfaceTier.DIRECT -> 55
+            SurfaceTier.RELAY -> 45
+            SurfaceTier.SERVER -> 40
+        }
+        try {
+            while (true) {
+                output.reset()
+                check(scaled.compress(Bitmap.CompressFormat.JPEG, quality, output))
+                if (output.size() <= 40 * 1024) break
+                if (quality > 30) {
+                    quality -= 10
+                } else {
+                    val smaller = Bitmap.createScaledBitmap(scaled, (scaled.width * 0.75).toInt().coerceAtLeast(1),
+                        (scaled.height * 0.75).toInt().coerceAtLeast(1), true)
+                    check(smaller !== scaled)
+                    if (scaled !== bitmap) scaled.recycle()
+                    scaled = smaller
+                }
+            }
+            return ScreenFrame(tier, System.currentTimeMillis(), scaled.width, scaled.height, output.toByteArray())
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
+    }
+
+    private fun detachReader() {
+        val previous = reader ?: return
+        reader = null
+        runCatching { display?.surface = null }
+        previous.close()
+    }
+
+    private fun invalidateProjection() {
+        val next = activeGeneration + 1
+        val current = epoch.compareAndSet(activeGeneration, next)
+        if (current) permissionChanged(next, false)
+        clearProjection()
+    }
+
+    private fun clearProjection() {
+        detachReader()
+        display?.release()
+        display = null
+        val old = projection
+        projection = null
+        callback?.let { old?.unregisterCallback(it) }
+        callback = null
+        old?.stop()
+        pending.forEach { it.future.complete(null) }
+        pending.clear()
+        scratch = ByteBuffer.allocate(0)
+    }
+
+    override fun close() {
+        epoch.incrementAndGet()
+        worker.post {
+            clearProjection()
+            thread.quit()
+        }
+    }
+}

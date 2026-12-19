@@ -1,0 +1,89 @@
+package com.arteam.node
+
+import java.util.UUID
+
+internal enum class LeaseHolder(val wire: String) {
+    AI("ai"), HUMAN("human");
+
+    companion object {
+        fun parse(value: String) = entries.firstOrNull { it.wire == value }
+            ?: throw IllegalArgumentException("Unknown lease holder")
+    }
+}
+
+internal data class LeasePermit(val owner: String, val leaseId: String, val holder: LeaseHolder)
+
+internal data class ControlLease(
+    val permit: LeasePermit,
+    val workspaceId: String?,
+    val grantedAt: Long,
+    val expiresAt: Long,
+    val deadline: Long,
+) {
+    fun wire() = json(
+        "leaseId" to permit.leaseId,
+        "holder" to permit.holder.wire,
+        "grantedAt" to grantedAt,
+        "expiresAt" to expiresAt,
+    ).apply { workspaceId?.let { put("workspaceId", it) } }
+}
+
+internal class ControlLeases(
+    private val elapsed: () -> Long,
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val changed: (ControlLease?) -> Unit = {},
+) {
+    private var lease: ControlLease? = null
+
+    fun current(): ControlLease? {
+        if (lease?.let { elapsed() >= it.deadline } == true) revoke()
+        return lease
+    }
+
+    fun grant(
+        owner: String,
+        holder: LeaseHolder,
+        workspaceId: String?,
+        ttlMs: Long,
+        prepare: () -> Unit = {},
+    ): ControlLease {
+        require(ttlMs > 0) { "Lease duration must be positive" }
+        val existing = current()
+        require(existing?.permit?.holder != LeaseHolder.HUMAN ||
+            (holder == LeaseHolder.HUMAN && existing.permit.owner == owner)
+        ) { "A human already holds control" }
+        prepare()
+        val ttl = ttlMs.coerceAtMost(MAX_TTL_MS)
+        val grantedAt = wallClock()
+        val fresh = ControlLease(
+            LeasePermit(owner, UUID.randomUUID().toString(), holder),
+            workspaceId,
+            grantedAt,
+            grantedAt + ttl,
+            elapsed() + ttl,
+        )
+        lease = fresh
+        changed(fresh)
+        return fresh
+    }
+
+    fun permits(permit: LeasePermit): Boolean = current()?.permit == permit
+
+    fun forTurn(owner: String, workspaceId: String): LeasePermit? = current()?.takeIf {
+        it.permit.owner == owner && it.permit.holder == LeaseHolder.AI &&
+            (it.workspaceId == null || it.workspaceId == workspaceId)
+    }?.permit
+
+    fun revoke(owner: String? = null, leaseId: String? = null): Boolean {
+        val existing = lease ?: return false
+        if (owner != null && existing.permit.owner != owner) return false
+        if (leaseId != null && existing.permit.leaseId != leaseId) return false
+        lease = null
+        changed(null)
+        return true
+    }
+
+    companion object {
+        const val MAX_TTL_MS = 5 * 60_000L
+    }
+}

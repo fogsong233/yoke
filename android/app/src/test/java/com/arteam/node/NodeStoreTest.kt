@@ -1,0 +1,85 @@
+package com.arteam.node
+
+import android.app.Application
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class NodeStoreTest {
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+
+    @Test fun messageThreadAndOutboxRecoverWithoutResubmittingInterruptedTurn() {
+        val name = "recover.db"
+        val original = NodeStore(app, name)
+        val host: String
+        val prompt: NodeMessage
+        val assistant: NodeMessage
+        original.use {
+            host = it.hostId()
+            val (message, created) = it.beginTurn("alpha", "prompt-id", "hello")
+            assertTrue(created)
+            prompt = message
+            assertEquals(message to false, it.beginTurn("alpha", "prompt-id", "hello"))
+            assertThrows(IllegalArgumentException::class.java) { it.beginTurn("alpha", "prompt-id", "changed") }
+            it.setThreadId("alpha", "codex-thread")
+            assistant = it.assistant("alpha", "codex-item", "world").single()
+            assertEquals(assistant, it.assistant("alpha", "codex-item", "world").single())
+            assertTrue(assistant.seq > prompt.seq)
+            assertFalse(it.acknowledge(prompt.seq, assistant.msgId))
+            assertTrue(it.acknowledge(prompt.seq, prompt.msgId))
+        }
+        NodeStore(app, name).use {
+            assertEquals(host, it.hostId())
+            assertEquals("codex-thread", it.threadId("alpha"))
+            val interrupted = it.recoverInterrupted().single()
+            assertEquals("system", interrupted.role)
+            assertTrue(interrupted.seq > assistant.seq)
+            assertEquals(emptyList<NodeMessage>(), it.recoverInterrupted())
+            assertEquals(listOf(prompt, assistant, interrupted), it.history("alpha", 0L))
+            assertEquals(listOf(assistant, interrupted), it.pendingSync())
+            assertEquals(listOf(interrupted), it.pendingSync(assistant.seq))
+            assertEquals(prompt to false, it.beginTurn("alpha", "prompt-id", "hello"))
+            assertFalse(it.acknowledge(prompt.seq, prompt.msgId))
+        }
+    }
+
+    @Test fun concurrentDuplicatesConvergeAndSequenceIsGlobalAcrossWorkspaces() {
+        NodeStore(app, "sequence.db").use { store ->
+            val executor = Executors.newFixedThreadPool(4)
+            try {
+                val jobs = List(8) { Callable { store.beginTurn("a", "same-key", "one") } }
+                val results = executor.invokeAll(jobs).map { it.get(5, TimeUnit.SECONDS) }
+                assertEquals(1, results.count { it.second })
+                val one = results.first().first
+                assertTrue(results.all { it.first == one })
+                assertEquals(one, store.existingPrompt("a", "same-key", "one"))
+                assertNull(store.finishTurn(one))
+                val other = store.beginTurn("b", "same-key", "two").first
+                assertNotEquals(one.msgId, other.msgId)
+                assertTrue(other.seq > one.seq)
+                assertEquals(listOf(other), store.history("b", 0L))
+                assertEquals(listOf(one, other), store.pendingSync())
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+    }
+
+    @Test fun aConflictingThreadIdDoesNotRemoveAnotherWorkspaceMapping() {
+        NodeStore(app, "threads.db").use { store ->
+            store.setThreadId("a", "first")
+            store.setThreadId("b", "second")
+            assertThrows(android.database.sqlite.SQLiteConstraintException::class.java) { store.setThreadId("b", "first") }
+            assertEquals("first", store.threadId("a"))
+            assertEquals("second", store.threadId("b"))
+        }
+    }
+}

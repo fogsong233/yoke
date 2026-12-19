@@ -1,0 +1,93 @@
+package com.arteam.node
+
+import java.io.ByteArrayInputStream
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+
+class CodexRuntimeTest {
+    @Test fun readsCodexJsonLinesIncludingUtf8AndStringRequestIds() {
+        val stream = ByteArrayInputStream(
+            ("{\"id\":1,\"result\":{\"userAgent\":\"codex-cli/0.177.3\"}}\r\n" +
+                "{\"id\":\"req-2\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{}}\n" +
+                "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"agentMessage\",\"text\":\"你好😀\"}}}\n" +
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"message\":\"closed\"}}\n").toByteArray(),
+        )
+        fun next() = rpcFrame(requireNotNull(stream.line(4_096)).toByteArray(Charsets.ISO_8859_1).decodeUtf8())
+        assertEquals("codex-cli/0.177.3", (next() as RpcFrame.Response).result?.getString("userAgent"))
+        assertEquals("req-2", (next() as RpcFrame.Request).id)
+        assertEquals("你好😀", (next() as RpcFrame.Notification).params.getJSONObject("item").getString("text"))
+        assertEquals("closed", (next() as RpcFrame.Response).error?.getString("message"))
+        assertNull(stream.line(4_096))
+    }
+
+    @Test fun rejectsInvalidFramesAndBoundsLineMemory() {
+        assertNull(rpcFrame("unstructured log"))
+        assertNull(rpcFrame("{\"jsonrpc\":\"1.0\",\"method\":\"ping\"}"))
+        assertNull(rpcFrame("{\"id\":1}"))
+        assertThrows(IllegalArgumentException::class.java) {
+            ByteArrayInputStream("123456789\n".toByteArray()).line(4)
+        }
+    }
+
+    @Test fun injectsPrivateDirectoriesAuthenticatedProxyAndMcpConfiguration() {
+        val paths = RuntimePaths(File("archives/libcodex.so"), File("home"), File("codex"), File("temp"), File("roots.pem"))
+        val endpoint = McpEndpoint("http://127.0.0.1:1234/mcp", "private-bearer")
+        val proxy = "http://codex:secret@127.0.0.1:3456"
+        val env = runtimeEnvironment(paths, proxy, endpoint)
+        assertEquals(paths.home.absolutePath, env["HOME"])
+        assertEquals(paths.codexHome.absolutePath, env["CODEX_HOME"])
+        assertEquals(paths.temp.absolutePath, env["TMPDIR"])
+        assertEquals(proxy, env["HTTP_PROXY"])
+        assertEquals(proxy, env["HTTPS_PROXY"])
+        assertEquals("127.0.0.1,localhost", env["NO_PROXY"])
+        assertEquals(paths.caBundle.absolutePath, env["CODEX_CA_CERTIFICATE"])
+        assertEquals("private-bearer", env["ARTEAM_MCP_TOKEN"])
+        val command = runtimeCommand(paths, endpoint)
+        assertEquals(listOf(paths.binary.absolutePath, "app-server", "--listen", "stdio://"), command.take(4))
+        assertTrue(command.contains("default_permissions=\"arteam_android\""))
+        assertTrue(command.any { it.contains("\":root\"=\"deny\"") })
+        assertTrue(command.contains("view_image"))
+        assertTrue(command.contains("approval_policy=\"never\""))
+        assertTrue(command.contains("mcp_servers.android.url=\"${endpoint.url}\""))
+        assertTrue(command.contains("mcp_servers.android.bearer_token_env_var=\"ARTEAM_MCP_TOKEN\""))
+        assertFalse(command.any { "private-bearer" in it || "secret" in it })
+    }
+
+    @Test fun onlyExactMissingRolloutAllowsANewRestrictedThread() {
+        val calls = mutableListOf<String>()
+        var notices = 0
+        val thread = openAndroidThread({ method, params ->
+            calls.add(method)
+            assertEquals("arteam_android", params.getString("permissions"))
+            assertEquals("gpt-5.4-mini", params.getString("model"))
+            if (method == "thread/resume") throw CodexRpcError(-32600, "no rollout found for thread id old")
+            assertEquals(0, params.getJSONArray("environments").length())
+            threadResult("new")
+        }, "/app/home", "old") { notices++ }
+        assertEquals("new", thread)
+        assertEquals(listOf("thread/resume", "thread/start"), calls)
+        assertEquals(1, notices)
+        assertThrows(CodexRpcError::class.java) {
+            openAndroidThread({ _, _ -> throw CodexRpcError(-32001, "no rollout found for thread id old") },
+                "/app/home", "old") { error("Must not reopen") }
+        }
+    }
+
+    @Test fun requiresVerifiedProfileAndTheExpectedResumedThread() {
+        assertEquals("old", openAndroidThread({ _, _ -> threadResult("old") }, "/app/home", "old") {})
+        assertThrows(IllegalStateException::class.java) {
+            openAndroidThread({ _, _ -> threadResult("wrong") }, "/app/home", "old") {}
+        }
+        assertThrows(IllegalStateException::class.java) {
+            openAndroidThread({ _, _ -> threadResult("new").put("sandbox", json("type" to "dangerFullAccess")) },
+                "/app/home", null) {}
+        }
+    }
+
+    private fun threadResult(id: String) = json(
+        "thread" to json("id" to id), "approvalPolicy" to "never",
+        "activePermissionProfile" to json("id" to "arteam_android"),
+        "sandbox" to json("type" to "readOnly", "networkAccess" to false),
+    )
+}
