@@ -95,6 +95,11 @@ function adjacentTab(tabs: Tab[], key: string, available: Tab[], rememberedBoard
   return neighbors.map((tab) => survivors.get(tabKey(tab))).find((tab) => tab !== undefined);
 }
 
+function hasForegroundRoute(route: Route) {
+  const hash = routeHash(route);
+  return hash !== "#/" && hash === routeHash({ ...route, workspace: undefined, board: undefined });
+}
+
 export function useEditorTabs({ nav, server, controllers: { session, inspector } }: ThemeProps) {
   const [storedTabs, setTabs] = useState(readTabs);
   const [revealRequests, setRevealRequests] = useState(0);
@@ -199,11 +204,11 @@ export function useEditorTabs({ nav, server, controllers: { session, inspector }
       previous.workspace === route.workspace;
     const invalidBoard = missingProject || removedBoardWorkspace;
     const surviving = invalidBoard ? available : tabs;
-    const returningFromDevices =
+    const returningFromForeground =
       surviving.length > 0 &&
-      previous?.devices &&
+      previous !== undefined &&
       !!(previous.workspace || previous.board) &&
-      routeHash(previous) === "#/devices" &&
+      hasForegroundRoute(previous) &&
       routeHash(route) === "#/";
     if (surviving !== storedTabs) setTabs(surviving);
     if (detached) nav.patch({ board: undefined }, "replace");
@@ -222,16 +227,16 @@ export function useEditorTabs({ nav, server, controllers: { session, inspector }
       }
     } else if (
       invalidBoard ||
-      (!route.board && !activeWs && (route.workspace || restoring || returningFromDevices))
+      (!route.board && !activeWs && (route.workspace || restoring || returningFromForeground))
     ) {
       const remembered = activeWs?.id ?? readSetting("activeWsId");
-      const resumed = returningFromDevices
+      const resumed = returningFromForeground
         ? surviving.find((tab) =>
             tab.kind === "workspace" ? tab.id === previous.workspace : tab.id === previous.board,
           )
         : undefined;
       const preferred =
-        invalidBoard || (restoring && !route.workspace) || returningFromDevices
+        invalidBoard || (restoring && !route.workspace) || returningFromForeground
           ? surviving.find((tab) => tab.kind === "workspace" && tab.id === remembered)
           : undefined;
       const neighbor =
@@ -248,11 +253,8 @@ export function useEditorTabs({ nav, server, controllers: { session, inspector }
         const fallback = workspaces.get(remembered ?? "") ?? sortedWorkspaces[0];
         if (fallback) next = workspaceTab(fallback.id);
       }
-      if (next || invalidBoard || route.workspace) {
-        const hash = routeHash(route);
-        const layer = routeHash({ ...route, workspace: undefined, board: undefined });
-        navigateTo(next, hash === layer && hash !== "#/" ? "restore" : "replace");
-      }
+      if (next || invalidBoard || route.workspace)
+        navigateTo(next, hasForegroundRoute(route) ? "restore" : "replace");
     }
   }, [
     server.initialized,

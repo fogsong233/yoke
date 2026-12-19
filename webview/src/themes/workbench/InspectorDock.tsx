@@ -76,9 +76,15 @@ export function InspectorDock({
   const [dragWidth, setDragWidth] = useState<number>();
   const drag = useRef<{ pointer: number; x: number; width: number } | undefined>(undefined);
   const root = useRef<HTMLElement>(null);
+  const devicesTab = useRef<HTMLButtonElement>(null);
   const tabId = useId();
   const width = dragWidth ?? boundedWidth(inspector.filesWidth ?? DEFAULT_WIDTH);
   const tasks = workCount(inspector.tasks.sessions);
+
+  useLayoutEffect(() => {
+    if (view === "devices" && document.activeElement?.closest(".wb-board"))
+      devicesTab.current?.focus({ preventScroll: true });
+  }, [view]);
 
   useEffect(() => {
     if (localMax !== view) setLocalMax(undefined);
@@ -257,6 +263,7 @@ export function InspectorDock({
               <button
                 key={id}
                 id={`${tabId}-${id}`}
+                ref={id === "devices" ? devicesTab : undefined}
                 role="tab"
                 aria-label={count ? `${label} ${count}` : undefined}
                 aria-selected={id === view}
