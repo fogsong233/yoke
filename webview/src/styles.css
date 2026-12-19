@@ -2307,9 +2307,18 @@ button.action-target:hover {
 .btn-abort:hover {
   filter: brightness(1.1);
 }
-/* Fixed-width primary slot so Send ↔ Queue morphing causes no layout shift. */
+/* Fixed-width primary slot so Send ↔ Steer morphing causes no layout shift. */
 .btn-primary-slot {
   min-width: 78px;
+}
+.btn-queue-slot {
+  background: var(--bg-tertiary) !important;
+  color: var(--text-secondary) !important;
+  border: 1px solid var(--border-strong) !important;
+}
+.btn-queue-slot:hover:not(:disabled) {
+  background: var(--bg-hover) !important;
+  color: var(--text-primary) !important;
 }
 .input-row .btn-icon {
   display: none;
@@ -3295,7 +3304,8 @@ button.action-target:hover {
   .input-row .btn-icon {
     display: inline;
   }
-  .btn-primary-slot {
+  .btn-primary-slot,
+  .btn-queue-slot {
     min-width: 34px;
   }
   .btn-attach {

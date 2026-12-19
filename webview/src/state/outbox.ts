@@ -165,6 +165,7 @@ export class Outbox {
       quote?.agentId,
       quote?.content,
       message.images?.map(({ name, url }) => [name, url]),
+      ...(message.delivery === "queue" ? ["queue"] : []),
     ]);
     let key: string;
     const persistent = !!crypto.subtle;

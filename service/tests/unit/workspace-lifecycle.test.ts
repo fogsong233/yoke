@@ -95,7 +95,7 @@ describe("Workspace teardown", () => {
   it("dispose does not start a queued prompt and releases the sessions", async () => {
     const { ws, host, session } = makeWorkspace();
     await ws.sendMessage("running");
-    await ws.sendMessage("queued");
+    await ws.sendMessage("queued", undefined, undefined, undefined, undefined, "queue");
     ws.dispose();
     await tick();
     expect(session.sent).toEqual(["running"]);
@@ -119,7 +119,7 @@ describe("Workspace teardown", () => {
       onMessageDone: (_ws, id, status) => done.push(`${id}:${status}`),
     });
     await ws.sendMessage("go");
-    await ws.sendMessage("later");
+    await ws.sendMessage("later", undefined, undefined, undefined, undefined, "queue");
     const reply = ws.messages.find((m) => m.kind === "agent")!;
     const queued = ws.messages.find((m) => m.status === "queued")!;
 
@@ -220,7 +220,7 @@ describe("Workspace wake-ups", () => {
       await tick();
     };
     await ws.sendMessage("first");
-    await ws.sendMessage("queued");
+    await ws.sendMessage("queued", undefined, undefined, undefined, undefined, "queue");
     session.pendingWake = { prompt: "Check the runs.", reason: "runs" };
     session.due = true;
     session.emit("wakeDue");

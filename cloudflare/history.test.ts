@@ -437,3 +437,134 @@ void test("a project worker restores its original task, recent lead messages and
   assert.equal(restored.lastDelivered()[0].replies[0].id, "q91");
   assert.equal(store.message("w", "q44")!.content, "msg 44");
 });
+
+void test("Panel forwards delivery='steer' (default) and delivery='queue', rejects invalid values, and distinguishes queue receipts", async (t) => {
+  const { hosts, w, state } = fixture(t);
+  const host = hosts.get("a")!;
+  Object.defineProperty(host, "connected", { value: true, configurable: true });
+  const agent = w.addAgent("Claude", "claude-fable-5", "", "", { backend: "claude" });
+  Reflect.deleteProperty(host, "connected");
+  const store = new Store(state);
+  store.save(w);
+
+  const panel = new Panel(hosts, store);
+  const loaded = panel["workspaces"].get("w")!;
+  const entry = loaded.agents.get(agent.id)!;
+  let running = false;
+  const sent: string[] = [];
+  let interrupts = 0;
+  Object.defineProperty(host, "connected", { value: true, configurable: true });
+  Object.defineProperty(entry.session, "isRunning", {
+    get: () => running,
+    configurable: true,
+  });
+  Object.defineProperty(entry.session, "nativeSteer", {
+    get: () => false,
+    configurable: true,
+  });
+  entry.session.send = (prompt: string) => {
+    sent.push(prompt);
+    running = true;
+    return Promise.resolve();
+  };
+  entry.session.interrupt = () => {
+    interrupts++;
+    setTimeout(() => {
+      running = false;
+      entry.session.emit("event", { kind: "result", content: "", interrupted: true });
+      entry.session.emit("runState", "idle");
+    }, 0);
+    return Promise.resolve(true);
+  };
+
+  const frames: Array<Record<string, unknown>> = [];
+  const socket = {
+    readyState: 1,
+    send(data: string) {
+      frames.push(JSON.parse(data) as Record<string, unknown>);
+    },
+    close() {},
+  } as unknown as WebSocket;
+
+  panel.connect(socket, true);
+  await panel.receive(
+    socket,
+    JSON.stringify({
+      type: "send_message",
+      workspaceId: "w",
+      content: "first",
+      clientId: "11111111-1111-4111-8111-111111111111",
+    }),
+  );
+  assert.deepEqual(sent, ["first"]);
+
+  // Explicit delivery="queue" keeps running turn alive.
+  await panel.receive(
+    socket,
+    JSON.stringify({
+      type: "send_message",
+      workspaceId: "w",
+      content: "later",
+      delivery: "queue",
+      clientId: "22222222-2222-4222-8222-222222222222",
+    }),
+  );
+  assert.equal(interrupts, 0);
+  assert.deepEqual(sent, ["first"]);
+
+  // Reusing the queue clientId with default steer fails receipt digest check.
+  await panel.receive(
+    socket,
+    JSON.stringify({
+      type: "send_message",
+      workspaceId: "w",
+      content: "later",
+      clientId: "22222222-2222-4222-8222-222222222222",
+    }),
+  );
+  assert.equal(
+    frames.some(
+      (f) =>
+        f.type === "send_ack" &&
+        f.clientId === "22222222-2222-4222-8222-222222222222" &&
+        f.ok === false,
+    ),
+    true,
+  );
+
+  // Invalid delivery fails validation with send_ack ok:false.
+  await panel.receive(
+    socket,
+    JSON.stringify({
+      type: "send_message",
+      workspaceId: "w",
+      content: "bad",
+      delivery: "bogus",
+      clientId: "33333333-3333-4333-8333-333333333333",
+    }),
+  );
+  assert.equal(
+    frames.some(
+      (f) =>
+        f.type === "send_ack" &&
+        f.clientId === "33333333-3333-4333-8333-333333333333" &&
+        f.ok === false,
+    ),
+    true,
+  );
+  assert.equal(interrupts, 0);
+
+  // Default steer (omitted delivery) interrupts and sends immediately.
+  await panel.receive(
+    socket,
+    JSON.stringify({
+      type: "send_message",
+      workspaceId: "w",
+      content: "steer now",
+      clientId: "44444444-4444-4444-8444-444444444444",
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(interrupts, 1);
+  assert.deepEqual(sent, ["first", "steer now"]);
+});

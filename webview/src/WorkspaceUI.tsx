@@ -15,7 +15,7 @@ import {
 } from "./appearance";
 import { useFlag } from "./core/navigation";
 import { BRAND_NAME } from "./core/brand";
-import type { Workspace } from "./state/useServer";
+import type { MessageDelivery, Workspace } from "./state/useServer";
 import { agentState, pillLabel } from "./workspace/agents";
 import { SidePanel, useViewportWidth } from "./panels/SidePanel";
 import { Rail, type RailItem } from "./panels/Rail";
@@ -868,9 +868,9 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
     composer.changeText(el.value, el.selectionStart);
     resizeComposer(el);
   };
-  const handleSend = async () => {
+  const handleSend = async (delivery?: MessageDelivery) => {
     const el = textareaRef.current;
-    if (!(await composer.send()) || !el?.isConnected || el !== textareaRef.current) return;
+    if (!(await composer.send(delivery)) || !el?.isConnected || el !== textareaRef.current) return;
     if (expressive && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       el.closest(".input-row")?.animate?.(
         [
@@ -1529,6 +1529,31 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                     rows={1}
                   />
                   {(!expressive || floating) && stopActions}
+                  {targetBusy && !floating && (
+                    <button
+                      type="button"
+                      className="btn-queue-slot"
+                      onPointerDown={
+                        docked || expressive
+                          ? (e) => {
+                              if (e.button === 0 && document.activeElement === textareaRef.current)
+                                e.preventDefault();
+                            }
+                          : undefined
+                      }
+                      onClick={() => {
+                        void handleSend("queue");
+                      }}
+                      aria-label="Queue"
+                      disabled={!composer.canSend}
+                      title={`Queue for ${targetAgent?.name ?? "agent"} after current turn`}
+                    >
+                      <span className="btn-text">Queue</span>
+                      <span className="btn-icon" aria-hidden="true">
+                        {expressive ? <ThemeIcon name="queue" /> : "⇥"}
+                      </span>
+                    </button>
+                  )}
                   <button
                     className="btn-primary-slot"
                     onPointerDown={
@@ -1540,6 +1565,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                         : undefined
                     }
                     aria-hidden={floating || undefined}
+                    aria-label={sendingLabel ?? (targetBusy ? "Steer" : "Send")}
                     onClick={() => {
                       void handleSend();
                     }}
@@ -1547,25 +1573,17 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                     disabled={!composer.canSend}
                     title={
                       targetAgent && targetBusy
-                        ? `${targetAgent.name} is busy — message will run next`
+                        ? `Steer ${targetAgent.name} now`
                         : targetAgent && activeWs.agents.length > 1
                           ? `Send to ${targetAgent.name}`
                           : "Send"
                     }
                   >
                     <span className="btn-text">
-                      {sendingLabel ?? (targetBusy ? "Queue" : "Send")}
+                      {sendingLabel ?? (targetBusy ? "Steer" : "Send")}
                     </span>
                     <span className="btn-icon" aria-hidden="true">
-                      {sendingLabel ? (
-                        "…"
-                      ) : expressive ? (
-                        <ThemeIcon name={targetBusy ? "queue" : "send"} />
-                      ) : targetBusy ? (
-                        "⇥"
-                      ) : (
-                        "↑"
-                      )}
+                      {sendingLabel ? "…" : expressive ? <ThemeIcon name="send" /> : "↑"}
                     </span>
                   </button>
                 </Surface>

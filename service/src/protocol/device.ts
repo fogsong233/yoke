@@ -54,6 +54,7 @@ export function snapshot(s: HostSessionHandle) {
     state: { ...state, config: { ...state.config, providerEnv: undefined } },
     running: s.isRunning,
     runState: s.runState,
+    nativeSteer: !!s.steer,
     canSteer: !!s.steer && s.canSteer !== false,
     background: s.backgroundTaskList,
     wake: s.wake,

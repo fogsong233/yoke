@@ -74,7 +74,7 @@ export function Composer({ controllers, nav, server }: ThemeProps) {
       ? Math.min(100, Math.round((context.tokens / context.window) * 100))
       : null;
   const submit = () => void composer.send();
-  const sendLabel = composer.targetBusy ? "Queue" : "Send";
+  const sendLabel = composer.targetBusy ? "Steer" : "Send";
 
   return (
     <div className="wb-composer-dock" hidden={session.showingSent}>
@@ -283,6 +283,19 @@ export function Composer({ controllers, nav, server }: ThemeProps) {
               </span>
             )}
             <ComposerStops composer={composer} />
+            {composer.targetBusy && (composer.canSend || composer.sendingLabel) && (
+              <button
+                type="button"
+                className="wb-head-action wb-queue-action"
+                aria-label="Queue"
+                title={`Queue for ${targetAgent?.name ?? "agent"} after current turn`}
+                disabled={!composer.canSend}
+                onClick={() => void composer.send("queue")}
+              >
+                <WbIcon name="tasks" size={13} />
+                <span>Queue</span>
+              </button>
+            )}
             {(!composer.targetBusy || composer.canSend || composer.sendingLabel) && (
               <button
                 type="submit"
@@ -291,12 +304,12 @@ export function Composer({ controllers, nav, server }: ThemeProps) {
                 aria-busy={!!composer.sendingLabel}
                 title={
                   composer.targetBusy
-                    ? `Queue for ${targetAgent?.name ?? "agent"} (Enter)`
+                    ? `Steer ${targetAgent?.name ?? "agent"} now (Enter)`
                     : "Send (Enter)"
                 }
                 disabled={!composer.canSend}
               >
-                <WbIcon name={composer.targetBusy ? "tasks" : "send"} size={15} />
+                <WbIcon name="send" size={15} />
               </button>
             )}
           </div>

@@ -1067,6 +1067,29 @@
   background: var(--bg-active);
 }
 
+.wb-root .wb-queue-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface-2);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.wb-root .wb-queue-action:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.wb-root .wb-queue-action:disabled {
+  opacity: 0.4;
+}
+
 .wb-root .wb-composer-quote {
   display: flex;
   align-items: center;

@@ -1797,7 +1797,7 @@ describe("launch options changed on a live query", () => {
     await ws.sendMessage("long task");
     queries[0].frames.push(frame.delta("working"));
     await flush();
-    await ws.sendMessage("follow-up");
+    await ws.sendMessage("follow-up", undefined, undefined, undefined, undefined, "queue");
     await ws.sendMessage("/effort high");
     await flush();
     expect(reply("Effort for").content).toContain("Applies from the next message");
@@ -2432,7 +2432,7 @@ describe("a wake-up fired just as a message went in", () => {
       scheduled_for: entry.session.wake!.at,
     });
     await flush();
-    await ws.sendMessage("M2");
+    await ws.sendMessage("M2", undefined, undefined, undefined, undefined, "queue");
     all[0].frames.push(frame.delta("W"));
     all[0].frames.push(frame.result());
     await new Promise((r) => setTimeout(r, 5));

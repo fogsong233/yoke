@@ -4,7 +4,7 @@ import { isImeKeyEvent, type ImeKeyEventLike } from "../../chat/ime";
 import { installMacTextKeys } from "../../chat/textKeys";
 import type { CodeQuote } from "../../panels/FilesPanel";
 import { imageCandidate, uploadImage } from "../../state/uploadImage";
-import type { AgentInfo, Message } from "../../state/useServer";
+import type { AgentInfo, Message, MessageDelivery } from "../../state/useServer";
 import { agentQueues } from "../../workspace/agents";
 import { addressedTo, mentionToken, resolveMention } from "./mentions";
 import type { Drafts } from "./useDrafts";
@@ -280,91 +280,95 @@ export function useComposerController(
     changeText(value, cursor);
   };
 
-  const send = useCallback(async () => {
-    let raw = currentText();
-    const text = raw.trim();
-    const ws = activeWsRef.current;
-    if (
-      (!text && pendingImages.length === 0) ||
-      !ws ||
-      sendingRef.current.has(ws.id) ||
-      restoringImages
-    )
-      return false;
-    if (ws.task && pendingImages.length) {
-      notify("Remove attachments before sending in a conversation without file access.");
-      return false;
-    }
-    const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
-    const content = recipient ? ("@" + recipient + " " + text).trim() : text;
-    if (recipient && (server.managedCenter || ws.portable)) {
-      inputMapRef.current.set(ws.id, content, raw);
-      raw = content;
-      if (textareaRef.current) textareaRef.current.value = content;
-    }
-    if (inputMapRef.current.get(ws.id) !== raw) inputMapRef.current.set(ws.id, raw);
-    const draft = inputMapRef.current.snapshot(ws.id);
-    markSending(ws.id, pendingImages.length ? "Uploading..." : "Sending...");
-    let sent: boolean;
-    try {
-      sent = await sendMessage(
-        ws.id,
-        content,
-        undefined,
-        pendingImages.length
-          ? {
-              files: pendingImages.map(({ file }) => file),
-              upload: async () => {
-                try {
-                  const uploaded = await Promise.all(
-                    pendingImages.map(({ file }) => uploadImage(file)),
-                  );
-                  markSending(ws.id, "Sending...");
-                  return uploaded;
-                } catch (e) {
-                  console.error("Image upload failed:", e);
-                  alert(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`);
-                  return null;
-                }
-              },
-            }
-          : undefined,
-        quotedMsg
-          ? { messageId: quotedMsg.id, agentId: quotedMsg.agentId, content: quotedMsg.content }
-          : undefined,
-      );
-    } finally {
-      markSending(ws.id);
-    }
-    if (!sent) return false;
-    const el = textareaRef.current;
-    const active = activeWsIdRef.current === ws.id;
-    if (active && el && el.value !== raw && inputMapRef.current.snapshot(ws.id) === draft)
-      inputMapRef.current.set(ws.id, el.value);
-    if (!confirmSend({ images: pendingImages, quote: quotedMsg }, draft) || !active) return false;
-    clearCompletions();
-    if (el) el.value = "";
-    setHasInput(false);
-    refreshText((version) => version + 1);
-    return true;
-  }, [
-    currentText,
-    sendMessage,
-    server.managedCenter,
-    member,
-    pendingImages,
-    restoringImages,
-    quotedMsg,
-    activeWsIdRef,
-    inputMapRef,
-    sendingRef,
-    setHasInput,
-    markSending,
-    textareaRef,
-    confirmSend,
-    clearCompletions,
-    notify,
-  ]);
+  const send = useCallback(
+    async (delivery?: MessageDelivery) => {
+      let raw = currentText();
+      const text = raw.trim();
+      const ws = activeWsRef.current;
+      if (
+        (!text && pendingImages.length === 0) ||
+        !ws ||
+        sendingRef.current.has(ws.id) ||
+        restoringImages
+      )
+        return false;
+      if (ws.task && pendingImages.length) {
+        notify("Remove attachments before sending in a conversation without file access.");
+        return false;
+      }
+      const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
+      const content = recipient ? ("@" + recipient + " " + text).trim() : text;
+      if (recipient && (server.managedCenter || ws.portable)) {
+        inputMapRef.current.set(ws.id, content, raw);
+        raw = content;
+        if (textareaRef.current) textareaRef.current.value = content;
+      }
+      if (inputMapRef.current.get(ws.id) !== raw) inputMapRef.current.set(ws.id, raw);
+      const draft = inputMapRef.current.snapshot(ws.id);
+      markSending(ws.id, pendingImages.length ? "Uploading..." : "Sending...");
+      let sent: boolean;
+      try {
+        sent = await sendMessage(
+          ws.id,
+          content,
+          undefined,
+          pendingImages.length
+            ? {
+                files: pendingImages.map(({ file }) => file),
+                upload: async () => {
+                  try {
+                    const uploaded = await Promise.all(
+                      pendingImages.map(({ file }) => uploadImage(file)),
+                    );
+                    markSending(ws.id, "Sending...");
+                    return uploaded;
+                  } catch (e) {
+                    console.error("Image upload failed:", e);
+                    alert(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`);
+                    return null;
+                  }
+                },
+              }
+            : undefined,
+          quotedMsg
+            ? { messageId: quotedMsg.id, agentId: quotedMsg.agentId, content: quotedMsg.content }
+            : undefined,
+          delivery,
+        );
+      } finally {
+        markSending(ws.id);
+      }
+      if (!sent) return false;
+      const el = textareaRef.current;
+      const active = activeWsIdRef.current === ws.id;
+      if (active && el && el.value !== raw && inputMapRef.current.snapshot(ws.id) === draft)
+        inputMapRef.current.set(ws.id, el.value);
+      if (!confirmSend({ images: pendingImages, quote: quotedMsg }, draft) || !active) return false;
+      clearCompletions();
+      if (el) el.value = "";
+      setHasInput(false);
+      refreshText((version) => version + 1);
+      return true;
+    },
+    [
+      currentText,
+      sendMessage,
+      server.managedCenter,
+      member,
+      pendingImages,
+      restoringImages,
+      quotedMsg,
+      activeWsIdRef,
+      inputMapRef,
+      sendingRef,
+      setHasInput,
+      markSending,
+      textareaRef,
+      confirmSend,
+      clearCompletions,
+      notify,
+    ],
+  );
 
   const handleKeyDown = (event: ComposerKey, submit = () => void send()) => {
     if (isImeKeyEvent(event, composing.current, compositionEndedAt.current)) return;

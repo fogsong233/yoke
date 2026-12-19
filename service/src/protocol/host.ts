@@ -20,6 +20,8 @@ export interface HostSessionHandle extends EventEmitter {
   send(message: string, imageUrls?: string[]): Promise<void>;
   // Codex: a message for the running turn; false when no turn takes it.
   steer?(message: string, inputId: string, imageUrls?: string[]): Promise<boolean>;
+  // Whether this backend supports native mid-turn steer (independent of temporary canSteer=false).
+  readonly nativeSteer?: boolean;
   // False while the running turn takes no message (it waits to retry).
   readonly canSteer?: boolean;
   abort(by?: "user" | "restart"): void;

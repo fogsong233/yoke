@@ -2,6 +2,7 @@ import type { IceProvider } from "../../transport/signal";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
 import { sharedFolders } from "../../protocol/shares";
+import { backendForModel } from "../../config/presets";
 import type { Host, HostSessionHandle } from "../../protocol/host";
 import type { SessionConfig, SessionState, StreamEvent } from "../../protocol/session";
 import type { PanelToolset } from "../../project/tools";
@@ -308,6 +309,12 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
   }
   get runState() {
     return this.current?.runState;
+  }
+  get nativeSteer() {
+    if (this.current?.nativeSteer !== undefined) return this.current.nativeSteer;
+    if (this.current?.canSteer) return true;
+    if (this.state.config.backend) return this.state.config.backend === "codex";
+    return !!this.state.config.model && backendForModel(this.state.config.model) === "codex";
   }
   get canSteer() {
     return this.current?.canSteer ?? false;

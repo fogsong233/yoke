@@ -426,7 +426,14 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
       at(e.t);
       if ("step" in e) {
         if (e.step.op === "send") {
-          pending = ws.sendMessage(e.step.text);
+          pending = ws.sendMessage(
+            e.step.text,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            "queue",
+          );
           // Claude's send resolves once the query is up, cursor's only
           // when its run has ended.
           if (backend === "claude") await pending;
@@ -602,7 +609,17 @@ async function replayRpc(
     at(e.t);
     if ("step" in e) {
       const op = e.step.op;
-      if (op === "send" && !e.step.requeued) running.push(ws.sendMessage(e.step.text));
+      if (op === "send" && !e.step.requeued)
+        running.push(
+          ws.sendMessage(
+            e.step.text,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            rec.header.backend === "codex" ? "steer" : "queue",
+          ),
+        );
       else if (op === "compact") running.push(ws.sendMessage("/compact"));
       else if (op === "interrupt" || op === "abort") running.push(ws.interruptAll());
       else if (op === "end") restart(ws, host, tools);

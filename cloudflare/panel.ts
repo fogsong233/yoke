@@ -45,6 +45,7 @@ const message = z.object({
   quote: z
     .object({ messageId: string, agentId: string.nullable(), content: z.string() })
     .optional(),
+  delivery: z.enum(["steer", "queue"]).optional(),
   before: z.number().nullish(),
   limit: z.number().int().positive().optional(),
 });
@@ -427,7 +428,7 @@ export class Panel {
     if (!content.trim() && !images?.length) throw Error("Empty message");
     const run = async (beforePublish?: (message: Message) => void) => {
       this.projects.restore(w);
-      await w.sendMessage(content, m.target, images, m.quote, beforePublish);
+      await w.sendMessage(content, m.target, images, m.quote, beforePublish, m.delivery);
     };
     if (!m.clientId) return run();
     return this.receipts.submit(
@@ -438,6 +439,7 @@ export class Panel {
         target: m.target,
         quote: m.quote,
         images: images?.map(({ name, sha256 }) => ({ name, sha256 })),
+        ...(m.delivery === "queue" ? { delivery: m.delivery } : {}),
       },
       run,
     );
