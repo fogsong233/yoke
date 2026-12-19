@@ -17,6 +17,101 @@ const AGY_PROBE_TIMEOUT_MS = 12_000;
 const AGY_VERSION_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 60_000;
 const AGY_VERSION_INTERVAL_MS = 10 * 60_000;
+const REFRESH_COOLDOWN_MS = 5_000;
+export const CODEX_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+const MAX_MODEL_COUNT = 500;
+const MAX_ID_LENGTH = 200;
+const MAX_LABEL_LENGTH = 200;
+const MAX_EFFORT_LEVELS = 32;
+const MAX_EFFORT_LENGTH = 64;
+const MAX_FAST_TIER_LENGTH = 64;
+
+const VALID_BACKENDS = new Set<Backend>(["claude", "codex", "cursor", "agy", "qoder"]);
+
+function sanitizeModelOption(opt: ModelOption): ModelOption | null {
+  if (!opt || typeof opt !== "object") return null;
+  if (!VALID_BACKENDS.has(opt.backend)) return null;
+  const id = typeof opt.id === "string" ? opt.id.trim() : "";
+  if (!id || id.length > MAX_ID_LENGTH) return null;
+  const rawLabel = typeof opt.label === "string" ? opt.label.trim() : "";
+  const label = (rawLabel || id).slice(0, MAX_LABEL_LENGTH);
+
+  let effortLevels: string[] | undefined;
+  if (Array.isArray(opt.effortLevels)) {
+    effortLevels = [];
+    for (const raw of opt.effortLevels) {
+      if (typeof raw !== "string") continue;
+      const level = raw.trim();
+      if (!level || level.length > MAX_EFFORT_LENGTH || effortLevels.includes(level)) continue;
+      effortLevels.push(level);
+      if (effortLevels.length >= MAX_EFFORT_LEVELS) break;
+    }
+  }
+
+  const validEffort = (raw: unknown): string | undefined => {
+    if (typeof raw !== "string") return undefined;
+    const v = raw.trim();
+    if (!v || v.length > MAX_EFFORT_LENGTH) return undefined;
+    if (effortLevels && !effortLevels.includes(v)) return undefined;
+    return v;
+  };
+  const effort = validEffort(opt.effort);
+  const defaultEffort = validEffort(opt.defaultEffort);
+
+  const contextWindow =
+    typeof opt.contextWindow === "number" &&
+    Number.isFinite(opt.contextWindow) &&
+    Math.round(opt.contextWindow) > 0
+      ? Math.round(opt.contextWindow)
+      : undefined;
+
+  const rawFast = typeof opt.fastTier === "string" ? opt.fastTier.trim() : "";
+  const fastTier = rawFast && rawFast.length <= MAX_FAST_TIER_LENGTH ? rawFast : undefined;
+
+  let cursorParams: ModelOption["cursorParams"];
+  if (opt.cursorParams && typeof opt.cursorParams === "object") {
+    const rawEffortParam =
+      typeof opt.cursorParams.effort === "string" ? opt.cursorParams.effort.trim() : "";
+    const effortParam =
+      rawEffortParam && rawEffortParam.length <= MAX_EFFORT_LENGTH ? rawEffortParam : undefined;
+    const fastParam =
+      typeof opt.cursorParams.fast === "boolean" ? opt.cursorParams.fast : undefined;
+    if (effortParam !== undefined || fastParam !== undefined) {
+      cursorParams = {
+        ...(effortParam !== undefined ? { effort: effortParam } : {}),
+        ...(fastParam !== undefined ? { fast: fastParam } : {}),
+      };
+    }
+  }
+
+  return {
+    id,
+    label,
+    backend: opt.backend,
+    ...(effort ? { effort } : {}),
+    ...(effortLevels !== undefined ? { effortLevels } : {}),
+    ...(contextWindow ? { contextWindow } : {}),
+    ...(fastTier ? { fastTier } : {}),
+    ...(defaultEffort ? { defaultEffort } : {}),
+    ...(cursorParams ? { cursorParams } : {}),
+  };
+}
+
+function sanitizeModelList(
+  models: readonly ModelOption[],
+  maxCount = MAX_MODEL_COUNT,
+): ModelOption[] {
+  const out: ModelOption[] = [];
+  const seen = new Set<string>();
+  for (const item of models) {
+    const clean = sanitizeModelOption(item);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    out.push(clean);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
 
 const EFFORT_ORDER = [
   "none",
@@ -111,25 +206,28 @@ export function parseAgyModels(response: SessionResponse | null | undefined): Mo
     }
 
     const currentModelId = response.models?.currentModelId?.trim();
-    return uniqueOptions.map(({ value, name }) => {
-      const effortLevels = sortEffortLevels(levelsByModel.get(value) ?? []);
-      let preferred: string | undefined;
-      if (value === currentModel) {
-        if (typeof thoughtConfig?.currentValue === "string") {
-          preferred = thoughtConfig.currentValue.trim();
-        } else if (currentModelId?.startsWith(`${value}-`)) {
-          preferred = currentModelId.slice(value.length + 1).trim();
+    const parsed = sanitizeModelList(
+      uniqueOptions.map(({ value, name }) => {
+        const effortLevels = sortEffortLevels(levelsByModel.get(value) ?? []);
+        let preferred: string | undefined;
+        if (value === currentModel) {
+          if (typeof thoughtConfig?.currentValue === "string") {
+            preferred = thoughtConfig.currentValue.trim();
+          } else if (currentModelId?.startsWith(`${value}-`)) {
+            preferred = currentModelId.slice(value.length + 1).trim();
+          }
         }
-      }
-      const defaultEffort = pickDefaultEffort(effortLevels, preferred);
-      return {
-        id: `${AGY_PREFIX}${value}`,
-        label: name || value,
-        backend: "agy" as const,
-        effortLevels,
-        ...(defaultEffort ? { defaultEffort } : {}),
-      };
-    });
+        const defaultEffort = pickDefaultEffort(effortLevels, preferred);
+        return {
+          id: `${AGY_PREFIX}${value}`,
+          label: name || value,
+          backend: "agy" as const,
+          effortLevels,
+          ...(defaultEffort ? { defaultEffort } : {}),
+        };
+      }),
+    );
+    return parsed.length ? parsed : null;
   }
 
   // Fallback when only `models.availableModels` is returned without `configOptions`.
@@ -171,7 +269,8 @@ export function parseAgyModels(response: SessionResponse | null | undefined): Mo
       ...(defaultEffort ? { defaultEffort } : {}),
     });
   }
-  return out.length ? out : null;
+  const sanitized = sanitizeModelList(out);
+  return sanitized.length ? sanitized : null;
 }
 
 export interface ProbeAgyOptions {
@@ -180,6 +279,7 @@ export interface ProbeAgyOptions {
   timeoutMs?: number;
   transport?: (cwd: string) => Transport;
   onTransport?: (transport: Transport | null) => void;
+  rmDir?: (dir: string) => void;
 }
 
 // Zero-quota discovery: spawns `agy acp` in a fresh empty directory, sends ONLY
@@ -196,17 +296,35 @@ export async function probeAgyModels(opts: ProbeAgyOptions = {}): Promise<ModelO
       return null;
     }
   }
-  const cleanupDir = () => {
+  const removeDir =
+    opts.rmDir ?? ((dir: string) => fs.rmSync(dir, { recursive: true, force: true }));
+  let cleanupTimer: NodeJS.Timeout | null = null;
+  const clearCleanupTimer = () => {
+    if (cleanupTimer) {
+      clearTimeout(cleanupTimer);
+      cleanupTimer = null;
+    }
+  };
+  const cleanupDir = (attempt = 0) => {
     if (!tempDir) return;
     const dir = tempDir;
-    tempDir = null;
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeDir(dir);
+      tempDir = null;
+      clearCleanupTimer();
     } catch {
-      // Child process may still hold the directory briefly on Windows; retry async.
-      setTimeout(() => {
-        fs.rm(dir, { recursive: true, force: true }, () => {});
-      }, 250).unref();
+      // Child process may still hold cwd briefly on Windows (EBUSY); keep tempDir
+      // set so transport close retries immediately, with bounded unref'd backoff.
+      if (attempt < 4 && !cleanupTimer) {
+        cleanupTimer = setTimeout(
+          () => {
+            cleanupTimer = null;
+            cleanupDir(attempt + 1);
+          },
+          250 * (attempt + 1),
+        );
+        cleanupTimer.unref();
+      }
     }
   };
 
@@ -244,7 +362,7 @@ export async function probeAgyModels(opts: ProbeAgyOptions = {}): Promise<ModelO
         mcpServers: [],
       });
       return parseAgyModels(res);
-    })();
+    })().catch(() => null);
     const timeout = new Promise<null>((resolve) => {
       timer = setTimeout(() => {
         client.close();
@@ -400,12 +518,13 @@ export function parseCodexModelsCache(
     }
   }
 
-  if (models.length === 0) return null;
+  const sanitized = sanitizeModelList(models);
+  if (sanitized.length === 0) return null;
   const clientVersion =
     typeof record.client_version === "string" && record.client_version.trim()
       ? record.client_version.trim()
       : undefined;
-  return { models, clientVersion };
+  return { models: sanitized, clientVersion };
 }
 
 export function codexModelsCachePath(codexHome?: string): string {
@@ -416,6 +535,7 @@ export function codexModelsCachePath(codexHome?: string): string {
 export function statCodexModelsCache(codexHome?: string): string | null {
   try {
     const st = fs.statSync(codexModelsCachePath(codexHome));
+    if (!st.isFile() || st.size > CODEX_CACHE_MAX_BYTES) return null;
     return `${st.mtimeMs}:${st.size}`;
   } catch {
     return null;
@@ -428,6 +548,7 @@ export function readCodexModels(
   const file = codexModelsCachePath(codexHome);
   try {
     const st = fs.statSync(file);
+    if (!st.isFile() || st.size > CODEX_CACHE_MAX_BYTES) return null;
     const raw = fs.readFileSync(file, "utf8");
     const parsed = parseCodexModelsCache(raw);
     if (!parsed) return null;
@@ -537,24 +658,52 @@ export function mergeModels(
     }
   }
 
-  const result: ModelOption[] = [];
+  const byBackend: ModelOption[][] = [];
   const seen = new Set<string>();
   for (const backend of backendOrder) {
+    const group: ModelOption[] = [];
     const dyn = discovered[backend];
     if (dyn && dyn.length > 0) {
       for (const item of dyn) {
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
-        result.push(mergeOne(staticById.get(item.id), { ...item, backend }));
+        const clean = sanitizeModelOption(mergeOne(staticById.get(item.id), { ...item, backend }));
+        if (!clean || seen.has(clean.id)) continue;
+        seen.add(clean.id);
+        group.push(clean);
       }
     }
     for (const item of staticByBackend.get(backend) ?? []) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      result.push(item);
+      const clean = sanitizeModelOption(item);
+      if (!clean || seen.has(clean.id)) continue;
+      seen.add(clean.id);
+      group.push(clean);
     }
+    if (group.length > 0) byBackend.push(group);
   }
-  return result;
+
+  // Enforce the protocol cap (MAX_MODEL_COUNT) fairly across backends so one huge
+  // catalog (e.g. Codex) can never truncate out another backend (e.g. agy).
+  const total = byBackend.reduce((sum, g) => sum + g.length, 0);
+  if (total <= MAX_MODEL_COUNT) return byBackend.flat();
+
+  const limits = byBackend.map((g) => g.length);
+  let remaining = MAX_MODEL_COUNT;
+  const active = new Set(byBackend.map((_, i) => i));
+  const allocated = new Array<number>(byBackend.length).fill(0);
+  while (remaining > 0 && active.size > 0) {
+    const share = Math.max(1, Math.floor(remaining / active.size));
+    let progressed = false;
+    for (const i of [...active]) {
+      if (remaining <= 0) break;
+      const room = limits[i] - allocated[i];
+      const take = Math.min(room, share, remaining);
+      allocated[i] += take;
+      remaining -= take;
+      if (take > 0) progressed = true;
+      if (allocated[i] >= limits[i]) active.delete(i);
+    }
+    if (!progressed) break;
+  }
+  return byBackend.flatMap((group, i) => group.slice(0, allocated[i]));
 }
 
 export interface ModelDiscoveryOptions {
@@ -568,6 +717,8 @@ export interface ModelDiscoveryOptions {
   onChange?: (models: ModelOption[]) => void;
   pollIntervalMs?: number;
   agyVersionIntervalMs?: number;
+  refreshCooldownMs?: number;
+  now?: () => number;
   autoStart?: boolean;
 }
 
@@ -580,6 +731,8 @@ export class ModelDiscovery {
   private readonly statAgyFn: () => string | null;
   private readonly readAgyVersionFn: () => Promise<string | null>;
   private readonly agyVersionIntervalMs: number;
+  private readonly refreshCooldownMs: number;
+  private readonly nowFn: () => number;
   private readonly customAgyVersion: boolean;
 
   private discovered: DiscoveredModels = {};
@@ -589,6 +742,7 @@ export class ModelDiscovery {
   private agySignature: string | null = null;
   private agyVersion: string | null = null;
   private agyVersionCheckedAt = 0;
+  private lastRefreshAt = 0;
   private inFlight: Promise<ModelOption[]> | null = null;
   private activeTransport: Transport | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
@@ -618,6 +772,8 @@ export class ModelDiscovery {
     this.readAgyVersionFn =
       opts.readAgyVersion ?? (isTest ? () => Promise.resolve(null) : readAgyVersion);
     this.agyVersionIntervalMs = opts.agyVersionIntervalMs ?? AGY_VERSION_INTERVAL_MS;
+    this.refreshCooldownMs = opts.refreshCooldownMs ?? REFRESH_COOLDOWN_MS;
+    this.nowFn = opts.now ?? Date.now;
     this.customAgyVersion = Boolean(opts.readAgyVersion);
 
     this.current = mergeModels(this.staticModels, this.discovered);
@@ -634,7 +790,7 @@ export class ModelDiscovery {
 
   start(pollIntervalMs = POLL_INTERVAL_MS): void {
     if (this.closed) return;
-    void this.refresh();
+    void this.refresh({ force: true });
     if (!this.pollTimer && pollIntervalMs > 0) {
       this.pollTimer = setInterval(() => {
         void this.checkForUpdates();
@@ -643,10 +799,19 @@ export class ModelDiscovery {
     }
   }
 
-  refresh(): Promise<ModelOption[]> {
+  refresh(opts?: { force?: boolean }): Promise<ModelOption[]> {
     if (this.closed) return Promise.resolve(this.current);
     if (this.inFlight) return this.inFlight;
+    if (
+      !opts?.force &&
+      this.lastRefreshAt > 0 &&
+      this.refreshCooldownMs > 0 &&
+      this.nowFn() - this.lastRefreshAt < this.refreshCooldownMs
+    ) {
+      return Promise.resolve(this.current);
+    }
     const run = this.runProbe({ agy: true, codex: true }).finally(() => {
+      this.lastRefreshAt = this.nowFn();
       if (this.inFlight === run) this.inFlight = null;
     });
     this.inFlight = run;

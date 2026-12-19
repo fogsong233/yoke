@@ -334,7 +334,7 @@ export class ProjectManager {
   create(name: string, root: string, model?: string, hostId = "local"): Project {
     const defaults = this.defaultModel(hostId);
     model ??= defaults.model;
-    if (!panelModels().includes(model)) {
+    if (!panelModels(this.modelsFor(hostId)).includes(model)) {
       throw new Error(`Unknown model for a lead: ${model}`);
     }
     const taken = this.store

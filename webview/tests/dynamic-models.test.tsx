@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import { AddAgentDialog } from "../src/workspace/dialogs";
 import { AgentPopover, type AgentPopoverActions } from "../src/workspace/AgentPopover";
 import { ModelPicker, modelsForHost } from "../src/workspace/ModelPicker";
 import { TaskDialog } from "../src/workspace/TaskDialog";
-import type { AgentPreset, HostInfo, ModelOption, Workspace } from "../src/state/useServer";
+import {
+  useServer,
+  type AgentPreset,
+  type HostInfo,
+  type ModelOption,
+  type Workspace,
+} from "../src/state/useServer";
+import { FakeSocket } from "./fakeSocket";
 
 afterEach(cleanup);
 
@@ -271,5 +278,69 @@ describe("AgentPopover dynamic model switching and refresh", () => {
 
     fireEvent.click(view.getByRole("button", { name: "Refresh models" }));
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useServer.refreshModels disconnect guard", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("does not stick in refreshing state when WebSocket is disconnected, and clears on models_refreshed or disconnect", () => {
+    FakeSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+
+    const { result, unmount } = renderHook(() => useServer());
+    const ws = FakeSocket.instances.at(-1)!;
+
+    // Socket is still CONNECTING (not OPEN) -> must not mark refreshing or send.
+    act(() => {
+      result.current.refreshModels("dev-a");
+    });
+    expect(result.current.refreshingModels["dev-a"]).toBeUndefined();
+    expect(ws.sent).toEqual([]);
+
+    // Once OPEN -> sends refresh_models and marks dev-a refreshing.
+    act(() => {
+      ws.open();
+      ws.receive({
+        type: "init",
+        workspaces: [],
+        config: { presets: [], models: STATIC_MODELS, commands: [], hosts: {} },
+        hosts: [{ id: "dev-a", label: "Dev A", type: "remote", connected: true }],
+      });
+    });
+    act(() => {
+      result.current.refreshModels("dev-a");
+    });
+    expect(result.current.refreshingModels["dev-a"]).toBe(true);
+    expect(ws.frames()).toContainEqual({
+      type: "refresh_models",
+      hostId: "dev-a",
+    });
+
+    // models_refreshed clears the refreshing state.
+    act(() => {
+      ws.receive({ type: "models_refreshed", hostId: "dev-a", ok: true });
+    });
+    expect(result.current.refreshingModels["dev-a"]).toBeUndefined();
+
+    // Disconnecting while a refresh is in flight clears refreshingModels.
+    act(() => {
+      result.current.refreshModels("dev-a");
+    });
+    expect(result.current.refreshingModels["dev-a"]).toBe(true);
+    act(() => {
+      ws.drop();
+    });
+    expect(result.current.refreshingModels).toEqual({});
+
+    // Calling refreshModels while disconnected must remain idle.
+    act(() => {
+      result.current.refreshModels("dev-a");
+    });
+    expect(result.current.refreshingModels["dev-a"]).toBeUndefined();
+
+    unmount();
   });
 });

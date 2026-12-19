@@ -658,6 +658,7 @@ export function useServer() {
           };
           setPresets(config.presets);
           setModels(config.models);
+          setRefreshingModels({});
           const cfgExtra = config as unknown as {
             accounts?: string[];
             defaultAccount?: string | null;
@@ -1594,9 +1595,9 @@ export function useServer() {
     ),
     refreshModels: useCallback(
       (hostId?: string) => {
+        if (!send({ type: "refresh_models", ...(hostId && { hostId }) })) return;
         const key = hostId ?? "";
         if (key) setRefreshingModels((prev) => ({ ...prev, [key]: true }));
-        send({ type: "refresh_models", ...(hostId && { hostId }) });
       },
       [send],
     ),

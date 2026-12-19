@@ -124,8 +124,9 @@ export abstract class LocalWorkspaces {
   hasLocalAgents(backend: "agy" | "qoder"): boolean {
     for (const ws of this.workspaces.values()) {
       if (ws.isArchived || this.remote(ws.hostId)) continue;
+      const hostModels = this.modelsForHost(ws.hostId);
       for (const a of ws.agents.values())
-        if (backendForModel(a.info.model) === backend) return true;
+        if (backendForModel(a.info.model, hostModels) === backend) return true;
     }
     return false;
   }
@@ -1270,7 +1271,7 @@ export abstract class LocalWorkspaces {
 
     // The accounts below are Claude logins: a Codex limit of any window
     // waits for its reset.
-    const codex = backendForModel(entry.info.model) === "codex";
+    const codex = backendForModel(entry.info.model, this.modelsForHost(ws.hostId)) === "codex";
     if (!info.rateLimitType || info.rateLimitType === "five_hour" || codex) {
       // A wake-up or a task's report the same limit refused while the
       // retry waits: that retry stands, its time and start slot too.

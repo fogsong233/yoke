@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "fs";
 import * as path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   LEGACY_MODELS,
   MODEL_OPTIONS,
@@ -26,7 +27,9 @@ import { AgySession } from "../../src/node/session/agy";
 import type { SessionResponse } from "../../src/node/session/acp";
 import type { RpcMessage, Transport } from "../../src/node/session/codex-rpc";
 import { LocalHost } from "../../src/node/session/host";
+import { localProjects } from "../../src/project/local";
 import { Channel } from "../../src/protocol/channel";
+import { modelOption } from "../../src/protocol/device";
 import { HostRegistry } from "../../src/protocol/host";
 import { RemoteHost } from "../../src/server/core/remote";
 import { Workspace } from "../../src/workspace/workspace";
@@ -274,6 +277,104 @@ describe("agy dynamic model discovery", () => {
     expect(models).toBeNull();
     expect(fake.isClosed()).toBe(true);
   });
+
+  it("does not emit unhandledRejection when transport closes asynchronously after timeout", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const listeners: Array<(m: RpcMessage) => void> = [];
+      const closers: Array<(reason: string) => void> = [];
+      let closeCalled = false;
+      const transport: Transport = {
+        write: (msg) => {
+          if (msg.method === "initialize" && msg.id !== undefined) {
+            queueMicrotask(() => {
+              for (const cb of listeners) cb({ id: msg.id, result: { protocolVersion: 1 } });
+            });
+          }
+          // Hang session/new until after timeout.
+        },
+        onMessage: (cb) => listeners.push(cb),
+        onClose: (cb) => closers.push(cb),
+        close: () => {
+          if (closeCalled) return;
+          closeCalled = true;
+          // Mirror real spawnAgy: SIGTERM exits asynchronously after close() returns.
+          setTimeout(() => {
+            for (const cb of closers) cb("agy acp exited (SIGTERM)");
+          }, 15);
+        },
+      };
+
+      const models = await probeAgyModels({
+        cwd: makeLocalTempDir("async-timeout-"),
+        timeoutMs: 20,
+        transport: () => transport,
+      });
+      expect(models).toBeNull();
+      expect(closeCalled).toBe(true);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  it("retries temp dir cleanup on transport close after an initial EBUSY rmSync failure", async () => {
+    const tempRoot = makeLocalTempDir("ebusy-root-");
+    let capturedCwd = "";
+    const listeners: Array<(m: RpcMessage) => void> = [];
+    const closers: Array<(reason: string) => void> = [];
+    let closed = false;
+    const transport: Transport = {
+      write: (msg) => {
+        if (msg.method === "initialize" && msg.id !== undefined) {
+          queueMicrotask(() => {
+            for (const cb of listeners) cb({ id: msg.id, result: { protocolVersion: 1 } });
+          });
+        } else if (msg.method === "session/new" && msg.id !== undefined) {
+          queueMicrotask(() => {
+            for (const cb of listeners) cb({ id: msg.id, result: SAMPLE_AGY_RESPONSE });
+          });
+        }
+      },
+      onMessage: (cb) => listeners.push(cb),
+      onClose: (cb) => closers.push(cb),
+      close: () => {
+        if (closed) return;
+        closed = true;
+        // Fire onClose asynchronously after finally's cleanupDir() hits EBUSY.
+        setTimeout(() => {
+          for (const cb of closers) cb("exited");
+        }, 20);
+      },
+    };
+
+    let attempts = 0;
+    const models = await probeAgyModels({
+      tempRoot,
+      rmDir: (dir) => {
+        attempts++;
+        if (attempts === 1) {
+          const err = new Error("EBUSY: resource busy or locked") as NodeJS.ErrnoException;
+          err.code = "EBUSY";
+          throw err;
+        }
+        fs.rmSync(dir, { recursive: true, force: true });
+      },
+      transport: (cwd) => {
+        capturedCwd = cwd;
+        return transport;
+      },
+    });
+    expect(models?.length).toBeGreaterThan(0);
+    expect(capturedCwd).not.toBe("");
+    // First attempt failed with EBUSY in finally; once onClose fires (20ms), cleanupDir retries and removes it.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(attempts).toBe(2);
+    expect(fs.existsSync(capturedCwd)).toBe(false);
+  });
 });
 
 describe("codex models_cache.json discovery", () => {
@@ -379,6 +480,110 @@ describe("codex models_cache.json discovery", () => {
     const read = readCodexModels(dir);
     expect(read?.models.map((m) => m.id)).toEqual(["gpt-6.6-zenith"]);
     expect(read?.signature).toBeTruthy();
+  });
+
+  it("rejects oversized models_cache.json files and directories before reading", () => {
+    const dir = makeLocalTempDir("codex-oversized-");
+    const cacheFile = path.join(dir, "models_cache.json");
+
+    // Directory at models_cache.json path -> null.
+    fs.mkdirSync(cacheFile);
+    expect(readCodexModels(dir)).toBeNull();
+    fs.rmSync(cacheFile, { recursive: true, force: true });
+
+    // Oversized valid JSON file (> 4 MiB) -> rejected before reading (otherwise gpt-huge would parse).
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        models: [
+          {
+            slug: "gpt-huge",
+            display_name: "GPT Huge",
+            visibility: "list",
+            description: "x".repeat(4 * 1024 * 1024 + 64),
+          },
+        ],
+      }),
+    );
+    expect(readCodexModels(dir)).toBeNull();
+  });
+
+  it("enforces protocol size and field limits across codex, agy, and mergeModels outputs", () => {
+    const overlongSlug = "gpt-" + "x".repeat(250);
+    const overlongLabel = "GPT " + "L".repeat(260);
+    const manyEfforts = Array.from({ length: 40 }, (_, i) => ({ effort: `lvl${i}` }));
+    manyEfforts.push({ effort: "e".repeat(80) });
+    const manyModels = Array.from({ length: 520 }, (_, i) => ({
+      slug: `gpt-bulk-${i}`,
+      display_name: `GPT Bulk ${i}`,
+      visibility: "list",
+      supported_reasoning_levels: [{ effort: "medium" }],
+      default_reasoning_level: "medium",
+      context_window: 272000,
+    }));
+
+    const parsedCodex = parseCodexModelsCache(
+      JSON.stringify({
+        models: [
+          {
+            slug: overlongSlug,
+            display_name: "Bad Slug",
+            visibility: "list",
+          },
+          {
+            slug: "gpt-bounded",
+            display_name: overlongLabel,
+            visibility: "list",
+            default_reasoning_level: "lvl0",
+            supported_reasoning_levels: manyEfforts,
+            context_window: 272000,
+            service_tiers: [{ id: "t".repeat(80), name: "Fast" }],
+          },
+          ...manyModels,
+        ],
+      }),
+    );
+
+    expect(parsedCodex).not.toBeNull();
+    expect(parsedCodex!.models.some((m) => m.id === overlongSlug)).toBe(false);
+    expect(parsedCodex!.models.length).toBeLessThanOrEqual(500);
+    const bounded = parsedCodex!.models.find((m) => m.id === "gpt-bounded")!;
+    expect(bounded.label.length).toBeLessThanOrEqual(200);
+    expect(bounded.effortLevels!.length).toBe(32);
+    expect(bounded.effortLevels!.every((e) => e.length <= 64)).toBe(true);
+    expect(bounded.fastTier).toBeUndefined();
+
+    const parsedAgy = parseAgyModels({
+      sessionId: "s",
+      configOptions: [
+        {
+          id: "model",
+          currentValue: "claude-opus-5-5",
+          options: [
+            { value: "m".repeat(210), name: "Too Long" },
+            { value: "claude-opus-5-5", name: "Opus " + "X".repeat(250) },
+          ],
+        },
+        {
+          id: "thought_level",
+          currentValue: "high",
+          options: [{ value: "high" }, { value: "z".repeat(80) }],
+        },
+      ],
+    });
+    expect(parsedAgy).not.toBeNull();
+    expect(parsedAgy!.map((m) => m.id)).toEqual(["agy/claude-opus-5-5"]);
+    expect(parsedAgy![0].label.length).toBeLessThanOrEqual(200);
+    expect(parsedAgy![0].effortLevels).toEqual(["high"]);
+
+    const merged = mergeModels(MODEL_OPTIONS, {
+      agy: parsedAgy,
+      codex: parsedCodex!.models,
+    });
+    expect(merged.length).toBeLessThanOrEqual(500);
+    expect(z.array(modelOption).max(500).safeParse(merged).success).toBe(true);
+    // Ensure agy models survive alongside large codex lists.
+    expect(merged.some((m) => m.id === "agy/claude-opus-5-5")).toBe(true);
   });
 });
 
@@ -797,5 +1002,163 @@ describe("dynamic model routing and AgySession/Workspace/RemoteHost integration"
     nodeChannel.close();
     legacy.channel.close();
     legacyNode.close();
+  });
+
+  it("throttles repeated manual refresh() calls during cooldown and allows force/post-cooldown refresh", async () => {
+    let now = 10_000;
+    let probeCalls = 0;
+    const discovery = new ModelDiscovery({
+      autoStart: false,
+      refreshCooldownMs: 5_000,
+      now: () => now,
+      probeAgy: () => {
+        probeCalls++;
+        return Promise.resolve([
+          {
+            id: "agy/claude-opus-5-5",
+            label: "Claude Opus 5.5",
+            backend: "agy",
+            effortLevels: ["low", "medium", "high"],
+            defaultEffort: "high",
+          },
+        ]);
+      },
+    });
+
+    await discovery.refresh();
+    expect(probeCalls).toBe(1);
+
+    // Within cooldown -> skipped.
+    now += 2_000;
+    await discovery.refresh();
+    expect(probeCalls).toBe(1);
+
+    // Force bypasses cooldown.
+    await discovery.refresh({ force: true });
+    expect(probeCalls).toBe(2);
+
+    // Past cooldown -> probes again.
+    now += 5_000;
+    await discovery.refresh();
+    expect(probeCalls).toBe(3);
+
+    discovery.close();
+  });
+
+  it("allows ProjectManager.create() with dynamically discovered models for a device", () => {
+    const base = makeLocalTempDir("pm-dynamic-");
+    const repoRoot = path.join(base, "repo");
+    fs.mkdirSync(repoRoot, { recursive: true });
+    const catalog = mergeModels(MODEL_OPTIONS, { agy: parseAgyModels(SAMPLE_AGY_RESPONSE) });
+    const registry = new HostRegistry();
+    registry.register({
+      id: "dev-a",
+      label: "Dev A",
+      type: "local",
+      connected: true,
+      getInfo: () => ({
+        id: "dev-a",
+        label: "Dev A",
+        type: "local",
+        connected: true,
+        models: catalog,
+      }),
+      createSession: (_id, config) => new FakeSession(config),
+      restoreSession: (_id, state) => new FakeSession(state.config),
+      destroySession: () => {},
+    });
+
+    const workspaces = new Map<string, Workspace>();
+    const manager = localProjects(base, {
+      transferEndpoint: () => () => Promise.reject(new Error("unused")),
+      devices: () => registry.getAllInfo(),
+      workspace: (id) => workspaces.get(id),
+      workspaces: () => workspaces.values(),
+      createWorkspace: (name, cwd, projectLink, hostId = "dev-a") => {
+        const w = new Workspace(`ws-${workspaces.size + 1}`, name, "repo", hostId, cwd, registry);
+        w.projectLink = projectLink;
+        workspaces.set(w.id, w);
+        return w;
+      },
+      addAgent: (w, name, model, avatar, color, effort) => {
+        w.addAgent(name, model, avatar, color, {
+          backend: backendForModel(model, catalog),
+          effort,
+        });
+      },
+      removeWorkspace: (id) => {
+        workspaces.delete(id);
+      },
+      archiveWorkspace: () => true,
+      restoreWorkspace: () => true,
+      loadWorkspace: () => true,
+      history: {
+        search: () => Promise.resolve({ hits: [], more: false, pending: 0 }),
+        read: () => Promise.resolve(null),
+        entries: () => Promise.resolve([]),
+        sql: () => Promise.resolve({ columns: [], rows: [], truncated: false }),
+      },
+      persistWorkspace: () => {},
+      saveWorkspaceNow: () => {},
+      workspaceChanged: () => {},
+      broadcast: () => {},
+      projectDefaults: () => ({ model: "agy/claude-opus-5-5", effort: "high" }),
+    });
+
+    const project = manager.create("DynamicProj", repoRoot, undefined, "dev-a");
+    expect(project.leadWorkspaceId).toBeTruthy();
+    const lead = workspaces.get(project.leadWorkspaceId!)!;
+    expect([...lead.agents.values()][0].info.model).toBe("agy/claude-opus-5-5");
+
+    const repoRoot2 = path.join(base, "repo2");
+    fs.mkdirSync(repoRoot2, { recursive: true });
+    const project2 = manager.create("DynamicProj2", repoRoot2, "agy/gemini-5-pro", "dev-a");
+    const lead2 = workspaces.get(project2.leadWorkspaceId!)!;
+    expect([...lead2.agents.values()][0].info.model).toBe("agy/gemini-5-pro");
+    manager.close();
+  });
+
+  it("supports /goal for non-gpt- dynamic codex models via host catalog", async () => {
+    const catalog = mergeModels(MODEL_OPTIONS, {
+      codex: [
+        {
+          id: "o5-codex-mini",
+          label: "o5 Codex Mini",
+          backend: "codex",
+          effortLevels: ["low", "medium", "high"],
+          defaultEffort: "medium",
+        },
+      ],
+    });
+    const registry = new HostRegistry();
+    registry.register({
+      id: "dev-1",
+      label: "Dev 1",
+      type: "local",
+      connected: true,
+      getInfo: () => ({
+        id: "dev-1",
+        label: "Dev 1",
+        type: "local",
+        connected: true,
+        models: catalog,
+      }),
+      createSession: (_id, config) => new FakeSession(config),
+      restoreSession: (_id, state) => new FakeSession(state.config),
+      destroySession: () => {},
+    });
+    const messages: string[] = [];
+    const ws = new Workspace("ws-goal", "Goal", "proj", "dev-1", "/tmp/proj", registry, {
+      onNewMessage: (_wsId, msg) => messages.push(msg.content),
+      onStreamEvent: () => {},
+      onMessageDone: () => {},
+    });
+    const agent = ws.addAgent("Codex", "o5-codex-mini", "✦", "#8ab4f8", {
+      backend: "codex",
+    });
+
+    await ws.sendMessage("/goal show", agent.id);
+    expect(messages.at(-1)).toContain("has no active goal");
+    expect(messages.at(-1)).not.toContain("does not support goals");
   });
 });

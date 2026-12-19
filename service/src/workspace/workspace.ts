@@ -1134,7 +1134,7 @@ export class Workspace {
       return this.handleFastCommand(text.slice("/fast".length).trim(), agent);
     }
     // agy keeps goals itself: its /goal goes through as typed.
-    const agy = backendForModel(agent.info.model) === "agy";
+    const agy = backendForModel(agent.info.model, this.hostModels()) === "agy";
     if (!agy && (text === "/goal" || text.startsWith("/goal "))) {
       return this.handleGoalCommand(text.slice("/goal".length).trim(), agent);
     }
@@ -1171,7 +1171,10 @@ export class Workspace {
   // the server only remembers the text for display.
   private handleGoalCommand(arg: string, agent: AgentEntry): CommandOutcome {
     const name = agent.info.name;
-    if (backendForModel(agent.info.model) !== "codex" || !agent.session.setGoal) {
+    if (
+      backendForModel(agent.info.model, this.hostModels()) !== "codex" ||
+      !agent.session.setGoal
+    ) {
       return `**${name}** (${agent.info.model}) does not support goals; they are a Codex feature.`;
     }
     const current = agent.session.getState().config.goal ?? null;
