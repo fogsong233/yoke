@@ -918,10 +918,31 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
   ) {
     const { x, y, button = "left" } = input;
     const click = { x, y, button, clickCount: 1 };
-    await Promise.all([
-      this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...click }, operation),
-      this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...click }, operation),
+    await this.pressAndRelease(
+      "Input.dispatchMouseEvent",
+      { type: "mousePressed", ...click },
+      { type: "mouseReleased", ...click },
+      operation,
+    );
+  }
+
+  private async pressAndRelease(
+    method: "Input.dispatchMouseEvent" | "Input.dispatchKeyEvent",
+    press: CdpParams,
+    release: CdpParams,
+    operation: SurfaceOperation,
+  ) {
+    operation.check();
+    const [pressed, released] = await Promise.allSettled([
+      this.send(method, press),
+      this.send(method, release),
     ]);
+    if (released.status === "rejected") {
+      await this.close();
+      throw Error("Browser input could not be released");
+    }
+    operation.check();
+    if (pressed.status === "rejected") throw Error("Browser input could not be dispatched");
   }
 
   async humanInput(value: SurfaceHumanInput, operation: SurfaceOperation) {
@@ -974,30 +995,60 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     operation: SurfaceOperation,
   ) {
     const { x1, y1, x2, y2, durationMs = 240 } = input;
-    await this.send(
-      "Input.dispatchMouseEvent",
-      { type: "mousePressed", x: x1, y: y1, button: "left", buttons: 1, clickCount: 1 },
-      operation,
-    );
-    const steps = Math.ceil(durationMs / 40);
-    for (let i = 1; i <= steps; i++) {
-      await delay(durationMs / steps, undefined, { signal: operation.signal });
+    operation.check();
+    let released = false;
+    try {
+      // Chromium latches the click count on press, even when the pointer is captured.
       await this.send(
         "Input.dispatchMouseEvent",
-        {
-          type: "mouseMoved",
-          x: x1 + ((x2 - x1) * i) / steps,
-          y: y1 + ((y2 - y1) * i) / steps,
-          buttons: 1,
-        },
+        { type: "mousePressed", x: x1, y: y1, button: "left", buttons: 1, clickCount: 0 },
         operation,
       );
+      const steps = Math.ceil(durationMs / 40);
+      for (let i = 1; i <= steps; i++) {
+        await delay(durationMs / steps, undefined, { signal: operation.signal });
+        await this.send(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mouseMoved",
+            x: x1 + ((x2 - x1) * i) / steps,
+            y: y1 + ((y2 - y1) * i) / steps,
+            button: "left",
+            buttons: 1,
+          },
+          operation,
+        );
+      }
+      operation.check();
+      await this.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: x2,
+        y: y2,
+        button: "left",
+        buttons: 0,
+        clickCount: 0,
+      });
+      released = true;
+      operation.check();
+    } finally {
+      if (!released && this.active) await this.cancelSwipe();
     }
-    await this.send(
-      "Input.dispatchMouseEvent",
-      { type: "mouseReleased", x: x2, y: y2, button: "left", clickCount: 1 },
-      operation,
-    );
+  }
+
+  private async cancelSwipe() {
+    try {
+      await this.send("Input.cancelDragging");
+      await this.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: -1,
+        y: -1,
+        button: "left",
+        buttons: 0,
+        clickCount: 0,
+      });
+    } catch {
+      await this.close();
+    }
   }
 
   private async key(
@@ -1032,12 +1083,12 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
         : undefined;
     const text = [...key].length === 1 && !(modifiers & 7) ? key : undefined;
     const params = { key, code, modifiers, windowsVirtualKeyCode };
-    await this.send(
+    await this.pressAndRelease(
       "Input.dispatchKeyEvent",
       { ...params, type: text ? "keyDown" : "rawKeyDown", text },
+      { ...params, type: "keyUp" },
       operation,
     );
-    await this.send("Input.dispatchKeyEvent", { ...params, type: "keyUp" }, operation);
   }
 
   private async history(

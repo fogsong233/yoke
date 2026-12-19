@@ -339,6 +339,48 @@ describe("SurfaceRouter", () => {
     router.close();
   });
 
+  it.each([undefined, "stale_id"])(
+    "handles a takeover stop with lease ID %s without losing lease ID scoping",
+    (leaseId) => {
+      vi.useFakeTimers();
+      const { client, notify, router } = harness();
+      const ai = client(false, "ai");
+      const human = client(true, "human");
+      const old = grant(ai, "ai");
+      notify.mockImplementationOnce((message) => {
+        expect(message).toMatchObject({
+          type: "surface_lease_revoke",
+          leaseId: old.leaseId,
+          reason: "human_takeover",
+        });
+        void human.handle({
+          ...target,
+          type: "surface_lease_revoke",
+          leaseId,
+          reason: "emergency_stop",
+        });
+      });
+
+      if (leaseId) {
+        const lease = grant(human, "human");
+        expect(human.handle({ type: "surface_list" })).toMatchObject({
+          surfaces: [{ controlMode: "human", lease }],
+        });
+      } else {
+        expect(() => human.handle(request("human"))).toThrow("Surface control lease revoked");
+        expect(human.handle({ type: "surface_list" })).toEqual({
+          type: "surface_list",
+          surfaces: [{ ...info, controlMode: "idle" }],
+        });
+        expect(notify.mock.calls.map(([message]) => message.type)).toEqual([
+          "surface_lease_grant",
+          "surface_lease_revoke",
+        ]);
+      }
+      router.close();
+    },
+  );
+
   it("keeps the AI lease when the viewer unwatches before human takeover is authorized", () => {
     vi.useFakeTimers();
     const { client, notify, router } = harness();

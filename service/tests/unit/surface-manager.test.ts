@@ -10,7 +10,9 @@ import {
   SurfaceManager,
   type CapturedSurfaceFrame,
   type SurfaceDriver,
+  type SurfaceOutput,
 } from "../../src/node/surface";
+import { SurfaceRouter, type SurfaceClientAccess } from "../../src/server/core/surface";
 
 const target = { hostId: "device", surfaceId: "browser:default" };
 const info: SurfaceRegistration = {
@@ -49,7 +51,11 @@ function harness() {
     startScreencast: vi.fn<SurfaceDriver["startScreencast"]>(() => Promise.resolve()),
     onDisconnect: vi.fn<NonNullable<SurfaceDriver["onDisconnect"]>>(() => () => {}),
   } satisfies SurfaceDriver<string, string, string>;
-  const output = { frame: vi.fn(), overlay: vi.fn(), disconnected: vi.fn() };
+  const output = {
+    frame: vi.fn<SurfaceOutput["frame"]>(),
+    overlay: vi.fn(),
+    disconnected: vi.fn(),
+  };
   const manager = new SurfaceManager(info, driver, output);
   const link = manager.connect();
   const grant = (holder: SurfaceLease["holder"] = "ai", ttlMs = 20_000, connection = link) => {
@@ -162,6 +168,95 @@ describe("SurfaceManager", () => {
     manager.close();
   });
 
+  it.each([false, true])(
+    "gives an authorized late viewer a cached first frame over the same tier (idle human: %s)",
+    async (human) => {
+      const { driver, output, link, frame, manager } = harness();
+      const router = new SurfaceRouter();
+      const device = router.connectDevice({
+        hostId: info.hostId,
+        notify: (message) => {
+          void link.handle(message);
+        },
+        snapshot: () => Promise.reject(Error("Unexpected snapshot")),
+        close: link.disconnect,
+      });
+      device.register(info);
+      const received = new Map<SurfaceClientAccess, Uint8Array[]>();
+      output.frame.mockImplementation((_meta, data) => {
+        for (const { client, tier } of device.viewers(info.id))
+          if (tier !== "server") received.get(client)?.push(data);
+      });
+      const viewer = (allowed: boolean) => {
+        const access = {
+          canWatch: () => allowed,
+          canControl: () => allowed && human,
+          state: () => {},
+        };
+        const frames: Uint8Array[] = [];
+        received.set(access, frames);
+        return { ...router.connectClient(access), frames };
+      };
+      const first = viewer(true);
+      const second = viewer(true);
+      const unrelated = viewer(false);
+      const watch = { ...target, type: "surface_watch", tier: "direct" };
+      try {
+        void first.handle(watch);
+        await vi.advanceTimersByTimeAsync(0);
+        frame(1);
+        expect(first.frames).toEqual([image(1).data]);
+        if (human) {
+          void first.handle({
+            ...target,
+            type: "surface_lease_grant",
+            holder: "human",
+            ttlMs: 8000,
+          });
+          expect(driver.startScreencast.mock.lastCall?.[2].aborted).toBe(true);
+        }
+        expect(() => unrelated.handle(watch)).toThrow("Surface watch access denied");
+
+        void second.handle(watch);
+        await vi.advanceTimersByTimeAsync(333);
+        expect(second.frames).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(second.frames).toEqual([image(1).data]);
+        expect(unrelated.frames).toEqual([]);
+
+        void second.handle(watch);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(second.frames).toHaveLength(1);
+        expect(output.frame).toHaveBeenCalledTimes(2);
+        expect(driver.startScreencast).toHaveBeenCalledOnce();
+        expect(driver.captureFrame).not.toHaveBeenCalled();
+      } finally {
+        router.close();
+        manager.close();
+      }
+    },
+  );
+
+  it("delivers one first frame if a human lease arrives immediately after watch", async () => {
+    const { driver, output, link, grant, frame, manager } = harness();
+    try {
+      void link.handle({ ...target, type: "surface_watch", tier: "direct" });
+      grant("human");
+      await vi.advanceTimersByTimeAsync(0);
+      frame(1);
+      expect(output.frame).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ tier: "direct" }),
+        image(1).data,
+      );
+      expect(driver.startScreencast.mock.lastCall?.[2].aborted).toBe(true);
+      frame(2);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(output.frame).toHaveBeenCalledOnce();
+    } finally {
+      manager.close();
+    }
+  });
+
   it.each([
     ["direct", 84],
     ["relay", 200],
@@ -171,7 +266,15 @@ describe("SurfaceManager", () => {
       const { driver, output, manager, grant, watch, frame, humanInput } = harness();
       const { lease } = grant("human");
       await watch(tier);
-      expect(driver.startScreencast).not.toHaveBeenCalled();
+      const [, , initial] = driver.startScreencast.mock.lastCall!;
+      frame(0);
+      expect(output.frame).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ tier }),
+        image(0).data,
+      );
+      expect(initial.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(667);
+      output.frame.mockClear();
       await humanInput(lease.leaseId);
       const [, , signal] = driver.startScreencast.mock.lastCall!;
       frame(1);
@@ -189,7 +292,7 @@ describe("SurfaceManager", () => {
       await vi.advanceTimersByTimeAsync(300);
       expect(output.frame).toHaveBeenCalledTimes(3);
       await humanInput(lease.leaseId);
-      expect(driver.startScreencast).toHaveBeenCalledTimes(2);
+      expect(driver.startScreencast).toHaveBeenCalledTimes(3);
       manager.close();
     },
   );
@@ -332,13 +435,15 @@ describe("SurfaceManager", () => {
   });
 
   it("keeps streaming through queued human work and stops two seconds after the input ends", async () => {
-    const { driver, manager, grant, watch, humanInput } = harness();
+    const { driver, manager, grant, watch, frame, humanInput } = harness();
     const { lease } = grant("human");
     await watch();
     const reply = deferred<void>();
     driver.humanInput.mockReturnValueOnce(reply.promise);
     const first = humanInput(lease.leaseId);
     const second = humanInput(lease.leaseId);
+    await vi.advanceTimersByTimeAsync(0);
+    frame(1);
     await vi.advanceTimersByTimeAsync(2000);
     const signal = driver.startScreencast.mock.lastCall?.[2];
     expect(signal?.aborted).toBe(false);
@@ -402,6 +507,39 @@ describe("SurfaceManager", () => {
     reply.resolve();
     manager.close();
   });
+
+  it.each(["human", "ai"] as const)(
+    "waits for revoked human input to reset before the next %s command",
+    async (holder) => {
+      const { driver, manager, link, grant, humanInput } = harness();
+      const { lease } = grant("human");
+      const reset = deferred<void>();
+      driver.humanInput.mockReturnValueOnce(reset.promise);
+      const old = expect(humanInput(lease.leaseId)).rejects.toThrow("lease ended");
+      await vi.advanceTimersByTimeAsync(1);
+      void link.handle({
+        ...target,
+        type: "surface_lease_revoke",
+        leaseId: lease.leaseId,
+        reason: "stop",
+      });
+      await old;
+      const next = grant(holder).lease;
+      const command =
+        holder === "human" ? humanInput(next.leaseId) : manager.executeAi(next.leaseId, "click");
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(driver.humanInput).toHaveBeenCalledOnce();
+        expect(driver.execute).not.toHaveBeenCalled();
+      } finally {
+        reset.resolve();
+        await command;
+        manager.close();
+      }
+      if (holder === "human") expect(driver.humanInput).toHaveBeenCalledTimes(2);
+      else expect(driver.execute).toHaveBeenCalledOnce();
+    },
+  );
 
   it("cancels the local lease and stream when the driver disappears", async () => {
     const { driver, output, manager, link, grant, watch } = harness();

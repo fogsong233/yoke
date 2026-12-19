@@ -446,6 +446,69 @@ describe("BrowserDriver", () => {
     expect(mouse[0][0]).toBe("Input.synthesizeTapGesture");
   });
 
+  it("cancels a revoked mouse swipe before releasing outside the viewport", async () => {
+    const { driver, cdp, operation, cancel } = await fixture();
+    const baseline = cdp.value.getMockImplementation()!;
+    const moved = deferred<void>();
+    const moveAck = deferred<void>();
+    cdp.value.mockImplementation((method, params) => {
+      if (method === "Input.dispatchMouseEvent" && params?.type === "mouseMoved") {
+        moved.resolve();
+        return moveAck.promise;
+      }
+      return baseline(method, params);
+    });
+    const result = driver.humanInput(
+      { type: "swipe", x1: 10, y1: 20, x2: 60, y2: 40, durationMs: 1200 },
+      operation,
+    );
+    const revoked = expect(result).rejects.toThrow("revoked");
+    await moved.promise;
+    cancel.abort(Error("revoked"));
+    moveAck.resolve();
+    await revoked;
+
+    const mouse = cdp.commands
+      .filter(([method]) => method.startsWith("Input."))
+      .map(([method, params]) => [method, params]);
+    expect(mouse.slice(2)).toEqual([
+      ["Input.cancelDragging", undefined],
+      [
+        "Input.dispatchMouseEvent",
+        { type: "mouseReleased", x: -1, y: -1, button: "left", buttons: 0, clickCount: 0 },
+      ],
+    ]);
+    expect(mouse[0][1]).toMatchObject({ type: "mousePressed", clickCount: 0 });
+    expect(mouse[1][1]).toMatchObject({ type: "mouseMoved", button: "left", buttons: 1 });
+  });
+
+  it("submits key release before waiting for the press acknowledgement", async () => {
+    const { driver, cdp, operation, cancel } = await fixture();
+    const baseline = cdp.value.getMockImplementation()!;
+    const pressed = deferred<void>();
+    const pressAck = deferred<void>();
+    cdp.value.mockImplementation((method, params) => {
+      if (method === "Input.dispatchKeyEvent" && params?.type === "rawKeyDown") {
+        pressed.resolve();
+        return pressAck.promise;
+      }
+      return baseline(method, params);
+    });
+    const result = driver.humanInput(
+      { type: "key", key: "ArrowLeft", code: "ArrowLeft" },
+      operation,
+    );
+    const revoked = expect(result).rejects.toThrow("revoked");
+    await pressed.promise;
+    cancel.abort(Error("revoked"));
+    const events = cdp.commands
+      .filter(([method]) => method === "Input.dispatchKeyEvent")
+      .map(([, params]) => params?.type);
+    pressAck.resolve();
+    await revoked;
+    expect(events).toEqual(["rawKeyDown", "keyUp"]);
+  });
+
   it("acknowledges cast frames and bounds their actual JPEG dimensions", async () => {
     const { driver, cdp } = await fixture();
     const cast = new AbortController();

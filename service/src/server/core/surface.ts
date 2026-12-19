@@ -195,10 +195,10 @@ export class SurfaceRouter {
     device.surfaces.clear();
   }
 
-  private syncTier(entry: RegisteredSurface) {
+  private syncTier(entry: RegisteredSurface, needsFrame = false) {
     const tiers = new Set([...entry.viewers.values()].map((watch) => watch.tier));
     const tier = (["relay", "direct", "server"] as const).find((tier) => tiers.has(tier));
-    if (tier === entry.tier) return true;
+    if (tier === entry.tier && !needsFrame) return true;
     entry.tier = tier;
     return this.notify(
       entry,
@@ -318,7 +318,8 @@ export class SurfaceRouter {
     if (!this.notify(entry, { ...request, lease: { ...lease } }))
       throw Error("Surface device disconnected");
     this.publish(entry, former);
-    if (entry.control?.lease !== lease) throw Error("Surface control lease revoked");
+    if (entry.pendingHuman?.cancelled || entry.control?.lease !== lease)
+      throw Error("Surface control lease revoked");
     return { ...lease };
   }
 
@@ -353,9 +354,11 @@ export class SurfaceRouter {
     switch (message.type) {
       case "surface_watch":
         if (!client.access.canWatch(entry.info)) throw Error("Surface watch access denied");
-        if (entry.viewers.get(client)?.tier !== message.tier)
-          entry.viewers.set(client, { tier: message.tier });
-        if (!this.syncTier(entry)) throw Error("Surface device disconnected");
+        if (!this.clients.has(client)) throw Error("Surface client disconnected");
+        if (entry.viewers.get(client)?.tier === message.tier) return;
+        entry.viewers.set(client, { tier: message.tier });
+        if (!this.syncTier(entry, message.tier !== "server"))
+          throw Error("Surface device disconnected");
         return;
       case "surface_unwatch": {
         const watched = entry.viewers.delete(client);
@@ -379,6 +382,8 @@ export class SurfaceRouter {
           entry.pendingHuman = undefined;
         }
       case "surface_lease_revoke": {
+        if (!message.leaseId && entry.pendingHuman?.owner === client)
+          entry.pendingHuman.cancelled = true;
         const control = this.liveControl(entry);
         if (!control) {
           if (client.access.canWatch(entry.info) || client.access.canControl(entry.info, "human"))
