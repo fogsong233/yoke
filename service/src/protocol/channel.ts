@@ -191,32 +191,31 @@ export class Channel {
   }
   call<T>(method: string, payload: unknown, timeout?: number): Promise<T> {
     const id = randomUUID();
+    const scoped = connectionScoped(method);
     return new Promise<T>((resolve, reject) => {
-      this.enqueue(
-        { method, payload, id },
-        { rejectOnFailure: true, replay: !connectionScoped(method) },
-      );
-      if (connectionScoped(method) && !this.connected) throw new DeviceUnavailable(503);
-      if (timeout === undefined) {
+      this.enqueue({ method, payload, id }, { rejectOnFailure: true, replay: !scoped });
+      if (scoped && !this.connected) throw new DeviceUnavailable(503);
+      if (timeout === undefined && !scoped) {
         this.waiting.set(id, { resolve: (v) => resolve(v as T), reject });
         return;
       }
       const seq = this.sent;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const cancel = (status: 503 | 504 = 503) => {
         if (!this.waiting.delete(id)) return;
         this.discard(seq);
-        clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
         reject(new DeviceUnavailable(status));
       };
-      const timer = setTimeout(() => cancel(504), timeout);
+      if (timeout !== undefined) timer = setTimeout(() => cancel(504), timeout);
       this.waiting.set(id, {
         cancel,
         resolve: (v) => {
-          clearTimeout(timer);
+          if (timer !== undefined) clearTimeout(timer);
           resolve(v as T);
         },
         reject: (e) => {
-          clearTimeout(timer);
+          if (timer !== undefined) clearTimeout(timer);
           reject(e);
         },
       });

@@ -49,19 +49,22 @@ it("replays only sequence placeholders for Surface traffic and drops on asynchro
   first.receive({ epoch: peer, received: 0 });
   for (const method of methods) channel.notify(method, {});
   const snapshot = channel.call("surface_snapshot", {}, 10000);
+  const scopedTimeoutless = channel.call("node_sync_pull", {});
   const cancelled = expect(snapshot).rejects.toThrow("Device offline");
+  const cancelledNoTimeout = expect(scopedTimeoutless).rejects.toThrow("Device offline");
   channel.notify("event", { keep: true });
   channel.disconnect();
   await cancelled;
+  await cancelledNoTimeout;
   expect(() => channel.notify("surface_lease_grant", {})).toThrow("Device offline");
 
   const next = new Socket();
   channel.attach(next);
   next.receive({ epoch: peer, received: 0, peer: first.packets[0].epoch });
-  expect(next.packets.slice(1, 7)).toEqual(
-    Array.from({ length: 6 }, (_, i) => ({ seq: i + 1, payload: null })),
+  expect(next.packets.slice(1, 8)).toEqual(
+    Array.from({ length: 7 }, (_, i) => ({ seq: i + 1, payload: null })),
   );
-  expect(next.packets[7]).toMatchObject({ method: "event", payload: { keep: true }, seq: 7 });
+  expect(next.packets[8]).toMatchObject({ method: "event", payload: { keep: true }, seq: 8 });
   next.fail = true;
   channel.notify("surface_lease_revoke", {});
   await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(false, false));
