@@ -1,0 +1,120 @@
+package com.arteam.node
+
+import android.os.Handler
+import android.os.Looper
+import com.arteam.node.client.CenterClient
+import com.arteam.node.client.CenterCookieJar
+import com.arteam.node.client.HostInfo
+import com.arteam.node.client.LoginResult
+import com.arteam.node.client.ModelOption
+import com.arteam.node.client.SessionCipher
+import kotlinx.coroutines.runBlocking
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class CenterAuthAndModelsTest {
+    private class FakeCipher : SessionCipher {
+        override fun encrypt(plain: String): String = "enc:$plain"
+        override fun decrypt(encoded: String): String? =
+            if (encoded.startsWith("enc:")) encoded.removePrefix("enc:") else null
+    }
+
+    @Test
+    fun cookieJarPersistsAndIsolatesOriginsAndDropsExpired() {
+        var persisted: String? = null
+        var now = 1_000_000L
+        val jar1 = CenterCookieJar({ persisted }, { persisted = it }, FakeCipher()) { now }
+        val urlA = "https://a.example/".toHttpUrl()
+        val urlB = "https://b.example/".toHttpUrl()
+        jar1.saveFromResponse(
+            urlA,
+            listOf(
+                Cookie.Builder()
+                    .name("__Host-agent_team_session")
+                    .value("secret-token")
+                    .hostOnlyDomain("a.example")
+                    .path("/")
+                    .secure()
+                    .httpOnly()
+                    .expiresAt(now + 60_000L)
+                    .build(),
+            ),
+        )
+        assertTrue(jar1.hasSessionCookie("https://a.example"))
+        assertFalse(jar1.hasSessionCookie("https://b.example"))
+
+        val jar2 = CenterCookieJar({ persisted }, { persisted = it }, FakeCipher()) { now }
+        assertTrue(jar2.hasSessionCookie("https://a.example"))
+        assertEquals(1, jar2.loadForRequest(urlA).size)
+        assertEquals(0, jar2.loadForRequest(urlB).size)
+
+        now += 120_000L
+        assertFalse(jar2.hasSessionCookie("https://a.example"))
+    }
+
+    @Test
+    fun centerLoginPostsFormWithOriginAndStoresCookie() = runBlocking {
+        val server = MockWebServer()
+        var loginRequest: RecordedRequest? = null
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/login" && request.method == "POST") {
+                    loginRequest = request
+                    return MockResponse()
+                        .setResponseCode(303)
+                        .setHeader("Location", "/")
+                        .setHeader("Set-Cookie", "agent_team_local=abc123; Path=/; HttpOnly; Max-Age=3600")
+                }
+                return MockResponse().setResponseCode(401)
+            }
+        }
+        server.start()
+        var stored: String? = null
+        val jar = CenterCookieJar({ stored }, { stored = it }, FakeCipher())
+        val client = CenterClient(jar, Handler(Looper.getMainLooper()))
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            client.configure(CenterAddress.parse(origin))
+            shadowOf(Looper.getMainLooper()).idle()
+            val result = client.login("my-panel-pass")
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(result is LoginResult.Success)
+            assertTrue(jar.hasSessionCookie(origin))
+            val req = requireNotNull(loginRequest)
+            assertEquals("POST", req.method)
+            assertEquals("/login", req.path)
+            assertEquals(origin, req.getHeader("Origin"))
+            assertEquals("password=my-panel-pass", req.body.readUtf8())
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun codexOnlyHostFiltersNonCodexModels() {
+        val models = listOf(
+            ModelOption("claude-opus-5-5", "Claude", "claude"),
+            ModelOption("gpt-5-codex", "Codex", "codex"),
+            ModelOption("agy/gemini-pro", "Gemini", "agy"),
+        )
+        val phone = HostInfo("phone", "Android", "remote", connected = true, codexOnly = true)
+        val pc = HostInfo("pc", "PC", "remote", connected = true, codexOnly = false)
+        assertEquals(listOf("gpt-5-codex"), phone.availableModels(models).map { it.id })
+        assertEquals(3, pc.availableModels(models).size)
+    }
+}
