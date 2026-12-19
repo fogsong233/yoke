@@ -193,6 +193,7 @@ class RemoteNodeSessionsTest {
         assertEquals("gpt-6.3-astra", turn.string("model"))
         assertEquals("medium", turn.string("effort"))
         assertEquals("priority", turn.string("serviceTier"))
+        server.event("turn/started", json("turn" to json("id" to "turn")))
         server.event("item/agentMessage/delta", json("threadId" to "other", "delta" to "wrong"))
         server.event("item/agentMessage/delta", json("turnId" to "other", "delta" to "wrong"))
         server.event("item/reasoning/summaryTextDelta", json("delta" to "plan"))
