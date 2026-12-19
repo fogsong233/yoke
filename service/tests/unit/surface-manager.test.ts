@@ -300,6 +300,65 @@ describe("SurfaceManager", () => {
     },
   );
 
+  it.each([
+    { tier: "direct", interval: 334, newerScreencast: false },
+    { tier: "relay", interval: 667, newerScreencast: false },
+    { tier: "direct", interval: 334, newerScreencast: true },
+    { tier: "relay", interval: 667, newerScreencast: true },
+  ] as const)(
+    "delivers the latest $tier frame when a late viewer takes over from AI (newer screencast $newerScreencast)",
+    async ({ tier, interval, newerScreencast }) => {
+      const { driver, output, manager, link, grant, watch, frame } = harness();
+      const afterAction = deferred<CapturedSurfaceFrame>();
+      driver.captureFrame.mockResolvedValueOnce(image(1)).mockReturnValueOnce(afterAction.promise);
+      try {
+        await watch(tier);
+        const [, deliver, signal] = driver.startScreencast.mock.lastCall!;
+        const startedAt = Date.now();
+        frame(1);
+        await vi.advanceTimersByTimeAsync(25);
+        const { lease } = grant();
+        await expect(manager.executeAi(lease.leaseId, "click")).resolves.toMatchObject({
+          result: "click",
+        });
+        expect(driver.captureFrame).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(142);
+        afterAction.resolve(image(2));
+        await vi.advanceTimersByTimeAsync(15);
+        if (newerScreencast) frame(3);
+
+        void link.handle({ ...target, type: "surface_watch", tier });
+        void link.handle({
+          ...target,
+          type: "surface_lease_revoke",
+          leaseId: lease.leaseId,
+          reason: "human_takeover",
+        });
+        grant("human");
+
+        await vi.advanceTimersByTimeAsync(interval - 183);
+        expect(output.frame).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ tier }),
+          image(1).data,
+        );
+        await vi.advanceTimersByTimeAsync(1);
+        expect(output.frame).toHaveBeenCalledTimes(2);
+        expect(output.frame).toHaveBeenLastCalledWith(
+          expect.objectContaining({ tier, seq: 3, timestamp: startedAt + interval }),
+          image(newerScreencast ? 3 : 2).data,
+        );
+
+        expect(signal.aborted).toBe(true);
+        deliver(image(4));
+        await vi.advanceTimersByTimeAsync(2500);
+        expect(output.frame).toHaveBeenCalledTimes(2);
+        expect(driver.startScreencast).toHaveBeenCalledOnce();
+      } finally {
+        manager.close();
+      }
+    },
+  );
+
   it.each(["route change", "unwatch", "disconnect"] as const)(
     "discards a pending idle takeover frame on %s",
     async (reason) => {

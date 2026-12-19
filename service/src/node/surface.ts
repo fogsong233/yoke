@@ -307,6 +307,9 @@ export class SurfaceManager<Action, Snapshot, Result> {
     clearTimeout(control.expiration);
     clearTimeout(this.humanIdle);
     this.humanUntil = 0;
+    if (control.lease.holder === "ai" && this.watch) {
+      this.watch.change ??= this.keyframes.at(-1);
+    }
     this.keyframes.length = 0;
     control.cancel.abort(Error("Surface control lease ended"));
     this.syncStream();
