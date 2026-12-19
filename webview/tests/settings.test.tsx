@@ -29,6 +29,28 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+it("only shows native Android settings inside the injected app and invokes the bridge", async () => {
+  open();
+  await screen.findByLabelText("Model");
+  expect(screen.queryByRole("region", { name: "本机 Android 节点" })).toBeNull();
+  cleanup();
+  const openSettings = vi.fn(() => Promise.resolve(true));
+  const getStatus = vi.fn(() => Promise.resolve({ center: { label: "已在线" }, busy: true }));
+  vi.stubGlobal("__ARTEAM_LOCAL_NODE__", {
+    hostId: "android",
+    postMessage: vi.fn(),
+    onMessage: () => () => {},
+    openSettings,
+    getStatus,
+  });
+  open();
+  expect(screen.getByRole("region", { name: "本机 Android 节点" })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "打开原生设置" }));
+  expect(openSettings).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "查看状态" }));
+  await screen.findByText("已在线 · 任务运行中");
+  expect(getStatus).toHaveBeenCalledOnce();
+});
 it("saves only edits across tabs, resets incompatible effort and hides secrets from snapshots", async () => {
   const fetch = open();
   fireEvent.change(await screen.findByLabelText("Model"), { target: { value: "two" } });

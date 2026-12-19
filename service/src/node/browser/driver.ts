@@ -1130,8 +1130,12 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
       );
       const frame = jpeg(data);
       if (!frame) throw Error("Invalid Chrome screenshot");
-      if (frame.width <= profile.maxWidth) return frame;
-      scale *= profile.maxWidth / frame.width;
+      if (frame.width <= profile.maxWidth && frame.data.byteLength <= 254 * 1024)
+        return { ...frame, sourceSize: { width, height } };
+      scale *= Math.min(
+        profile.maxWidth / frame.width,
+        Math.sqrt((240 * 1024) / frame.data.byteLength),
+      );
     }
     throw Error("Chrome screenshot exceeds the width limit");
   }
@@ -1200,12 +1204,16 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
       void this.send("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => {});
       if (this.background) return;
       const frame = jpeg(params.data);
-      if (frame && frame.width <= profile.maxWidth) {
+      const viewport = params.metadata as
+        { deviceWidth?: number; deviceHeight?: number } | undefined;
+      const width = Math.round(viewport?.deviceWidth ?? 0);
+      const height = Math.round(viewport?.deviceHeight ?? 0);
+      if (frame && frame.width <= profile.maxWidth && frame.data.byteLength <= 254 * 1024) {
         native = true;
         visualVersion++;
         clearTimeout(timer);
         timer = undefined;
-        deliver(frame);
+        deliver(width > 0 && height > 0 ? { ...frame, sourceSize: { width, height } } : frame);
         schedule();
       }
     });

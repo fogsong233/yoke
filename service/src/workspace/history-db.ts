@@ -2,6 +2,7 @@ import { prepareDatabase, makePrivate } from "../node/platform/private-files";
 import { createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { SendReceipts } from "./receipts";
+import { NodeMessageStore, type PersistNodeMessage } from "./node-sync";
 import type { Message } from "./workspace";
 
 // Every workspace's messages, one row each, the Message as JSON. A save
@@ -40,6 +41,19 @@ export class HistoryDb {
   }
 
   private receipts?: SendReceipts;
+  private nodeMessages?: NodeMessageStore;
+  recordNodeMessage: PersistNodeMessage = (host, message) => {
+    this.db.exec("PRAGMA synchronous = FULL");
+    try {
+      const store = (this.nodeMessages ??= new NodeMessageStore((query, ...params) =>
+        this.db.prepare(query).all(...params),
+      ));
+      store.record(host, message);
+    } finally {
+      this.db.exec("PRAGMA synchronous = NORMAL");
+    }
+  };
+
   sendReceipts(): SendReceipts {
     return (this.receipts ??= new SendReceipts({
       exec: (query, ...args) => {

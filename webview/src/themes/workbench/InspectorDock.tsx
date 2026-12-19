@@ -39,6 +39,7 @@ import { FileIcon, Icon } from "../../panels/Icon";
 import type { PickedLines } from "../../panels/selection";
 import { AgentTasks, hasWork, workCount, type TaskActions } from "../../panels/SessionTasks";
 import type { HostInfo, Workspace } from "../../state/useServer";
+import { DeviceSurfaces } from "../../surface/DeviceSurfaces";
 import { TaskSearchDialog } from "../../workspace/TaskSearchDialog";
 import { TaskSearchPanel } from "../../workspace/TaskSearchPanel";
 import { WbIcon } from "./icons";
@@ -1433,6 +1434,7 @@ function DevicePane({
         </button>
       )}
       {!hosts.length && <p className="file-note">No devices found.</p>}
+      <DeviceSurfaces outsideHosts={hosts} />
       {hosts.map((host) => {
         const name = deviceLabel(host, hosts);
         const online = connected && host.connected;
@@ -1447,6 +1449,12 @@ function DevicePane({
                 {online ? "Online" : "Offline"}
               </span>
             </div>
+            <DeviceSurfaces
+              hostId={host.id}
+              workspaceId={
+                workspace?.hostId === host.id && !workspace.archivedAt ? workspace.id : undefined
+              }
+            />
             {online && host.taskChat && (
               <div className="wb-device-actions">
                 <button

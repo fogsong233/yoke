@@ -67,6 +67,16 @@ export interface BrowserConfig {
   idle_timeout?: string;
 }
 
+const liveBrowser = z.strictObject({
+  enabled: z.boolean().default(true),
+  mode: z.enum(["isolated", "attach"]).default("isolated"),
+  executable_path: z.string().min(1).optional(),
+  ws_endpoint: z.url({ protocol: /^wss?$/ }).optional(),
+  user_data_dir: z.string().min(1).optional(),
+  token: z.string().min(1).optional(),
+});
+export type LiveBrowserConfig = z.infer<typeof liveBrowser>;
+
 const configuredShares = z
   .record(
     shareId,
@@ -120,6 +130,7 @@ export interface AppConfig {
   cursor: CursorConfig | null;
   projects: ProjectsConfig;
   browser: BrowserConfig | null;
+  liveBrowser?: LiveBrowserConfig;
 }
 
 export function loadConfig(baseDir: string): AppConfig {
@@ -326,6 +337,9 @@ export function parseConfig(raw: string): AppConfig {
     cursor,
     projects,
     browser,
+    ...(parsed.live_browser === undefined
+      ? {}
+      : { liveBrowser: liveBrowser.parse(parsed.live_browser) }),
   };
 }
 

@@ -9,6 +9,7 @@ import {
 import { summarizeMessage } from "../service/src/workspace/summary";
 import { RemoteHost } from "../service/src/server/core/remote";
 import { HistoryCatalog } from "./history-catalog";
+import { NodeMessageStore, type PersistNodeMessage } from "../service/src/workspace/node-sync";
 
 const chunk = 512 * 1024;
 const uncertain =
@@ -22,6 +23,16 @@ type Saved = {
 type Options = { newestFirst?: boolean; limit?: number; offset?: number };
 
 export class Store {
+  private nodeMessages?: NodeMessageStore;
+  recordNodeMessage: PersistNodeMessage = async (host, message) => {
+    const store = (this.nodeMessages ??= new NodeMessageStore((query, ...params) =>
+      this.state.storage.sql.exec<{ body?: string }>(query, ...params),
+    ));
+    store.record(host, message);
+    this.checkCapacity();
+    await this.state.storage.sync();
+  };
+
   recoveredInterrupted = false;
   readonly catalog: HistoryCatalog;
   private previous = new Map<string, Saved>();

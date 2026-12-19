@@ -1,6 +1,7 @@
 import { deviceLabel } from "../core/device-label";
 import { useRef } from "react";
 import { useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
+import { DeviceSurfaces } from "../surface/DeviceSurfaces";
 import "./device-picker.css";
 
 export type DeviceActions = {
@@ -50,6 +51,7 @@ export function DevicePicker({
           </button>
         )}
         {hosts.length === 0 && <p className="dialog-body">No devices found.</p>}
+        <DeviceSurfaces outsideHosts={hosts} />
         {hosts.map((host) => {
           const name = deviceLabel(host, hosts);
           const chats = actions?.chats.filter((w) => w.hostId === host.id);
@@ -63,6 +65,7 @@ export function DevicePicker({
                 )}
                 {host.connected && <span className="device-online">Online</span>}
               </div>
+              <DeviceSurfaces hostId={host.id} />
               {actions && host.connected && host.taskChat && (
                 <div className="device-actions">
                   <button

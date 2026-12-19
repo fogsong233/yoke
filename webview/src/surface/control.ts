@@ -47,6 +47,7 @@ type Pending =
 export interface SurfaceControlView {
   mode?: SurfaceControlMode;
   lease?: SurfaceLease;
+  leaseExpiresAt?: number;
   ownedLeaseId?: string;
   pending?: Pending["kind"];
   waitingForState: boolean;
@@ -106,6 +107,7 @@ export class SurfaceControl {
     return {
       mode: stopping ? "idle" : this.mode(lease),
       lease,
+      leaseExpiresAt: stopping ? undefined : (lease?.expiresAt ?? this.surface?.leaseExpiresAt),
       ownedLeaseId: this.heldBy(viewer)?.leaseId,
       pending: this.pending?.kind,
       waitingForState: this.waitingForState,
@@ -287,9 +289,14 @@ export class SurfaceControl {
     }
   }
 
-  input(viewer: ControlViewer, leaseId: string, input: SurfaceHumanInput) {
+  input(viewer: ControlViewer, leaseId: string, input: SurfaceHumanInput, geometryEpoch?: number) {
     if (this.heldBy(viewer)?.leaseId !== leaseId) return false;
-    return this.send({ type: "surface_human_input", leaseId, input });
+    return this.send({
+      type: "surface_human_input",
+      leaseId,
+      input,
+      ...(geometryEpoch === undefined ? {} : { geometryEpoch }),
+    });
   }
 
   leave(viewer: ControlViewer) {

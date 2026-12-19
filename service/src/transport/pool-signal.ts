@@ -16,11 +16,14 @@ export const peerRequest = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("keep"), link, channel }),
   z.strictObject({ op: z.literal("close"), link }),
 ]);
-export const poolCommand = z.discriminatedUnion("op", [
+export const poolLinkCommand = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("offer"), link, route, servers: iceServers }),
   z.strictObject({ op: z.literal("answer"), link, route, sdp, servers: iceServers }),
   z.strictObject({ op: z.literal("accept"), link, sdp }),
   z.strictObject({ op: z.literal("drop"), link }),
+]);
+export const poolCommand = z.discriminatedUnion("op", [
+  ...poolLinkCommand.options,
   z.strictObject({
     op: z.literal("bind"),
     link,
@@ -40,3 +43,4 @@ export const poolCommand = z.discriminatedUnion("op", [
 
 export type PeerRequest = z.infer<typeof peerRequest>;
 export type PoolCommand = z.infer<typeof poolCommand>;
+export type PoolLinkCommand = z.infer<typeof poolLinkCommand>;

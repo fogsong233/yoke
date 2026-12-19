@@ -186,6 +186,14 @@ export class BrowserSessions {
     if (this.valid(id)) return { id, allowed: () => this.valid(id) };
   }
 
+  socketSession(socket: WorkerSocket): BrowserSession {
+    const [tag] = this.state.getTags(socket);
+    return {
+      id: tag === this.basic ? "basic:" + tag : (tag ?? ""),
+      allowed: () => this.allow(socket),
+    };
+  }
+
   allow(socket: WorkerSocket) {
     if (socket.readyState !== 1) {
       this.disconnect(socket);

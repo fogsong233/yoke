@@ -14,7 +14,11 @@ import type {
 } from "@cloudflare/workers-types";
 import { z } from "zod";
 import { RemoteHost } from "../service/src/server/core/remote";
-import { BrowserPeers, browserPrincipal } from "../service/src/server/core/browser-peers";
+import {
+  BrowserPeers,
+  browserAccess as peerAccess,
+  browserPrincipal,
+} from "../service/src/server/core/browser-peers";
 import { DeviceUnavailable } from "../service/src/protocol/channel";
 import { sharedDevice } from "../service/src/server/core/files";
 import { remoteEndpoint } from "../service/src/workspace/transfer";
@@ -200,6 +204,10 @@ export class Center {
       },
       (hostId) => !!this.panel.hosts.get(hostId)?.connected,
       (target) => sharedDevice(target, this.panel.hosts.get(target.device)),
+      (id) =>
+        this.panel.surfaces.router.available(id)
+          ? this.panel.hosts.get(id)?.surfacePeer()
+          : undefined,
     );
     this.uploads = new Uploads(state);
     state.setWebSocketAutoResponse(
@@ -237,6 +245,13 @@ export class Center {
       this.uploads,
       (socket) => this.auth.allow(socket),
       () => this.peers.revalidate(),
+      (socket) => (target, ref, tier) =>
+        this.peers.bindSurface(
+          peerAccess(this.auth.socketSession(socket), ref.page),
+          target,
+          ref,
+          tier,
+        ),
     );
     for (const socket of state.getWebSockets()) {
       if (socket.readyState !== 1) continue;

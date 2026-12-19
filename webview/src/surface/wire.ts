@@ -62,7 +62,7 @@ function lease(value: unknown): value is SurfaceLease {
   );
 }
 
-function surface(value: unknown): value is SurfaceInfo {
+export function isSurfaceInfo(value: unknown): value is SurfaceInfo {
   return (
     record(value) &&
     typeof value.id === "string" &&
@@ -72,6 +72,8 @@ function surface(value: unknown): value is SurfaceInfo {
     dimensions(value) &&
     typeof value.available === "boolean" &&
     (value.controlMode === "idle" || value.controlMode === "ai" || value.controlMode === "human") &&
+    (value.leaseExpiresAt === undefined || sequence(value.leaseExpiresAt)) &&
+    (value.geometryEpoch === undefined || sequence(value.geometryEpoch)) &&
     (value.lease === undefined || (lease(value.lease) && value.lease.holder === value.controlMode))
   );
 }
@@ -288,7 +290,7 @@ export function surfaceReceiver(
     if (type === "surface_list" && Array.isArray(message.surfaces)) {
       const listed = (message.surfaces as unknown[]).find(
         (item): item is SurfaceInfo =>
-          surface(item) && item.hostId === target.hostId && item.id === target.surfaceId,
+          isSurfaceInfo(item) && item.hostId === target.hostId && item.id === target.surfaceId,
       );
       const { requestId } = message;
       if (listed)
@@ -297,13 +299,14 @@ export function surfaceReceiver(
             type: "listed",
             surface: listed,
             ...layout,
+            ...(listed.geometryEpoch === undefined ? {} : { geometryEpoch: listed.geometryEpoch }),
             ...(typeof requestId === "string" ? { requestId } : {}),
           },
           msgId,
         );
       return;
     }
-    if (type === "surface_state" && surface(message.surface)) {
+    if (type === "surface_state" && isSurfaceInfo(message.surface)) {
       if (
         (hostId === undefined || hostId === target.hostId) &&
         message.surface.hostId === target.hostId &&

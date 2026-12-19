@@ -7,7 +7,6 @@ import type {
   SurfaceFrameMeta,
   SurfaceHumanInput,
   SurfaceInfo,
-  SurfaceLease,
   SurfaceRouteTier,
 } from "./types";
 import { surfaceFrameFits } from "./wire";
@@ -28,6 +27,7 @@ interface View {
     generation: number;
     decoded: boolean;
     coordinatesReady: boolean;
+    geometryEpoch?: number;
   };
   overlay?: Extract<SurfaceEvent, { type: "overlay" }>;
   pending?: SurfaceControlView["pending"];
@@ -64,12 +64,12 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     update({ frame: undefined, overlay: undefined });
   }
 
-  function countDown(lease: SurfaceLease | undefined) {
+  function countDown(expiresAt?: number) {
     clearTimeout(leaseTimer);
-    const remaining = lease ? lease.expiresAt - Date.now() : 0;
+    const remaining = expiresAt ? expiresAt - Date.now() : 0;
     update({ secondsLeft: remaining > 0 ? Math.ceil(remaining / 1000) : undefined });
     if (remaining > 0)
-      leaseTimer = setTimeout(() => countDown(lease), ((remaining - 1) % 1000) + 1);
+      leaseTimer = setTimeout(() => countDown(expiresAt), ((remaining - 1) % 1000) + 1);
   }
 
   function controlChanged(control: SurfaceControlView) {
@@ -82,7 +82,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
       pending: control.pending,
       error: control.error,
     });
-    countDown(control.lease);
+    countDown(control.leaseExpiresAt ?? control.lease?.expiresAt);
   }
 
   function receive(event: SurfaceEvent) {
@@ -125,6 +125,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
             generation,
             decoded: false,
             coordinatesReady: event.coordinatesReady !== false,
+            geometryEpoch: event.geometryEpoch,
           },
         });
         break;
@@ -152,7 +153,8 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     },
     input(input: SurfaceHumanInput, leaseId?: string, frameUrl?: string) {
       if (!canControl || !leaseId || view.ownedLeaseId !== leaseId) return false;
-      if ("x" in input || input.type === "swipe") {
+      const positional = "x" in input || input.type === "swipe";
+      if (positional) {
         const frame = view.frame;
         if (
           !frame?.decoded ||
@@ -166,7 +168,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         update({ error: "远程文字最多可发送 16384 个字符。" });
         return false;
       }
-      return watch.input(leaseId, input);
+      return watch.input(leaseId, input, positional ? view.frame?.geometryEpoch : undefined);
     },
     snapshot() {
       if (view.tier === "server" && !watch.snapshot()) update({ error: "快照请求发送失败。" });

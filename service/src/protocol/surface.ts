@@ -22,9 +22,14 @@ export interface SurfaceInfo {
   available: boolean;
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
+  leaseExpiresAt?: number;
+  geometryEpoch?: number;
 }
 
-export type SurfaceRegistration = Omit<SurfaceInfo, "controlMode" | "lease">;
+export type SurfaceRegistration = Omit<
+  SurfaceInfo,
+  "controlMode" | "lease" | "leaseExpiresAt" | "geometryEpoch"
+>;
 export type SurfaceSize = Pick<SurfaceInfo, "width" | "height">;
 export type SurfacePoint = { x: number; y: number };
 export type SurfaceTarget = { hostId: string; surfaceId: string };
@@ -175,6 +180,12 @@ export function surfaceLeaseActive(lease: SurfaceLease, now = Date.now()): boole
 }
 
 const target = { hostId: id, surfaceId: id };
+const requestId = z.string().min(1).max(256).optional();
+const geometryEpoch = z.int().nonnegative().optional();
+export const surfacePeerRef = z.object({ page: z.uuid(), link: z.uuid(), channel: z.uuid() });
+const surfacePeerBinding = surfacePeerRef.omit({ page: true }).extend({
+  owner: z.string().regex(/^browser:[0-9a-f]{64}$/),
+});
 const watch = z.object({ type: z.literal("surface_watch"), ...target, tier });
 const unwatch = z.object({ type: z.literal("surface_unwatch"), ...target });
 const grant = z.object({
@@ -194,13 +205,14 @@ const input = z.object({
   type: z.literal("surface_human_input"),
   ...target,
   leaseId: id,
+  geometryEpoch,
   input: humanInput,
 });
-const snapshot = z.object({ type: z.literal("surface_snapshot"), ...target });
+const snapshot = z.object({ type: z.literal("surface_snapshot"), ...target, requestId });
 
 export const surfaceClientMessage = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("surface_list"), hostId: id.optional() }),
-  watch,
+  z.object({ type: z.literal("surface_list"), hostId: id.optional(), requestId }),
+  watch.extend({ peer: surfacePeerRef.optional() }),
   unwatch,
   grant,
   revoke,
@@ -209,7 +221,7 @@ export const surfaceClientMessage = z.discriminatedUnion("type", [
 ]);
 
 export const surfaceNodeMessage = z.discriminatedUnion("type", [
-  watch,
+  watch.extend({ peers: z.array(surfacePeerBinding).max(128).optional() }),
   unwatch,
   grant.extend({ lease: surfaceLease }),
   revoke.extend({ leaseId: id }),
@@ -221,17 +233,60 @@ export type SurfaceClientMessage = z.infer<typeof surfaceClientMessage>;
 export type SurfaceNodeMessage = z.infer<typeof surfaceNodeMessage>;
 export type SurfaceSnapshotMessage = z.infer<typeof snapshot>;
 export type SurfaceNodeNotification = Exclude<SurfaceNodeMessage, SurfaceSnapshotMessage>;
-export type SurfaceListReply = { type: "surface_list"; surfaces: SurfaceInfo[] };
-export type SurfaceStateMessage = { type: "surface_state"; surface: SurfaceInfo };
-export type SurfaceFrameMessage = {
-  type: "surface_frame";
-  hostId: string;
-  meta: SurfaceFrameMeta;
-  data?: string;
+export type SurfacePeerRef = z.infer<typeof surfacePeerRef>;
+export type SurfacePeerBinding = z.infer<typeof surfacePeerBinding>;
+export type SurfaceListReply = {
+  type: "surface_list";
+  surfaces: SurfaceInfo[];
+  requestId?: string;
 };
-export type SurfaceOverlayMessage = {
-  type: "surface_overlay";
-  hostId: string;
-  overlay: SurfaceOverlay;
+export type SurfaceStateMessage = {
+  type: "surface_state";
+  surface: SurfaceInfo;
+  geometryEpoch?: number;
 };
-export type SurfaceSnapshotReply = SurfaceFrameMessage & { data: string };
+
+const frame = z.object({
+  type: z.literal("surface_frame"),
+  hostId: id,
+  geometryEpoch,
+  meta: z.object({
+    surfaceId: id,
+    width: dimension,
+    height: dimension,
+    seq: z.int().nonnegative(),
+    timestamp: z.int().nonnegative(),
+    mime: z.enum(["image/webp", "image/jpeg"]),
+    tier,
+    bytes: z
+      .int()
+      .positive()
+      .max(256 * 1024),
+  }),
+});
+export const surfaceSnapshotReply = frame.extend({
+  data: z.string().min(1).max(350_000),
+  requestId,
+});
+const overlay = z.object({
+  type: z.literal("surface_overlay"),
+  hostId: id,
+  overlay: z.object({
+    surfaceId: id,
+    seq: z.int().nonnegative(),
+    timestamp: z.int().nonnegative(),
+    action: z.enum(["click", "tap", "swipe", "type", "navigate", "scroll", "wait"]),
+    label: z.string().max(256),
+    rect: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional(),
+    point: z.object({ x: z.number(), y: z.number() }).optional(),
+    endPoint: z.object({ x: z.number(), y: z.number() }).optional(),
+  }),
+});
+export const surfaceDeviceMessage = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("surface_register"), surface: surfaceRegistration, geometryEpoch }),
+  surfaceSnapshotReply.omit({ requestId: true }),
+  overlay,
+]);
+export type SurfaceFrameMessage = z.infer<typeof frame> & { data?: string };
+export type SurfaceOverlayMessage = z.infer<typeof overlay>;
+export type SurfaceSnapshotReply = z.infer<typeof surfaceSnapshotReply>;

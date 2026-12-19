@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -13,6 +14,7 @@ import { deviceLabel } from "../../core/device-label";
 import { formatRelative } from "../../format";
 import type { WorkspaceGroup } from "../../sidebar/groups";
 import type { Project, Workspace } from "../../state/useServer";
+import { SurfaceContext } from "../../surface/surface-context";
 import { agentState, isAgentActive } from "../../workspace/agents";
 import { viewLabels, type SidebarView } from "./ActivityBar";
 import { WbIcon } from "./icons";
@@ -129,6 +131,7 @@ export function Sidebar({
   const slot = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; startX: number; width: number } | null>(null);
   const { connected, initialized, searchServer } = server;
+  const { surfaces } = useContext(SurfaceContext);
   const wasConnected = useRef(connected);
   const { activeWsId } = session;
   const { workspaces, groups, hosts, projects } = tree;
@@ -728,6 +731,11 @@ export function Sidebar({
                         </div>
                       )}
                       <div className="wb-host-actions">
+                        {surfaces.some((surface) => surface.hostId === host.id) && (
+                          <button type="button" onClick={() => inspector.setDevices(true)}>
+                            Live view
+                          </button>
+                        )}
                         {host.taskChat && (
                           <button
                             type="button"

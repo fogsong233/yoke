@@ -132,11 +132,11 @@ describe("SurfaceRouter", () => {
     expect(() => other.authorizeAi(target, lease.leaseId)).toThrow("control lease required");
     expect(viewer.handle({ type: "surface_list" })).toEqual({
       type: "surface_list",
-      surfaces: [{ ...info, controlMode: "ai" }],
+      surfaces: [{ ...info, controlMode: "ai", leaseExpiresAt: lease.expiresAt }],
     });
     expect(executor.access.state).toHaveBeenLastCalledWith({
       type: "surface_state",
-      surface: { ...info, controlMode: "ai", lease },
+      surface: { ...info, controlMode: "ai", lease, leaseExpiresAt: lease.expiresAt },
     });
     router.close();
   });

@@ -4,6 +4,8 @@ import { Libraries } from "../service/src/server/core/libraries";
 import { hostedCache } from "./cache";
 import { ServerCore } from "../service/src/server/core/center";
 import { peerResourcesChanged } from "../service/src/server/core/browser-peers";
+import { SurfaceSessions } from "../service/src/server/core/surface-sessions";
+import type { SurfaceClientAccess } from "../service/src/server/core/surface";
 import { Projects } from "./projects";
 import { Receipts } from "./receipts";
 import type { Uploads } from "./uploads";
@@ -48,6 +50,7 @@ const message = z.object({
 });
 
 export class Panel {
+  readonly surfaces = new SurfaceSessions<WorkerSocket>();
   private clients = new Set<WorkerSocket>();
   private workspaces: Map<string, Workspace>;
   private checkpoint = new Map<string, number>();
@@ -63,6 +66,7 @@ export class Panel {
     private uploads?: Uploads,
     private authorized: (socket: WorkerSocket) => boolean = () => true,
     private resourceChanged: () => void = () => {},
+    private bindSurface?: (socket: WorkerSocket) => SurfaceClientAccess["bindPeer"],
   ) {
     this.receipts = new Receipts(store.state);
     this.workspaces = store.restore(hosts, this.callbacks);
@@ -113,6 +117,7 @@ export class Panel {
       library: () => this.libraries,
     });
     for (const host of this.hosts.values()) {
+      host.attachSurfaces(this.surfaces.router, store.recordNodeMessage);
       this.searches.attach(host);
       this.libraries.attach(host);
     }
@@ -173,6 +178,7 @@ export class Panel {
     this.broadcast({ type: "hosts_update", hosts: this.info() });
   }
   disconnect(socket: WorkerSocket) {
+    this.surfaces.disconnect(socket);
     this.searches.close(socket);
     this.clients.delete(socket);
   }
@@ -190,6 +196,25 @@ export class Panel {
   }
   connect(socket: WorkerSocket, resumed = false) {
     this.clients.add(socket);
+    this.surfaces.connect(
+      socket,
+      {
+        canWatch: () => this.authorized(socket),
+        canControl: (surface, _holder, workspaceId) => {
+          if (!this.authorized(socket)) return false;
+          if (!workspaceId) return true;
+          const workspace = this.resource(workspaceId, false);
+          return workspace?.hostId === surface.hostId && !workspace.archivedAt;
+        },
+        bindPeer: this.bindSurface?.(socket),
+      },
+      (message) => {
+        if (!this.authorized(socket) || socket.readyState !== 1)
+          throw Error("Browser connection closed");
+        socket.send(JSON.stringify(message));
+      },
+      () => socket.close(1011, "Surface delivery failed"),
+    );
     if (resumed) return;
     for (const host of this.hosts.values()) this.scan(host);
     this.send(
@@ -234,6 +259,7 @@ export class Panel {
   }
   private async handle(socket: WorkerSocket, data: string) {
     const raw: unknown = JSON.parse(data);
+    if (this.surfaces.route(socket, raw)) return;
     if (this.searches.route(socket, raw, (body) => this.send(socket, body))) return;
     const routed = this.libraries.route(raw, (body) => this.send(socket, body));
     if (routed) return routed;

@@ -1,6 +1,12 @@
 export type LocalPayload = string | ArrayBuffer;
 
-export interface LocalNodeBridge {
+interface NativeSettings {
+  openSettings?(): boolean | void | Promise<boolean | void>;
+  getStatus?(): unknown;
+  startLogin?(mode: "chatgpt" | "device" | "device-auth"): boolean | void | Promise<boolean | void>;
+}
+
+export interface LocalNodeBridge extends NativeSettings {
   hostId: string;
   postMessage(payload: LocalPayload): void;
   onMessage(handler: (payload: LocalPayload) => void): () => void;
@@ -10,10 +16,11 @@ export interface LocalNodeBridge {
   token?: string;
 }
 
-type PortInjection = Pick<LocalNodeBridge, "hostId" | "baseUrl" | "token"> & { port: MessagePort };
+type Injection = Pick<LocalNodeBridge, "hostId" | "baseUrl" | "token"> & NativeSettings;
+type PortInjection = Injection & { port: MessagePort };
 type Loopback = { url: string; token: string };
 
-export interface LocalNode {
+export interface LocalNode extends NativeSettings {
   hostId: string;
   bridge?: LocalNodeBridge;
   loopback?: Loopback;
@@ -21,8 +28,7 @@ export interface LocalNode {
 
 declare global {
   interface Window {
-    __ARTEAM_LOCAL_NODE__?:
-      LocalNodeBridge | PortInjection | Pick<LocalNodeBridge, "hostId" | "baseUrl" | "token">;
+    __ARTEAM_LOCAL_NODE__?: LocalNodeBridge | PortInjection | Injection;
   }
 }
 
@@ -77,7 +83,12 @@ export function detectLocalNode(): LocalNode | undefined {
         ? fromPort(hostId, node.port)
         : undefined;
   const endpoint = loopback(baseUrl, token);
-  if (bridge || endpoint) return { hostId, bridge, loopback: endpoint };
+  const openSettings =
+    typeof node.openSettings === "function" ? node.openSettings.bind(node) : undefined;
+  const getStatus = typeof node.getStatus === "function" ? node.getStatus.bind(node) : undefined;
+  const startLogin = typeof node.startLogin === "function" ? node.startLogin.bind(node) : undefined;
+  if (bridge || endpoint || openSettings || getStatus || startLogin)
+    return { hostId, bridge, loopback: endpoint, openSettings, getStatus, startLogin };
 }
 
 export function openLoopback(

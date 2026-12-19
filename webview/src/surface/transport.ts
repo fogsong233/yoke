@@ -11,6 +11,7 @@ import type {
   SurfaceEvent,
   SurfaceHumanInput,
   SurfaceInfo,
+  SurfacePeerRef,
   SurfaceRequest,
   SurfaceRouteTier,
   SurfaceTarget,
@@ -57,7 +58,7 @@ export interface SurfaceWatch {
   takeOver(): void;
   handBack(): void;
   stop(): void;
-  input(leaseId: string, input: SurfaceHumanInput): boolean;
+  input(leaseId: string, input: SurfaceHumanInput, geometryEpoch?: number): boolean;
   snapshot(): boolean;
   close(): void;
 }
@@ -80,7 +81,11 @@ export interface SurfaceCenter {
   subscribe(receive: ReceivePacket, connectionChanged: (online: boolean) => void): () => void;
 }
 
-type SurfacePeer = { route: Exclude<SurfaceRouteTier, "server">; close(): void };
+type SurfacePeer = {
+  route: Exclude<SurfaceRouteTier, "server">;
+  ref?: SurfacePeerRef;
+  close(): void;
+};
 
 export type ConnectSurfacePeer = (
   target: SurfaceTarget,
@@ -97,7 +102,7 @@ export function connectPooledSurface<Path extends PooledPath>(
     receive: ReceivePacket,
     disconnected: () => void,
     signal: AbortSignal,
-  ) => Promise<() => void>,
+  ) => Promise<(() => void) | { close(): void; ref: SurfacePeerRef }>,
 ): ConnectSurfacePeer {
   return async (target, receive, disconnected, signal) => {
     const lease = acquire(target.hostId);
@@ -111,9 +116,14 @@ export function connectPooledSurface<Path extends PooledPath>(
     signal.addEventListener("abort", release, { once: true });
     try {
       const path = await lease.ready(undefined, signal);
-      detach = await attach(path, target, receive, disconnected, signal);
+      const stream = await attach(path, target, receive, disconnected, signal);
+      detach = typeof stream === "function" ? stream : () => stream.close();
       signal.throwIfAborted();
-      return { route: path.route, close };
+      return {
+        route: path.route,
+        close,
+        ...(typeof stream === "function" ? {} : { ref: stream.ref }),
+      };
     } catch (error) {
       close();
       throw error;
@@ -214,7 +224,7 @@ function watchRemote(
   events: WatchEvents,
   { nativeControl, media }: SurfaceDedupers,
 ): OpenWatch {
-  type Attempt = { controller: AbortController; connection?: SurfacePeer };
+  type Attempt = { controller: AbortController; connection?: SurfacePeer; lost(): void };
   const { receive, acceptsState } = events;
   const { deduper: control } = connection.control(target);
   const deliverMedia = receiveMedia(events, media);
@@ -289,7 +299,8 @@ function watchRemote(
 
   function advertise(next: SurfaceRouteTier) {
     tier = next;
-    if (!write({ type: "surface_watch", ...target, tier: next })) {
+    const ref = peer?.connection?.ref;
+    if (!write({ type: "surface_watch", ...target, tier: next, ...(ref && { peer: ref }) })) {
       unwatch();
       disconnect();
       return;
@@ -357,7 +368,7 @@ function watchRemote(
       return;
     }
     receive({ type: "connected" });
-    const attempt: Attempt = { controller: new AbortController() };
+    const attempt: Attempt = { controller: new AbortController(), lost: () => lost() };
     peer = attempt;
     const decodePeer = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
       if (
@@ -403,7 +414,21 @@ function watchRemote(
   }
 
   const unsubscribe = connection.subscribe((packet) => {
-    if (!closed && online) decodeCenter?.(packet);
+    if (closed || !online) return;
+    if (
+      packet &&
+      typeof packet === "object" &&
+      "type" in packet &&
+      packet.type === "surface_error" &&
+      "operation" in packet &&
+      packet.operation === "surface_watch" &&
+      "hostId" in packet &&
+      packet.hostId === target.hostId &&
+      "surfaceId" in packet &&
+      packet.surfaceId === target.surfaceId
+    )
+      peer?.lost();
+    else decodeCenter?.(packet);
   }, connectionChanged);
   connectionChanged(center.connected());
   return {
@@ -595,7 +620,7 @@ function shareWatch(
   const retiredLayouts = new Map<number, Pick<SurfaceInfo, "width" | "height">>();
   let watch: OpenWatch | undefined;
   let geometry = initial;
-  let geometryEpoch: number | undefined;
+  let geometryEpoch = initial?.geometryEpoch;
   let revision = 0;
   let unconfirmedLayout: Pick<Frame["meta"], "seq" | "timestamp"> | undefined;
   let candidate: Frame | undefined;
@@ -703,8 +728,9 @@ function shareWatch(
       retiredLayouts.set(width / height, { width, height });
     }
     geometry = surface;
+    if (!surface.available) geometryEpoch = undefined;
     if (epochChanged || geometryChanged) {
-      geometryEpoch = epoch;
+      geometryEpoch = surface.available ? epoch : undefined;
       unconfirmedLayout = undefined;
     }
     if (
@@ -796,8 +822,8 @@ function shareWatch(
       stop() {
         if (viewers.has(viewer) && (latest.has("route") || latest.has("connected"))) control.stop();
       },
-      input(leaseId, input) {
-        return viewers.has(viewer) && control.input(viewer, leaseId, input);
+      input(leaseId, input, epoch) {
+        return viewers.has(viewer) && control.input(viewer, leaseId, input, epoch);
       },
       snapshot() {
         return viewers.has(viewer) && (watch?.snapshot(revision) ?? false);

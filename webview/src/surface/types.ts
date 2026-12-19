@@ -12,6 +12,8 @@ export interface SurfaceInfo {
   available: boolean;
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
+  leaseExpiresAt?: number;
+  geometryEpoch?: number;
 }
 
 export interface SurfaceLease {
@@ -66,17 +68,24 @@ export type SurfaceAction =
       ttlMs: number;
     }
   | { type: "surface_lease_revoke"; leaseId?: string; reason: string }
-  | { type: "surface_human_input"; leaseId: string; input: SurfaceHumanInput }
-  | { type: "surface_snapshot" };
+  | {
+      type: "surface_human_input";
+      leaseId: string;
+      input: SurfaceHumanInput;
+      geometryEpoch?: number;
+    }
+  | { type: "surface_snapshot"; requestId?: string };
+
+export type SurfacePeerRef = { page: string; link: string; channel: string };
 
 export type SurfaceRequest =
   | (SurfaceTarget &
       (
         | SurfaceAction
-        | { type: "surface_watch"; tier: SurfaceRouteTier }
+        | { type: "surface_watch"; tier: SurfaceRouteTier; peer?: SurfacePeerRef }
         | { type: "surface_unwatch" }
       ))
-  | { type: "surface_list"; hostId: string; requestId?: string };
+  | { type: "surface_list"; hostId?: string; requestId?: string };
 
 export type SurfaceEvent =
   | { type: "connected" }

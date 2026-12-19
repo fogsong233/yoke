@@ -72,6 +72,11 @@ type Transfer = {
 };
 const active = new Map<string, Transfer>();
 const pools = new WeakMap<AbortSignal, DevicePool>();
+export function devicePeerPool(scope: AbortSignal) {
+  let pool = pools.get(scope);
+  if (!pool) pools.set(scope, (pool = new DevicePool(nodeRtc, scope)));
+  return pool;
+}
 let restrict: ReturnType<typeof windowsPermissions> | undefined;
 let starting = 0;
 
@@ -432,9 +437,7 @@ export function localEndpoint(
     },
   };
   if (pooled && scope) {
-    let pool = pools.get(scope);
-    if (!pool) pools.set(scope, (pool = new DevicePool(nodeRtc, scope)));
-    const registry = pool;
+    const registry = devicePeerPool(scope);
     async function file(q: Extract<PoolCommand, { transfer: string }>) {
       if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
       const t = find(q.transfer, await fs.realpath(cwd));
@@ -450,32 +453,8 @@ export function localEndpoint(
           (share.delivery ? !namespace.startsWith("device:") : namespace !== "browser:" + principal)
         )
           throw Error("Transfer access revoked");
-        if (q.op === "drop") {
-          registry.drop(q.link, namespace);
-          return { op: "ok" };
-        }
-        if (q.op === "offer" || q.op === "answer") {
-          const link = await registry.create(q.link, namespace, q.route, q.servers);
-          try {
-            const sdp = await link.peer.describe(q.op === "answer" ? q.sdp : undefined);
-            if (q.op === "answer")
-              void link.peer.ready().then(
-                () => link.connected(),
-                () => link.close(),
-              );
-            return { op: "description", sdp };
-          } catch {
-            link.close();
-            throw new LinkLost();
-          }
-        }
+        if (!("transfer" in q)) return await registry.negotiate(namespace, q);
         link = registry.link(q.link, namespace);
-        if (q.op === "accept") {
-          await link.peer.accept(q.sdp);
-          await link.peer.ready();
-          link.connected();
-          return { op: "ok" };
-        }
         const t = await file(q);
         const browser = namespace.startsWith("browser:");
         if (browser && namespace !== "browser:" + principal) throw Error("Invalid peer grant");

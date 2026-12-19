@@ -14,6 +14,7 @@ import { channelClient } from "../../src/transport/pooled-client";
 import { acquireDevicePair } from "../../src/transport/pooled-center";
 import type { PoolCommand } from "../../src/transport/pool-signal";
 import { parsePeerReply } from "../../src/transport/peer-reply";
+import { encodePeerPacket, receivePeerPacket } from "../../src/transport/peer-packet";
 import { LinkLost, type Route } from "../../src/transport/route";
 
 afterEach(() => vi.useRealTimers());
@@ -444,6 +445,25 @@ it("cancels and revokes a logical channel independently on a real connection", a
         reverse.send(3, Uint8Array.of(9)),
       ]),
     ).resolves.toMatchObject([{ offset: 1 }, { offset: 2 }, { offset: 3 }]);
+
+    const received: (string | ArrayBuffer)[] = [];
+    const label = randomUUID();
+    const surface = peer.open(
+      label,
+      undefined,
+      receivePeerPacket((packet) => received.push(packet)),
+    );
+    const stream = remote.stream(label, () => {});
+    const media = await stream.ready;
+    const screenshot = new Uint8Array(70_000).fill(9);
+    const frame = { type: "surface_frame", geometryEpoch: 3 };
+    await Promise.all([
+      media.exchange(0, encodePeerPacket(frame, screenshot)),
+      other.exchange(4, Uint8Array.of(5)),
+    ]);
+    expect(received).toEqual([JSON.stringify(frame), screenshot.buffer]);
+    stream.close();
+    surface.close();
 
     one.abort();
     expect(() => remote.channel(first, one)).toThrow(LinkLost);

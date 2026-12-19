@@ -3,7 +3,7 @@ import type { RtcEndpoint, TransferEndpoint } from "../../protocol/transfer";
 import {
   peerClientId,
   peerRequest,
-  type PoolCommand,
+  type PoolLinkCommand,
   type PeerReply,
   type PeerRequest,
 } from "../../transport/pool-signal";
@@ -20,6 +20,7 @@ import {
   type SharedRead,
 } from "../../protocol/shares";
 import { RAW_LIMIT, RAW_TOO_LARGE } from "../../protocol/files";
+import type { SurfacePeerRef, SurfaceRouteTier, SurfaceTarget } from "../../protocol/surface";
 
 export type BrowserSession = { id: string; allowed: () => boolean; shared?: true };
 export type BrowserAccess = { session: BrowserSession; page?: string };
@@ -46,13 +47,18 @@ type FileGrant = {
 type Connection = {
   id: string;
   owner: string;
-  place: TransferPlace;
-  pool: NonNullable<RtcEndpoint["pool"]>;
+  hostId: string;
+  device: RtcEndpoint["device"];
+  pool: SurfacePeerEndpoint["pool"];
   access: BrowserAccess;
   route: Route;
   channels: Map<string, FileGrant>;
+  streams: Set<string>;
   timer?: ReturnType<typeof peerTimer>;
   phase: "offer" | "accept" | "connecting" | "ready";
+};
+export type SurfacePeerEndpoint = Pick<RtcEndpoint, "device" | "ice"> & {
+  pool: (owner: string, command: PoolLinkCommand) => ReturnType<NonNullable<RtcEndpoint["pool"]>>;
 };
 
 const fileIdle = 120_000;
@@ -119,6 +125,7 @@ export class BrowserPeers {
     private readonly workspace: Resolve,
     private readonly online: (hostId: string) => boolean = () => true,
     private readonly shared?: (target: ShareTarget) => ShareDevice | undefined,
+    private readonly surface?: (hostId: string) => SurfacePeerEndpoint | undefined,
   ) {}
 
   private resolve(target: FileTarget, access: BrowserAccess): TransferPlace | undefined {
@@ -295,7 +302,7 @@ export class BrowserPeers {
   revalidate() {
     for (const file of this.files.values()) if (!this.valid(file)) void this.cancel(file);
     for (const link of this.connections.values())
-      if (!link.access.session.allowed() || !this.online(link.place.hostId)) void this.drop(link);
+      if (!link.access.session.allowed() || !this.online(link.hostId)) void this.drop(link);
   }
 
   async revoke(session: string) {
@@ -321,18 +328,19 @@ export class BrowserPeers {
     for (const file of link.channels.values())
       if (file.bound?.link === link) file.bound = undefined;
     link.channels.clear();
+    link.streams.clear();
     await link.pool(link.owner, { op: "drop", link: link.id }).catch(() => undefined);
   }
 
   private idle(link: Connection) {
     clearTimeout(link.timer);
-    if (this.connections.get(link.id) !== link || link.channels.size) return;
+    if (this.connections.get(link.id) !== link || link.channels.size || link.streams.size) return;
     const idle =
       link.phase === "ready" ? (link.route === "direct" ? directIdle : relayIdle) : 18000;
     link.timer = peerTimer(() => void this.drop(link), idle);
   }
 
-  private async command(link: Connection, q: PoolCommand) {
+  private async command(link: Connection, q: PoolLinkCommand) {
     check(link.access);
     if (this.connections.get(link.id) !== link) throw new LinkLost();
     const reply = await link.pool(link.owner, q);
@@ -344,26 +352,103 @@ export class BrowserPeers {
 
   async handle(url: URL, raw: Buffer, access: BrowserAccess) {
     const ws = transferTarget(url);
-    if (!ws) return { status: 400, body: { error: "Select one workspace." } };
+    const host = url.searchParams.get("surfaceHost");
+    if (!ws && (!host || [...url.searchParams].length !== 1))
+      return { status: 400, body: { error: "Select one workspace or surface device." } };
     if (!access.page) return { status: 400, body: { error: "Peer page identifier required." } };
     try {
       const parsed = peerRequest.safeParse(JSON.parse(raw.toString("utf8")));
       if (!parsed.success) return { status: 400, body: { error: "Invalid peer request." } };
-      const body: PeerReply = await this.signal(ws, access, parsed.data);
+      const body: PeerReply = ws
+        ? await this.signal(ws, access, parsed.data)
+        : await this.signalSurface(host!, access, parsed.data);
       return { status: 200, body };
     } catch (error) {
       return transferError(error);
     }
   }
 
-  private async signal(ws: FileTarget, access: BrowserAccess, q: PeerRequest): Promise<PeerReply> {
+  bindSurface(
+    access: BrowserAccess,
+    target: SurfaceTarget,
+    ref: SurfacePeerRef,
+    tier: Exclude<SurfaceRouteTier, "server">,
+  ) {
     check(access);
-    const place = this.resolve(ws, access);
-    if (!place) throw Error("Unknown workspace.");
-    const owner = "browser:" + browserPrincipal(access, place.hostId);
+    const link = this.connections.get(ref.link);
+    const owner = "browser:" + browserPrincipal(access, target.hostId);
+    const peer = this.surface?.(target.hostId);
+    if (
+      !peer ||
+      !link ||
+      link.owner !== owner ||
+      link.hostId !== target.hostId ||
+      link.device !== peer.device ||
+      link.phase !== "ready" ||
+      link.route !== tier ||
+      link.streams.has(ref.channel) ||
+      link.streams.size >= 64
+    )
+      throw new LinkLost();
+    link.streams.add(ref.channel);
+    this.idle(link);
+    return {
+      binding: { owner, link: ref.link, channel: ref.channel },
+      close: () => {
+        link.streams.delete(ref.channel);
+        this.idle(link);
+      },
+    };
+  }
+
+  private async signalSurface(
+    host: string,
+    access: BrowserAccess,
+    q: PeerRequest,
+  ): Promise<PeerReply> {
+    check(access);
+    if (q.op === "bind" || q.op === "keep") throw Error("Invalid surface peer request");
+    const peer = this.surface?.(host);
+    const owner = "browser:" + browserPrincipal(access, host);
+    if (q.op === "close") {
+      const link = this.connections.get(q.link);
+      if (link?.owner === owner && link.hostId === host) await this.drop(link);
+      return { op: "ok" };
+    }
+    if (!peer) {
+      if (q.op === "offer") return { op: "unsupported" };
+      throw new LinkLost();
+    }
+    return this.negotiate(
+      host,
+      peer,
+      access,
+      q,
+      () => this.surface?.(host)?.device === peer.device,
+    );
+  }
+
+  private findLink(id: string, host: string, device: RtcEndpoint["device"], access: BrowserAccess) {
+    const link = this.connections.get(id);
+    if (
+      !link ||
+      link.owner !== "browser:" + browserPrincipal(access, host) ||
+      link.hostId !== host ||
+      link.device !== device
+    )
+      throw new LinkLost();
+    return link;
+  }
+
+  private async negotiate(
+    host: string,
+    peer: SurfacePeerEndpoint,
+    access: BrowserAccess,
+    q: Extract<PeerRequest, { op: "offer" | "accept" }>,
+    valid: () => boolean,
+  ): Promise<PeerReply> {
     if (q.op === "offer") {
-      const peer = place.endpoint.peer;
-      if (!peer?.pool || place.archivedAt) return { op: "unsupported" };
+      const owner = "browser:" + browserPrincipal(access, host);
       if (this.connections.has(q.link)) throw Error("Peer connection already exists");
       if (
         this.connections.size >= 128 ||
@@ -374,10 +459,12 @@ export class BrowserPeers {
         id: q.link,
         owner,
         access,
-        place,
+        hostId: host,
+        device: peer.device,
         pool: peer.pool,
         route: q.route,
         channels: new Map(),
+        streams: new Set(),
         phase: "offer",
       };
       this.connections.set(link.id, link);
@@ -385,14 +472,7 @@ export class BrowserPeers {
       this.idle(link);
       try {
         const servers = await peer.ice(q.route);
-        const current = this.resolve(ws, access);
-        if (
-          !current ||
-          current.archivedAt ||
-          current.cwd !== place.cwd ||
-          !sameDevice(place, current)
-        )
-          throw Error("Transfer access revoked");
+        if (!valid()) throw Error("Peer access revoked");
         const reply = await this.command(link, { ...q, servers });
         if (reply.op !== "description") throw new LinkLost();
         link.phase = "accept";
@@ -403,33 +483,54 @@ export class BrowserPeers {
         throw error;
       }
     }
-    const link = this.connections.get(q.link);
-    if (!link || link.owner !== owner || !sameDevice(place, link.place)) throw new LinkLost();
+    const link = this.findLink(q.link, host, peer.device, access);
+    if (link.phase !== "accept") throw new LinkLost();
+    link.phase = "connecting";
+    try {
+      if ((await this.command(link, q)).op !== "ok" || !valid()) throw new LinkLost();
+      link.phase = "ready";
+      this.idle(link);
+      return { op: "ok" };
+    } catch (error) {
+      await this.drop(link);
+      throw error;
+    }
+  }
+
+  private async signal(ws: FileTarget, access: BrowserAccess, q: PeerRequest): Promise<PeerReply> {
+    check(access);
+    const place = this.resolve(ws, access);
+    if (!place) throw Error("Unknown workspace.");
+    const peer = place.endpoint.peer;
+    if (q.op === "offer" || q.op === "accept") {
+      if (!peer?.pool || place.archivedAt) {
+        if (q.op === "offer") return { op: "unsupported" };
+        throw new LinkLost();
+      }
+      return this.negotiate(place.hostId, { ...peer, pool: peer.pool }, access, q, () => {
+        const current = this.resolve(ws, access);
+        return (
+          !!current &&
+          !current.archivedAt &&
+          place.cwd === current.cwd &&
+          sameDevice(place, current)
+        );
+      });
+    }
+    if (!peer) throw new LinkLost();
+    const link = this.findLink(q.link, place.hostId, peer.device, access);
     if (q.op === "close") {
       await this.drop(link);
       return { op: "ok" };
     }
     if (place.archivedAt) throw Error("Transfer access revoked");
-    if (q.op === "accept") {
-      if (link.phase !== "accept") throw new LinkLost();
-      link.phase = "connecting";
-      try {
-        if ((await this.command(link, q)).op !== "ok") throw new LinkLost();
-        link.phase = "ready";
-        this.idle(link);
-        return { op: "ok" };
-      } catch (error) {
-        await this.drop(link);
-        throw error;
-      }
-    }
     if (link.phase !== "ready") throw new LinkLost();
     const file = q.op === "bind" ? this.files.get(q.transfer) : link.channels.get(q.channel);
     if (!file || !this.matches(file, ws, place, access) || !this.valid(file))
       throw Error("Unknown or expired transfer");
     const current = file.place.endpoint.peer?.pool;
     if (!current) throw new LinkLost();
-    if ((await current(owner, { ...q, transfer: file.id })).op !== "ok") throw new LinkLost();
+    if ((await current(link.owner, { ...q, transfer: file.id })).op !== "ok") throw new LinkLost();
     if (
       this.files.get(file.id) !== file ||
       !this.valid(file) ||

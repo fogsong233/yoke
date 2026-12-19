@@ -6,6 +6,7 @@ import { effortOf } from "./EffortSelect";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
 import { PeerStatus, type PeerWorkspace } from "./PeerStatus";
 import { Appearance } from "./Appearance";
+import { LocalAndroidSettings } from "../surface/LocalAndroidSettings";
 import "./settings.css";
 
 type Values = Record<string, string | number | boolean | null>;
@@ -368,6 +369,9 @@ export const SettingsDialog = memo(function SettingsDialog({
           ))}
         </div>
         <fieldset key={tab} disabled={!local && saving} className="settings-content">
+          {(tab === "General" || (appearanceOnly && tab === "Appearance")) && (
+            <LocalAndroidSettings />
+          )}
           {tab === "Appearance" && <Appearance />}
           {network && (
             <PeerStatus

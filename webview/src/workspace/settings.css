@@ -59,6 +59,12 @@
 .settings-field {
   align-items: flex-end;
 }
+.settings-local-node-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
 .settings-field .dialog-field {
   flex: 1;
   min-width: 0;

@@ -1,13 +1,19 @@
 import {
   sanitizeSurfaceHumanInput,
   surfaceClientMessage,
+  surfaceDeviceMessage,
   surfaceLeaseActive,
   surfaceRegistration,
+  surfaceSnapshotReply,
   type SurfaceClientMessage,
+  type SurfaceFrameMessage,
   type SurfaceInfo,
   type SurfaceLease,
   type SurfaceListReply,
   type SurfaceNodeNotification,
+  type SurfaceOverlayMessage,
+  type SurfacePeerBinding,
+  type SurfacePeerRef,
   type SurfaceRegistration,
   type SurfaceRouteTier,
   type SurfaceSnapshotMessage,
@@ -23,24 +29,35 @@ export interface SurfaceClientAccess {
     holder: SurfaceLease["holder"],
     workspaceId?: string,
   ): boolean;
-  state(message: SurfaceStateMessage): void;
+  state(message: SurfaceStateMessage): void | Promise<void>;
+  media?(message: SurfaceFrameMessage | SurfaceOverlayMessage): void | Promise<void>;
+  bindPeer?(
+    target: SurfaceTarget,
+    ref: SurfacePeerRef,
+    tier: Exclude<SurfaceRouteTier, "server">,
+  ): { binding: SurfacePeerBinding; close(): void };
 }
 
 export interface SurfaceDeviceAccess {
   hostId: string;
-  notify(message: SurfaceNodeNotification): void;
+  notify(message: SurfaceNodeNotification): void | Promise<void>;
+  grant?(message: Extract<SurfaceNodeNotification, { type: "surface_lease_grant" }>): Promise<void>;
   snapshot(message: SurfaceSnapshotMessage): Promise<SurfaceSnapshotReply>;
   close(): void;
 }
 
 type Client = { access: SurfaceClientAccess };
 type Device = { access: SurfaceDeviceAccess; surfaces: Map<string, RegisteredSurface> };
-type Watch = { tier: SurfaceRouteTier };
+type Watch = {
+  tier: SurfaceRouteTier;
+  peer?: ReturnType<NonNullable<SurfaceClientAccess["bindPeer"]>>;
+};
 type Control = {
   lease: SurfaceLease;
   owner: Client;
   deadline: number;
   timer: ReturnType<typeof setTimeout>;
+  confirmed: boolean;
 };
 
 function active(control: Control) {
@@ -51,6 +68,7 @@ type RegisteredSurface = {
   target: SurfaceTarget;
   device: Device;
   viewers: Map<Client, Watch>;
+  geometryEpoch?: number;
   tier?: SurfaceRouteTier;
   control?: Control;
   pendingHuman?: { owner: Client; cancelled: boolean };
@@ -77,10 +95,18 @@ export class SurfaceRouter {
     const device: Device = { access, surfaces: new Map() };
     this.devices.set(access.hostId, device);
     return {
-      register: (info: SurfaceRegistration) => this.register(device, info),
+      register: (info: SurfaceRegistration, geometryEpoch?: number) =>
+        this.register(device, info, geometryEpoch),
+      receive: (raw: unknown) => this.receive(device, raw),
       viewers: (surfaceId: string) => this.viewers(device, surfaceId),
       disconnect: () => this.disconnectDevice(device),
     };
+  }
+
+  available(hostId: string) {
+    return [...(this.devices.get(hostId)?.surfaces.values() ?? [])].some(
+      (entry) => entry.info.available,
+    );
   }
 
   close() {
@@ -88,18 +114,53 @@ export class SurfaceRouter {
     for (const device of this.devices.values()) this.disconnectDevice(device);
   }
 
-  private register(device: Device, value: SurfaceRegistration) {
+  private receive(device: Device, value: unknown) {
+    const message = surfaceDeviceMessage.parse(value);
+    if (message.type === "surface_register") {
+      this.register(device, message.surface, message.geometryEpoch);
+      return;
+    }
+    if (message.hostId !== device.access.hostId || this.devices.get(message.hostId) !== device)
+      return;
+    const entry = device.surfaces.get(
+      message.type === "surface_frame" ? message.meta.surfaceId : message.overlay.surfaceId,
+    );
+    if (!entry?.info.available) return;
+    if (
+      message.type === "surface_frame" &&
+      (message.meta.tier === "server" ||
+        message.meta.tier !== entry.tier ||
+        message.geometryEpoch !== entry.geometryEpoch)
+    )
+      return;
+    this.viewers(device, entry.info.id);
+    for (const [client, watch] of entry.viewers) {
+      if (watch.peer || (message.type === "surface_frame" && watch.tier === "server")) continue;
+      this.deliver(client, () => client.access.media?.(message));
+    }
+  }
+
+  private register(device: Device, value: SurfaceRegistration, geometryEpoch?: number) {
     const info = surfaceRegistration.parse(value);
     if (info.hostId !== device.access.hostId || this.devices.get(info.hostId) !== device)
       throw Error("Surface device disconnected or mismatched");
     const current = device.surfaces.get(info.id);
     if (current) {
       if (current.info.kind !== info.kind) throw Error("Surface kind cannot change");
+      if (
+        current.geometryEpoch !== undefined &&
+        (geometryEpoch === undefined ||
+          geometryEpoch < current.geometryEpoch ||
+          (geometryEpoch === current.geometryEpoch &&
+            (info.width !== current.info.width || info.height !== current.info.height)))
+      )
+        throw Error("Invalid surface geometry epoch");
       current.info = info;
+      current.geometryEpoch = geometryEpoch;
       if (!info.available) {
         const former = current.control?.owner;
         this.release(current, "surface_unavailable", false);
-        current.viewers.clear();
+        for (const client of current.viewers.keys()) this.removeWatch(current, client);
         this.syncTier(current);
         this.publish(current, former);
       } else {
@@ -113,6 +174,7 @@ export class SurfaceRouter {
       target: { hostId: info.hostId, surfaceId: info.id },
       device,
       viewers: new Map(),
+      geometryEpoch,
     };
     device.surfaces.set(info.id, entry);
     this.publish(entry);
@@ -126,21 +188,33 @@ export class SurfaceRouter {
 
   private view(entry: RegisteredSurface, client: Client): SurfaceInfo {
     const control = entry.control;
-    const lease = control && active(control) ? control.lease : undefined;
+    const lease = control?.confirmed && active(control) ? control.lease : undefined;
     return {
       ...entry.info,
       controlMode: lease?.holder ?? "idle",
+      ...(lease && { leaseExpiresAt: lease.expiresAt }),
+      ...(entry.geometryEpoch === undefined ? {} : { geometryEpoch: entry.geometryEpoch }),
       ...(lease && control?.owner === client && { lease: { ...lease } }),
     };
   }
 
-  private sendState(entry: RegisteredSurface, client: Client) {
+  private deliver(client: Client, send: () => void | Promise<void>) {
     if (!this.clients.has(client)) return;
     try {
-      client.access.state({ type: "surface_state", surface: this.view(entry, client) });
+      void send()?.catch(() => this.disconnectClient(client));
     } catch {
       this.disconnectClient(client);
     }
+  }
+
+  private sendState(entry: RegisteredSurface, client: Client) {
+    this.deliver(client, () =>
+      client.access.state({
+        type: "surface_state",
+        surface: this.view(entry, client),
+        ...(entry.geometryEpoch === undefined ? {} : { geometryEpoch: entry.geometryEpoch }),
+      }),
+    );
   }
 
   private publish(entry: RegisteredSurface, former?: Client) {
@@ -158,7 +232,7 @@ export class SurfaceRouter {
   private notify(entry: RegisteredSurface, message: SurfaceNodeNotification) {
     if (this.devices.get(entry.target.hostId) !== entry.device) return false;
     try {
-      entry.device.access.notify(message);
+      void entry.device.access.notify(message)?.catch(() => this.disconnectDevice(entry.device));
       return this.devices.get(entry.target.hostId) === entry.device;
     } catch {
       this.disconnectDevice(entry.device);
@@ -171,7 +245,9 @@ export class SurfaceRouter {
     for (const { surfaces } of this.devices.values()) {
       for (const entry of surfaces.values()) {
         if (entry.control?.owner === client) this.release(entry, "controller_disconnected");
-        if (entry.viewers.delete(client)) this.syncTier(entry);
+        if (entry.pendingHuman?.owner === client) entry.pendingHuman.cancelled = true;
+        const removed = this.removeWatch(entry, client);
+        if (removed) this.syncTier(entry, !!removed.peer);
       }
     }
   }
@@ -189,7 +265,7 @@ export class SurfaceRouter {
       if (entry.control) clearTimeout(entry.control.timer);
       entry.control = undefined;
       entry.info = { ...entry.info, available: false };
-      entry.viewers.clear();
+      for (const client of entry.viewers.keys()) this.removeWatch(entry, client);
       this.publish(entry, former);
     }
     device.surfaces.clear();
@@ -200,20 +276,35 @@ export class SurfaceRouter {
     const tier = (["relay", "direct", "server"] as const).find((tier) => tiers.has(tier));
     if (tier === entry.tier && !needsFrame) return true;
     entry.tier = tier;
+    const peers = [...entry.viewers.values()].flatMap(({ peer }) => (peer ? [peer.binding] : []));
     return this.notify(
       entry,
       tier
-        ? { type: "surface_watch", ...entry.target, tier }
+        ? { type: "surface_watch", ...entry.target, tier, ...(peers.length && { peers }) }
         : { type: "surface_unwatch", ...entry.target },
     );
+  }
+
+  private removeWatch(entry: RegisteredSurface, client: Client) {
+    const watch = entry.viewers.get(client);
+    if (watch) {
+      entry.viewers.delete(client);
+      watch.peer?.close();
+    }
+    return watch;
   }
 
   private viewers(device: Device, surfaceId: string) {
     const entry = device.surfaces.get(surfaceId);
     if (!entry?.info.available) return [];
-    for (const [client] of entry.viewers)
-      if (!client.access.canWatch(entry.info)) entry.viewers.delete(client);
-    if (!this.syncTier(entry)) return [];
+    let removedPeer = false;
+    for (const [client, watch] of entry.viewers) {
+      if (client.access.canWatch(entry.info)) continue;
+      if (entry.control?.owner === client) this.release(entry, "access_revoked");
+      this.removeWatch(entry, client);
+      removedPeer ||= !!watch.peer;
+    }
+    if (!this.syncTier(entry, removedPeer)) return [];
     return [...entry.viewers].map(([client, { tier }]) => ({ client: client.access, tier }));
   }
 
@@ -248,6 +339,7 @@ export class SurfaceRouter {
     if (
       !this.clients.has(client) ||
       control?.owner !== client ||
+      !control.confirmed ||
       control.lease.holder !== holder ||
       control.lease.leaseId !== leaseId
     )
@@ -309,14 +401,34 @@ export class SurfaceRouter {
         this.release(entry, "expired");
       }
     };
-    entry.control = {
+    const sendGrant = entry.device.access.grant?.bind(entry.device.access);
+    const control = (entry.control = {
       lease,
       owner: client,
       deadline: performance.now() + ttlMs,
       timer: setTimeout(expire, ttlMs),
-    };
-    if (!this.notify(entry, { ...request, lease: { ...lease } }))
-      throw Error("Surface device disconnected");
+      confirmed: !sendGrant,
+    });
+    const message = { ...request, lease: { ...lease } };
+    if (sendGrant) {
+      const failed = () => {
+        if (entry.control === control) this.release(entry, "grant_failed");
+      };
+      try {
+        void sendGrant(message).then(() => {
+          if (entry.control !== control || !active(control)) return;
+          if (!client.access.canControl(entry.info, holder, workspaceId)) {
+            this.release(entry, "access_revoked");
+            return;
+          }
+          control.confirmed = true;
+          this.publish(entry);
+        }, failed);
+      } catch {
+        failed();
+        throw Error("Surface grant delivery failed");
+      }
+    } else if (!this.notify(entry, message)) throw Error("Surface device disconnected");
     this.publish(entry, former);
     if (entry.pendingHuman?.cancelled || entry.control?.lease !== lease)
       throw Error("Surface control lease revoked");
@@ -327,16 +439,21 @@ export class SurfaceRouter {
     const watch = entry.viewers.get(client);
     if (watch?.tier !== "server" || !client.access.canWatch(entry.info))
       throw Error("Surface snapshot requires a server watch");
-    const reply = await entry.device.access.snapshot(request);
+    const reply = surfaceSnapshotReply.parse(await entry.device.access.snapshot(request));
     if (entry.viewers.get(client) !== watch || !client.access.canWatch(entry.info))
       throw Error("Surface snapshot watch ended");
     if (
       reply.hostId !== request.hostId ||
       reply.meta.surfaceId !== request.surfaceId ||
-      reply.meta.tier !== "server"
+      reply.meta.tier !== "server" ||
+      reply.geometryEpoch !== entry.geometryEpoch
     )
       throw Error("Invalid surface snapshot");
-    return reply;
+    delete reply.requestId;
+    return {
+      ...reply,
+      ...(request.requestId === undefined ? {} : { requestId: request.requestId }),
+    };
   }
 
   private handle(client: Client, message: SurfaceClientMessage) {
@@ -348,20 +465,37 @@ export class SurfaceRouter {
         for (const entry of device.surfaces.values())
           if (client.access.canWatch(entry.info)) surfaces.push(this.view(entry, client));
       }
-      return { type: "surface_list", surfaces } satisfies SurfaceListReply;
+      return {
+        type: "surface_list",
+        surfaces,
+        ...(message.requestId === undefined ? {} : { requestId: message.requestId }),
+      } satisfies SurfaceListReply;
     }
     const entry = this.get(message);
     switch (message.type) {
       case "surface_watch":
         if (!client.access.canWatch(entry.info)) throw Error("Surface watch access denied");
         if (!this.clients.has(client)) throw Error("Surface client disconnected");
-        if (entry.viewers.get(client)?.tier === message.tier) return;
-        entry.viewers.set(client, { tier: message.tier });
-        if (!this.syncTier(entry, message.tier !== "server"))
+        const current = entry.viewers.get(client);
+        if (
+          current?.tier === message.tier &&
+          current.peer?.binding.link === message.peer?.link &&
+          current.peer?.binding.channel === message.peer?.channel
+        )
+          return;
+        const peer =
+          message.peer && message.tier !== "server"
+            ? client.access.bindPeer?.(entry.target, message.peer, message.tier)
+            : undefined;
+        if (message.peer && !peer) throw Error("Surface peer is unavailable");
+        this.removeWatch(entry, client);
+        entry.viewers.set(client, { tier: message.tier, peer });
+        if (!this.syncTier(entry, message.tier !== "server" || !!current?.peer))
           throw Error("Surface device disconnected");
+        this.sendState(entry, client);
         return;
       case "surface_unwatch": {
-        const watched = entry.viewers.delete(client);
+        const watched = this.removeWatch(entry, client);
         if (entry.pendingHuman?.owner === client) entry.pendingHuman.cancelled = true;
         if (
           entry.control?.owner === client &&
@@ -369,7 +503,7 @@ export class SurfaceRouter {
           !this.release(entry, "viewer_unwatched")
         )
           throw Error("Surface device disconnected");
-        if (watched) this.syncTier(entry);
+        if (watched) this.syncTier(entry, !!watched.peer);
         return;
       }
       case "surface_lease_grant":
@@ -402,6 +536,8 @@ export class SurfaceRouter {
       }
       case "surface_human_input":
         this.requireControl(client, entry, "human", message.leaseId);
+        if (message.geometryEpoch !== undefined && message.geometryEpoch !== entry.geometryEpoch)
+          throw Error("Surface geometry changed");
         if (
           !this.notify(entry, {
             ...message,

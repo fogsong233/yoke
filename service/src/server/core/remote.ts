@@ -19,6 +19,10 @@ import {
 } from "../../protocol/device";
 import { mergeLocalCommands } from "../../workspace/commands";
 import { Channel, DeviceUnavailable } from "../../protocol/channel";
+import type { SurfaceRouter } from "./surface";
+import { NodeSync, type PersistNodeMessage } from "../../workspace/node-sync";
+import type { SurfaceSnapshotReply } from "../../protocol/surface";
+import { rtcResponse, type RtcEndpoint } from "../../protocol/transfer";
 
 export class RemoteHost implements Host, RemoteDevice {
   ice?: IceProvider;
@@ -30,6 +34,9 @@ export class RemoteHost implements Host, RemoteDevice {
   readonly type = "remote" as const;
   private sessions = new Map<string, RemoteSession>();
   readonly channel: Channel;
+  private surfaces?: SurfaceRouter;
+  private surfaceConnection?: ReturnType<SurfaceRouter["connectDevice"]>;
+  private sync?: NodeSync;
   settings: DeviceSettings = { accounts: [], defaultAccount: null, projects: {}, quota: [] };
   constructor(
     readonly id: string,
@@ -40,6 +47,32 @@ export class RemoteHost implements Host, RemoteDevice {
   ) {
     this.channel = new Channel(
       (method, payload) => {
+        if (method === "node_sync_available") {
+          this.sync?.available();
+          return;
+        }
+        if (
+          method === "surface_register" ||
+          method === "surface_frame" ||
+          method === "surface_overlay"
+        ) {
+          if (!this.surfaces || !this.channel.connected) return;
+          if (method === "surface_register" && !this.surfaceConnection) {
+            this.surfaceConnection = this.surfaces.connectDevice({
+              hostId: this.id,
+              notify: (message) => this.channel.notify(message.type, message),
+              grant: (message) => this.channel.call<void>(message.type, message, 32000),
+              snapshot: (message) =>
+                this.channel.call<SurfaceSnapshotReply>(message.type, message, 10000),
+              close: () => this.channel.disconnect(),
+            });
+          }
+          this.surfaceConnection?.receive({
+            ...z.record(z.string(), z.unknown()).parse(payload),
+            type: method,
+          });
+          return;
+        }
         if (method === "use_search" && this.onTaskSearch) return this.onTaskSearch(payload);
         if (method === "library_event") {
           if (
@@ -121,6 +154,12 @@ export class RemoteHost implements Host, RemoteDevice {
         }
       },
       (online, reset) => {
+        if (!online) {
+          const surface = this.surfaceConnection;
+          this.surfaceConnection = undefined;
+          surface?.disconnect();
+          this.sync?.disconnect();
+        }
         this.ready = false;
         // A replayed snapshot can precede this connection's settings and subscription.
         this.libraryId = undefined;
@@ -128,6 +167,26 @@ export class RemoteHost implements Host, RemoteDevice {
         changed();
       },
     );
+  }
+  attachSurfaces(router: SurfaceRouter, persist: PersistNodeMessage) {
+    this.surfaces = router;
+    this.sync = new NodeSync(
+      this.id,
+      (method, payload) => this.channel.call(method, payload, 15000),
+      persist,
+    );
+  }
+
+  surfacePeer() {
+    if (this.settings.peerPool !== 1 || !this.connected || !this.ice) return;
+    return {
+      device: this,
+      ice: this.ice,
+      pool: (async (owner, command) =>
+        rtcResponse.parse(
+          await this.request("surface_peer_pool", { owner, command }),
+        )) satisfies NonNullable<RtcEndpoint["pool"]>,
+    };
   }
   hasStarted(id: string) {
     return !!this.sessions.get(id)?.started;
