@@ -135,10 +135,13 @@ internal class NodeSessions(
         }
     }
 
-    private fun newProxy(): LocalProxy {
+    private fun newProxy(onAudit: (String) -> Unit = {}): LocalProxy {
         require(paths.binary.isFile && paths.binary.canExecute()) { "Codex ARM64 runtime is missing" }
         roots
-        return LocalProxy(LocalProxy.OPENAI_DOMAINS, { Log.i("ArteamNode", it) })
+        return LocalProxy(LocalProxy.OPENAI_DOMAINS, { event ->
+            Log.i("ArteamNode", event)
+            onAudit(event)
+        })
     }
 
     private fun open(work: Work): CodexRuntime {

@@ -40,6 +40,10 @@ internal class RemoteSurface(
     private val consentPrompt: (String, CenterLeaseOffer) -> Boolean,
     private val dismissConsent: () -> Unit,
     private val frame: (ScreenFrame, String?) -> SurfaceViewer.Delivery,
+    private val onWatchChanged: (Boolean) -> Unit = {},
+    private val onProjectionNeeded: () -> Unit = {},
+    private val elapsed: () -> Long = SystemClock::elapsedRealtime,
+    private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
     private class Link {
         val owner = "center:${UUID.randomUUID()}"
@@ -57,12 +61,21 @@ internal class RemoteSurface(
 
     private data class Approved(val id: String, val permit: LeasePermit)
 
-    private var link: Link? = null
+    @Volatile private var link: Link? = null
     private var lastSurface: String? = null
     private var pending: Pending? = null
     private var approved: Approved? = null
     private val expire = Runnable { cancelConsent("Android control confirmation expired", reset = true) }
     val waitingForConsent get() = pending != null
+    val isWatching: Boolean get() = link?.viewer?.watch != null
+
+    /**
+     * Called synchronously from OkHttp's onClosing/onFailure callback to immediately block
+     * any already-queued remote human input before main-looper teardown executes.
+     */
+    fun markDisconnected() {
+        link?.open = false
+    }
 
     fun connected() {
         disconnect()
@@ -74,10 +87,13 @@ internal class RemoteSurface(
         val old = link ?: return
         link = null
         old.open = false
+        val wasWatching = old.viewer.watch != null
+        old.viewer.select(null)
         lastSurface = null
         cancelConsent("Center disconnected", reset = false)
         removePermit()
         capture.unwatch(old.owner)
+        if (wasWatching) onWatchChanged(false)
     }
 
     fun register() {
@@ -99,6 +115,8 @@ internal class RemoteSurface(
                 val tier = SurfaceTier.parse(request.requiredString("tier"))
                 active.viewer.select(tier, refresh = true)
                 capture.watch(active.owner, tier, refresh = true)
+                onWatchChanged(true)
+                if (!sharing()) onProjectionNeeded()
                 reply(null, null)
             }
             "surface_unwatch" -> {
@@ -109,10 +127,12 @@ internal class RemoteSurface(
                     removePermit()
                     center.resetControl()
                 }
+                onWatchChanged(false)
                 reply(null, null)
             }
             "surface_lease_grant" -> runCatching {
-                offer(active, CenterLeaseOffer.read(request, System.currentTimeMillis()), call.id == null, reply)
+                val received = elapsed()
+                offer(active, CenterLeaseOffer.read(request, wallClock()), received, call.id == null, reply)
             }.onFailure {
                 reply(null, "Android control requires confirmation on the phone")
                 if (call.id == null) center.resetControl()
@@ -129,7 +149,7 @@ internal class RemoteSurface(
         }
     }
 
-    private fun offer(active: Link, offer: CenterLeaseOffer, disconnectOnDeny: Boolean, reply: CenterReply) {
+    private fun offer(active: Link, offer: CenterLeaseOffer, received: Long, disconnectOnDeny: Boolean, reply: CenterReply) {
         if (approved?.id == offer.id) {
             reply(null, null)
             return
@@ -140,8 +160,15 @@ internal class RemoteSurface(
         active.offers.add(offer.id)
         val token = UUID.randomUUID().toString()
         check(consentPrompt(token, offer))
-        pending = Pending(token, active, offer, SystemClock.elapsedRealtime(), disconnectOnDeny, reply)
-        main.postDelayed(expire, minOf(offer.ttl, 30_000))
+        // Deduct time spent before and during notification display from the lease TTL.
+        val spent = elapsed() - received
+        val remaining = offer.ttl - spent
+        if (spent >= 30_000 || remaining <= 0) {
+            dismissConsent()
+            throw IllegalStateException("Android control confirmation expired")
+        }
+        pending = Pending(token, active, offer, received, disconnectOnDeny, reply)
+        main.postDelayed(expire, minOf(remaining, 30_000 - spent))
     }
 
     fun confirm(token: String?, allowed: Boolean) {
@@ -151,11 +178,11 @@ internal class RemoteSurface(
             return
         }
         clearPrompt()
-        val elapsed = SystemClock.elapsedRealtime() - item.received
+        val elapsedMs = elapsed() - item.received
         val offer = item.offer
-        val ttl = offer.ttl - elapsed
+        val ttl = offer.ttl - elapsedMs
         val granted = runCatching {
-            check(item.link === link && item.link.open && elapsed < 30_000 && ttl > 0 && driver.interactive() && canOffer())
+            check(item.link === link && item.link.open && elapsedMs < 30_000 && ttl > 0 && driver.interactive() && canOffer())
             if (offer.holder == LeaseHolder.HUMAN) check(item.link.viewer.watch != null && sharing())
             leases.grant(item.link.owner, offer.holder, offer.workspace, ttl) {
                 if (offer.holder == LeaseHolder.AI) check(overlay.show())
@@ -209,7 +236,7 @@ internal class RemoteSurface(
         val action = ScreenAction.parse(requireNotNull(request.optJSONObject("input")), human = true)
         val version = geometry()
         active.inputs++
-        driver.act(permit, action) { active.open && geometry() == version && sharing() }.whenComplete { ok, error ->
+        driver.act(permit, action) { active.open && center.isLinkAlive && geometry() == version && sharing() }.whenComplete { ok, error ->
             main.post {
                 active.inputs--
                 reply(null, if (ok == true && error == null) null else "Android did not accept the input")
@@ -221,8 +248,13 @@ internal class RemoteSurface(
         val watch = requireNotNull(active.viewer.snapshotWatch()) { "Snapshot requires an active watch" }
         val version = geometry()
         val generation = capture.generation()
-        val now = SystemClock.elapsedRealtime()
-        require(sharing() && active.lastSnapshot?.let { now - it >= 250 } != false)
+        val now = elapsed()
+        if (!sharing()) {
+            onProjectionNeeded()
+            reply(null, "Screen sharing authorization requested on Android")
+            return
+        }
+        require(active.lastSnapshot?.let { now - it >= 250 } != false)
         active.lastSnapshot = now
         fun valid() = active.open && active.viewer.watch === watch && capture.isCurrent(generation)
         capture.snapshot(SurfaceTier.SERVER, ::valid).whenComplete { image, _ ->

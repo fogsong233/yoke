@@ -149,12 +149,14 @@ internal class CodexRuntime(
     private val mcp: LocalMcpServer?,
     private val event: (RpcFrame.Notification) -> Unit,
     private val exited: () -> Unit,
+    private val onStderr: (String) -> Unit = {},
 ) : Closeable {
     private val process: Process
     private val shuttingDown = AtomicBoolean()
     private val ids = AtomicLong()
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JSONObject>>()
     private val writer: java.io.BufferedWriter
+    private val stderrLines = ArrayDeque<String>()
 
     init {
         try {
@@ -166,8 +168,21 @@ internal class CodexRuntime(
             throw error
         }
         thread(name = "codex-stderr", isDaemon = true) {
-            val buffer = ByteArray(8_192)
-            runCatching { process.errorStream.use { stream -> while (stream.read(buffer) != -1) Unit } }
+            runCatching {
+                process.errorStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val cleaned = sanitizeDiagnostic(line)
+                        if (cleaned.isNotEmpty()) {
+                            synchronized(stderrLines) {
+                                if (stderrLines.size >= 30) stderrLines.removeFirst()
+                                stderrLines.addLast(cleaned)
+                            }
+                            onStderr(cleaned)
+                        }
+                    }
+                }
+            }
         }
         thread(name = "codex-json-rpc", isDaemon = true) {
             try {
@@ -178,8 +193,9 @@ internal class CodexRuntime(
                         rpcFrame(utf8)?.let(::dispatch)
                     }
                 }
-            } catch (_: Exception) {
-                // Framing and pipe failures close the whole connection.
+            } catch (error: Exception) {
+                val msg = sanitizeDiagnostic(error.message ?: error.javaClass.simpleName)
+                if (msg.isNotEmpty() && !shuttingDown.get()) onStderr("rpc stream error: $msg")
             } finally {
                 val unexpected = !shuttingDown.get()
                 close()
@@ -187,6 +203,8 @@ internal class CodexRuntime(
             }
         }
     }
+
+    fun recentStderr(): List<String> = synchronized(stderrLines) { stderrLines.toList() }
 
     private fun dispatch(frame: RpcFrame) {
         when (frame) {

@@ -1,6 +1,8 @@
 package com.arteam.node
 
 import android.os.Handler
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.util.concurrent.RejectedExecutionException
@@ -58,6 +60,9 @@ internal data class CodexModel(
 
 private fun JSONArray?.objects(): List<JSONObject> =
     if (this == null) emptyList() else (0 until length()).mapNotNull(::optJSONObject)
+
+private fun JSONArray?.strings(): List<String> =
+    if (this == null) emptyList() else (0 until length()).mapNotNull { opt(it) as? String }
 
 internal data class CodexCatalog(val account: CodexAccount?, val models: List<CodexModel>) {
     fun defaultModel(): CodexModel? = models.firstOrNull { it.default }
@@ -139,11 +144,13 @@ internal class AccountLoginFlow(id: String, mode: LoginMode) {
         prompt = prompt.copy(url = url, code = code)
     }
 
-    fun completion(notification: RpcFrame.Notification): Boolean? {
+    fun completion(notification: RpcFrame.Notification): Pair<Boolean, String?>? {
         if (prompt.mode != LoginMode.CHATGPT || loginId == null ||
             notification.method != "account/login/completed" || notification.params.string("loginId") != loginId
         ) return null
-        return notification.params.opt("success") as? Boolean
+        val success = notification.params.opt("success") as? Boolean ?: return null
+        val detail = notification.params.string("error")
+        return success to detail
     }
 }
 
@@ -153,9 +160,12 @@ internal class DeviceAuthOutput {
     private var emitted = false
 
     fun read(line: String): Pair<String, String>? {
-        val text = line.replace(ANSI, "").trim()
-        if (text == VERIFICATION_URL) linkSeen = true
-        if (text.matches(CODE)) code = text
+        val text = stripAnsi(line).trim()
+        if (text.isEmpty()) return null
+        if (text.contains(VERIFICATION_URL)) linkSeen = true
+        val withoutUrls = URL_PATTERN.replace(text, " ")
+        val matchedCode = CODE.find(withoutUrls)?.groupValues?.get(1)
+        if (matchedCode != null) code = matchedCode
         val value = code ?: return null
         if (!linkSeen || emitted) return null
         emitted = true
@@ -164,8 +174,8 @@ internal class DeviceAuthOutput {
 
     companion object {
         const val VERIFICATION_URL = "https://auth.openai.com/codex/device"
-        private val ANSI = Regex("\u001b\\[[0-?]*[ -/]*[@-~]")
-        private val CODE = Regex("[A-Z0-9]{4}-[A-Z0-9]{4,5}")
+        private val URL_PATTERN = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+        private val CODE = Regex("""(?<![A-Za-z0-9-])([A-Z0-9]{4,5}-[A-Z0-9]{4,5})(?![A-Za-z0-9-])""")
     }
 }
 
@@ -174,6 +184,7 @@ internal data class CodexStatus(
     val catalog: CodexCatalog = CodexCatalog(null, emptyList()),
     val login: LoginPrompt? = null,
     val error: String? = null,
+    val diagnostics: List<String> = emptyList(),
 ) {
     fun wire(includeAccountDetails: Boolean) = json(
         "checked" to checked,
@@ -188,6 +199,7 @@ internal data class CodexStatus(
             put("models", jsonArray(catalog.models.map(CodexModel::wire)))
             put("login", login?.wire() ?: JSONObject.NULL)
             put("error", error ?: JSONObject.NULL)
+            put("diagnostics", jsonArray(diagnostics))
         }
     }
 
@@ -196,8 +208,33 @@ internal data class CodexStatus(
             value.optBoolean("checked"),
             CodexCatalog(CodexAccount.parse(value.optJSONObject("account")),
                 value.optJSONArray("models").objects().mapNotNull(CodexModel::parse)),
-            LoginPrompt.parse(value.optJSONObject("login")), value.string("error"),
+            LoginPrompt.parse(value.optJSONObject("login")),
+            value.string("error"),
+            value.optJSONArray("diagnostics").strings(),
         )
+    }
+}
+
+internal fun readDeviceAuthLines(stream: InputStream, limit: Int = 8_192, onLine: (String) -> Unit) {
+    val buffer = ByteArrayOutputStream()
+    fun flush() {
+        if (buffer.size() == 0) return
+        val bytes = buffer.toByteArray()
+        buffer.reset()
+        val text = runCatching { bytes.decodeUtf8() }.getOrElse { String(bytes, Charsets.UTF_8) }
+        onLine(text)
+    }
+    while (true) {
+        val byte = stream.read()
+        if (byte == -1) {
+            flush()
+            return
+        }
+        if (byte == 10 || byte == 13) {
+            flush()
+        } else if (buffer.size() < limit) {
+            buffer.write(byte)
+        }
     }
 }
 
@@ -206,10 +243,10 @@ internal class CodexAccounts(
     private val worker: ScheduledExecutorService,
     private val paths: RuntimePaths,
     private val stopTurnRuntime: () -> Unit,
-    private val proxy: () -> LocalProxy,
+    private val proxy: ((String) -> Unit) -> LocalProxy,
     private val changed: (CodexStatus) -> Unit,
 ) : AutoCloseable {
-    private class Operation(val flow: AccountLoginFlow) {
+    private class Operation(val flow: AccountLoginFlow, val log: DiagnosticLog) {
         var rpc: CodexRuntime? = null
         var device: Process? = null
         var proxy: LocalProxy? = null
@@ -217,6 +254,7 @@ internal class CodexAccounts(
     }
 
     private val closed = AtomicBoolean()
+    private val lastDiagnostics = DiagnosticLog(40)
     private var active: Operation? = null
     private var refreshing = false
     var status = CodexStatus()
@@ -226,21 +264,28 @@ internal class CodexAccounts(
         if (refreshing || status.login != null || (status.checked && !force)) return
         refreshing = true
         launch {
+            val log = DiagnosticLog(30)
             val result = runCatching {
                 stopTurnRuntime()
-                readAccount()
+                readAccount(log)
             }
+            if (result.isFailure) {
+                val err = result.exceptionOrNull()
+                log.record("error", "${err?.javaClass?.simpleName}: ${err?.message ?: "unknown"}")
+            }
+            val diag = log.snapshot()
             main.post {
                 refreshing = false
-                if (!closed.get() && status.login == null) readResult(result)
+                if (!closed.get() && status.login == null) readResult(result, diag)
             }
         }
     }
 
     fun start(id: String, mode: LoginMode, key: String?) {
         check(status.login == null) { "请先完成或取消当前登录" }
-        val operation = Operation(AccountLoginFlow(id, mode))
-        update(status.copy(login = operation.flow.prompt, error = null))
+        lastDiagnostics.clear()
+        val operation = Operation(AccountLoginFlow(id, mode), lastDiagnostics)
+        update(status.copy(login = operation.flow.prompt, error = null, diagnostics = emptyList()))
         launch {
             active = operation
             try {
@@ -249,7 +294,7 @@ internal class CodexAccounts(
                     LoginMode.DEVICE -> deviceLogin(operation)
                     LoginMode.CHATGPT -> oauthLogin(operation)
                     LoginMode.API_KEY, LoginMode.LOGOUT -> {
-                        withRpc { rpc ->
+                        withRpc(operation.log) { rpc ->
                             if (mode == LoginMode.LOGOUT) rpc.request("account/logout", json())
                             else check(rpc.request("account/login/start",
                                 json("type" to "apiKey", "apiKey" to requireNotNull(key))).string("type") == "apiKey")
@@ -258,22 +303,36 @@ internal class CodexAccounts(
                     }
                 }
                 if (active === operation) operation.timeout = worker.schedule({
+                    operation.log.record("login", "timeout after 15 minutes")
                     finish(operation, "登录已超时，请重新开始")
                 }, 15, TimeUnit.MINUTES)
-            } catch (_: Exception) {
-                finish(operation, failure(mode))
+            } catch (error: Exception) {
+                val detail = sanitizeDiagnostic(error.message ?: error.javaClass.simpleName)
+                operation.log.record("error", "${error.javaClass.simpleName}: $detail")
+                finish(operation, failure(mode, detail, operation.log.snapshot()))
             }
         }
     }
 
     private fun oauthLogin(operation: Operation) {
-        val rpc = CodexRuntime(paths, proxy(), null, { event ->
+        val localProxy = proxy { operation.log.record("proxy", it) }
+        val rpc = CodexRuntime(paths, localProxy, null, { event ->
             launch {
-                operation.flow.completion(event)?.let { success ->
-                    finish(operation, if (success) null else failure(LoginMode.CHATGPT))
+                operation.flow.completion(event)?.let { (success, detail) ->
+                    if (!success && !detail.isNullOrBlank()) {
+                        operation.log.record("oauth", detail)
+                    }
+                    finish(operation, if (success) null else failure(LoginMode.CHATGPT, detail, operation.log.snapshot()))
                 }
             }
-        }, { launch { finish(operation, failure(LoginMode.CHATGPT)) } })
+        }, {
+            launch {
+                operation.log.record("codex", "app-server exited during OAuth login")
+                finish(operation, failure(LoginMode.CHATGPT, "Codex 进程提前退出", operation.log.snapshot()))
+            }
+        }, { line ->
+            operation.log.record("stderr", line)
+        })
         operation.rpc = rpc
         rpc.initialize()
         operation.flow.oauth(rpc.request("account/login/start", json("type" to "chatgpt")))
@@ -281,16 +340,22 @@ internal class CodexAccounts(
     }
 
     private fun deviceLogin(operation: Operation) {
-        val proxy = proxy().also { operation.proxy = it }
-        val process = paths.startDeviceLogin(proxy).also { operation.device = it }
+        val localProxy = proxy { operation.log.record("proxy", it) }.also { operation.proxy = it }
+        val process = paths.startDeviceLogin(localProxy).also { operation.device = it }
         process.outputStream.close()
         thread(name = "codex-device-auth", isDaemon = true) {
             val output = DeviceAuthOutput()
-            val success = runCatching {
+            var exitCode = -1
+            var lastMeaningfulLine: String? = null
+            val caught = runCatching {
                 process.inputStream.buffered().use { stream ->
-                    while (true) {
-                        val raw = stream.line(8_192) ?: break
-                        val (url, code) = output.read(raw.toByteArray(Charsets.ISO_8859_1).decodeUtf8()) ?: continue
+                    readDeviceAuthLines(stream, 8_192) { raw ->
+                        val cleaned = sanitizeDiagnostic(raw)
+                        if (cleaned.isNotEmpty()) {
+                            operation.log.record("device", cleaned)
+                            lastMeaningfulLine = cleaned
+                        }
+                        val (url, code) = output.read(raw) ?: return@readDeviceAuthLines
                         launch {
                             if (active === operation) {
                                 operation.flow.device(url, code)
@@ -299,9 +364,24 @@ internal class CodexAccounts(
                         }
                     }
                 }
-                process.waitFor() == 0
-            }.getOrDefault(false)
-            launch { finish(operation, if (success) null else failure(LoginMode.DEVICE)) }
+                exitCode = process.waitFor()
+                exitCode == 0
+            }
+            val success = caught.getOrDefault(false)
+            if (!success) {
+                caught.exceptionOrNull()?.let { err ->
+                    operation.log.record("error", "${err.javaClass.simpleName}: ${err.message ?: "unknown"}")
+                }
+                operation.log.record("device", "codex login --device-auth exited with code $exitCode")
+            }
+            val detail = when {
+                success -> null
+                caught.isFailure -> sanitizeDiagnostic(caught.exceptionOrNull()?.message ?: "进程读取异常")
+                else -> lastMeaningfulLine ?: "退出码 $exitCode"
+            }
+            launch {
+                finish(operation, if (success) null else failure(LoginMode.DEVICE, detail, operation.log.snapshot()))
+            }
         }
     }
 
@@ -328,31 +408,45 @@ internal class CodexAccounts(
         val stop = runCatching { stop(operation) }
         val result = runCatching {
             stop.getOrThrow()
-            val data = readAccount()
+            val data = readAccount(operation.log)
             if (!canceled && error == null) {
                 val verified = when (operation.flow.prompt.mode) {
                     LoginMode.CHATGPT, LoginMode.DEVICE -> data.account?.type == "chatgpt"
                     LoginMode.API_KEY -> data.account?.type == "apiKey"
                     LoginMode.LOGOUT -> data.account == null
                 }
-                check(verified)
+                check(verified) { "登录完成但账号状态未更新" }
             }
             data
         }
-        val message = error ?: if (result.isFailure) failure(operation.flow.prompt.mode) else null
+        if (result.isFailure) {
+            val err = result.exceptionOrNull()
+            operation.log.record("verify", "${err?.javaClass?.simpleName}: ${err?.message ?: "unknown"}")
+        }
+        val diagnostics = operation.log.snapshot()
+        val message = error ?: if (result.isFailure) {
+            val detail = sanitizeDiagnostic(result.exceptionOrNull()?.message ?: "")
+            failure(operation.flow.prompt.mode, detail, diagnostics)
+        } else null
         main.post {
             if (!closed.get() && status.login?.id == operation.flow.prompt.id) {
                 val data = result.getOrNull()
-                update(status.copy(checked = status.checked || data != null, catalog = data ?: status.catalog,
-                    login = null, error = message))
+                update(status.copy(
+                    checked = status.checked || data != null,
+                    catalog = data ?: status.catalog,
+                    login = null,
+                    error = message,
+                    diagnostics = if (message != null) diagnostics else emptyList(),
+                ))
             }
         }
     }
 
-    private fun readAccount(): CodexCatalog = withRpc { readCodexCatalog(it::request) }
+    private fun readAccount(log: DiagnosticLog): CodexCatalog = withRpc(log) { readCodexCatalog(it::request) }
 
-    private fun <T> withRpc(action: (CodexRuntime) -> T): T {
-        val rpc = CodexRuntime(paths, proxy(), null, {}, {})
+    private fun <T> withRpc(log: DiagnosticLog, action: (CodexRuntime) -> T): T {
+        val localProxy = proxy { log.record("proxy", it) }
+        val rpc = CodexRuntime(paths, localProxy, null, {}, {}, { line -> log.record("stderr", line) })
         return try {
             rpc.initialize()
             action(rpc)
@@ -362,20 +456,43 @@ internal class CodexAccounts(
         }
     }
 
-    private fun readResult(result: Result<CodexCatalog>) {
+    private fun readResult(result: Result<CodexCatalog>, diagnostics: List<String>) {
         val data = result.getOrNull()
-        update(status.copy(checked = true, catalog = data ?: status.catalog,
-            error = if (data == null) "无法读取 Codex 状态，请检查运行时和网络后重试" else null))
+        val error = if (data == null) {
+            val cause = sanitizeDiagnostic(result.exceptionOrNull()?.message ?: "")
+            val hint = summarizeCause(cause, diagnostics)
+            if (hint.isNotEmpty()) "无法读取 Codex 状态：$hint"
+            else "无法读取 Codex 状态，请检查运行时和网络后重试"
+        } else null
+        update(status.copy(
+            checked = true,
+            catalog = data ?: status.catalog,
+            error = error,
+            diagnostics = if (error != null) diagnostics else emptyList(),
+        ))
     }
 
-    private fun failure(mode: LoginMode): String {
+    private fun failure(mode: LoginMode, detail: String?, diagnostics: List<String>): String {
         if (!paths.binary.isFile || !paths.binary.canExecute()) return "本机缺少可执行的 Codex ARM64 运行时"
-        return when (mode) {
-            LoginMode.DEVICE -> "设备码登录未完成。请确认 ChatGPT 账号已开启设备码登录后重试。"
-            LoginMode.CHATGPT -> "ChatGPT 浏览器登录未完成。请重试或使用设备码登录。"
+        val base = when (mode) {
+            LoginMode.DEVICE -> "设备码登录失败"
+            LoginMode.CHATGPT -> "ChatGPT 订阅登录失败"
             LoginMode.API_KEY -> "API Key 登录失败"
             LoginMode.LOGOUT -> "退出 Codex 登录失败"
         }
+        val hint = summarizeCause(detail, diagnostics)
+        return if (hint.isNotEmpty()) "$base：$hint" else "$base，请展开诊断日志查看详情"
+    }
+
+    private fun summarizeCause(detail: String?, diagnostics: List<String>): String {
+        val proxyUnavailable = diagnostics.lastOrNull { "unavailable:" in it || "denied (" in it }
+        if (proxyUnavailable != null) {
+            return proxyUnavailable.substringAfter("] ").take(180)
+        }
+        val cleaned = detail?.let(::sanitizeDiagnostic)?.takeIf { it.isNotEmpty() }
+        if (cleaned != null) return cleaned.take(180)
+        val stderr = diagnostics.lastOrNull { "[stderr]" in it || "[device]" in it || "[error]" in it }
+        return stderr?.substringAfter("] ")?.take(180).orEmpty()
     }
 
     private fun update(next: CodexStatus) {

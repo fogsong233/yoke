@@ -35,6 +35,43 @@ class CenterChannelTest {
         assertThrows(IllegalArgumentException::class.java) { channel.receive(json("ack" to 4), ::capabilities) }
     }
 
+    @Test fun reconnectWithFull128AckWindowRecoversCleanlyWithoutFailing() {
+        val channel = CenterChannel(nodeEpoch)
+        fun capabilities() = centerCapabilities(CodexSelection("gpt-5", "high"))
+        channel.open()
+        channel.receive(json("epoch" to hostEpoch, "received" to 0), ::capabilities)
+        channel.receive(json("ack" to 1), ::capabilities)
+        assertTrue(channel.registered)
+
+        // Fill the entire 128-message unacknowledged window (seq 2..129).
+        repeat(CenterChannel.MAX_WINDOW) { idx ->
+            channel.notify("surface_frame", json("seq" to idx))
+        }
+        assertTrue(channel.windowFull)
+        assertThrows(IllegalArgumentException::class.java) {
+            channel.notify("surface_frame", json("overflow" to true))
+        }
+
+        // Reconnect while peer has still only acknowledged seq 1 (so 128 remain in outbox).
+        channel.open()
+        val replay = channel.receive(json("epoch" to hostEpoch, "peer" to nodeEpoch, "received" to 1), ::capabilities)
+        assertEquals(CenterChannel.MAX_WINDOW, replay.outgoing.size)
+        assertFalse("Must not emit settings before an ack frees a window slot", channel.registered)
+        assertTrue(replay.outgoing.none { it.string("method") == "settings" })
+
+        // As soon as the peer acks even one replayed message, settings is emitted and registration finishes.
+        val afterFirstAck = channel.receive(json("ack" to 2), ::capabilities)
+        val settings = afterFirstAck.outgoing.single()
+        assertEquals("settings", settings.string("method"))
+        val settingsSeq = settings.getLong("seq")
+        assertEquals(130L, settingsSeq)
+        assertFalse(channel.registered)
+
+        channel.receive(json("ack" to settingsSeq), ::capabilities)
+        assertTrue(channel.registered)
+        assertFalse(channel.windowFull)
+    }
+
     @Test fun serverEpochChangeStartsANewAckWindow() {
         val channel = CenterChannel(nodeEpoch)
         fun capabilities() = centerCapabilities(CodexSelection())

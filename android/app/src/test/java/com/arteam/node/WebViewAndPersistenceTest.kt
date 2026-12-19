@@ -1,0 +1,179 @@
+package com.arteam.node
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import java.util.Base64
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class WebViewAndPersistenceTest {
+    @Test fun fileChooserIntentSupportsSingleMultipleAndMimeFilters() {
+        val singleImage = WebViewFileHelper.buildFileChooserIntent(
+            arrayOf("image/*"),
+            WebChromeClient.FileChooserParams.MODE_OPEN,
+        )
+        assertEquals(Intent.ACTION_GET_CONTENT, singleImage.action)
+        assertEquals("image/*", singleImage.type)
+        assertFalse(singleImage.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+
+        val multiMixed = WebViewFileHelper.buildFileChooserIntent(
+            arrayOf(".png", "application/pdf"),
+            WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE,
+        )
+        assertEquals("*/*", multiMixed.type)
+        assertTrue(multiMixed.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+        assertArrayEquals(
+            arrayOf("image/png", "application/pdf"),
+            multiMixed.getStringArrayExtra(Intent.EXTRA_MIME_TYPES),
+        )
+
+        val anyFile = WebViewFileHelper.buildFileChooserIntent(
+            arrayOf("*/*"),
+            WebChromeClient.FileChooserParams.MODE_OPEN,
+        )
+        assertEquals("*/*", anyFile.type)
+        assertNull(anyFile.getStringArrayExtra(Intent.EXTRA_MIME_TYPES))
+    }
+
+    @Test fun fileChooserResultParserHandlesCancelSingleAndClipDataMultiple() {
+        assertNull(WebViewFileHelper.parseFileChooserResult(Activity.RESULT_CANCELED, Intent()))
+        assertNull(WebViewFileHelper.parseFileChooserResult(Activity.RESULT_OK, null))
+
+        val uri1 = Uri.parse("content://media/external/images/1")
+        val uri2 = Uri.parse("content://media/external/images/2")
+        val singleIntent = Intent().setData(uri1)
+        assertArrayEquals(arrayOf(uri1), WebViewFileHelper.parseFileChooserResult(Activity.RESULT_OK, singleIntent))
+
+        val clip = ClipData.newRawUri("img1", uri1).apply { addItem(ClipData.Item(uri2)) }
+        val multiIntent = Intent().apply { clipData = clip }
+        assertArrayEquals(arrayOf(uri1, uri2), WebViewFileHelper.parseFileChooserResult(Activity.RESULT_OK, multiIntent))
+    }
+
+    @Test fun sanitizeFileNameAndParseDataUrlHandleEdgeCasesSafely() {
+        assertEquals("report.csv", WebViewFileHelper.sanitizeFileName("../../report.csv", "text/csv"))
+        assertEquals("photo.png", WebViewFileHelper.sanitizeFileName("photo", "image/png"))
+        assertTrue(WebViewFileHelper.sanitizeFileName("...", "text/plain").endsWith(".txt"))
+
+        val b64 = Base64.getEncoder().encodeToString("hello world".toByteArray(Charsets.UTF_8))
+        val (mime1, bytes1) = WebViewFileHelper.parseDataUrl("data:text/plain;base64,$b64")
+        assertEquals("text/plain", mime1)
+        assertEquals("hello world", bytes1.toString(Charsets.UTF_8))
+
+        val (mime2, bytes2) = WebViewFileHelper.parseDataUrl("data:application/json,%7B%22ok%22%3Atrue%7D")
+        assertEquals("application/json", mime2)
+        assertEquals("""{"ok":true}""", bytes2.toString(Charsets.UTF_8))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            WebViewFileHelper.parseDataUrl("data:application/octet-stream;base64,$b64", maxBytes = 4)
+        }
+    }
+
+    @Test fun nodeStorePersistsCenterConfigAndCodexSelectionAcrossRestart() {
+        val context = RuntimeEnvironment.getApplication()
+        val dbName = "persist-test-${System.nanoTime()}.db"
+        val token = "p".repeat(43)
+        val savedConfig = CenterConfig.parse(json(
+            "url" to "https://center.example/workbench",
+            "id" to "pixel-9",
+            "name" to "Pixel 9",
+            "token" to token,
+        ))
+        val savedSelection = CodexSelection("gpt-5.4", "high")
+
+        NodeStore(context, dbName).use { first ->
+            first.setCenterConfig(savedConfig)
+            first.setCodexSelection(savedSelection)
+        }
+
+        NodeStore(context, dbName).use { reopened ->
+            assertEquals(savedConfig, reopened.centerConfig())
+            assertEquals(savedSelection, reopened.codexSelection())
+        }
+        context.deleteDatabase(dbName)
+    }
+
+    @Test fun configuredCenterColdStartsDirectlyIntoWebViewAndBackDoesNotOpenSettings() {
+        val context = RuntimeEnvironment.getApplication()
+        val app = shadowOf(context)
+        val binder = Messenger(Handler(Looper.getMainLooper()) { message ->
+            if (message.what == NodeIpc.DESCRIBE) {
+                message.replyTo.send(Message.obtain(null, NodeIpc.READY).apply {
+                    data.putString("hostId", "android-saved")
+                    data.putString("name", "Pixel")
+                    data.putString("center", "https://center.example/workbench")
+                })
+            }
+            true
+        })
+        app.setComponentNameAndServiceForBindService(ComponentName(context, AndroidNodeService::class.java), binder.binder)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val view: WebView? = ReflectionHelpers.getField(activity, "webView")
+            assertNotNull("Configured Center must open WebView directly on cold start", view)
+            assertEquals("https://center.example/workbench", shadowOf(view!!).lastLoadedUrl)
+            assertNull("Must not open SettingsActivity on cold start", shadowOf(activity).nextStartedActivity)
+
+            // Pressing back when WebView cannot go back must NOT jump to SettingsActivity.
+            activity.onBackPressedDispatcher.onBackPressed()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNull("Back key must never erroneously open SettingsActivity", shadowOf(activity).nextStartedActivity)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun fileChooserCancelAlwaysCompletesPendingCallbackWithNull() {
+        val context = RuntimeEnvironment.getApplication()
+        val app = shadowOf(context)
+        val binder = Messenger(Handler(Looper.getMainLooper()) { message ->
+            if (message.what == NodeIpc.DESCRIBE) {
+                message.replyTo.send(Message.obtain(null, NodeIpc.READY).apply {
+                    data.putString("hostId", "android-saved")
+                    data.putString("name", "Pixel")
+                    data.putString("center", "https://center.example/workbench")
+                })
+            }
+            true
+        })
+        app.setComponentNameAndServiceForBindService(ComponentName(context, AndroidNodeService::class.java), binder.binder)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            shadowOf(Looper.getMainLooper()).idle()
+            var received = false
+            var value: Array<Uri>? = arrayOf(Uri.parse("content://dummy"))
+            val callback = ValueCallback<Array<Uri>> {
+                received = true
+                value = it
+            }
+            ReflectionHelpers.setField(activity, "filePathCallback", callback)
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "cancelPendingFileChooser")
+            assertTrue("Pending filePathCallback must always receive completion", received)
+            assertNull("Cancelled filePathCallback must receive null to prevent WebView deadlock", value)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+}

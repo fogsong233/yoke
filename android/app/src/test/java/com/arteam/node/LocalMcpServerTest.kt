@@ -1,37 +1,19 @@
 package com.arteam.node
 
-import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.Socket
 import java.net.URI
+import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class LocalMcpServerTest {
-    private class Tree : DocumentTree {
-        val folder = GrantedDocument("opaque/folder-id", "docs", "vnd.android.document/directory", null)
-        val file = GrantedDocument("opaque:file:1", "note.txt", "text/plain", null)
-        override val root = GrantedDocument("tree", "", "vnd.android.document/directory", null)
-        var bytes = "hello tree".toByteArray()
-        var granted = true
-        var revokeOnOpen = false
-        var duplicate = false
-        var opened = 0
-        override fun checkGrant() = check(granted) { "Read grant revoked" }
-        override fun <T> children(parent: GrantedDocument, read: (Sequence<GrantedDocument>) -> T): T =
-            read(when (parent) {
-                root -> sequenceOf(folder)
-                folder -> if (duplicate) sequenceOf(file, file.copy(id = "other")) else sequenceOf(file)
-                else -> emptySequence()
-            })
-        override fun open(document: GrantedDocument): ByteArrayInputStream {
-            assertEquals(file, document)
-            opened++
-            if (revokeOnOpen) granted = false
-            return ByteArrayInputStream(bytes)
-        }
-    }
+    @get:Rule
+    val temp = TemporaryFolder()
 
     private class Driver(private val leases: ControlLeases) : ComputerUse {
         var attempts = 0
@@ -47,39 +29,64 @@ class LocalMcpServerTest {
         }
     }
 
-    @Test fun onlyResolvesDocumentIdsThroughTheGrantedTree() {
-        val tree = Tree()
-        val documents = ScopedDocuments { tree }
-        assertEquals("docs", documents.list("").getJSONArray("entries").getJSONObject(0).getString("name"))
-        assertEquals("hello tree", documents.read("docs/note.txt").getString("data"))
-        for (path in listOf("/docs/note.txt", "../note.txt", "docs/../note.txt", "docs//note.txt",
-            "docs\\note.txt", "%2e%2e/note.txt", "content://provider/note.txt", "docs/.", "docs/")) {
+    @Test fun readsSharedStorageStrictlyWithinCanonicalRootAndChecksAllFilesAccess() {
+        val storageRoot = temp.newFolder("shared-storage")
+        val docs = File(storageRoot, "Documents").apply { mkdirs() }
+        val note = File(docs, "note.txt").apply { writeText("hello storage") }
+        val privateSecret = temp.newFile("auth.json").apply { writeText("top-secret-token") }
+
+        var granted = true
+        val documents = ScopedDocuments({ storageRoot }, { granted })
+
+        val rootEntries = documents.list("").getJSONArray("entries")
+        assertEquals("Documents", rootEntries.getJSONObject(0).getString("name"))
+        assertTrue(rootEntries.getJSONObject(0).getBoolean("directory"))
+        assertEquals("hello storage", documents.read("Documents/note.txt").getString("data"))
+        assertEquals("utf-8", documents.read("Documents/note.txt").getString("encoding"))
+
+        for (path in listOf(
+            "/Documents/note.txt", "../auth.json", "Documents/../../auth.json", "Documents//note.txt",
+            "Documents\\note.txt", "%2e%2e/auth.json", "content://provider/note.txt", "Documents/.", "Documents/",
+        )) {
             assertThrows(path, IllegalArgumentException::class.java) { documents.read(path) }
         }
-        assertEquals(1, tree.opened)
-        tree.duplicate = true
-        assertThrows(IllegalArgumentException::class.java) { documents.read("docs/note.txt") }
-        tree.duplicate = false
-        tree.revokeOnOpen = true
-        assertThrows(IllegalStateException::class.java) { documents.read("docs/note.txt") }
+
+        // Symlink pointing outside shared storage root (e.g. to app private auth.json) must be rejected if OS supports symlinks.
+        val linkFile = File(docs, "escape.json")
+        val linkCreated = runCatching { Files.createSymbolicLink(linkFile.toPath(), privateSecret.toPath()) }.isSuccess
+        if (linkCreated) {
+            assertThrows(IllegalArgumentException::class.java) { documents.read("Documents/escape.json") }
+            val listedNames = (0 until documents.list("Documents").getJSONArray("entries").length())
+                .map { documents.list("Documents").getJSONArray("entries").getJSONObject(it).getString("name") }
+            assertFalse("Escaping symlink must not appear in list", "escape.json" in listedNames)
+        }
+
+        granted = false
+        assertThrows(IllegalStateException::class.java) { documents.read("Documents/note.txt") }
         assertThrows(IllegalStateException::class.java) { documents.list("") }
+        assertTrue(note.exists())
     }
 
-    @Test fun boundsFileContentWhenProviderOmitsSizeAndSupportsBinary() {
-        val tree = Tree()
-        val documents = ScopedDocuments { tree }
-        tree.bytes = byteArrayOf(0, 0xff.toByte())
-        assertEquals("base64", documents.read("docs/note.txt").getString("encoding"))
-        tree.bytes = ByteArray(ScopedDocuments.MAX_BYTES + 1)
-        assertThrows(IllegalArgumentException::class.java) { documents.read("docs/note.txt") }
+    @Test fun enforcesReadSizeLimitAndSupportsBinaryFiles() {
+        val storageRoot = temp.newFolder("shared-bin")
+        val bin = File(storageRoot, "data.bin").apply { writeBytes(byteArrayOf(0, 0xff.toByte(), 1)) }
+        val huge = File(storageRoot, "huge.bin").apply { writeBytes(ByteArray(ScopedDocuments.MAX_BYTES + 1)) }
+        val documents = ScopedDocuments({ storageRoot }, { true })
+
+        val result = documents.read(bin.name)
+        assertEquals("base64", result.getString("encoding"))
+        assertEquals(3, result.getInt("size"))
+        assertThrows(IllegalArgumentException::class.java) { documents.read(huge.name) }
     }
 
     @Test fun toolsAuthenticateAndKeepFileAccessSeparateFromAiControl() {
+        val storageRoot = temp.newFolder("mcp-storage")
+        File(storageRoot, "readme.txt").writeText("ok")
         var now = 10L
         var active = true
         val leases = ControlLeases({ now })
         val driver = Driver(leases)
-        val documents = ScopedDocuments { Tree() }
+        val documents = ScopedDocuments({ storageRoot }, { true })
         val action = json("action" to "tap", "x" to 10, "y" to 20)
         LocalMcpServer(driver, documents, ToolScope(null) { active }).use { mcp ->
             assertTrue(call(mcp, "android_act", action).getBoolean("isError"))
@@ -104,7 +111,7 @@ class LocalMcpServerTest {
 
     @Test fun mcpHttpRequiresBearerAndRejectsBrowserOrigins() {
         val leases = ControlLeases({ 0 })
-        LocalMcpServer(Driver(leases), ScopedDocuments { null }, ToolScope(null) { true }).use { mcp ->
+        LocalMcpServer(Driver(leases), ScopedDocuments({ null }, { false }), ToolScope(null) { true }).use { mcp ->
             val request = json("jsonrpc" to "2.0", "id" to 1, "method" to "initialize",
                 "params" to json("protocolVersion" to "2025-03-26")).toString()
             assertTrue(http(mcp, request, "").contains("401 Unauthorized"))
@@ -133,7 +140,7 @@ class LocalMcpServerTest {
             }
         }
         val permit = LeasePermit("page", "id", LeaseHolder.AI)
-        LocalMcpServer(driver, ScopedDocuments { null }, ToolScope(permit) { true }, callTimeoutMs = 25).use { mcp ->
+        LocalMcpServer(driver, ScopedDocuments({ null }, { false }), ToolScope(permit) { true }, callTimeoutMs = 25).use { mcp ->
             assertTrue(call(mcp, "android_act", json("action" to "tap", "x" to 1, "y" to 1)).getBoolean("isError"))
             assertFalse(requireNotNull(gate).invoke())
             assertTrue(pendingAction.isCancelled)

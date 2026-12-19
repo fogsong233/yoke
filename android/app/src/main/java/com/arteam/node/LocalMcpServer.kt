@@ -173,10 +173,10 @@ internal class LocalMcpServer(
 
         private fun property(type: String, description: String) = json("type" to type, "description" to description)
 
-        private val path = property("string", "Relative path in the user-authorized document tree.")
+        private val path = property("string", "Relative path in Android shared storage (requires All Files Access).")
         private val TOOLS = jsonArray(listOf(
             tool("android_snapshot", "Read the current Android accessibility tree. Request an image only when needed.",
-                json("screenshot" to property("boolean", "Capture a single JPEG if the user has enabled screen sharing."))),
+                json("screenshot" to property("boolean", "Capture a single JPEG (triggers on-demand screen share if needed)."))),
             tool("android_act", "Use the current AI control lease to interact with the Android surface.",
                 json(
                     "action" to property("string", "click, tap, swipe, type, key, or scroll."),
@@ -191,9 +191,9 @@ internal class LocalMcpServer(
                     "deltaX" to property("number", "Horizontal scroll distance."),
                     "deltaY" to property("number", "Vertical scroll distance."),
                 ), "action"),
-            tool("android_files_list", "List documents in the authorized directory. An empty path lists its root.",
+            tool("android_files_list", "List files in Android shared storage (/storage/emulated/0). An empty path lists the storage root.",
                 json("path" to path)),
-            tool("android_files_read", "Read a document of at most 64 KiB in the authorized directory.",
+            tool("android_files_read", "Read a file of at most 64 KiB in Android shared storage.",
                 json("path" to path), "path"),
         ))
     }

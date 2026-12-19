@@ -11,31 +11,41 @@ internal data class DevicePermissions(
     val accessibility: Boolean,
     val overlay: Boolean,
     val projection: Boolean,
-    val directoryGranted: Boolean,
-    val directoryName: String?,
+    val allFilesAccess: Boolean,
     val notifications: Boolean,
     val batteryExempt: Boolean,
     val childProcessUnrestricted: Boolean?,
 ) {
     fun wire(native: Boolean) = json(
-        "accessibility" to accessibility, "overlay" to overlay, "projection" to projection,
-        "directoryGranted" to directoryGranted, "notifications" to notifications, "batteryExempt" to batteryExempt,
+        "accessibility" to accessibility,
+        "overlay" to overlay,
+        "projection" to projection,
+        "allFilesAccess" to allFilesAccess,
+        "notifications" to notifications,
+        "batteryExempt" to batteryExempt,
         "childProcessUnrestricted" to childProcessUnrestricted,
-    ).apply { if (native) put("directoryName", directoryName ?: JSONObject.NULL) }
+    )
 
     companion object {
-        fun read(context: Context, accessibility: Boolean, projection: Boolean, directory: Boolean, name: String?) =
+        fun read(context: Context, accessibility: Boolean, projection: Boolean) =
             DevicePermissions(
-                accessibility, Settings.canDrawOverlays(context), projection, directory, name,
+                accessibility,
+                Settings.canDrawOverlays(context),
+                projection,
+                hasAllFilesAccess(context),
                 context.getSystemService(NotificationManager::class.java).areNotificationsEnabled(),
                 context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
                 if (Build.VERSION.SDK_INT >= 34) childProcessFlag(context) else null,
             )
 
         fun parse(json: JSONObject) = DevicePermissions(
-            json.optBoolean("accessibility"), json.optBoolean("overlay"), json.optBoolean("projection"),
-            json.optBoolean("directoryGranted"), json.string("directoryName"), json.optBoolean("notifications"),
-            json.optBoolean("batteryExempt"), json.opt("childProcessUnrestricted") as? Boolean,
+            json.optBoolean("accessibility"),
+            json.optBoolean("overlay"),
+            json.optBoolean("projection"),
+            json.optBoolean("allFilesAccess"),
+            json.optBoolean("notifications"),
+            json.optBoolean("batteryExempt"),
+            json.opt("childProcessUnrestricted") as? Boolean,
         )
 
         private fun childProcessFlag(context: Context): Boolean? = runCatching {
@@ -79,9 +89,12 @@ internal data class SettingsSnapshot(
             val phase = CenterPhase.entries.firstOrNull { it.name.equals(center.string("state"), ignoreCase = true) }
                 ?: CenterPhase.UNCONFIGURED
             return SettingsSnapshot(
-                CenterConfig.parse(value.getJSONObject("config")), CenterStatus(phase, center.string("detail")),
-                CodexStatus.parse(value.getJSONObject("codex")), CodexSelection.parse(value.optJSONObject("selection")),
-                DevicePermissions.parse(value.getJSONObject("permissions")), value.optBoolean("busy"),
+                CenterConfig.parse(value.getJSONObject("config")),
+                CenterStatus(phase, center.string("detail")),
+                CodexStatus.parse(value.getJSONObject("codex")),
+                CodexSelection.parse(value.optJSONObject("selection")),
+                DevicePermissions.parse(value.getJSONObject("permissions")),
+                value.optBoolean("busy"),
             )
         }
     }

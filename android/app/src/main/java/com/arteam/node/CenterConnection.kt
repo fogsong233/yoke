@@ -6,6 +6,7 @@ import java.net.URI
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -115,17 +116,21 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
     private var sent = 0L
     private val outbox = linkedMapOf<Long, JSONObject>()
     private var settingsSeq: Long? = null
+    private var pendingSettings = false
     var registered = false
         private set
     var negotiated = false
         private set
     var acknowledged = 0L
         private set
+    val windowFull: Boolean
+        get() = outbox.size >= MAX_WINDOW
 
     fun open(): JSONObject {
         negotiated = false
         registered = false
         settingsSeq = null
+        pendingSettings = false
         return json("epoch" to epoch, "received" to received).apply { peer?.let { put("peer", it) } }
     }
 
@@ -156,13 +161,25 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
             } else acknowledge(mark)
             val replay = outbox.values.toList()
             negotiated = true
-            return CenterReceipt(replay + settings(capabilities()))
+            return if (outbox.size < MAX_WINDOW) {
+                pendingSettings = false
+                CenterReceipt(replay + settings(capabilities()))
+            } else {
+                // Window is full: replay placeholders first and emit settings as soon as an ack frees a slot.
+                pendingSettings = true
+                CenterReceipt(replay)
+            }
         }
         if (packet.has("ack")) {
             val mark = requireNotNull(packet.integer("ack"))
             acknowledge(mark)
+            val outgoing = mutableListOf<JSONObject>()
+            if (pendingSettings && outbox.size < MAX_WINDOW) {
+                pendingSettings = false
+                outgoing.add(settings(capabilities()))
+            }
             if (settingsSeq?.let { mark >= it } == true) registered = true
-            return CenterReceipt()
+            return CenterReceipt(outgoing)
         }
         val seq = requireNotNull(packet.integer("seq"))
         require(seq in 1..received + 1) { "Center sequence gap" }
@@ -177,7 +194,7 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
     }
 
     private fun send(packet: JSONObject): JSONObject {
-        require(outbox.size < 128) { "Center acknowledgement window is full" }
+        require(outbox.size < MAX_WINDOW) { "Center acknowledgement window is full" }
         packet.put("seq", ++sent)
         // Center commands, frames and responses belong to the active socket; only sequence placeholders replay.
         outbox[sent] = json("seq" to sent, "payload" to null)
@@ -194,6 +211,10 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
     private fun uuid(value: String): String = value.also {
         require(UUID.fromString(it).toString().equals(it, ignoreCase = true)) { "Invalid Center channel ID" }
     }
+
+    companion object {
+        const val MAX_WINDOW = 128
+    }
 }
 
 internal class CenterConnection(
@@ -201,18 +222,29 @@ internal class CenterConnection(
     private val capabilities: () -> JSONObject,
     private val changed: (CenterStatus) -> Unit,
     private val incoming: (CenterCall, CenterReply) -> Unit,
+    private val onLinkLost: () -> Unit = {},
 ) : AutoCloseable {
+    private class ActiveSocket(val ws: WebSocket) {
+        val alive = AtomicBoolean(true)
+    }
+
     private val http = centerHttpClient()
     private val loopback = http.newBuilder().proxy(Proxy.NO_PROXY).build()
-    private var socket: WebSocket? = null
+    @Volatile private var active: ActiveSocket? = null
     private var config: CenterConfig? = null
     private var channel = CenterChannel()
     private var lastCapabilities: String? = null
     private val receipts = linkedMapOf<Long, () -> Unit>()
     private var retryDelay = 500L
     private val retry = Runnable(::connect)
-    private val deadline = Runnable { failed("Center 未确认节点注册") }
+    private val deadline = Runnable {
+        if (channel.windowFull) channel = CenterChannel()
+        failed("Center 未确认节点注册")
+    }
     private var status = CenterStatus()
+
+    val isLinkAlive: Boolean
+        get() = active?.alive?.get() == true
 
     fun configure(next: CenterConfig) {
         val previous = config
@@ -224,27 +256,27 @@ internal class CenterConnection(
     }
 
     fun publishCapabilities() {
-        val active = socket ?: return
+        val current = active?.takeIf { it.alive.get() } ?: return
         if (!channel.registered) return
         val data = capabilities()
         if (lastCapabilities == data.toString()) return
         lastCapabilities = data.toString()
-        runCatching { transmit(active, channel.settings(data)) }
+        runCatching { transmit(current.ws, channel.settings(data)) }
             .onFailure { failed("Center 能力上报失败，正在重连") }
     }
 
     fun notify(method: String, payload: JSONObject, delivered: (() -> Unit)? = null) {
-        val active = socket ?: return
+        val current = active?.takeIf { it.alive.get() } ?: return
         if (status.phase != CenterPhase.ONLINE) return
         runCatching {
             val packet = channel.notify(method, payload)
             if (delivered != null) receipts[packet.getLong("seq")] = delivered
-            transmit(active, packet)
+            transmit(current.ws, packet)
         }.onFailure { failed("Center 消息发送失败，正在重连") }
     }
 
     fun resetControl() {
-        if (socket != null && status.phase == CenterPhase.ONLINE) failed("正在重新建立 Center 控制连接")
+        if (active != null && status.phase == CenterPhase.ONLINE) failed("正在重新建立 Center 控制连接")
     }
 
     private fun connect() {
@@ -252,12 +284,13 @@ internal class CenterConnection(
         change(CenterStatus(CenterPhase.CONNECTING))
         main.postDelayed(deadline, 12_000)
         val client = if (next.address?.origin?.startsWith("http://") == true) loopback else http
-        socket = client.newWebSocket(next.request(), object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) = handle(webSocket) {
+        lateinit var holder: ActiveSocket
+        val ws = client.newWebSocket(next.request(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = handleLive(holder) {
                 transmit(webSocket, channel.open())
             }
 
-            override fun onMessage(webSocket: WebSocket, text: String) = handle(webSocket) {
+            override fun onMessage(webSocket: WebSocket, text: String) = handleLive(holder) {
                 require(text.length <= 256 * 1024)
                 val wasRegistered = channel.registered
                 val receipt = channel.receive(JSONObject(text)) {
@@ -272,36 +305,59 @@ internal class CenterConnection(
                 }
                 val delivered = receipts.keys.takeWhile { it <= channel.acknowledged }.mapNotNull(receipts::remove)
                 delivered.forEach { it() }
-                receipt.call?.let { dispatch(webSocket, it) }
+                receipt.call?.let { dispatch(holder, it) }
             }
 
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = handle(webSocket) {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = handleLive(holder) {
                 failed("Center 返回了不支持的消息")
             }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = handle(webSocket) {
-                failed("Center 已断开，正在重连")
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                // Synchronously block any already-queued input before posting teardown to main.
+                markSocketDead(holder)
+                handleTeardown(holder) {
+                    failed("Center 已断开，正在重连")
+                }
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = handle(webSocket) {
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                markSocketDead(holder)
+                handleTeardown(holder) {
+                    failed("Center 已断开，正在重连")
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                // Synchronously block any already-queued input before posting teardown to main.
+                markSocketDead(holder)
                 val reason = when (response?.code) {
                     401, 403 -> "Center 拒绝此设备，请核对已登记的设备 ID 和节点 Token"
                     503 -> "Center 暂不可用，请检查设备注册配置"
                     null -> "暂时无法连接 Center，正在重连"
                     else -> "Center 握手失败（HTTP ${response.code}）"
                 }
-                failed(reason)
+                handleTeardown(holder) {
+                    failed(reason)
+                }
             }
         })
+        holder = ActiveSocket(ws)
+        active = holder
     }
 
-    private fun dispatch(source: WebSocket, call: CenterCall) {
+    private fun markSocketDead(source: ActiveSocket) {
+        if (source.alive.compareAndSet(true, false) && active === source) {
+            onLinkLost()
+        }
+    }
+
+    private fun dispatch(source: ActiveSocket, call: CenterCall) {
         var answered = false
         fun reply(value: JSONObject?, error: String?) {
             val id = call.id ?: return
-            if (answered || source !== socket) return
+            if (answered || active !== source || !source.alive.get()) return
             answered = true
-            runCatching { transmit(source, channel.reply(id, value, error)) }
+            runCatching { transmit(source.ws, channel.reply(id, value, error)) }
                 .onFailure { failed("Center 响应发送失败，正在重连") }
         }
         try {
@@ -312,9 +368,16 @@ internal class CenterConnection(
         }
     }
 
-    private fun handle(source: WebSocket, action: () -> Unit) {
+    private fun handleLive(source: ActiveSocket, action: () -> Unit) {
         main.post {
-            if (socket !== source) return@post
+            if (active !== source || !source.alive.get()) return@post
+            runCatching(action).onFailure { failed("Center 节点协议中断，正在重连") }
+        }
+    }
+
+    private fun handleTeardown(source: ActiveSocket, action: () -> Unit) {
+        main.post {
+            if (active !== source) return@post
             runCatching(action).onFailure { failed("Center 节点协议中断，正在重连") }
         }
     }
@@ -339,9 +402,12 @@ internal class CenterConnection(
     private fun resetSocket() {
         main.removeCallbacks(retry)
         main.removeCallbacks(deadline)
-        val old = socket
-        socket = null
-        old?.cancel()
+        val old = active
+        active = null
+        if (old != null) {
+            if (old.alive.compareAndSet(true, false)) onLinkLost()
+            old.ws.cancel()
+        }
         lastCapabilities = null
         receipts.clear()
     }

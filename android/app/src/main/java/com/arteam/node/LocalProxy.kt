@@ -6,6 +6,8 @@ import java.io.IOException
 import java.net.IDN
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.Socket
 import java.net.URI
 import java.security.MessageDigest
@@ -27,7 +29,7 @@ internal fun matchesSecret(received: String?, expected: String): Boolean =
 internal class LocalProxy(
     domains: Set<String>,
     private val audit: (String) -> Unit,
-    private val dial: (String, Int) -> Socket = ::dialPublicAddress,
+    private val dial: ((String, Int) -> Socket)? = null,
 ) : Closeable {
     private val hosts = domains.map(::dnsName).toSet()
     private val password = loopbackSecret()
@@ -37,6 +39,7 @@ internal class LocalProxy(
     private val closed = java.util.concurrent.atomic.AtomicBoolean()
     private val listener = LoopbackListener(CONNECTIONS, ::handle)
     val url = "http://codex:$password@${listener.address}"
+    private val selfPort = listener.address.substringAfterLast(':').toInt()
 
     init {
         listener.start("codex-proxy")
@@ -67,14 +70,17 @@ internal class LocalProxy(
         }
         val event = "proxy ${request.method} ${target.host}:${target.port}"
         if (target.host !in hosts) {
-            audit("$event denied")
+            audit("$event denied (not in allowlist)")
             output.http("403 Forbidden")
             return
         }
         val upstream = try {
-            dial(target.host, target.port)
-        } catch (_: IOException) {
-            audit("$event unavailable")
+            val dialer = dial
+            if (dialer != null) dialer(target.host, target.port)
+            else dialUpstream(target.host, target.port, selfPort, audit)
+        } catch (error: IOException) {
+            val detail = sanitizeDiagnostic(error.message ?: error.javaClass.simpleName)
+            audit("$event unavailable: $detail")
             output.http("502 Bad Gateway")
             return
         }
@@ -100,8 +106,8 @@ internal class LocalProxy(
                     output.flush()
                 }
             }
-        } catch (_: IOException) {
-            audit("$event closed")
+        } catch (error: IOException) {
+            audit("$event closed: ${sanitizeDiagnostic(error.message ?: error.javaClass.simpleName)}")
         } catch (_: RejectedExecutionException) {
             audit("$event closed")
         } catch (_: InterruptedException) {
@@ -129,7 +135,7 @@ internal class LocalProxy(
     }
 
     companion object {
-        private const val CONNECTIONS = 8
+        private const val CONNECTIONS = 16
         val OPENAI_DOMAINS = setOf("api.openai.com", "auth.openai.com", "chatgpt.com", "chat.openai.com")
     }
 }
@@ -174,28 +180,147 @@ internal data class ProxyTarget(val host: String, val port: Int, val path: Strin
     }
 }
 
-internal fun publicAddress(address: InetAddress): Boolean {
+/**
+ * Allows public IPs as well as VPN / TUN / Fake-IP / transparent proxy ranges
+ * (e.g. 198.18.0.0/15, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7)
+ * for allowlisted domains, while strictly blocking loopback / unspecified / multicast
+ * addresses to prevent loopback SSRF.
+ */
+internal fun allowedUpstreamAddress(address: InetAddress): Boolean {
+    if (address.isLoopbackAddress || address.isAnyLocalAddress || address.isMulticastAddress) return false
     val bytes = address.address.map { it.toInt() and 255 }
-    if (bytes.size == 16) {
-        return bytes[0] and 0xe0 == 0x20 && bytes.take(4) != listOf(0x20, 0x01, 0x0d, 0xb8)
+    if (bytes.size == 4) {
+        val a = bytes[0]
+        return a != 0 && a != 127 && a < 224
     }
-    val (a, b, c) = bytes
-    return a in 1..223 && a !in setOf(10, 127) &&
-        !(a == 100 && b in 64..127) && !(a == 169 && b == 254) && !(a == 172 && b in 16..31) &&
-        !(a == 192 && (b == 168 || b == 0 || b == 2 || (b == 88 && c == 99))) &&
-        !(a == 198 && (b in 18..19 || (b == 51 && c == 100))) && !(a == 203 && b == 0 && c == 113)
+    if (bytes.size == 16) {
+        val isV4Mapped = bytes.take(10).all { it == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
+        if (isV4Mapped) {
+            val a = bytes[12]
+            return a != 0 && a != 127 && a < 224
+        }
+        return true
+    }
+    return false
 }
 
-private fun dialPublicAddress(host: String, port: Int): Socket {
-    val addresses = InetAddress.getAllByName(host).filter(::publicAddress)
-    for (address in addresses.take(4)) {
-        val socket = Socket()
-        try {
-            socket.connect(InetSocketAddress(address, port), 8_000)
-            return socket
-        } catch (_: IOException) {
-            socket.close()
+internal fun systemProxies(host: String, port: Int, selfPort: Int): List<Proxy> {
+    val result = mutableListOf<Proxy>()
+    val scheme = if (port == 443) "https" else "http"
+    runCatching {
+        ProxySelector.getDefault()?.select(URI("$scheme://$host:$port"))
+    }.getOrNull()?.forEach { proxy ->
+        if (proxy.type() != Proxy.Type.DIRECT && !isSelfProxy(proxy, selfPort)) result.add(proxy)
+    }
+    if (result.isEmpty()) {
+        val propHost = System.getProperty("$scheme.proxyHost")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: System.getProperty("http.proxyHost")?.trim()?.takeIf { it.isNotEmpty() }
+        val propPort = (System.getProperty("$scheme.proxyPort") ?: System.getProperty("http.proxyPort"))
+            ?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }
+        if (propHost != null && propPort != null) {
+            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(propHost, propPort))
+            if (!isSelfProxy(proxy, selfPort)) result.add(proxy)
         }
     }
-    throw IOException("No reachable public address")
+    return result
+}
+
+private fun isSelfProxy(proxy: Proxy, selfPort: Int): Boolean {
+    val addr = proxy.address() as? InetSocketAddress ?: return false
+    if (addr.port != selfPort) return false
+    val host = addr.hostString.lowercase(Locale.ROOT)
+    return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+internal fun connectViaHttpProxy(proxyAddress: InetSocketAddress, host: String, port: Int, timeoutMs: Int = 8_000): Socket {
+    val resolved = if (proxyAddress.isUnresolved) {
+        InetSocketAddress(InetAddress.getByName(proxyAddress.hostString), proxyAddress.port)
+    } else proxyAddress
+    val socket = Socket()
+    try {
+        socket.connect(resolved, timeoutMs)
+        socket.soTimeout = timeoutMs
+        val out = socket.getOutputStream()
+        out.write("CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\nProxy-Connection: keep-alive\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+        out.flush()
+        val input = BufferedInputStream(socket.getInputStream())
+        val status = input.line(4_096) ?: throw IOException("System HTTP proxy closed connection")
+        val code = status.split(' ').getOrNull(1)?.toIntOrNull()
+        while (true) {
+            val header = input.line(4_096) ?: throw IOException("System HTTP proxy truncated headers")
+            if (header.isEmpty()) break
+        }
+        if (code == null || code !in 200..299) {
+            throw IOException("System HTTP proxy rejected tunnel ($status)")
+        }
+        return socket
+    } catch (error: Exception) {
+        runCatching { socket.close() }
+        if (error is IOException) throw error
+        throw IOException(error.message ?: "System HTTP proxy tunnel failed", error)
+    }
+}
+
+internal fun dialUpstream(
+    host: String,
+    port: Int,
+    selfPort: Int = -1,
+    audit: (String) -> Unit = {},
+    resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    proxies: (String, Int, Int) -> List<Proxy> = ::systemProxies,
+    connectDirect: (InetAddress, Int) -> Socket = { address, targetPort ->
+        Socket().apply {
+            try {
+                connect(InetSocketAddress(address, targetPort), 8_000)
+            } catch (error: IOException) {
+                runCatching { close() }
+                throw error
+            }
+        }
+    },
+): Socket {
+    val errors = mutableListOf<String>()
+    for (proxy in proxies(host, port, selfPort)) {
+        val addr = proxy.address() as? InetSocketAddress ?: continue
+        try {
+            val socket = when (proxy.type()) {
+                Proxy.Type.HTTP -> connectViaHttpProxy(addr, host, port)
+                Proxy.Type.SOCKS -> Socket(proxy).apply {
+                    try {
+                        connect(InetSocketAddress.createUnresolved(host, port), 8_000)
+                    } catch (error: IOException) {
+                        runCatching { close() }
+                        throw error
+                    }
+                }
+                else -> continue
+            }
+            audit("proxy upstream via ${proxy.type()} ${addr.hostString}:${addr.port}")
+            return socket
+        } catch (error: IOException) {
+            errors.add("system-proxy(${addr.hostString}:${addr.port}): ${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
+    val resolved = try {
+        resolve(host)
+    } catch (error: IOException) {
+        val extra = if (errors.isEmpty()) "" else "; ${errors.joinToString("; ")}"
+        throw IOException("DNS resolution failed for $host: ${error.message ?: error.javaClass.simpleName}$extra", error)
+    }
+
+    val allowed = resolved.filter(::allowedUpstreamAddress)
+    if (allowed.isEmpty()) {
+        val blocked = resolved.joinToString(",") { it.hostAddress ?: "?" }
+        throw IOException("Resolved address blocked by loopback guard ($blocked)")
+    }
+
+    for (address in allowed.take(4)) {
+        try {
+            return connectDirect(address, port)
+        } catch (error: IOException) {
+            errors.add("${address.hostAddress}:$port -> ${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+    throw IOException("Unable to reach $host:$port (${errors.joinToString("; ")})")
 }

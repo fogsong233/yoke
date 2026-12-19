@@ -7,12 +7,16 @@
   const messages = new Set();
   const disconnects = new Set();
   const requests = new Map();
+  const activeBlobDownloads = new Set();
+  const pendingRevokes = new Map();
   let closed = false;
   let ready = false;
   let requestId = 0;
+  let downloadSeq = 0;
 
-  function signal(kind, value, mode) {
-    port.postMessage(JSON.stringify([kind, documentId, value, mode]));
+  function signal(kind, value, mode, extra) {
+    const frame = extra === undefined ? [kind, documentId, value, mode] : [kind, documentId, value, mode, extra];
+    port.postMessage(JSON.stringify(frame));
   }
 
   function nativeRequest(kind, mode) {
@@ -55,6 +59,87 @@
     }
   }
 
+  function bytesToBase64(bytes) {
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 8192) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+    }
+    return btoa(binary);
+  }
+
+  async function streamBlobToNative(url, suggestedName, suggestedMime) {
+    if (activeBlobDownloads.has(url)) return;
+    activeBlobDownloads.add(url);
+    const id = `dl-${++downloadSeq}-${Date.now()}`;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      const mime = (blob.type || suggestedMime || "application/octet-stream").trim();
+      const fileName = (suggestedName || "").trim();
+      signal("downloadStart", id, fileName, mime);
+      const chunkSize = 131072;
+      for (let offset = 0; offset < blob.size; offset += chunkSize) {
+        const buf = await blob.slice(offset, offset + chunkSize).arrayBuffer();
+        signal("downloadChunk", id, bytesToBase64(new Uint8Array(buf)));
+      }
+      signal("downloadEnd", id);
+    } catch (_) {
+      try { signal("downloadAbort", id); } catch (_) {}
+    } finally {
+      activeBlobDownloads.delete(url);
+      const revoke = pendingRevokes.get(url);
+      if (revoke) {
+        pendingRevokes.delete(url);
+        revoke();
+      }
+    }
+  }
+
+  // Keep blob URLs alive briefly if a page immediately calls URL.revokeObjectURL right after anchor.click().
+  const originalRevoke = URL.revokeObjectURL ? URL.revokeObjectURL.bind(URL) : null;
+  if (originalRevoke) {
+    URL.revokeObjectURL = (url) => {
+      if (typeof url === "string" && activeBlobDownloads.has(url)) {
+        pendingRevokes.set(url, () => originalRevoke(url));
+        return;
+      }
+      originalRevoke(url);
+    };
+  }
+
+  function interceptAnchor(anchor) {
+    if (!anchor || anchor.tagName !== "A") return false;
+    const href = anchor.getAttribute("href") || anchor.href || "";
+    if (!anchor.hasAttribute("download") && !href.startsWith("blob:")) return false;
+    if (href.startsWith("blob:") || href.startsWith("data:")) {
+      streamBlobToNative(href, anchor.getAttribute("download") || "", "");
+      return true;
+    }
+    return false;
+  }
+
+  document.addEventListener("click", (event) => {
+    const target = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+    if (target && interceptAnchor(target)) {
+      event.preventDefault();
+    }
+  }, true);
+
+  const originalAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (interceptAnchor(this)) return;
+    return originalAnchorClick.apply(this, arguments);
+  };
+
+  Object.defineProperty(window, "__arteamFetchBlobDownload", {
+    value: (url, fileName, mimeType) => {
+      if (typeof url === "string" && (url.startsWith("blob:") || url.startsWith("data:"))) {
+        streamBlobToNative(url, fileName || "", mimeType || "");
+      }
+    },
+  });
+
   port.onmessage = ({ data }) => {
     const [kind, payload, seq] = JSON.parse(data);
     if (kind === "disconnect") {
@@ -90,12 +175,7 @@
           signal("text", payload);
         } else if (payload instanceof ArrayBuffer) {
           if (payload.byteLength > 196608) throw new Error("Android Node message is too large");
-          const bytes = new Uint8Array(payload);
-          let binary = "";
-          for (let offset = 0; offset < bytes.length; offset += 8192) {
-            binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-          }
-          signal("binary", btoa(binary));
+          signal("binary", bytesToBase64(new Uint8Array(payload)));
         }
       },
       onMessage(handler) {

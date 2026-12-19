@@ -28,15 +28,17 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 ## 设备配置
 
-首次启动可填写 Center URL、本机设备名、设备 ID 和节点 Token。本机调试也支持 `http://127.0.0.1` 和 `http://localhost`。设备 ID 与节点 Token 必须对应 Center 预先登记的同一台设备。Cloudflare Center 使用 `NODE_HASHES` 登记设备 ID 和 Token 的摘要，设备列表使用 Center 登记的 ID。本机设备名显示在 Android 设置中。
+首次启动未配置 Center URL 时显示 Jetpack Compose Material 3 引导页，可填写 Center URL、本机设备名、设备 ID 和节点 Token。本机调试也支持 `http://127.0.0.1` 和 `http://localhost`。配置保存后全部本地持久化，后续冷启动自动全屏直达 Arteam 网页；仅在主帧加载出错时展示简洁错误页。设备 ID 与节点 Token 必须对应 Center 预先登记的同一台设备。Cloudflare Center 使用 `NODE_HASHES` 登记设备 ID 和 Token 的摘要，设备列表使用 Center 登记的 ID。本机设备名显示在 Android 设置中。
 
-保存后，Node 使用 `/api/node` 的认证 WebSocket，完成双向 Channel 握手并收到能力上报确认后显示「已在线」。节点在空闲时发送 WebSocket 心跳，断线后按指数退避自动重连。
+保存后，Node 使用 `/api/node` 的认证 WebSocket，完成双向 Channel 握手并收到能力上报确认后显示「已在线」。节点在空闲时发送 WebSocket 心跳，断线后按指数退避自动重连；重连满窗（128 条未确认）时先重放占位帧并在收到确认后自动恢复注册。
 
-通过网页 Settings、后台通知的「本机设置」或加载失败页打开原生设置。选择「ChatGPT 订阅登录」会打开系统浏览器并等待官方回环回调。选择「设备码登录」会显示可复制的一次性代码和验证链接。登录凭证保存在应用私有的 `CODEX_HOME/auth.json`。模型和推理档位来自 Codex 的账号模型列表，默认跟随 Codex。API Key 位于折叠的高级选项中。
+通过网页 Settings、后台通知的「本机设置」或加载失败页打开 Compose Material 3 原生设置页。选择「ChatGPT 订阅登录」会打开系统浏览器并等待官方回环回调；选择「设备码登录」会展示大号等宽可复制设备码卡片和验证链接。登录凭证保存在应用私有的 `CODEX_HOME/auth.json`，模型与推理档位通过 BottomSheet 选择并本地持久化。API Key 位于折叠的高级选项中。登录或代理连接失败时提供脱敏后的可展开诊断日志与一键复制。
 
-权限卡片可检查无障碍、悬浮急停、屏幕分享、SAF 只读目录、通知与电池优化。Android 14 或更新的版本提供「停用子进程限制」入口，系统未公开该开关值时请在开发者选项中确认。[Android 开源项目设置实现](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/src/com/android/settings/development/PhantomProcessPreferenceController.java)
+权限卡片可检查无障碍、悬浮急停、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`）、按需屏幕画面、通知与电池优化。Android 14 或更新的版本提供「停用子进程限制」入口，系统未公开该开关值时请在开发者选项中确认。[Android 开源项目设置实现](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/src/com/android/settings/development/PhantomProcessPreferenceController.java)
 
-屏幕分享通过 Android 的授权对话框开启。最后一个观看者离开后，Node 会分离图像采集 Surface。AI 控制需要在手机上确认原生弹窗，并允许显示急停悬浮条。启动具备控制能力的回合时，Node 会固定该回合的租约。收起预览会撤销该连接的人工租约。人工接管、页面或进程失联、系统撤权以及屏幕关闭会撤销对应的控制权。急停会撤权并结束正在运行的 Codex 任务。提交过的 Android 原生动作由系统执行，滑动手势以最长 50 ms 的片段逐步派发。
+屏幕共享采用按需授权模式：平时零申请、零持有 `MediaProjection`，状态栏不常驻投屏图标；仅在开启远程画面或视觉截屏时按需弹出系统授权。观看者归零、Computer Use 停止、租约过期、锁屏或点击急停时，立即调用 `mediaProjection.stop()`、释放 `VirtualDisplay` 与 `ImageReader` 并将前台服务类型切回仅 `dataSync`。AI 控制需要在手机上确认原生弹窗，并允许显示急停悬浮条。提交过的 Android 原生动作由系统执行，滑动手势以最长 50 ms 的片段逐步派发。
+
+WebView 支持标准文件选择与上传（单选/多选、MIME 过滤），以及 `http:`/`https:`（`DownloadManager`）和 `blob:`/`data:`（`MediaStore.Downloads`）文件下载，并通过 `CookieManager.flush()` 与 `domStorageEnabled` 持久保留登录态。
 
 Center 连入后可接收 Surface 注册、画面和动作轨迹，并使用同一条已认证连接下发观看、快照和租约消息。远程控制申请通过手机通知确认，投屏也需要本机授权。断链回收观看和控制状态，撤权和急停结束当前控制。注册信息和画面携带 `geometryEpoch`，横竖屏切换后只投递当前尺寸版本的画面。
 
@@ -54,7 +56,7 @@ Center 连入后可接收 Surface 注册、画面和动作轨迹，并使用同�
 | ------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `node_turn_start`                    | `workspaceId`、`requestId`、`text`            | `node_turn_accepted` 带 `message` 和 `duplicate`。后续持久化记录以 `node_message` 推送 |
 | `node_history`                       | `workspaceId`、可选 `afterSeq` 和 `requestId` | `result.messages`，每页最多 6 条                                                       |
-| `node_files_list`、`node_files_read` | SAF 相对 `path`、可选 `requestId`             | `result` 包含目录项或最多 64 KiB 文件内容                                              |
+| `node_files_list`、`node_files_read` | 共享存储相对 `path`、可选 `requestId`         | `result` 包含目录项或最多 64 KiB 文件内容                                              |
 | `node_sync_pull`                     | 可选 `afterSeq` 和 `requestId`                | `result.messages`，每页最多 6 条待同步消息                                             |
 | `node_sync_ack`                      | 已持久化的 `msgId`、`seq`                     | `result.acknowledged`                                                                  |
 

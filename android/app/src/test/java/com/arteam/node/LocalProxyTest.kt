@@ -1,7 +1,10 @@
 package com.arteam.node
 
 import java.io.BufferedInputStream
+import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
@@ -85,16 +88,93 @@ class LocalProxyTest {
         }
     }
 
-    @Test fun disallowsPrivateRoutesAndAmbiguousHttpFraming() {
-        for (host in listOf("127.0.0.1", "10.0.0.1", "100.64.0.1", "169.254.169.254", "192.168.0.1", "::1", "fe80::1", "fd00::2")) {
-            assertFalse(host, publicAddress(InetAddress.getByName(host)))
+    @Test fun allowsVpnFakeIpAndPrivateProxyRoutesWhileBlockingLoopbackSsrf() {
+        for (allowed in listOf(
+            "198.18.0.1", "198.18.12.34", "198.19.255.254",
+            "10.0.0.1", "100.64.0.1", "172.16.0.1", "192.168.1.1",
+            "8.8.8.8", "2606:4700::1111", "fd00::2",
+        )) {
+            assertTrue("Must allow VPN/Fake-IP/public address $allowed", allowedUpstreamAddress(InetAddress.getByName(allowed)))
         }
-        assertTrue(publicAddress(InetAddress.getByName("8.8.8.8")))
-        assertTrue(publicAddress(InetAddress.getByName("2606:4700::1111")))
+        for (blocked in listOf("127.0.0.1", "127.1.2.3", "0.0.0.0", "::1", "::", "224.0.0.1")) {
+            assertFalse("Must block loopback/unspecified/multicast $blocked", allowedUpstreamAddress(InetAddress.getByName(blocked)))
+        }
         LocalProxy(setOf("api.example.com"), {}) { _, _ -> error("A malformed request must never dial") }.use { proxy ->
             val start = "POST http://api.example.com/ HTTP/1.1\r\n${auth(proxy)}"
             assertTrue(exchange(proxy, start + "Content-Length: 0\r\nContent-Length: 2\r\n\r\n").contains("400"))
             assertTrue(exchange(proxy, start + "Transfer-Encoding: chunked\r\n\r\n").contains("400"))
+        }
+    }
+
+    @Test fun dialUpstreamAllowsFakeIpAndRejectsLoopbackResolution() {
+        val dialed = CopyOnWriteArrayList<InetAddress>()
+        server { upstream ->
+            upstream.getOutputStream().write("ok".toByteArray())
+            upstream.shutdownOutput()
+        }.use { (server, done) ->
+            val socket = dialUpstream(
+                host = "auth.openai.com",
+                port = 443,
+                resolve = { arrayOf(InetAddress.getByName("198.18.0.42")) },
+                proxies = { _, _, _ -> emptyList() },
+                connectDirect = { addr, _ ->
+                    dialed.add(addr)
+                    Socket("127.0.0.1", server.localPort)
+                },
+            )
+            socket.use { assertEquals("ok", it.getInputStream().readBytes().toString(Charsets.UTF_8)) }
+            assertEquals(listOf("198.18.0.42"), dialed.map { it.hostAddress })
+            done.get()
+        }
+
+        val err = assertThrows(IOException::class.java) {
+            dialUpstream(
+                host = "auth.openai.com",
+                port = 443,
+                resolve = { arrayOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1")) },
+                proxies = { _, _, _ -> emptyList() },
+            )
+        }
+        assertTrue(err.message.orEmpty().contains("loopback"))
+    }
+
+    @Test fun dialUpstreamUsesSystemHttpProxyWhenConfigured() {
+        server { proxyConn ->
+            val input = BufferedInputStream(proxyConn.getInputStream())
+            val head = requireNotNull(input.readHead())
+            assertEquals("CONNECT", head.method)
+            assertEquals("auth.openai.com:443", head.target)
+            proxyConn.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
+            proxyConn.getOutputStream().write("via-proxy".toByteArray())
+            proxyConn.shutdownOutput()
+        }.use { (proxyServer, done) ->
+            val systemProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyServer.localPort))
+            val audit = CopyOnWriteArrayList<String>()
+            val socket = dialUpstream(
+                host = "auth.openai.com",
+                port = 443,
+                audit = audit::add,
+                resolve = { error("Must not resolve directly when system proxy succeeds") },
+                proxies = { _, _, _ -> listOf(systemProxy) },
+            )
+            socket.use {
+                assertEquals("via-proxy", it.getInputStream().readBytes().toString(Charsets.UTF_8))
+            }
+            assertTrue(audit.any { it.contains("via HTTP") })
+            done.get()
+        }
+    }
+
+    @Test fun auditsSanitizedFailureReasonOn502WithoutLeakingSecrets() {
+        val audit = CopyOnWriteArrayList<String>()
+        LocalProxy(setOf("auth.openai.com"), audit::add) { _, _ ->
+            throw IOException("upstream failed with Bearer secret-token-123")
+        }.use { proxy ->
+            assertTrue(exchange(proxy, connect("auth.openai.com:443", proxy)).contains("502"))
+            val failureLine = audit.first { it.contains("unavailable:") }
+            assertTrue(failureLine.contains("[REDACTED]"))
+            assertFalse(failureLine.contains("secret-token-123"))
+            assertFalse(failureLine.contains(URI(proxy.url).userInfo))
         }
     }
 

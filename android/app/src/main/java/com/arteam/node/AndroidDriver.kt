@@ -15,6 +15,7 @@ internal class AndroidDriver(
     private val overlay: EmergencyOverlay,
     private val controlBlocked: () -> Boolean,
     private val trail: (JSONObject) -> Unit,
+    private val onProjectionNeeded: () -> Unit = {},
 ) : ComputerUse {
     private val lockScreen = context.getSystemService(KeyguardManager::class.java)
     private var actionSeq = 0L
@@ -36,11 +37,15 @@ internal class AndroidDriver(
                 val tree = ArteamAccessibilityService.instance?.snapshot() ?: AccessibleTree(emptyList(), false)
                 val size = size()
                 val data = tree.wire().put("width", size.width).put("height", size.height)
-                if (!screenshot) result.complete(AndroidSnapshot(data))
-                else capture.snapshot(SurfaceTier.SERVER, allowed).whenComplete { frame, error ->
-                    if (error != null || !allowed()) {
-                        result.completeExceptionally(IllegalStateException("Android snapshot is unavailable"))
-                    } else result.complete(AndroidSnapshot(data, frame))
+                if (!screenshot) {
+                    result.complete(AndroidSnapshot(data))
+                } else {
+                    onProjectionNeeded()
+                    capture.snapshot(SurfaceTier.SERVER, allowed).whenComplete { frame, error ->
+                        if (error != null || !allowed()) {
+                            result.completeExceptionally(IllegalStateException("Android snapshot is unavailable"))
+                        } else result.complete(AndroidSnapshot(data, frame))
+                    }
                 }
             } catch (error: RuntimeException) {
                 result.completeExceptionally(error)

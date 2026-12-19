@@ -57,8 +57,6 @@ internal class NodeStore(context: Context, name: String = "node.db") :
         setting(db, "host_id") ?: "android-${UUID.randomUUID()}".also { setSetting(db, "host_id", it) }
     }
 
-    fun documentTree(): String? = setting(readableDatabase, "document_tree")
-
     fun centerConfig(): CenterConfig? = setting(readableDatabase, "center")?.let {
         CenterConfig.parse(JSONObject(it))
     }
@@ -73,10 +71,6 @@ internal class NodeStore(context: Context, name: String = "node.db") :
 
     fun setCodexSelection(selection: CodexSelection) {
         setSetting(writableDatabase, "codex_selection", selection.wire().toString())
-    }
-
-    fun setDocumentTree(uri: String?) {
-        setSetting(writableDatabase, "document_tree", uri)
     }
 
     fun threadId(workspaceId: String): String? = readableDatabase.rawQuery(

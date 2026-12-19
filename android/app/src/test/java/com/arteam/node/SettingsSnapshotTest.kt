@@ -4,16 +4,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsSnapshotTest {
-    @Test fun privateSettingsRoundTripWhileBridgeStatusContainsNoCredentialsOrPaths() {
+    @Test fun privateSettingsRoundTripWhileBridgeStatusContainsNoCredentialsOrDiagnostics() {
         val token = "t".repeat(43)
         val login = LoginPrompt("flow-id", LoginMode.DEVICE, DeviceAuthOutput.VERIFICATION_URL, "AB12-CD345")
         val snapshot = SettingsSnapshot(
             CenterConfig(CenterAddress.parse("https://center.example/"), "android-a", "Pixel", token),
             CenterStatus(CenterPhase.ONLINE),
-            CodexStatus(true, CodexCatalog(CodexAccount("chatgpt", "user@example.com", "plus"),
-                listOf(CodexModel("default", "Default", true, listOf("medium"), "medium"))), login),
-            CodexSelection(),
-            DevicePermissions(true, false, true, true, "Private directory", true, false, null),
+            CodexStatus(
+                checked = true,
+                catalog = CodexCatalog(
+                    CodexAccount("chatgpt", "user@example.com", "plus"),
+                    listOf(CodexModel("default", "Default", true, listOf("medium"), "medium")),
+                ),
+                login = login,
+                error = "sample error",
+                diagnostics = listOf("[12:00:00][proxy] proxy CONNECT auth.openai.com:443 connected"),
+            ),
+            CodexSelection("default", "medium"),
+            DevicePermissions(
+                accessibility = true,
+                overlay = false,
+                projection = true,
+                allFilesAccess = true,
+                notifications = true,
+                batteryExempt = false,
+                childProcessUnrestricted = null,
+            ),
             false,
         )
         val native = snapshot.wire(native = true)
@@ -22,8 +38,9 @@ class SettingsSnapshotTest {
         assertEquals("online", public.getJSONObject("center").string("state"))
         assertEquals("default", public.getJSONObject("codex").string("defaultModel"))
         assertTrue(public.getJSONObject("permissions").getBoolean("projection"))
-        for (secret in listOf(token, "user@example.com", "AB12-CD345", "Private directory", "flow-id")) {
-            assertFalse(public.toString().contains(secret))
+        assertTrue(public.getJSONObject("permissions").getBoolean("allFilesAccess"))
+        for (secret in listOf(token, "user@example.com", "AB12-CD345", "flow-id", "sample error", "auth.openai.com:443")) {
+            assertFalse("Public bridge status must not contain $secret", public.toString().contains(secret))
         }
     }
 }
