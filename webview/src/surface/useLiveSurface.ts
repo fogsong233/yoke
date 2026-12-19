@@ -13,6 +13,7 @@ import { surfaceFrameFits } from "./wire";
 
 interface View {
   tier?: SurfaceRouteTier;
+  local?: boolean;
   connected?: boolean;
   waitingForControlState?: boolean;
   offline?: boolean;
@@ -95,10 +96,10 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         break;
       case "disconnected":
         invalidateFrame();
-        update({ connected: false, offline: true, tier: undefined });
+        update({ connected: false, offline: true, tier: undefined, local: undefined });
         break;
       case "route":
-        update({ connected: true, tier: event.tier, offline: false });
+        update({ connected: true, tier: event.tier, local: event.local, offline: false });
         break;
       case "connected":
         update({ connected: true, offline: false });

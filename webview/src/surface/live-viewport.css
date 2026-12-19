@@ -331,6 +331,9 @@
 }
 
 @media (pointer: coarse) {
+  .live-viewport button {
+    min-inline-size: 42px;
+  }
   .live-viewport button,
   .live-viewport input {
     min-block-size: 42px;

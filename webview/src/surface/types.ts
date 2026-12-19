@@ -92,7 +92,7 @@ export type SurfaceEvent =
   | { type: "error"; operation: "surface_lease_grant" | "surface_snapshot" }
   | { type: "connected" }
   | { type: "listed"; surface: SurfaceInfo; geometryEpoch?: number; requestId?: string }
-  | { type: "route"; tier: SurfaceRouteTier }
+  | { type: "route"; tier: SurfaceRouteTier; local?: boolean }
   | { type: "disconnected" }
   | { type: "state"; surface: SurfaceInfo; geometryEpoch?: number }
   | { type: "frame-invalidated" }

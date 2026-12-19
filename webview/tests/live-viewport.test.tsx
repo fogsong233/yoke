@@ -86,6 +86,7 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
       }),
     );
   return {
+    center,
     transport,
     anotherTransport,
     send,
@@ -345,13 +346,103 @@ it("uses one server watch and first snapshot across viewers, never after closing
   live.state(undefined, { ...phone, projection: "requesting" });
   live.state(undefined, standby);
   expect(live.packets()).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);
+  const reopen = () => {
+    fireEvent.click(screen.getAllByRole("button", { name: "收起预览" })[1]);
+    fireEvent.click(button("查看屏幕"));
+  };
+  reopen();
+  reopen();
+  expect(live.packets()).toEqual(
+    Array(2).fill({ type: "surface_watch", ...target, tier: "server" }),
+  );
   live.state(undefined, { ...phone, projection: "active" });
   live.state(undefined, { ...phone, projection: "active" });
-  expect(live.packets()).toHaveLength(2);
-  expect(live.packets()[1]).toEqual({ type: "surface_snapshot", ...target });
+  reopen();
+  expect(live.packets()).toHaveLength(3);
+  expect(live.packets()[2]).toEqual({ type: "surface_snapshot", ...target });
   view.unmount();
   live.state(undefined, { ...phone, projection: "active" });
   expect(live.packets().at(-1)).toEqual({ type: "surface_unwatch", ...target });
+});
+
+it("refreshes a rotated phone snapshot once and cancels refresh on manual request, stop or close", () => {
+  vi.useFakeTimers();
+  const live = setup();
+  const active = { ...phone, projection: "active", geometryEpoch: 1 } as const;
+  const rotated = { ...active, width: 1920, height: 1080 };
+  const view = render(<LiveViewport surface={active} transport={live.transport} defaultOpen />);
+  const snapshots = () => live.packets().filter(({ type }) => type === "surface_snapshot");
+  live.frame(1, "server", undefined, { geometryEpoch: 1, snapshot: true });
+  live.state(undefined, rotated, 2);
+  live.state(undefined, rotated, 3);
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(snapshots()).toHaveLength(1);
+  act(() => {
+    vi.advanceTimersByTime(350);
+  });
+  expect(snapshots()).toHaveLength(2);
+  live.frame(2, "server", { width: 640, height: 360 }, { geometryEpoch: 3, snapshot: true });
+  expect(screen.getByRole("img")).toBeTruthy();
+  live.state(undefined, active, 4);
+  fireEvent.click(button("获取快照"));
+  act(() => {
+    vi.advanceTimersByTime(350);
+  });
+  expect(snapshots()).toHaveLength(3);
+  live.state(undefined, rotated, 5);
+  live.state(undefined, { ...rotated, projection: "idle" }, 5);
+  act(() => {
+    vi.advanceTimersByTime(350);
+  });
+  expect(snapshots()).toHaveLength(3);
+  live.state(undefined, active, 6);
+  live.state(undefined, rotated, 7);
+  view.unmount();
+  act(() => {
+    vi.advanceTimersByTime(350);
+  });
+  expect(snapshots()).toHaveLength(4);
+});
+
+it("explains the local AI scope for a WebView bridge takeover", () => {
+  const live = setup();
+  let receive: (packet: string) => void;
+  const transport = createSurfaceTransport({
+    center: live.center,
+    localNode: {
+      hostId: phone.hostId,
+      bridge: {
+        hostId: phone.hostId,
+        postMessage: vi.fn(),
+        onMessage(handler) {
+          receive = handler;
+          return () => {};
+        },
+      },
+    },
+  });
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={transport}
+      canControl
+      workspaceId={workspaceId}
+      defaultOpen
+    />,
+  );
+  fireEvent.click(button("接管"));
+  act(() =>
+    receive(
+      JSON.stringify({
+        type: "surface_state",
+        surface: { ...phone, lease: lease("human"), controlMode: "human" },
+      }),
+    ),
+  );
+  expect(screen.getByText("交回 AI 仅授权本机任务。")).toBeTruthy();
+  fireEvent.click(button("交回 AI"));
+  expect(screen.getByText("等待手机确认本机 AI 控制")).toBeTruthy();
+  expect(live.packets()).toEqual([]);
 });
 
 it("shows a normalized highlight and tap in original coordinates before the first Android frame", () => {
@@ -761,16 +852,32 @@ it("uses a modal dialog when enlarged and preserves the underlying watch and foc
     const live = setup();
     render(
       <div className="wb-root">
-        <LiveViewport surface={phone} transport={live.transport} defaultOpen />
+        <LiveViewport
+          surface={phone}
+          transport={live.transport}
+          defaultOpen
+          canControl
+          workspaceId={workspaceId}
+        />
       </div>,
     );
+    fireEvent.click(button("接管"));
+    live.state(lease("human"));
+    const input = () => screen.getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(input(), { target: { value: "draft" } });
     fireEvent.click(button("放大"));
     const dialog = screen.getByRole("dialog", { name: "Android" });
+    expect(input().value).toBe("draft");
     expect(fireEvent.keyDown(dialog, { key: "Escape" })).toBe(true);
     expect(outerEscape).not.toHaveBeenCalled();
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(button("放大"));
+    expect(input().value).toBe("draft");
+    live.state();
+    fireEvent.click(button("接管"));
+    live.state(lease("human", "fresh"));
+    expect(input().value).toBe("");
     expect(
       live.packets().filter(({ type }) => type === "surface_watch" || type === "surface_unwatch"),
     ).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);

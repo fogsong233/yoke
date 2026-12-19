@@ -168,7 +168,7 @@ it("routes a matching native host through its bridge and pairs binary frames on 
     { type: "surface_unwatch", ...local },
   ]);
   expect(seen.mock.calls.flat()).toEqual([
-    { type: "route", tier: "direct" },
+    { type: "route", tier: "direct", local: true },
     { type: "frame", meta: header.meta, bytes },
     { type: "state", surface: state.surface },
   ]);

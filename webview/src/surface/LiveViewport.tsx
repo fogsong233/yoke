@@ -62,31 +62,6 @@ export interface LiveViewportProps {
   onOpenChange?: (open: boolean) => void;
 }
 
-function TextInput({ send }: { send: (text: string) => boolean }) {
-  const [text, setText] = useState("");
-  return (
-    <form
-      className="live-viewport-text"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (text && send(text)) setText("");
-      }}
-    >
-      <input
-        type="text"
-        aria-label="远程文字"
-        placeholder="输入远程文字"
-        maxLength={16_384}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-      />
-      <button type="submit" disabled={!text}>
-        发送
-      </button>
-    </form>
-  );
-}
-
 export function LiveViewport({
   surface,
   transport,
@@ -109,6 +84,11 @@ export function LiveViewport({
   const android = info.kind === "android";
   const ready = !info.projection || info.projection === "active";
   const leaseId = ready ? live.ownedLeaseId : undefined;
+  const [draft, setDraft] = useState<{ leaseId: string; text: string }>();
+  const text = draft && draft.leaseId === leaseId ? draft.text : "";
+  useEffect(() => {
+    if (!leaseId) setDraft(undefined);
+  }, [leaseId]);
   const mode =
     live.mode === "human"
       ? leaseId
@@ -135,14 +115,21 @@ export function LiveViewport({
   const status = live.pending
     ? {
         takeover: android ? "等待手机确认接管" : "等待设备确认接管",
-        handoff: android ? "等待手机确认 AI 控制" : "正在交回控制权",
+        handoff:
+          live.local && android
+            ? "等待手机确认本机 AI 控制"
+            : android
+              ? "等待手机确认 AI 控制"
+              : "正在交回控制权",
         stop: "正在撤销控制权",
       }[live.pending]
     : live.waitingForControlState
       ? "正在确认控制状态"
       : leaseId && live.frame?.coordinatesReady === false
         ? "等待当前布局确认"
-        : undefined;
+        : leaseId && live.local && android
+          ? "交回 AI 仅授权本机任务。"
+          : undefined;
   const navigation: Navigation[] =
     info.kind === "android" ? ["back", "home", "recents"] : ["back", "forward", "reload"];
 
@@ -300,10 +287,25 @@ export function LiveViewport({
               </button>
             ))}
           </div>
-          <TextInput
-            key={leaseId}
-            send={(text) => live.sendInput({ type: "text", text }, leaseId)}
-          />
+          <form
+            className="live-viewport-text"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (text && live.sendInput({ type: "text", text }, leaseId)) setDraft(undefined);
+            }}
+          >
+            <input
+              type="text"
+              aria-label="远程文字"
+              placeholder="输入远程文字"
+              maxLength={16_384}
+              value={text}
+              onChange={(event) => setDraft({ leaseId, text: event.target.value })}
+            />
+            <button type="submit" disabled={!text}>
+              发送
+            </button>
+          </form>
         </div>
       )}
     </>
