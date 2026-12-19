@@ -313,6 +313,69 @@ it("does not reclaim an unsequenced native lease echoed during Center fallback",
   watch.close();
 });
 
+it.each([
+  { replay: "unsequenced", envelope: {} },
+  { replay: "with a high sequence", envelope: { msgId: "delayed", seq: 300 } },
+])("rejects a retired native lease $replay after reopening on the same Center", ({ envelope }) => {
+  const bridge = installBridge();
+  const central = center();
+  const old = humanState();
+  const input = { type: "nav" as const, action: "home" as const };
+  const first = createSurfaceTransport({ center: central.link }).watch(local, vi.fn());
+  first.takeOver();
+  bridge.receive(JSON.stringify(old));
+  expect(first.input("test", input)).toBe(true);
+  bridge.drop();
+  first.close();
+
+  const next = createSurfaceTransport({ center: central.link, localNode: null }).watch(
+    local,
+    vi.fn(),
+  );
+  next.takeOver();
+  central.receive({ ...old, ...envelope });
+  expect(next.input("test", input)).toBe(false);
+  central.receive({
+    ...old,
+    seq: 1,
+    surface: { ...old.surface, lease: { ...old.surface.lease, leaseId: "fresh" } },
+  });
+  expect(next.input("fresh", input)).toBe(true);
+  next.close();
+});
+
+it("rejects an unclaimed grant discarded during a native emergency stop after Center fallback", async () => {
+  const bridge = installBridge();
+  const central = center();
+  const watch = createSurfaceTransport({ center: central.link }).watch(local, vi.fn());
+  const old = humanState();
+  const input = { type: "nav" as const, action: "home" as const };
+  watch.takeOver();
+  watch.stop();
+  bridge.receive(JSON.stringify(old));
+  expect(watch.input("test", input)).toBe(false);
+  await vi.waitFor(() => expect(bridge.packets().at(-1)).toMatchObject({ type: "surface_list" }));
+  const { requestId } = bridge.packets().at(-1) as { requestId: string };
+  bridge.receive(
+    JSON.stringify({
+      type: "surface_list",
+      requestId,
+      surfaces: [{ ...old.surface, controlMode: "idle", lease: undefined }],
+    }),
+  );
+  bridge.drop();
+  watch.takeOver();
+  central.receive({ ...old, msgId: "delayed", seq: 300 });
+  expect(watch.input("test", input)).toBe(false);
+  central.receive({
+    ...old,
+    seq: 1,
+    surface: { ...old.surface, lease: { ...old.surface.lease, leaseId: "fresh" } },
+  });
+  expect(watch.input("fresh", input)).toBe(true);
+  watch.close();
+});
+
 it("unwatches a local bridge that throws during an input before starting the fallback", () => {
   const localNode = installBridge();
   const central = center();
@@ -587,14 +650,16 @@ it("rejects implausible timestamps and resets the frame and control watermarks a
   central.connect(true);
   const fresh = { ...initial, seq: 1, timestamp: 100 };
   central.receive({ ...header, meta: fresh, data: "KBUK" });
-  central.receive({ ...state, seq: 1, timestamp: 100 });
+  central.receive({ ...state, msgId: "old-lease-echo", seq: 300, timestamp: 100 });
+  const freshSurface = { ...surface, lease: { ...surface.lease, leaseId: "fresh" } };
+  central.receive({ ...state, surface: freshSurface, seq: 1, timestamp: 100 });
   expect(seen.mock.calls.flat().filter((event) => event.type === "frame")).toEqual([
     { type: "frame", meta: initial, bytes },
     { type: "frame", meta: fresh, bytes },
   ]);
   expect(seen.mock.calls.flat().filter((event) => event.type === "state")).toEqual([
     { type: "state", surface },
-    { type: "state", surface },
+    { type: "state", surface: freshSurface },
   ]);
   watch.close();
 });

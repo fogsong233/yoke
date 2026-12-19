@@ -8,6 +8,7 @@ import type {
 } from "./types";
 
 type SurfacePacket = Extract<SurfaceEvent, { type: "state" | "frame" | "overlay" | "listed" }>;
+type DeduplicationScope = SurfacePacket["type"] | "preview-frame";
 export type ReceiveSurfacePacket = (
   packet: SurfacePacket,
   msgId?: string,
@@ -121,44 +122,83 @@ function overlay(value: unknown): value is SurfaceOverlay {
 
 export function surfaceDeduper() {
   const seen = new Set<string>();
-  const sequences = new Map<SurfacePacket["type"], number>();
-  const timestamps = new Map<SurfacePacket["type"], number>();
+  const sequences = new Map<DeduplicationScope | "versioned-frame", number>();
+  const timestamps = new Map<DeduplicationScope | "versioned-frame", number>();
+  let frameEpoch: number | undefined;
 
-  function keys(type: SurfacePacket["type"], msgId?: string, seq?: number, timestamp?: number) {
+  function keys(
+    type: DeduplicationScope,
+    msgId?: string,
+    seq?: number,
+    timestamp?: number,
+    geometryEpoch?: number,
+  ) {
     const identities: string[] = [];
-    if (msgId) identities.push(JSON.stringify([type, "msgId", msgId]));
+    if (msgId) identities.push(JSON.stringify([type, geometryEpoch, "msgId", msgId]));
     if (seq !== undefined && timestamp !== undefined)
-      identities.push(JSON.stringify([type, "seq", seq, timestamp]));
+      identities.push(JSON.stringify([type, geometryEpoch, "seq", seq, timestamp]));
     return identities;
+  }
+
+  function accept(
+    type: DeduplicationScope,
+    msgId?: string,
+    seq?: number,
+    timestamp?: number,
+    geometryEpoch?: number,
+  ) {
+    const identities = keys(type, msgId, seq, timestamp, geometryEpoch);
+    if (identities.some((key) => seen.has(key))) return false;
+    const scope = geometryEpoch === undefined ? type : "versioned-frame";
+    if (scope === "versioned-frame" && geometryEpoch !== frameEpoch) {
+      frameEpoch = geometryEpoch;
+      sequences.delete(scope);
+      timestamps.delete(scope);
+    }
+    if (seq !== undefined && seq <= (sequences.get(scope) ?? -1)) return false;
+    if (timestamp !== undefined && timestamp < (timestamps.get(scope) ?? -Infinity)) return false;
+    if (seq !== undefined) sequences.set(scope, seq);
+    if (timestamp !== undefined) timestamps.set(scope, timestamp);
+    for (const key of identities) {
+      seen.add(key);
+      const oldest = seen.values().next().value;
+      if (seen.size > 512 && oldest !== undefined) seen.delete(oldest);
+    }
+    return true;
   }
 
   return {
     switchMediaRoute() {
       sequences.delete("frame");
+      sequences.delete("versioned-frame");
+      sequences.delete("preview-frame");
       sequences.delete("overlay");
       timestamps.delete("frame");
+      timestamps.delete("versioned-frame");
+      timestamps.delete("preview-frame");
     },
     resetEpoch() {
       sequences.clear();
       timestamps.clear();
       seen.clear();
+      frameEpoch = undefined;
     },
     hasSeen(type: SurfacePacket["type"], msgId?: string, seq?: number, timestamp?: number) {
       return keys(type, msgId, seq, timestamp).some((key) => seen.has(key));
     },
-    accept(type: SurfacePacket["type"], msgId?: string, seq?: number, timestamp?: number) {
-      const identities = keys(type, msgId, seq, timestamp);
-      if (identities.some((key) => seen.has(key))) return false;
-      if (seq !== undefined && seq <= (sequences.get(type) ?? -1)) return false;
-      if (timestamp !== undefined && timestamp < (timestamps.get(type) ?? -Infinity)) return false;
-      if (seq !== undefined) sequences.set(type, seq);
-      if (timestamp !== undefined) timestamps.set(type, timestamp);
-      for (const key of identities) {
-        seen.add(key);
-        const oldest = seen.values().next().value;
-        if (seen.size > 512 && oldest !== undefined) seen.delete(oldest);
-      }
-      return true;
+    accept,
+    acceptFrame(
+      { meta, geometryEpoch }: Extract<SurfaceEvent, { type: "frame" }>,
+      msgId: string | undefined,
+      trusted: boolean,
+    ) {
+      return accept(
+        trusted ? "frame" : "preview-frame",
+        msgId,
+        meta.seq,
+        meta.timestamp,
+        geometryEpoch,
+      );
     },
   };
 }

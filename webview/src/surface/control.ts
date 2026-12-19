@@ -8,6 +8,31 @@ import type {
 
 const leaseTtlMs = 60_000;
 const controlConfirmationMs = 35_000;
+const maxRetiredLeases = 512;
+
+export class RetiredSurfaceLeases {
+  private readonly expirations = new Map<string, number>();
+
+  retire(lease?: SurfaceLease) {
+    const now = Date.now();
+    if (!lease || lease.expiresAt <= now) return;
+    for (const [id, expiry] of this.expirations) if (expiry <= now) this.expirations.delete(id);
+    const expiry = this.expirations.get(lease.leaseId) ?? 0;
+    this.expirations.set(lease.leaseId, Math.max(expiry, lease.expiresAt));
+    if (this.expirations.size > maxRetiredLeases) {
+      const oldest = this.expirations.keys().next().value;
+      if (oldest !== undefined) this.expirations.delete(oldest);
+    }
+  }
+
+  rejects(lease?: SurfaceLease) {
+    if (!lease) return false;
+    const now = Date.now();
+    const expiry = this.expirations.get(lease.leaseId);
+    if (expiry !== undefined && expiry <= now) this.expirations.delete(lease.leaseId);
+    return lease.expiresAt <= now || (expiry !== undefined && expiry > now);
+  }
+}
 
 export interface ControlViewer {
   workspaceId?: string;
@@ -32,7 +57,6 @@ export interface SurfaceControlView {
 export class SurfaceControl {
   private surface?: SurfaceInfo;
   private owner?: { viewer: ControlViewer; leaseId: string };
-  private readonly claimedLeases = new Set<string>();
   private pending?: Pending;
   private confirmation?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
@@ -42,6 +66,7 @@ export class SurfaceControl {
 
   constructor(
     private waitingForState: boolean,
+    private readonly retiredLeases: RetiredSurfaceLeases,
     private readonly send: (action: SurfaceAction | { type: "surface_list" }) => boolean,
     private readonly changed: () => void,
   ) {}
@@ -70,7 +95,9 @@ export class SurfaceControl {
   }
 
   private heldBy(viewer: ControlViewer) {
-    if (!this.pending && !this.waitingForState) return this.ownedLease(viewer);
+    if (this.pending || this.waitingForState) return;
+    const lease = this.ownedLease(viewer);
+    if (!this.retiredLeases.rejects(lease)) return lease;
   }
 
   view(viewer: ControlViewer): SurfaceControlView {
@@ -115,9 +142,24 @@ export class SurfaceControl {
     this.requestedState = undefined;
   }
 
+  private discardsGrant(lease: SurfaceLease) {
+    return (
+      this.waitingForState &&
+      (this.pending?.kind === "stop" ||
+        (this.pending?.kind !== "takeover" && lease.holder === "human"))
+    );
+  }
+
+  acceptsState({ lease }: SurfaceInfo) {
+    if (lease && this.discardsGrant(lease)) this.retiredLeases.retire(lease);
+    return !this.retiredLeases.rejects(lease);
+  }
+
   confirmState(surface: SurfaceInfo) {
     const version = this.requestedState;
     if (version === undefined) return false;
+    if (surface.lease && this.discardsGrant(surface.lease))
+      this.retiredLeases.retire(surface.lease);
     this.requestedState = undefined;
     if (version !== this.stateVersion) {
       this.requestState();
@@ -138,6 +180,9 @@ export class SurfaceControl {
   }
 
   stateChanged(surface: SurfaceInfo) {
+    const previous = this.surface?.lease;
+    if (!surface.available || previous?.leaseId !== surface.lease?.leaseId)
+      this.retiredLeases.retire(previous);
     this.surface = surface;
     const lease = this.activeLease();
     if (!surface.available || lease?.leaseId !== this.owner?.leaseId) this.owner = undefined;
@@ -153,16 +198,16 @@ export class SurfaceControl {
 
     const pending = this.pending;
     if (!surface.available) {
+      this.retiredLeases.retire(lease);
       this.setPending();
     } else if (
       pending?.kind === "takeover" &&
       !this.waitingForState &&
       lease?.holder === "human" &&
       lease.leaseId !== pending.previous &&
-      !this.claimedLeases.has(lease.leaseId) &&
+      !this.retiredLeases.rejects(lease) &&
       lease.workspaceId === pending.viewer.workspaceId
     ) {
-      this.claimedLeases.add(lease.leaseId);
       this.owner = { viewer: pending.viewer, leaseId: lease.leaseId };
       this.error = undefined;
       this.setPending();
@@ -212,6 +257,7 @@ export class SurfaceControl {
     const lease = this.heldBy(viewer);
     if (!lease) return;
     this.error = undefined;
+    this.retiredLeases.retire(lease);
     const pending = { kind: "handoff", viewer, releasing: lease.leaseId } as const;
     this.setPending(pending);
     this.changed();
@@ -224,6 +270,7 @@ export class SurfaceControl {
   }
 
   stop() {
+    this.retiredLeases.retire(this.surface?.lease);
     this.owner = undefined;
     this.error = undefined;
     this.synchronize();
@@ -250,6 +297,7 @@ export class SurfaceControl {
     const request = this.pending;
     const canceledTakeover = request?.kind === "takeover" && request.viewer === viewer;
     if (request && "viewer" in request && request.viewer === viewer) this.setPending();
+    this.retiredLeases.retire(lease);
     if (this.owner?.viewer === viewer) this.owner = undefined;
     if (canceledTakeover) this.synchronize();
     this.changed();
@@ -260,6 +308,7 @@ export class SurfaceControl {
 
   reset() {
     if (this.pending) this.synchronize();
+    if (this.surface?.lease?.holder === "human") this.retiredLeases.retire(this.surface.lease);
     this.setPending();
     clearTimeout(this.expiry);
     this.requestedState = undefined;

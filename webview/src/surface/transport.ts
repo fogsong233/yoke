@@ -1,5 +1,10 @@
 import type { PeerPool, PooledPath } from "../../../service/src/transport/pool";
-import { SurfaceControl, type ControlViewer, type SurfaceControlView } from "./control";
+import {
+  RetiredSurfaceLeases,
+  SurfaceControl,
+  type ControlViewer,
+  type SurfaceControlView,
+} from "./control";
 import { detectLocalNode, openLoopback, type LocalNode, type LocalPayload } from "./local-node";
 import type {
   SurfaceAction,
@@ -25,8 +30,17 @@ type SendLocal = (payload: LocalPayload) => void;
 type TransportAction = SurfaceAction | { type: "surface_list" };
 type Frame = Extract<SurfaceEvent, { type: "frame" }>;
 type SurfaceState = Extract<SurfaceEvent, { type: "state" }>;
-type WatchEvent = SurfaceEvent | { type: "state-query-invalidated" };
+type WatchEvent = Exclude<SurfaceEvent, Frame> | { type: "state-query-invalidated" };
 type ReceiveWatch = (event: WatchEvent) => void;
+type WatchEvents = {
+  receive: ReceiveWatch;
+  acceptsState: (state: SurfaceState) => boolean;
+  receiveFrame: (
+    frame: Frame,
+    remember: (trusted: boolean) => boolean,
+    snapshotRevision?: number,
+  ) => void;
+};
 type SurfaceQuery = Extract<SurfaceRequest, { type: "surface_list" | "surface_snapshot" }>;
 type SurfaceDedupers = {
   nativeControl: ReturnType<typeof surfaceDeduper>;
@@ -34,7 +48,7 @@ type SurfaceDedupers = {
 };
 type OpenWatch = {
   send(action: TransportAction): boolean;
-  snapshot(isCurrent: (frame: Frame) => boolean, receive: (frame: Frame) => void): boolean;
+  snapshot(revision: number): boolean;
   close(): void;
 };
 
@@ -123,13 +137,16 @@ function observeCenter(center: SurfaceCenter) {
     receive: ReceivePacket;
     connectionChanged(online: boolean): void;
   }>();
-  const controls = new Map<string, ReturnType<typeof surfaceDeduper>>();
+  const controls = new Map<
+    string,
+    { deduper: ReturnType<typeof surfaceDeduper>; retiredLeases: RetiredSurfaceLeases }
+  >();
   let online: boolean | undefined;
   let subscribed = false;
 
   function connectionChanged(connected: boolean) {
     if (online === connected) return;
-    if (online === false) for (const control of controls.values()) control.resetEpoch();
+    if (online === false) for (const { deduper } of controls.values()) deduper.resetEpoch();
     online = connected;
     for (const listener of [...listeners]) {
       if (online !== connected) return;
@@ -140,12 +157,12 @@ function observeCenter(center: SurfaceCenter) {
   return {
     control(target: SurfaceTarget) {
       const key = targetKey(target);
-      let deduper = controls.get(key);
-      if (!deduper) {
-        deduper = surfaceDeduper();
-        controls.set(key, deduper);
+      let control = controls.get(key);
+      if (!control) {
+        control = { deduper: surfaceDeduper(), retiredLeases: new RetiredSurfaceLeases() };
+        controls.set(key, control);
       }
-      return deduper;
+      return control;
     },
     subscribe(receive: ReceivePacket, changed: (online: boolean) => void) {
       // The connection epoch remains observable after the last viewport closes.
@@ -169,14 +186,33 @@ function controlRequest(target: SurfaceTarget, action: TransportAction): Surface
     : { ...action, ...target };
 }
 
+function receiveMedia(
+  events: WatchEvents,
+  media: ReturnType<typeof surfaceDeduper>,
+  snapshotRevision?: number,
+): ReceiveSurfacePacket {
+  return (packet, msgId, seq, time) => {
+    if (packet.type === "frame")
+      events.receiveFrame(
+        packet,
+        (trusted) => media.acceptFrame(packet, msgId, trusted),
+        snapshotRevision,
+      );
+    else if (packet.type === "overlay" && media.accept(packet.type, msgId, seq, time))
+      events.receive(packet);
+  };
+}
+
 function watchRemote(
   { center, connectPeer, connection }: RouteOptions,
   target: SurfaceTarget,
-  receive: ReceiveWatch,
+  events: WatchEvents,
   { nativeControl, media }: SurfaceDedupers,
 ): OpenWatch {
   type Attempt = { controller: AbortController; connection?: SurfacePeer };
-  const control = connection.control(target);
+  const { receive, acceptsState } = events;
+  const { deduper: control } = connection.control(target);
+  const deliverMedia = receiveMedia(events, media);
   let closed = false;
   let online: boolean | undefined;
   let available = true;
@@ -275,6 +311,7 @@ function watchRemote(
     decodeCenter = surfaceReceiver(target, false, (packet, msgId, seq, timestamp) => {
       if (packet.type === "state") {
         if (
+          acceptsState(packet) &&
           !nativeControl.hasSeen(packet.type, msgId, seq, timestamp) &&
           control.accept(packet.type, msgId, seq, timestamp)
         )
@@ -284,10 +321,9 @@ function watchRemote(
       if (
         tier &&
         packet.type !== "listed" &&
-        (packet.type !== "frame" || (tier === "server" && packet.meta.tier === tier)) &&
-        media.accept(packet.type, msgId, seq, timestamp)
+        (packet.type !== "frame" || (tier === "server" && packet.meta.tier === tier))
       )
-        receive(packet);
+        deliverMedia(packet, msgId, seq, timestamp);
     });
     if (available) negotiate();
     else
@@ -325,10 +361,9 @@ function watchRemote(
         tier !== "server" &&
         packet.type !== "state" &&
         packet.type !== "listed" &&
-        (packet.type !== "frame" || packet.meta.tier !== "server") &&
-        media.accept(packet.type, msgId, seq, timestamp)
+        (packet.type !== "frame" || packet.meta.tier !== "server")
       )
-        receive(packet);
+        deliverMedia(packet, msgId, seq, timestamp);
     });
     const lost = () => {
       if (peer !== attempt) return;
@@ -383,19 +418,15 @@ function watchRemote(
       }
       return false;
     },
-    snapshot(isCurrent, reply) {
+    snapshot(revision) {
+      const deliverSnapshot = receiveMedia(events, media, revision);
       return (
         !closed &&
         !!online &&
         tier === "server" &&
         query({ type: "surface_snapshot", ...target }, (packet, msgId, seq, time) => {
-          if (
-            packet.type === "frame" &&
-            packet.meta.tier === "server" &&
-            isCurrent(packet) &&
-            media.accept(packet.type, msgId, seq, time)
-          )
-            reply(packet);
+          if (packet.type === "frame" && packet.meta.tier === "server")
+            deliverSnapshot(packet, msgId, seq, time);
         })
       );
     },
@@ -413,12 +444,13 @@ function watchRemote(
 function openSurfaceWatch(
   options: RouteOptions,
   target: SurfaceTarget,
-  receive: ReceiveWatch,
+  events: WatchEvents,
 ): OpenWatch {
+  const { receive, acceptsState } = events;
   const dedupers = { nativeControl: surfaceDeduper(), media: surfaceDeduper() };
+  const deliverMedia = receiveMedia(events, dedupers.media);
   const node = options.localNode === undefined ? detectLocalNode() : options.localNode;
-  if (!node || node.hostId !== target.hostId)
-    return watchRemote(options, target, receive, dedupers);
+  if (!node || node.hostId !== target.hostId) return watchRemote(options, target, events, dedupers);
 
   let closed = false;
   let remote: OpenWatch | undefined;
@@ -459,7 +491,7 @@ function openSurfaceWatch(
         receive({ type: "disconnected" });
         if (closed) return;
         if (bridge && loopback) startLocal(undefined, loopback);
-        else remote = watchRemote(options, target, receive, dedupers);
+        else remote = watchRemote(options, target, events, dedupers);
       },
     };
     local = attempt;
@@ -472,12 +504,16 @@ function openSurfaceWatch(
         }
         return;
       }
-      const deduper = packet.type === "state" ? dedupers.nativeControl : dedupers.media;
-      if (
-        (packet.type !== "frame" || packet.meta.tier !== "server") &&
-        deduper.accept(packet.type, msgId, seq, timestamp)
-      )
-        receive(packet);
+      if (packet.type === "state") {
+        if (
+          acceptsState(packet) &&
+          dedupers.nativeControl.accept(packet.type, msgId, seq, timestamp)
+        )
+          receive(packet);
+        return;
+      }
+      if (packet.type !== "frame" || packet.meta.tier !== "server")
+        deliverMedia(packet, msgId, seq, timestamp);
     });
     const ready = (send: SendLocal) => {
       if (local !== attempt) return;
@@ -526,8 +562,8 @@ function openSurfaceWatch(
         return false;
       }
     },
-    snapshot(isCurrent, reply) {
-      return remote?.snapshot(isCurrent, reply) ?? false;
+    snapshot(revision) {
+      return remote?.snapshot(revision) ?? false;
     },
     close() {
       if (closed) return;
@@ -556,9 +592,11 @@ function shareWatch(
   let geometry = initial;
   let geometryEpoch: number | undefined;
   let revision = 0;
+  let unconfirmedLayout: Pick<Frame["meta"], "seq" | "timestamp"> | undefined;
   let candidate: Frame | undefined;
   const control = new SurfaceControl(
     waitingForState,
+    options.connection.control(target).retiredLeases,
     (action) => watch?.send(action) ?? false,
     () => {
       for (const viewer of viewers) viewer.update(control.view(viewer));
@@ -584,18 +622,69 @@ function shareWatch(
     return false;
   }
 
-  function showFrame(frame: Frame, confirmed = false) {
+  function frameMatchesLayout(frame: Frame) {
+    if (geometryEpoch !== undefined) return frame.geometryEpoch === geometryEpoch;
+    return (
+      !fitsRetiredLayout(frame) &&
+      (!unconfirmedLayout ||
+        (frame.meta.seq > unconfirmedLayout.seq &&
+          frame.meta.timestamp >= unconfirmedLayout.timestamp))
+    );
+  }
+
+  function showFrame(frame: Frame, coordinatesReady = frameMatchesLayout(frame)) {
     candidate = undefined;
     latest.delete("frame-invalidated");
-    const coordinatesReady =
-      confirmed ||
-      (geometryEpoch === undefined
-        ? !fitsRetiredLayout(frame)
-        : frame.geometryEpoch === geometryEpoch);
+    if (coordinatesReady) unconfirmedLayout = undefined;
     const previous = latest.get("frame");
     if (!coordinatesReady && previous?.type === "frame" && previous.coordinatesReady !== false)
       return;
     emit(coordinatesReady ? frame : { ...frame, coordinatesReady: false });
+  }
+
+  function olderGeometry(epoch?: number) {
+    return epoch !== undefined && geometryEpoch !== undefined && epoch < geometryEpoch;
+  }
+
+  function receiveFrame(
+    frame: Frame,
+    remember: (trusted: boolean) => boolean,
+    snapshotRevision?: number,
+  ) {
+    const { geometryEpoch: epoch } = frame;
+    const bufferedEpoch = candidate?.geometryEpoch;
+    if (
+      geometry?.available === false ||
+      olderGeometry(epoch) ||
+      (bufferedEpoch !== undefined && (epoch === undefined || epoch < bufferedEpoch))
+    )
+      return;
+    const future = epoch !== undefined && epoch !== geometryEpoch;
+    const compatible = !geometry || surfaceFrameFits(frame.meta, geometry);
+    const snapshot = snapshotRevision !== undefined;
+    if (!future) {
+      if (snapshot && (!compatible || (epoch === undefined && snapshotRevision !== revision)))
+        return;
+      if (epoch !== undefined && !compatible) {
+        invalidateFrame();
+        return;
+      }
+      if (!compatible && fitsRetiredLayout(frame)) {
+        const previous = unconfirmedLayout;
+        unconfirmedLayout = {
+          seq: Math.max(previous?.seq ?? -1, frame.meta.seq),
+          timestamp: Math.max(previous?.timestamp ?? -1, frame.meta.timestamp),
+        };
+        if (!previous) invalidateFrame();
+        return;
+      }
+    }
+    const coordinatesReady = !future && compatible && (snapshot || frameMatchesLayout(frame));
+    if (!remember(future || !compatible || coordinatesReady)) return;
+    if (future || !compatible) {
+      candidate = frame;
+      invalidateFrame();
+    } else showFrame(frame, coordinatesReady);
   }
 
   function stateChanged(surface: SurfaceInfo, epoch?: number) {
@@ -610,7 +699,10 @@ function shareWatch(
       retiredLayouts.set(width / height, { width, height });
     }
     geometry = surface;
-    if (epochChanged || geometryChanged) geometryEpoch = epoch;
+    if (epochChanged || geometryChanged) {
+      geometryEpoch = epoch;
+      unconfirmedLayout = undefined;
+    }
     if (
       geometryChanged ||
       epochChanged ||
@@ -641,40 +733,18 @@ function shareWatch(
         queueMicrotask(() => control.requestState());
         return;
       case "listed":
-        if (control.confirmState(event.surface)) stateChanged(event.surface, event.geometryEpoch);
+        if (control.confirmState(event.surface) && !olderGeometry(event.geometryEpoch))
+          stateChanged(event.surface, event.geometryEpoch);
         return;
       case "state":
-        if (
-          event.geometryEpoch !== undefined &&
-          geometryEpoch !== undefined &&
-          event.geometryEpoch < geometryEpoch
-        )
-          return;
+        if (olderGeometry(event.geometryEpoch)) return;
         control.stateChanged(event.surface);
         stateChanged(event.surface, event.geometryEpoch);
-        return;
-      case "frame":
-        if (geometry?.available === false) return;
-        if (
-          candidate?.geometryEpoch !== undefined &&
-          (event.geometryEpoch === undefined || event.geometryEpoch < candidate.geometryEpoch)
-        )
-          return;
-        if (event.geometryEpoch !== undefined && event.geometryEpoch !== geometryEpoch) {
-          if (geometryEpoch === undefined || event.geometryEpoch > geometryEpoch) {
-            candidate = event;
-            invalidateFrame();
-          }
-          return;
-        }
-        if (geometry && !surfaceFrameFits(event.meta, geometry)) {
-          candidate = fitsRetiredLayout(event) ? undefined : event;
-          invalidateFrame();
-        } else showFrame(event);
         return;
       case "disconnected":
         revision++;
         geometryEpoch = undefined;
+        unconfirmedLayout = undefined;
         candidate = undefined;
         latest.clear();
         control.reset();
@@ -690,7 +760,12 @@ function shareWatch(
 
   function start() {
     try {
-      const opened = openSurfaceWatch(options, target, publish);
+      const opened = openSurfaceWatch(options, target, {
+        receive: publish,
+        acceptsState: ({ surface, geometryEpoch: epoch }) =>
+          control.acceptsState(surface) && !olderGeometry(epoch),
+        receiveFrame,
+      });
       if (viewers.size) watch = opened;
       else opened.close();
     } catch {
@@ -721,16 +796,7 @@ function shareWatch(
         return viewers.has(viewer) && control.input(viewer, leaseId, input);
       },
       snapshot() {
-        if (!viewers.has(viewer) || !watch || candidate?.geometryEpoch !== undefined) return false;
-        const expected = revision;
-        return watch.snapshot(
-          (frame) =>
-            expected === revision &&
-            geometry?.available !== false &&
-            (!geometry || surfaceFrameFits(frame.meta, geometry)) &&
-            (frame.geometryEpoch === undefined || frame.geometryEpoch === geometryEpoch),
-          (frame) => showFrame(frame, true),
-        );
+        return viewers.has(viewer) && (watch?.snapshot(revision) ?? false);
       },
       close() {
         if (!viewers.delete(viewer)) return;

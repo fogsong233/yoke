@@ -93,6 +93,7 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
     packets,
     state,
     listReply: () => queries.get("surface_list"),
+    snapshotReply: () => queries.get("surface_snapshot"),
     list: (surface = phone) =>
       act(() => respond("surface_list", { type: "surface_list", surfaces: [surface] })),
     enumeration: (surface = phone) =>
@@ -114,7 +115,7 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
       }: {
         mime?: string;
         geometryEpoch?: number;
-        snapshot?: boolean;
+        snapshot?: boolean | ((packet: unknown) => void);
       } = {},
     ) => {
       const previous = new Set(screen.queryAllByRole("img"));
@@ -134,7 +135,8 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
           },
           data: "KBUK",
         };
-        if (snapshot) respond("surface_snapshot", packet);
+        if (typeof snapshot === "function") snapshot(packet);
+        else if (snapshot) respond("surface_snapshot", packet);
         else (activeTier === "server" ? receive : receivePeer)?.(packet);
       });
       if (mime === "image/webp")
@@ -1034,4 +1036,124 @@ it("discards an older snapshot after a frame from the next layout arrives", () =
   expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 960, y: 540 });
   live.frame(3, "server", landscape, { geometryEpoch: 2 });
   expect(screen.getByRole("img")).not.toBe(next);
+});
+
+it.each([
+  { older: "automatic", seq: 1 },
+  { older: "automatic", seq: 99 },
+  { older: "manual", seq: 1 },
+  { older: "manual", seq: 99 },
+])(
+  "buffers a future snapshot before a delayed $older snapshot with sequence $seq",
+  ({ older, seq }) => {
+    const live = setup();
+    render(
+      <LiveViewport
+        surface={phone}
+        transport={live.transport}
+        workspaceId={workspaceId}
+        canControl
+        defaultOpen
+      />,
+    );
+    fireEvent.click(button("接管"));
+    const human = lease("human");
+    const portrait = { width: 360, height: 640 };
+    const landscape = { width: 640, height: 360 };
+    live.state(human, phone, 1);
+    live.frame(older === "manual" && seq === 99 ? 50 : 0, "server", portrait, { geometryEpoch: 1 });
+    const stage = canvas();
+    let olderReply: ((packet: unknown) => void) | undefined;
+    if (older === "manual") {
+      fireEvent.click(button("获取快照"));
+      olderReply = live.snapshotReply();
+      expect(olderReply).toBeDefined();
+    }
+    fireEvent.click(button("获取快照"));
+    live.frame(2, "server", landscape, { geometryEpoch: 2, snapshot: true });
+    tap(stage, 155, 280);
+    fireEvent.wheel(stage, { clientX: 155, clientY: 280, deltaY: 120 });
+    expect(live.inputs()).toEqual([]);
+
+    live.frame(seq, "server", portrait, { geometryEpoch: 1, snapshot: olderReply });
+    expect(screen.queryByRole("img")).toBeNull();
+    tap(stage, 155, 280);
+    fireEvent.wheel(stage, { clientX: 155, clientY: 280, deltaY: 120 });
+    expect(live.inputs()).toEqual([]);
+
+    live.state(human, { ...phone, width: 1920, height: 1080 }, 2);
+    const buffered = screen.getByRole<HTMLImageElement>("img");
+    loadImage(buffered, landscape);
+    tap(stage, 155, 280);
+    expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 960, y: 540 });
+
+    live.frame(100, "server", portrait, { geometryEpoch: 1 });
+    expect(screen.getByRole("img")).toBe(buffered);
+    live.frame(3, "server", landscape, { geometryEpoch: 2 });
+    expect(screen.getByRole("img")).not.toBe(buffered);
+  },
+);
+
+it("does not advance the frame watermark for an unversioned snapshot of a retired layout", () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  const human = lease("human");
+  const landscape = { width: 640, height: 360 };
+  fireEvent.click(button("接管"));
+  live.state(human);
+  live.frame(1);
+  live.state(human, { ...phone, width: 1920, height: 1080 });
+  live.frame(2, "server", landscape);
+  const current = screen.getByRole("img");
+  const stage = canvas();
+  live.frame(99);
+  tap(stage, 155, 280);
+  expect(live.inputs()).toEqual([]);
+  live.frame(3, "server", landscape);
+  expect(screen.getByRole("img")).not.toBe(current);
+  tap(stage, 155, 280);
+  fireEvent.wheel(stage, { clientX: 155, clientY: 280, deltaY: 120 });
+  expect(live.inputs()).toEqual([]);
+  fireEvent.click(button("获取快照"));
+  live.frame(4, "server", landscape, { snapshot: true });
+  tap(canvas(), 155, 280);
+  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 960, y: 540 });
+});
+
+it("accepts a confirmed snapshot after an ambiguous unversioned preview with a higher sequence", () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  const human = lease("human");
+  const portrait = { width: 360, height: 640 };
+  fireEvent.click(button("接管"));
+  live.state(human);
+  live.frame(1);
+  live.state(human, { ...phone, width: 1920, height: 1080 });
+  live.frame(2, "server", { width: 640, height: 360 });
+  live.state(human);
+  live.frame(300);
+  const preview = screen.getByRole("img");
+  tap(canvas(), 155, 280);
+  expect(live.inputs()).toEqual([]);
+  fireEvent.click(button("获取快照"));
+  live.frame(3, "server", portrait, { snapshot: true });
+  expect(screen.getByRole("img")).not.toBe(preview);
+  tap(canvas(), 155, 280);
+  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 540, y: 960 });
 });
