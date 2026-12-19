@@ -780,7 +780,7 @@ export class ModelDiscovery {
     this.serialized = JSON.stringify(this.current);
 
     if (opts.autoStart !== false) {
-      this.start(opts.pollIntervalMs ?? POLL_INTERVAL_MS);
+      queueMicrotask(() => this.start(opts.pollIntervalMs ?? POLL_INTERVAL_MS));
     }
   }
 

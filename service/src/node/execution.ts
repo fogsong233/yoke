@@ -84,6 +84,7 @@ export class ExecutionNode {
     this.pdf = new PdfJobs(base, this.shares);
     this.agent = nodeAgent(this.config.node);
     this.account = loadSettings(base).defaultAccount ?? null;
+    this.channel = this.newChannel();
     this.modelDiscovery = new ModelDiscovery({
       ...modelOptions,
       onChange: (models) => {
@@ -106,7 +107,6 @@ export class ExecutionNode {
       undefined,
       () => this.hasAgents("qoder"),
     );
-    this.channel = this.newChannel();
     if (this.config.node.portable) {
       this.source = new Source(
         base,
@@ -214,7 +214,7 @@ export class ExecutionNode {
     });
   }
   private publish(sample = false) {
-    if (!this.channel.connected) return;
+    if (!this.channel?.connected) return;
     if (sample) {
       const { cpuUsage, memUsed, memTotal } = this.system.snapshot();
       this.metrics = { cpuUsage, memUsed, memTotal };

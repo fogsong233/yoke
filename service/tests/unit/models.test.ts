@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
+import { ExecutionNode } from "../../src/node/execution";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -1160,5 +1162,38 @@ describe("dynamic model routing and AgySession/Workspace/RemoteHost integration"
     await ws.sendMessage("/goal show", agent.id);
     expect(messages.at(-1)).toContain("has no active goal");
     expect(messages.at(-1)).not.toContain("does not support goals");
+  });
+
+  it("does not crash ExecutionNode construction when autoStart discovers Codex models immediately", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "models-node-boot-"));
+    fs.writeFileSync(
+      path.join(dir, "config.toml"),
+      `[server]\nenabled=false\n[node]\nenabled=true\nid="boot-test"\nurl="ws://127.0.0.1:1/api/node"\ntoken="${"x".repeat(43)}"\n`,
+    );
+    const seen: ModelOption[][] = [];
+    const node = new ExecutionNode(dir, undefined, {
+      autoStart: true,
+      pollIntervalMs: 0,
+      readCodex: () => ({
+        signature: "boot-sig",
+        models: [
+          {
+            id: "gpt-6.9-boot",
+            label: "GPT-6.9 Boot",
+            backend: "codex",
+            effortLevels: ["low", "high"],
+          },
+        ],
+      }),
+      probeAgy: () => Promise.resolve(null),
+      onChange: (models) => seen.push(models),
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      expect(seen.some((list) => list.some((m) => m.id === "gpt-6.9-boot"))).toBe(true);
+    } finally {
+      node.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
