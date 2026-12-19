@@ -28,7 +28,7 @@ function ConversationStream({
   const { session, composer, inspector } = controllers;
   const { quoteMessage, textareaRef } = composer;
   const { member, memberId, showingSent } = session;
-  const { loadEarlier, pendingJump, jumpTarget, linkedMessage } = session;
+  const { loadEarlier, pendingJump, jumpTarget, finishJump } = session;
   const messages = session.thread?.messages ?? NO_MESSAGES;
   const turns = useMemo(() => messages.filter((message) => message.kind === "user"), [messages]);
   const models = workspace.task ? session.conversationModels : server.models;
@@ -120,7 +120,7 @@ function ConversationStream({
           ? previous.offsetTop - anchor.offset
           : el.scrollHeight - anchor.height);
       state.pinned = false;
-    } else if (!state.count && messages.length && saved != null && !linkedMessage && !memberId) {
+    } else if (!state.count && messages.length && saved != null && !pendingJump && !memberId) {
       el.scrollTop = saved;
       state.pinned = false;
     } else if (state.pinned && (messages.length > state.count || streaming || state.wasStreaming)) {
@@ -129,17 +129,7 @@ function ConversationStream({
     state.count = messages.length;
     state.wasStreaming = streaming;
     state.lastTop = el.scrollTop;
-  }, [
-    first,
-    linkedMessage,
-    memberId,
-    messages,
-    nav,
-    pendingJump,
-    showingSent,
-    streaming,
-    workspace.id,
-  ]);
+  }, [first, memberId, messages, nav, pendingJump, showingSent, streaming, workspace.id]);
 
   useEffect(() => {
     if (workspace.loadingOlder || !server.connected) {
@@ -171,7 +161,8 @@ function ConversationStream({
     scroll.current.pinned = false;
     message.scrollIntoView?.({ block: "center" });
     if (message.classList.contains("wb-user-turn")) setActiveTurn(jumpTarget.msgId);
-  }, [jumpTarget, showingSent]);
+    finishJump();
+  }, [jumpTarget, showingSent, finishJump]);
 
   const trackScroll = () => {
     const el = scroller.current;

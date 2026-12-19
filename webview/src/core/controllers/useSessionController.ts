@@ -264,6 +264,7 @@ export function useSessionController(
   const [jumpTarget, setJumpTarget] = useState<{ wsId: string; msgId: string } | null>(null);
   const [highlightMsgId, setHighlightMsgId] = useState<string | null>(null);
   const cancelJump = useCallback(() => setPendingJump(null), []);
+  const finishJump = useCallback(() => setJumpTarget(null), []);
   const linkedMessage = nav.route.message;
   useLayoutEffect(() => {
     setJumpTarget(null);
@@ -338,10 +339,10 @@ export function useSessionController(
     notify,
   ]);
   useEffect(() => {
-    if (!jumpTarget) return;
+    if (!highlightMsgId) return;
     const timer = setTimeout(() => setHighlightMsgId(null), 2100);
     return () => clearTimeout(timer);
-  }, [jumpTarget]);
+  }, [highlightMsgId]);
 
   const onLoadDetails = useCallback(
     (messageId: string) => {
@@ -420,6 +421,7 @@ export function useSessionController(
     pendingJump,
     requestMessage,
     cancelJump,
+    finishJump,
     jumpTarget: jumpTarget?.wsId === activeWsId ? jumpTarget : null,
     highlightMsgId,
     loadEarlier,

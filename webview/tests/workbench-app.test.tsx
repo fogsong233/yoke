@@ -97,6 +97,112 @@ async function launch({ mobile = false, hash }: { mobile?: boolean; hash?: strin
   return { container, socket, receive, open, init, resize };
 }
 
+async function openTranscript(hash: string) {
+  const { init, open, receive } = await launch({ hash });
+  open();
+  init([workspace("alpha", { git: { branch: "main", dirty: 1, ahead: 0, behind: 0 } })]);
+  receive({
+    type: "workspace_messages",
+    workspaceId: "alpha",
+    hasMore: false,
+    messages: [
+      {
+        id: "first",
+        kind: "user",
+        status: "done",
+        timestamp: 10,
+        agentId: null,
+        content: "Question",
+      },
+      {
+        id: "second",
+        kind: "agent",
+        status: "done",
+        timestamp: 11,
+        agentId: "alice",
+        content: "See `src/result.ts:8`",
+      },
+    ],
+  });
+}
+
+it.each(["changes", "files"])(
+  "opens %s from the transcript while Devices is visible",
+  async (panel) => {
+    vi.stubGlobal("fetch", (url: string) =>
+      Promise.resolve(
+        Response.json(
+          url.startsWith("api/diff")
+            ? { files: [] }
+            : { kind: "dir", path: ".", entries: [], truncated: false },
+        ),
+      ),
+    );
+    await openTranscript("#/workspace/alpha/changes");
+    fireEvent.click(await screen.findByRole("tab", { name: /Devices/ }));
+    expect(location.hash).toBe("#/devices");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: panel === "changes" ? /Git changes for main/ : /src\/result\.ts:8/,
+      }),
+    );
+    await waitFor(() =>
+      expect(location.hash).toBe(
+        "#/workspace/alpha/" + (panel === "changes" ? "changes" : "files/src/result.ts?line=8"),
+      ),
+    );
+    expect(
+      screen.getByRole("tab", { selected: true, name: panel === "changes" ? /Changes/ : /Files/ }),
+    ).toBeTruthy();
+  },
+);
+
+it("does not replay a completed message jump on closing My messages", async () => {
+  const scroll = vi.fn();
+  const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    value: scroll,
+    configurable: true,
+  });
+  try {
+    await openTranscript("#/workspace/alpha/message/first");
+    const target = await screen.findByText("Question");
+    const jumped = () =>
+      scroll.mock.contexts.filter((n) => n instanceof HTMLElement && n.contains(target)).length;
+    await waitFor(() => expect(jumped()).toBeGreaterThan(0));
+    const previous = jumped();
+    const toggle = screen.getByRole("button", { name: "My messages" });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
+    expect(jumped()).toBe(previous);
+  } finally {
+    if (before) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", before);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
+it("keeps a Windows drive root when following a relative Markdown link above it", async () => {
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", (url: string) => {
+    const path = new URL(url, document.baseURI).searchParams.get("path")!;
+    paths.push(path);
+    return Promise.resolve(
+      Response.json(
+        path === "D:/README.md"
+          ? { kind: "text", path, content: "[Guide](../guide.md)", size: 20, truncated: false }
+          : { kind: "dir", path, entries: [], truncated: false },
+      ),
+    );
+  });
+  const { init, open } = await launch({ hash: "#/workspace/alpha/files/D%3A/README.md" });
+  open();
+  init([workspace("alpha", { cwd: "D:/work" })]);
+  fireEvent.click(await screen.findByText("Guide"));
+  await waitFor(() => expect(paths).toContain("D:/guide.md"));
+});
+
 it("starts Bloom on a phone with no saved theme", async () => {
   const { container, open, init } = await launch({ mobile: true });
   open();

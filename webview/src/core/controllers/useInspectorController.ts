@@ -37,8 +37,12 @@ export function useInspectorController({
   }, [activeWs?.task, openPanel, closePanel]);
   const selectPanel = useCallback(
     (panel: Panel) => {
-      if (nav.route.panel === panel) return;
+      if (nav.route.panel === panel) {
+        if (nav.route.devices) nav.patch({ devices: undefined }, "close");
+        return;
+      }
       nav.patch({
+        devices: undefined,
         panel,
         file: panel === "files" ? fileForWorkspace(nav.route.workspace ?? "") : undefined,
         maximized: undefined,
@@ -47,7 +51,8 @@ export function useInspectorController({
     [nav, fileForWorkspace],
   );
   const togglePanel = useCallback(
-    (panel: Panel) => (nav.route.panel === panel ? closePanel() : selectPanel(panel)),
+    (panel: Panel) =>
+      nav.route.panel === panel && !nav.route.devices ? closePanel() : selectPanel(panel),
     [nav, closePanel, selectPanel],
   );
   const toggleMax = useCallback(
@@ -80,7 +85,7 @@ export function useInspectorController({
       fileSeq.current++;
       const file = { ...ref, owner: wsId };
       fileTargets.current.set(session, file);
-      nav.patch({ panel: "files", file });
+      nav.patch({ devices: undefined, panel: "files", file });
     },
     [nav, notify],
   );

@@ -93,7 +93,9 @@ export function StageHeader({
                   type="button"
                   className="wb-head-action wb-branch"
                   aria-label={`Git changes for ${git.branch}`}
-                  aria-pressed={!tasksOpen && inspector.openPanel === "changes"}
+                  aria-pressed={
+                    !tasksOpen && !inspector.devicesOpen && inspector.openPanel === "changes"
+                  }
                   title={`${git.branch} · ${git.dirty} changed · ${git.ahead} ahead · ${git.behind} behind`}
                   onClick={() => {
                     if (tasksOpen) {

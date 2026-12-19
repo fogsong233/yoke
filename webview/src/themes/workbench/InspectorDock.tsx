@@ -38,7 +38,6 @@ import { fileQuery, resolveFileTarget, type FileRoot } from "../../panels/file-t
 import { FileIcon, Icon } from "../../panels/Icon";
 import type { PickedLines } from "../../panels/selection";
 import { AgentTasks, hasWork, workCount, type TaskActions } from "../../panels/SessionTasks";
-import { refFrom } from "../../project/NotesView";
 import type { HostInfo, Workspace } from "../../state/useServer";
 import { TaskSearchDialog } from "../../workspace/TaskSearchDialog";
 import { TaskSearchPanel } from "../../workspace/TaskSearchPanel";
@@ -952,12 +951,15 @@ function TextPreview({
       view.ref && path.endsWith(view.ref)
         ? path.slice(0, path.length - view.ref.length)
         : undefined;
-    const resolved =
-      view.ref && !/^\.\.?\//.test(ref.path)
-        ? notesAt !== undefined && /^notes(\/|$)/.test(ref.path)
-          ? notesAt + ref.path
-          : ref.path
-        : refFrom(path, `./${ref.path}`);
+    if (view.ref && !/^\.\.?\//.test(ref.path)) {
+      const inNotes = notesAt !== undefined && /^notes(\/|$)/.test(ref.path);
+      return onOpen({ ...ref, path: inNotes ? notesAt + ref.path : ref.path });
+    }
+    let resolved = parentPath(path, shared);
+    for (const part of folderPath(ref.path).split("/")) {
+      if (part === "..") resolved = parentPath(resolved, shared);
+      else if (part && part !== ".") resolved = joinPath(resolved, part);
+    }
     onOpen({ ...ref, path: resolved || "." });
   }
   const manual = selection.manual;
