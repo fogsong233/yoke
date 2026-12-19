@@ -1,0 +1,448 @@
+import { createHash } from "node:crypto";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { App } from "../src/App";
+import { appearanceReady, startAppearance, updateAppearance } from "../src/appearance";
+import * as peer from "../src/panels/peer-transfer";
+import type { HostInfo, ModelOption, Project, Workspace } from "../src/state/useServer";
+import { PHONE } from "../src/viewport/viewport";
+import { FakeSocket } from "./fakeSocket";
+
+const appearanceKey = "agent-team.appearance";
+const share = { id: "docs", label: "Docs", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
+const hosts: HostInfo[] = [
+  { id: "local", label: "Local", type: "local", connected: true, taskChat: true, shares: [share] },
+  { id: "mac", label: "Mac", type: "remote", connected: true, taskChat: true, shares: [share] },
+];
+const models: ModelOption[] = [
+  { id: "claude-opus", label: "Opus", backend: "claude", effortLevels: ["low", "high"] },
+];
+const agent = {
+  id: "alice",
+  name: "Alice",
+  model: "claude-opus",
+  avatar: "avatars/Alice.jpg",
+  color: "#888",
+  isDefault: true,
+};
+function workspace(id: string, over: Partial<Workspace> = {}): Workspace {
+  return {
+    id,
+    name: id,
+    project: "repo",
+    cwd: "/repo",
+    hostId: "local",
+    git: null,
+    pr: null,
+    agents: [agent],
+    messages: [],
+    createdAt: 1,
+    ...over,
+  };
+}
+
+const conversation = (id: string, over: Partial<Workspace> = {}) =>
+  workspace(id, { project: "", cwd: "", task: true, ...over });
+const draft = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+const sheets = () => Array.from(document.head.querySelectorAll("style[data-theme-styles]"));
+const headStyles = () =>
+  Array.from(document.head.querySelectorAll("style"), (style) => style.textContent).join("\n");
+let stopAppearance: (() => void) | undefined;
+
+beforeEach(() => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  FakeSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeSocket);
+});
+
+afterEach(() => {
+  cleanup();
+  stopAppearance?.();
+  stopAppearance = undefined;
+  document.getSelection()?.removeAllRanges();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function launch({ mobile = false, hash }: { mobile?: boolean; hash?: string } = {}) {
+  const media = Object.assign(new EventTarget(), { matches: mobile });
+  const desktopQuery = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", (query: string) => (query === PHONE ? media : desktopQuery));
+  if (hash) history.replaceState(null, "", hash);
+  stopAppearance = startAppearance();
+  await appearanceReady();
+  const { container } = render(<App />);
+  const socket = FakeSocket.instances.at(-1)!;
+  const receive = (frame: unknown) => act(() => socket.receive(frame));
+  const open = () => act(() => socket.open());
+  const init = (workspaces: Workspace[] = [], projects: Project[] = []) =>
+    receive({
+      type: "init",
+      workspaces,
+      projects,
+      hosts,
+      config: { presets: [], models, commands: [] },
+    });
+  const resize = (matches: boolean) =>
+    act(async () => {
+      media.matches = matches;
+      media.dispatchEvent(new Event("change"));
+      await appearanceReady();
+    });
+  return { container, socket, receive, open, init, resize };
+}
+
+it("starts Bloom on a phone with no saved theme", async () => {
+  const { container, open, init } = await launch({ mobile: true });
+  open();
+  init();
+  expect(localStorage.getItem(appearanceKey)).toBeNull();
+  expect(document.documentElement.dataset).toMatchObject({ theme: "bloom", layout: "expressive" });
+  expect(container.querySelector(".app")).not.toBeNull();
+  expect(container.querySelector(".wb-root")).toBeNull();
+  expect(headStyles()).toContain("@keyframes bloom-lift");
+  expect(headStyles()).not.toContain(".wb-root");
+});
+
+it("starts Workbench on desktop and opens project creation from an empty workspace list", async () => {
+  const { container, open, init } = await launch();
+  const stage = within(screen.getByRole("region", { name: "Start a workspace" }));
+  expect(localStorage.getItem(appearanceKey)).toBeNull();
+  expect(document.documentElement.dataset).toMatchObject({
+    theme: "workbench",
+    layout: "standalone",
+  });
+  expect(container.querySelector(".wb-root")).not.toBeNull();
+  expect(container.querySelector(".app")).toBeNull();
+  expect(stage.getByRole("status").textContent).toBe("Connecting to center…");
+  expect(stage.queryByRole("button", { name: "New conversation" })).toBeNull();
+  open();
+  expect(stage.getByRole("status").textContent).toBe("Loading workspaces…");
+  init();
+  expect(stage.getByRole("button", { name: "New conversation" })).toBeTruthy();
+  expect(stage.getByRole("button", { name: "Browse device files" })).toBeTruthy();
+  fireEvent.click(stage.getByRole("button", { name: "New project" }));
+  expect(location.hash).toBe("#/start/project");
+  expect(screen.getByRole("dialog", { name: "New project" })).toBeTruthy();
+});
+
+it("unmounts each theme's styles and keeps the active file route and draft across breakpoints", async () => {
+  const fetcher = vi.fn((url: string) => {
+    const path = new URL(url, document.baseURI).searchParams.get("path");
+    return Promise.resolve(
+      Response.json(
+        path?.endsWith("report.txt")
+          ? { kind: "text", path, content: "Report body\n", size: 12, truncated: false }
+          : { kind: "dir", path, entries: [], truncated: false },
+      ),
+    );
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const hash = "#/workspace/alpha/files/src/report.txt?line=2";
+  const { container, socket, open, init, resize } = await launch({ hash });
+  open();
+  init([workspace("alpha")]);
+  await screen.findByText("Report body");
+  fireEvent.change(draft(), { target: { value: "Keep this draft" } });
+  const workbench = sheets();
+  expect(workbench.length).toBeGreaterThan(0);
+  expect(headStyles()).toContain(".wb-root .wb-titlebar");
+  expect(headStyles()).not.toMatch(/\.sidebar-overlay|@keyframes bloom-lift/);
+  expect(location.hash).toBe(hash);
+  act(() => updateAppearance({ theme: "workbench" }));
+
+  await resize(true);
+  const bloom = sheets();
+  expect(bloom.length).toBeGreaterThan(0);
+  expect(workbench.every((sheet) => !sheet.isConnected)).toBe(true);
+  expect(headStyles()).toContain(".sidebar-overlay");
+  expect(headStyles()).toContain("@keyframes bloom-lift");
+  expect(headStyles()).not.toContain(".wb-root");
+  expect(container.querySelector(".wb-root")).toBeNull();
+  expect(container.querySelector<HTMLTextAreaElement>(".chat-input")?.value).toBe(
+    "Keep this draft",
+  );
+  expect(localStorage.getItem(appearanceKey)).toBe(JSON.stringify({ theme: "workbench" }));
+  expect(location.hash).toBe(hash);
+  await screen.findByText("Report body");
+
+  await resize(false);
+  expect(bloom.every((sheet) => !sheet.isConnected)).toBe(true);
+  expect(headStyles()).toContain(".wb-root .wb-titlebar");
+  expect(headStyles()).not.toMatch(/\.sidebar-overlay|@keyframes bloom-lift/);
+  expect(document.documentElement.dataset.tone).toBeUndefined();
+  expect(document.documentElement.style.getPropertyValue("--reading-size")).toBe("");
+  expect(container.querySelector(".app")).toBeNull();
+  expect(draft().value).toBe("Keep this draft");
+  expect(location.hash).toBe(hash);
+  await screen.findByText("Report body");
+  expect(FakeSocket.instances).toEqual([socket]);
+});
+
+it("browses a versioned device share and downloads over P2P from the zero-workspace page", async () => {
+  const target = { device: "mac", share: share.id, version: share.version };
+  const bytes = Uint8Array.of(0, 128, 255);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const id = "cd32e532-b5d6-4a80-88d0-0edcb235e2d6";
+  const transfer = vi.fn();
+  const fetcher = vi.fn((url: string, init?: RequestInit) => {
+    if (url.startsWith("api/transfer?")) {
+      if (typeof init?.body !== "string") throw new Error("Expected a JSON transfer request");
+      const request = JSON.parse(init.body) as { op: string };
+      transfer(Object.fromEntries(new URL(url, document.baseURI).searchParams), request);
+      return Promise.resolve(Response.json({ op: request.op, id, size: bytes.length, rtc: true }));
+    }
+    const path = new URL(url, document.baseURI).searchParams.get("path");
+    const entry = { name: "book.bin", dir: false, size: bytes.length };
+    return Promise.resolve(
+      Response.json(
+        path === "."
+          ? { kind: "dir", path, entries: [entry], truncated: false }
+          : { kind: "binary", path, size: entry.size },
+      ),
+    );
+  });
+  vi.stubGlobal("fetch", fetcher);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.spyOn(peer, "hasReadyPeer").mockReturnValue(true);
+  const read = vi.fn(() => Promise.resolve({ offset: 0, data: bytes, sha256 }));
+  const close = vi.fn();
+  vi.spyOn(peer, "peerTransfer").mockImplementation((_url, _id, _signal, status) => {
+    status?.("direct");
+    return { read, close, write: vi.fn(), roundTrip: vi.fn() };
+  });
+  const output = { write: vi.fn(), close: vi.fn(), abort: vi.fn() };
+  const save = vi.fn(() => Promise.resolve({ createWritable: () => Promise.resolve(output) }));
+  vi.stubGlobal("showSaveFilePicker", save);
+
+  const { open, init, socket } = await launch();
+  open();
+  init();
+  fireEvent.click(screen.getByRole("button", { name: "Browse device files" }));
+  expect(location.hash).toBe("#/devices");
+  const mac = within(screen.getByRole("region", { name: "Mac" }));
+  fireEvent.click(mac.getByRole("button", { name: "Docs read-only" }));
+  fireEvent.click(await screen.findByRole("button", { name: "book.bin" }));
+  expect(await screen.findByText("Binary file · 3 B")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(save).toHaveBeenCalledWith({ suggestedName: "book.bin" });
+  expect(peer.peerTransfer).toHaveBeenCalledWith(
+    expect.stringMatching(/^api\/transfer\?/),
+    id,
+    expect.any(AbortSignal),
+    expect.any(Function),
+    { ws: target, hostId: "mac" },
+  );
+  expect(read).toHaveBeenCalledExactlyOnceWith(0, bytes.length);
+  expect(output.write).toHaveBeenCalledExactlyOnceWith(bytes);
+  expect(output.close).toHaveBeenCalledOnce();
+  expect(output.abort).not.toHaveBeenCalled();
+  expect(transfer.mock.calls).toEqual([
+    [target, { op: "open", path: "book.bin" }],
+    [target, { op: "cancel", id }],
+  ]);
+  expect(
+    fetcher.mock.calls.every(([url]) => !url.includes("file/raw") && !url.includes("ws=")),
+  ).toBe(true);
+  expect(socket.frames().some((frame) => frame.type === "create_workspace")).toBe(false);
+});
+
+it("starts a conversation on the chosen device and recalls its model and effort", async () => {
+  const { open, init, socket, receive } = await launch();
+  open();
+  init();
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  const form = within(screen.getByRole("dialog", { name: "New conversation" }));
+  fireEvent.change(form.getByLabelText("Device"), { target: { value: "mac" } });
+  fireEvent.change(form.getByLabelText("Model"), { target: { value: "claude-opus" } });
+  fireEvent.change(form.getByLabelText("Reasoning effort"), { target: { value: "high" } });
+  const start = form.getByRole<HTMLButtonElement>("button", { name: "Start" });
+  receive({ type: "hosts_update", hosts: [hosts[0]] });
+  expect(start.disabled).toBe(true);
+  receive({ type: "hosts_update", hosts });
+  fireEvent.click(start);
+  expect(socket.frames().filter((frame) => frame.type === "create_task")).toEqual([
+    {
+      type: "create_task",
+      name: "Temporary conversation",
+      hostId: "mac",
+      model: "claude-opus",
+      effort: "high",
+    },
+  ]);
+  receive({
+    type: "workspace_created",
+    workspace: conversation("study", { name: "Study", hostId: "mac" }),
+  });
+  await waitFor(() => expect(location.hash).toBe("#/workspace/study"));
+  const conversations = within(screen.getByRole("region", { name: "Conversations" }));
+  expect(conversations.getByRole("button", { name: "Study" }).textContent).toContain("Mac");
+  fireEvent.click(screen.getByRole("button", { name: "Devices · Mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "New chat on Mac" }));
+  expect(location.hash).toBe("#/start/conversation?device=mac");
+  const remembered = within(screen.getByRole("dialog", { name: "New conversation" }));
+  expect(remembered.getByLabelText<HTMLSelectElement>("Device").value).toBe("mac");
+  expect(remembered.getByLabelText<HTMLSelectElement>("Model").value).toBe("claude-opus");
+  expect(remembered.getByLabelText<HTMLSelectElement>("Reasoning effort").value).toBe("high");
+  fireEvent.change(remembered.getByLabelText("Device"), { target: { value: "local" } });
+  expect(remembered.getByLabelText<HTMLSelectElement>("Model").value).toBe("");
+});
+
+it("puts only selected text from a versioned multi-device search into the current conversation", async () => {
+  const path = "report.txt";
+  const fetcher = vi.fn((url: string) => {
+    const device = new URL(url, document.baseURI).searchParams.get("device");
+    return Promise.resolve(
+      Response.json({
+        kind: "text",
+        path,
+        content: `${device} private`,
+        size: 14,
+        truncated: false,
+      }),
+    );
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const { open, init, socket, receive } = await launch({ hash: "#/workspace/study" });
+  open();
+  init([conversation("study"), conversation("other", { hostId: "mac" })]);
+  fireEvent.change(draft(), { target: { value: "Compare" } });
+  fireEvent.click(screen.getByRole("button", { name: "Devices · Local" }));
+  fireEvent.click(screen.getByRole("button", { name: "Search across devices" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Allow task search" }));
+  for (const host of hosts)
+    fireEvent.change(dialog.getByLabelText(host.label), { target: { value: share.id } });
+  fireEvent.click(dialog.getByRole("button", { name: "Allow once" }));
+  const targets = hosts.map(({ id: device }) => ({
+    device,
+    share: share.id,
+    version: share.version,
+  }));
+  expect(socket.frames().filter((frame) => frame.type === "grant_task_search")).toEqual([
+    { type: "grant_task_search", requestId: 1, workspaceId: "study", agentId: agent.id, targets },
+  ]);
+  const revision = (index: number) => String(index).repeat(64);
+  receive({
+    type: "task_search_status",
+    requestId: 1,
+    workspaceId: "study",
+    agentId: agent.id,
+    state: "done",
+    runs: hosts
+      .map(({ id: device }, index) => ({
+        device,
+        status: "done",
+        result: {
+          partial: false,
+          files: [{ path, size: 14, modified: 42, revision: revision(index) }],
+        },
+      }))
+      .reverse(),
+  });
+  expect(fetcher).not.toHaveBeenCalled();
+  for (const [index, host] of hosts.entries()) {
+    const result = screen.getByText(`${host.label} · Docs · 1 match`);
+    fireEvent.click(result);
+    fireEvent.click(
+      within(result.closest("details")!).getByRole("button", { name: /^report\.txt/ }),
+    );
+    const preview = await screen.findByRole("dialog", { name: "Shared files" });
+    await within(preview).findByText(`${host.id} private`);
+    const node = preview.querySelector(".code-text code")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, host.id.length);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    fireEvent(document, new Event("selectionchange"));
+    fireEvent.click(within(preview).getByRole("button", { name: /Add to draft/ }));
+    expect(draft().value).toContain(
+      `\`${host.label} · Docs · report.txt:1\`\n\`\`\`\n${host.id}\n\`\`\`\n`,
+    );
+    expect(
+      Object.fromEntries(new URL(fetcher.mock.calls[index][0], document.baseURI).searchParams),
+    ).toEqual({ ...targets[index], path, revision: revision(index) });
+    expect(document.activeElement).toBe(draft());
+  }
+  expect(draft().value).toMatch(/^Compare\n\n/);
+  expect(draft().value).not.toContain("private");
+  expect(localStorage.getItem("agent-team.draft.study")).toBe(draft().value);
+  expect(localStorage.getItem("agent-team.draft.other")).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(location.hash).toBe("#/workspace/study");
+  expect(socket.frames().some((frame) => frame.type === "send_message")).toBe(false);
+});
+
+it("upgrades a conversation in place and returns from Board Ask Lead to the focused draft", async () => {
+  const session = conversation("study", { name: "Study" });
+  const project: Project = {
+    id: "p1",
+    name: "Research",
+    root: "",
+    leadWorkspaceId: session.id,
+    createdAt: 1,
+    taskProject: true,
+    objectives: [
+      {
+        id: "research/report",
+        area: "research",
+        title: "Write report",
+        goal: "Summarize findings",
+        status: "active",
+        priority: "high",
+        dependsOn: [],
+        tasks: [],
+        decisions: [],
+        sessions: [],
+        updatedAt: 1,
+      },
+    ],
+  };
+  const { open, init, receive, socket } = await launch({ hash: "#/workspace/study" });
+  open();
+  init([session]);
+  fireEvent.change(draft(), { target: { value: "Question" } });
+  fireEvent.click(screen.getByRole("button", { name: "Upgrade to project" }));
+  const form = within(screen.getByRole("dialog", { name: "Upgrade to project" }));
+  fireEvent.change(form.getByLabelText("Project name"), { target: { value: "Research" } });
+  fireEvent.click(form.getByRole("button", { name: "Upgrade" }));
+  expect(socket.frames()).toContainEqual({
+    type: "promote_task",
+    workspaceId: "study",
+    name: "Research",
+  });
+  receive({ type: "project_updated", project });
+  receive({
+    type: "workspace_updated",
+    workspace: { ...session, projectLink: { role: "lead", projectId: project.id } },
+  });
+  expect(location.hash).toBe("#/workspace/study");
+  expect(draft().value).toBe("Question");
+  expect(screen.queryByRole("button", { name: "Upgrade to project" })).toBeNull();
+  expect(
+    within(screen.getByRole("region", { name: "Projects" })).getByRole("button", { name: "Study" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Board" }));
+  expect(location.hash).toBe("#/project/p1/board");
+  expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+  act(() => history.back());
+  await waitFor(() => expect(draft().value).toBe("Question"));
+  expect(location.hash).toBe("#/workspace/study");
+  act(() => history.forward());
+  await waitFor(() => expect(location.hash).toBe("#/project/p1/board"));
+  fireEvent.click(screen.getByRole("button", { name: /Write report/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Ask Lead" }));
+  await waitFor(() => expect(location.hash).toBe("#/workspace/study"));
+  const input = draft();
+  expect(input.value).toBe("Question\nAbout research/report: ");
+  expect(document.activeElement).toBe(input);
+  expect(input.selectionStart).toBe(input.value.length);
+  expect(input.selectionEnd).toBe(input.value.length);
+  expect(socket.frames().some((frame) => frame.type === "send_message")).toBe(false);
+});

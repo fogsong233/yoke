@@ -1,0 +1,490 @@
+import { useEffect, useState } from "react";
+import type { ThemeProps } from "../../appearance";
+import type { Project, Workspace } from "../../state/useServer";
+import { ActivityBar, type SidebarView } from "./ActivityBar";
+import { BoardStage } from "./BoardStage";
+import { CommandPalette, type Command } from "./CommandPalette";
+import { Composer } from "./Composer";
+import { InspectorDock } from "./InspectorDock";
+import { Sidebar, usePrimarySidebar } from "./Sidebar";
+import { StageHeader } from "./StageHeader";
+import { StartStage, WorkspaceDialogs, type WorkspaceOperation } from "./StartStage";
+import { StatusBar } from "./StatusBar";
+import { StreamView } from "./StreamView";
+import { Titlebar } from "./Titlebar";
+import { WbIcon } from "./icons";
+
+export function Shell(props: ThemeProps) {
+  const { nav, server, controllers, openSettings } = props;
+  const { session, inspector, tree, notice, notify, takeSnapshot } = controllers;
+  const [view, setView] = useState<SidebarView>("workspaces");
+  const [launcher, setLauncher] = useState<{ mode: "menu" | "palette"; query?: string } | null>(
+    null,
+  );
+  const [operation, setOperation] = useState<WorkspaceOperation | null>(null);
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
+  const [taskWorkspace, setTaskWorkspace] = useState<string | null>(null);
+  const { activeWs, activeWsId, activeProject } = session;
+  const tasksOpen =
+    taskWorkspace !== null &&
+    taskWorkspace === activeWsId &&
+    !inspector.devicesOpen &&
+    !inspector.openPanel;
+  const secondaryOpen =
+    tasksOpen || inspector.devicesOpen || !!inspector.openPanel || !!inspector.taskSearch;
+  const {
+    open: primaryOpen,
+    setOpen: setPrimaryOpen,
+    floating,
+    dismiss,
+  } = usePrimarySidebar(secondaryOpen);
+  const creating = !!tree.start || !!tree.showCreate;
+  const operable = server.connected && server.initialized;
+  const modal = !!(
+    nav.route.settings ||
+    creating ||
+    tree.deletingProject ||
+    tree.purgeBody ||
+    operation ||
+    session.addAgentFor ||
+    inspector.searchPromptOpen ||
+    tree.upgradeOpen
+  );
+  const archived = activeWs?.archivedAt != null;
+  const hasFiles = !!activeWs && !activeWs.task;
+  const boardTarget = activeProject ?? (tree.projects.length === 1 ? tree.projects[0] : undefined);
+  const historyKey = nav.getSnapshot().key;
+
+  useEffect(() => {
+    if (taskWorkspace !== null && !tasksOpen) setTaskWorkspace(null);
+  }, [taskWorkspace, tasksOpen]);
+  useEffect(() => {
+    if (nav.route.drawer || nav.searches.has(historyKey)) {
+      setView(nav.route.drawer ? "workspaces" : "search");
+      setPrimaryOpen(true);
+    }
+  }, [historyKey, nav, setPrimaryOpen]);
+  useEffect(() => {
+    if (!operation) return;
+    const entries = operation.kind === "rename-project" ? tree.projects : server.workspaces;
+    if (!entries.some((entry) => entry.id === operation.id)) setOperation(null);
+  }, [operation, tree.projects, server.workspaces]);
+
+  function showView(next: SidebarView) {
+    if (next === "search" && view === "search" && primaryOpen)
+      document.getElementById("wb-history-search")?.focus();
+    setView(next);
+    setPrimaryOpen(true);
+  }
+
+  function toggleView(next: SidebarView) {
+    if (primaryOpen && view === next) setPrimaryOpen(false);
+    else showView(next);
+  }
+
+  function toggleTasks() {
+    if (tasksOpen) setTaskWorkspace(null);
+    else if (activeWsId) {
+      if (inspector.devicesOpen) inspector.setDevices(false);
+      if (inspector.openPanel) inspector.closePanel();
+      setTaskWorkspace(activeWsId);
+    }
+  }
+
+  function showPanel(panel: "files" | "changes") {
+    setTaskWorkspace(null);
+    if (inspector.devicesOpen) inspector.setDevices(false);
+    inspector.selectPanel(panel);
+  }
+
+  function toggleSecondary() {
+    if (tasksOpen) setTaskWorkspace(null);
+    else if (inspector.devicesOpen) inspector.setDevices(false);
+    else if (inspector.openPanel) inspector.closePanel();
+    else if (inspector.taskSearch) inspector.cancelTaskSearch();
+    else if (hasFiles) showPanel("files");
+    else if (activeWs) toggleTasks();
+    else inspector.setDevices(true);
+  }
+
+  function showSettings() {
+    if (server.initialized) openSettings();
+    else nav.patch({ settings: "Appearance" });
+  }
+
+  function toggleBoard() {
+    if (inspector.boardProjectId) inspector.closeBoard();
+    else if (boardTarget) inspector.openBoard(boardTarget.id);
+    else if (tree.projects.length > 0) setLauncher({ mode: "palette", query: "board" });
+  }
+
+  function beginRename(project: Project) {
+    setOperation({ kind: "rename-project", id: project.id });
+  }
+
+  function beginDelete(workspace: Workspace) {
+    const lead =
+      workspace.projectLink?.role === "lead" ? workspace.projectLink.projectId : undefined;
+    if (lead && tree.projects.some((project) => project.id === lead)) tree.askDeleteProject(lead);
+    else setOperation({ kind: "delete-workspace", id: workspace.id });
+  }
+
+  const togglePrimary = () => setPrimaryOpen((open) => !open);
+  const togglePalette = () =>
+    setLauncher((current) => (current?.mode === "palette" ? null : { mode: "palette" }));
+  const toggleTelemetry = () => setTelemetryOpen((open) => !open);
+  const showDevices = () => inspector.setDevices(true);
+  const startWorker = () => {
+    const project = inspector.boardProject ?? activeProject;
+    if (!project || project.archivedAt != null) return;
+    const host =
+      project.hostId ?? server.workspaces.find((w) => w.id === project.leadWorkspaceId)?.hostId;
+    tree.onCreateWorkspaceIn(
+      project.taskProject ? "" : project.root,
+      host,
+      project.taskProject ? project.id : undefined,
+    );
+  };
+
+  const commandProject = inspector.boardProject ?? activeProject;
+  const clearableArchive = commandProject
+    ? tree.groups
+        .find((group) => group.project?.id === commandProject.id)
+        ?.archived.some((w) => w.projectLink?.role !== "lead")
+    : tree.archived.length > 0;
+  const commands: Command[] = [
+    {
+      id: "workspace.new",
+      title: "New workspace",
+      icon: "plus",
+      disabled: !operable,
+      run: tree.onCreateWorkspace,
+    },
+    {
+      id: "conversation.new",
+      title: "New conversation",
+      icon: "chat",
+      keywords: "temporary task",
+      disabled: !operable,
+      run: tree.startConversation,
+    },
+    {
+      id: "project.new",
+      title: "New project",
+      icon: "plus",
+      disabled: !operable,
+      run: tree.startProject,
+    },
+    {
+      id: "worker.new",
+      title: "New worker",
+      icon: "plus",
+      disabled: !operable || !commandProject || commandProject.archivedAt != null,
+      run: startWorker,
+    },
+    {
+      id: "project.rename",
+      title: "Rename project",
+      icon: "edit",
+      disabled: !operable || !commandProject,
+      run: () => {
+        if (commandProject) beginRename(commandProject);
+      },
+    },
+    {
+      id: "project.archive",
+      title: commandProject?.archivedAt != null ? "Restore project" : "Archive project",
+      icon: "archive",
+      disabled: !operable || !commandProject,
+      run: () => {
+        if (!commandProject) return;
+        if (commandProject.archivedAt != null) tree.onRestoreProject(commandProject.id);
+        else tree.onArchiveProject(commandProject.id);
+      },
+    },
+    {
+      id: "project.delete",
+      title: "Delete project",
+      icon: "trash",
+      disabled: !operable || !commandProject,
+      run: () => {
+        if (commandProject) tree.askDeleteProject(commandProject.id);
+      },
+    },
+    {
+      id: "workspace.archive",
+      title: archived ? "Restore workspace" : "Archive workspace",
+      icon: "archive",
+      disabled:
+        !operable || !activeWs || (!archived && (!session.canArchive || session.isAnyRunning)),
+      run: () => {
+        if (activeWs)
+          (archived ? session.unarchiveWorkspace : session.archiveWorkspace)(activeWs.id);
+      },
+    },
+    {
+      id: "workspace.delete",
+      title: "Delete workspace",
+      icon: "trash",
+      disabled: !operable || !activeWs,
+      run: () => {
+        if (activeWs) beginDelete(activeWs);
+      },
+    },
+    {
+      id: "archive.clear",
+      title: "Clear archived sessions",
+      detail: commandProject?.name,
+      icon: "trash",
+      disabled: !operable || !clearableArchive,
+      run: () => tree.onPurgeArchived(commandProject?.id ?? null),
+    },
+    {
+      id: "view.workspaces",
+      title: "Show Workspaces",
+      icon: "workspaces",
+      run: () => showView("workspaces"),
+    },
+    { id: "view.primary", title: "Toggle Primary Side Bar", icon: "sidebar", run: togglePrimary },
+    {
+      id: "view.secondary",
+      title: "Toggle Secondary Side Bar",
+      icon: "inspector",
+      run: toggleSecondary,
+    },
+    {
+      id: "view.search",
+      title: "Search history",
+      icon: "search",
+      keywords: "messages archived devices",
+      run: () => showView("search"),
+    },
+    {
+      id: "view.hosts",
+      title: "Show Hosts",
+      icon: "hosts",
+      keywords: "devices",
+      run: () => showView("hosts"),
+    },
+    {
+      id: "view.board",
+      title: inspector.boardProjectId ? "Close Project Board" : "Open Project Board",
+      icon: "board",
+      disabled: !boardTarget && !inspector.boardProjectId,
+      run: toggleBoard,
+    },
+    {
+      id: "view.files",
+      title: "Open Files",
+      icon: "files",
+      disabled: !hasFiles,
+      run: () => showPanel("files"),
+    },
+    {
+      id: "view.changes",
+      title: "Open Changes",
+      icon: "changes",
+      keywords: "diff",
+      disabled: !hasFiles,
+      run: () => showPanel("changes"),
+    },
+    {
+      id: "view.tasks",
+      title: tasksOpen ? "Close Tasks" : "Open Tasks",
+      icon: "tasks",
+      disabled: !activeWs,
+      run: toggleTasks,
+    },
+    {
+      id: "view.devices",
+      title: "Browse device files",
+      icon: "hosts",
+      keywords: "share P2P",
+      run: showDevices,
+    },
+    {
+      id: "view.sent",
+      title: "My messages",
+      icon: "chat",
+      disabled: !activeWs || !!inspector.boardProjectId,
+      run: () => session.setShowingSent(!session.showingSent),
+    },
+    {
+      id: "view.agents",
+      title: "Show session agents",
+      icon: "layers",
+      disabled: !activeWs || !!inspector.boardProjectId,
+      run: () => session.openAgents(),
+    },
+    {
+      id: "agent.add",
+      title: "Add agent",
+      icon: "plus",
+      disabled:
+        !operable ||
+        !activeWs ||
+        archived ||
+        !!inspector.boardProjectId ||
+        session.missingDevice ||
+        session.device?.connected === false,
+      run: () => session.setAddAgentFor(activeWsId),
+    },
+    { id: "view.settings", title: "Settings", icon: "settings", run: showSettings },
+    {
+      id: "view.appearance",
+      title: "Appearance settings",
+      icon: "settings",
+      run: () => nav.patch({ settings: "Appearance" }),
+    },
+    {
+      id: "view.p2p",
+      title: "P2P connection status",
+      icon: "hosts",
+      disabled: !server.initialized,
+      run: () => nav.patch({ settings: "P2P" }),
+    },
+    {
+      id: "view.telemetry",
+      title: "Telemetry and quotas",
+      icon: "settings",
+      keywords: "account usage CPU memory",
+      run: () => setTelemetryOpen(true),
+    },
+    {
+      id: "developer.replay",
+      title: "Replay rendering demo",
+      icon: "play",
+      disabled: !server.initialized,
+      run: tree.onReplayDemo,
+    },
+    { id: "developer.snapshot", title: "Save layout snapshot", icon: "copy", run: takeSnapshot },
+  ];
+
+  if (launcher?.mode === "palette") {
+    const destinations: Command[] = [
+      ...session.sortedWorkspaces.map((w): Command => ({
+        id: `workspace:${w.id}`,
+        title: w.name,
+        detail: [w.cwd, w.hostId, w.archivedAt != null && "Archived"].filter(Boolean).join(" · "),
+        icon: "chat",
+        destination: true,
+        run: () => session.onSelectWorkspace(w.id),
+      })),
+      ...tree.projects.map((project): Command => ({
+        id: `board:${project.id}`,
+        title: `${project.name} Board`,
+        detail: project.root,
+        icon: "board",
+        destination: true,
+        run: () => inspector.openBoard(project.id),
+      })),
+    ];
+    commands.unshift(...destinations);
+  }
+
+  return (
+    <div className="wb-root">
+      <Titlebar
+        {...props}
+        openSettings={showSettings}
+        primaryOpen={primaryOpen}
+        secondaryOpen={secondaryOpen}
+        menuOpen={launcher?.mode === "menu"}
+        onMenu={() =>
+          setLauncher((current) => (current?.mode === "menu" ? null : { mode: "menu" }))
+        }
+        onPalette={togglePalette}
+        onTogglePrimary={togglePrimary}
+        onToggleSecondary={toggleSecondary}
+        onSearch={() => showView("search")}
+        shortcutsDisabled={modal || telemetryOpen}
+      />
+      <div className="wb-body" data-primary-docked={primaryOpen && !floating}>
+        <ActivityBar
+          {...props}
+          openSettings={showSettings}
+          view={view}
+          primaryOpen={primaryOpen}
+          onView={toggleView}
+          onToggleBoard={toggleBoard}
+        />
+        <Sidebar
+          {...props}
+          view={view}
+          open={primaryOpen}
+          floating={floating}
+          onDismiss={dismiss}
+          onRenameProject={beginRename}
+          onDeleteWorkspace={beginDelete}
+        />
+        <main className="wb-stage">
+          <StageHeader {...props} tasksOpen={tasksOpen} onToggleTasks={toggleTasks} />
+          {inspector.boardProject ? (
+            <BoardStage {...props} onRenameProject={beginRename} />
+          ) : activeWs ? (
+            <>
+              <StreamView {...props} />
+              <Composer {...props} />
+            </>
+          ) : (
+            <StartStage {...props} />
+          )}
+        </main>
+        <InspectorDock {...props} tasksOpen={tasksOpen} onToggleTasks={toggleTasks} />
+      </div>
+      <StatusBar
+        {...props}
+        tasksOpen={tasksOpen}
+        telemetryOpen={telemetryOpen}
+        onToggleTasks={toggleTasks}
+        onShowChanges={() => showPanel("changes")}
+        onShowHosts={() => showView("hosts")}
+        onToggleTelemetry={toggleTelemetry}
+      />
+      {launcher && (
+        <CommandPalette
+          key={launcher.mode}
+          commands={commands}
+          menu={launcher.mode === "menu"}
+          initialQuery={launcher.query}
+          onClose={() => setLauncher(null)}
+        />
+      )}
+      <WorkspaceDialogs
+        {...props}
+        operation={operation}
+        onCloseOperation={() => setOperation(null)}
+      />
+      {(notice || server.lastError) && (
+        <div className="wb-notices">
+          {notice && (
+            <div role="status">
+              {notice}
+              <button
+                type="button"
+                className="wb-mini-button"
+                aria-label="Dismiss notice"
+                onClick={() => notify(null)}
+              >
+                <WbIcon name="close" size={13} />
+              </button>
+            </div>
+          )}
+          {server.lastError && (
+            <div role="alert">
+              {server.lastError}
+              <button
+                type="button"
+                className="wb-mini-button"
+                aria-label="Dismiss error"
+                onClick={server.clearError}
+              >
+                <WbIcon name="close" size={13} />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

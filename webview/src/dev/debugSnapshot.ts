@@ -44,9 +44,21 @@ export const SNAPSHOT_SELECTORS = [
   ".input-row",
   ".chat-input",
   ".empty-state",
+  ".wb-root",
+  ".wb-titlebar",
+  ".wb-sidebar",
+  ".wb-stage",
+  ".wb-stage-header",
+  ".wb-stream-scroll",
+  ".wb-composer",
+  ".wb-composer textarea",
+  ".wb-inspector",
+  ".wb-statusbar",
   // First and last transcript entries: where the content actually sits.
   ".messages .message",
   ".messages > :last-child",
+  "[data-transcript-list] > :first-child",
+  "[data-transcript-list] > :last-child",
 ];
 
 function geometry(selector: string): ElementGeometry | null {
@@ -82,12 +94,14 @@ function geometry(selector: string): ElementGeometry | null {
 // The DOM with message bodies cut down: layout matters, transcripts don't.
 export function trimmedHtml(maxMessages = 3): string {
   const clone = document.documentElement.cloneNode(true) as HTMLElement;
-  for (const dialog of clone.querySelectorAll(".settings-dialog")) dialog.remove();
-  for (const list of clone.querySelectorAll(".messages")) {
+  for (const element of clone.querySelectorAll(
+    ".settings-dialog, script, style[data-theme-styles], .wb-turn-rail",
+  ))
+    element.remove();
+  for (const list of clone.querySelectorAll(".messages, [data-transcript-list]")) {
     const items = [...list.children].filter((c) => !c.classList.contains("history-hint"));
     for (const extra of items.slice(maxMessages)) extra.remove();
   }
-  for (const s of clone.querySelectorAll("script")) s.remove();
   return "<!doctype html>\n" + clone.outerHTML;
 }
 

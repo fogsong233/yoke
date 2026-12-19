@@ -1,7 +1,7 @@
 import "./loadThemes";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, act, fireEvent, within } from "@testing-library/react";
-import { startAppearance, appearanceReady } from "../src/appearance";
+import { startAppearance, appearanceReady, updateAppearance } from "../src/appearance";
 import { App } from "../src/App";
 import type { Project, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
@@ -81,6 +81,7 @@ beforeEach(() => {
     removeItem: (k: string) => void store.delete(k),
     clear: () => store.clear(),
   });
+  updateAppearance({ theme: "one-dark" });
   FakeSocket.instances = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   Element.prototype.scrollIntoView = vi.fn();
@@ -1138,7 +1139,7 @@ describe("expressive themes", () => {
     return startAppearance();
   }
   function outOfBloom(stop: () => void) {
-    localStorage.removeItem("agent-team.appearance");
+    localStorage.setItem("agent-team.appearance", JSON.stringify({ theme: "one-dark" }));
     fireEvent(window, new StorageEvent("storage", { key: "agent-team.appearance" }));
     stop();
   }

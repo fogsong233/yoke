@@ -302,6 +302,7 @@ describe("the bundled font", () => {
     ] as const) {
       const sheet = `fonts/sarasa-mono-sc/${dir}/result.css`;
       expect(main).toContain(`import "./${sheet}";`);
+      expect(main.indexOf(sheet)).toBeLessThan(main.indexOf("\nstartAppearance()"));
       const faces = sheets[`../src/${sheet}`].match(/@font-face\{[^}]*\}/g)!;
       expect(faces.length).toBeGreaterThan(50);
       for (const f of faces) {
@@ -312,8 +313,7 @@ describe("the bundled font", () => {
         expect(slices.has(`../src/fonts/sarasa-mono-sc/${dir}/${slice}`)).toBe(true);
       }
     }
-    // Before the theme, whose rules would otherwise come first.
-    expect(main.indexOf("result.css")).toBeLessThan(main.indexOf('"./styles.css"'));
+    expect(main).not.toMatch(/["']\.\/styles\.css(?:\?[^"']*)?["']/);
     const root = all.find((r) => r.selectors[0] === ":root" && !r.media)!;
     expect(root.body).toMatch(/--font-mono:\s*"Sarasa Mono SC",/);
   });

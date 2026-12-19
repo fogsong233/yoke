@@ -12,14 +12,10 @@ import {
   type ThemeViews,
 } from "../src/appearance";
 import { SettingsDialog } from "../src/workspace/SettingsDialog";
-import lagoon from "../src/themes/lagoon/styles.css?raw";
-import ember from "../src/themes/ember/styles.css?raw";
-import css from "../src/styles.css?raw";
 import html from "../index.html?raw";
 
 const key = "agent-team.appearance";
 const root = document.documentElement;
-const style = document.createElement("style");
 const meta = document.createElement("meta");
 let stop: () => void;
 beforeEach(() => {
@@ -29,9 +25,8 @@ beforeEach(() => {
     setItem: (name: string, value: string) => values.set(name, value),
     clear: () => values.clear(),
   });
-  style.textContent = css + lagoon + ember;
   meta.name = "theme-color";
-  document.head.append(style, meta);
+  document.head.append(meta);
   stop = startAppearance();
 });
 afterEach(() => {
@@ -39,7 +34,6 @@ afterEach(() => {
   stop();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  style.remove();
   meta.remove();
   delete root.dataset.theme;
   root.removeAttribute("style");
@@ -124,7 +118,8 @@ it("filters both ways and restores the saved mobile theme after a desktop fallba
     open();
     const select = screen.getByLabelText<HTMLSelectElement>("Theme");
     const options = () => Array.from(select.options, (option) => option.value);
-    expect(options()).toEqual(["one-dark", "lagoon", "bloom", "wide"]);
+    expect(options()).toEqual(["one-dark", "lagoon", "workbench", "bloom", "wide"]);
+    expect(select.value).toBe("workbench");
     change("Theme", "bloom");
     expect(root.dataset.theme).toBe("bloom");
     resize(true);
@@ -134,20 +129,21 @@ it("filters both ways and restores the saved mobile theme after a desktop fallba
     change("Theme", "wide");
     resize(true);
     expect(options()).toEqual(["one-dark", "lagoon", "ember", "bloom"]);
-    expect(select.value).toBe("one-dark");
+    expect(select.value).toBe("bloom");
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ theme: "wide" });
     change("Theme", "ember");
     expect(root.dataset.theme).toBe("ember");
     expect(variable("--font-size")).toBe("15px");
     change("Font size", "17");
     resize(false);
-    expect(select.value).toBe("one-dark");
-    expect(root.dataset.theme).toBe("one-dark");
+    expect(select.value).toBe("workbench");
+    expect(root.dataset.theme).toBe("workbench");
     expect(variable("--font-size")).toBe("17px");
     expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ theme: "ember", size: 17 });
     localStorage.setItem(key, JSON.stringify({ theme: "ember" }));
     fireEvent(window, new StorageEvent("storage", { key }));
-    expect(root.dataset.theme).toBe("one-dark");
-    expect(variable("--font-size")).toBe("13px");
+    expect(root.dataset.theme).toBe("workbench");
+    expect(variable("--font-size")).toBe("14px");
     resize(true);
     expect(select.value).toBe("ember");
     expect(variable("--font-size")).toBe("15px");
@@ -164,8 +160,8 @@ it("keeps explicit defaults across themes and reloads, then resets each field in
   open();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByText("Save changes")).toBeNull();
-  expect(root.dataset.theme).toBe("one-dark");
-  expect(meta.content).toBe("#21252b");
+  expect(root.dataset.theme).toBe("workbench");
+  expect(meta.content).toBe("#181818");
   change("Font", "sarasa");
   change("Font size", "16");
   change("Theme", "lagoon");
@@ -191,6 +187,7 @@ it("keeps explicit defaults across themes and reloads, then resets each field in
   expect(variable("--font-ui")).toBe("system-ui, sans-serif");
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ theme: "lagoon", size: 16 });
   change("Theme", "one-dark");
+  expect(meta.content).toBe("#21252b");
   expect(variable("--font-ui")).toBe("var(--font-mono)");
   expect(variable("--font-size")).toBe("16px");
   fireEvent.click(screen.getByRole("button", { name: "Reset font size to theme default" }));
@@ -216,8 +213,8 @@ it("syncs external changes and clear while open without losing pending server ed
   expect(variable("--font-size")).toBe("15px");
   localStorage.clear();
   fireEvent(window, new StorageEvent("storage"));
-  expect(root.dataset.theme).toBe("one-dark");
-  expect(variable("--font-size")).toBe("13px");
+  expect(root.dataset.theme).toBe("workbench");
+  expect(variable("--font-size")).toBe("14px");
   fireEvent.click(screen.getByText("General"));
   expect(screen.getByLabelText<HTMLInputElement>(/Archive idle/).value).toBe("42");
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -230,10 +227,10 @@ it("selects the stored palette before app startup and rejects corrupt preference
   expect(root.dataset.theme).toBe("lagoon");
   localStorage.setItem(key, "{");
   window.dispatchEvent(new StorageEvent("storage", { key }));
-  expect(getAppearance().prefs).toEqual({ theme: "one-dark" });
+  expect(getAppearance().prefs).toEqual({ theme: "workbench" });
   localStorage.setItem(key, JSON.stringify({ theme: "missing", font: "constructor", size: 17 }));
   window.dispatchEvent(new StorageEvent("storage", { key }));
-  expect(getAppearance().prefs).toEqual({ theme: "one-dark", size: 17 });
+  expect(getAppearance().prefs).toEqual({ theme: "workbench", size: 17 });
   localStorage.setItem(key, JSON.stringify({ theme: "lagoon", size: 1000 }));
   window.dispatchEvent(new StorageEvent("storage", { key }));
   expect(variable("--font-size")).toBe("14px");
@@ -255,7 +252,7 @@ it("preserves loaded preferences when storage access is revoked, but honors a re
   vi.restoreAllMocks();
   localStorage.clear();
   window.dispatchEvent(new StorageEvent("storage"));
-  expect(getAppearance().prefs).toEqual({ theme: "one-dark" });
+  expect(getAppearance().prefs).toEqual({ theme: "workbench" });
 });
 
 it("keeps changes in memory if browser storage is blocked", () => {

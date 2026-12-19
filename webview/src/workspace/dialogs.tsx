@@ -6,7 +6,7 @@ import { useState, useRef, useEffect, type RefObject } from "react";
 import { EffortSelect, effortOf } from "./EffortSelect";
 import { ModelPicker, defaultModelId } from "./ModelPicker";
 import type { AgentPreset, ModelOption, HostInfo } from "../state/useServer";
-import { isImageAvatar } from "./avatar";
+import { Avatar } from "./avatar";
 import { FolderActivity, type FolderSession } from "./FolderActivity";
 
 // Only dismiss on clicks that started on the backdrop itself (never after a
@@ -175,29 +175,7 @@ export function AddAgentDialog({
               setCustomName("");
             }}
           >
-            {expressive ? (
-              <ThemeSprite agent={p} size={36} />
-            ) : (
-              <span
-                className="agent-avatar"
-                style={{
-                  width: 36,
-                  height: 36,
-                  background: isImageAvatar(p.avatar) ? "transparent" : p.color,
-                  fontSize: 18,
-                }}
-              >
-                {isImageAvatar(p.avatar) ? (
-                  <img
-                    src={p.avatar}
-                    alt={p.name}
-                    style={{ width: 36, height: 36, borderRadius: "50%", objectFit: "cover" }}
-                  />
-                ) : (
-                  p.avatar
-                )}
-              </span>
-            )}
+            {expressive ? <ThemeSprite agent={p} size={36} /> : <Avatar {...p} size={36} />}
             <span>{p.name}</span>
           </Preset>
         ))}

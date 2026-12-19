@@ -1,4 +1,4 @@
-# Agent Team
+# Arteam
 
 A self-hosted panel for running a team of coding agents. Each project has a
 long-lived **lead** you plan the work with; when you decide on something, the
@@ -52,6 +52,11 @@ them.
 
 ## The panel
 
+- **Themes** — desktop opens Workbench with an Explorer, a command palette,
+  a session and Board tab strip, and a Files, Changes and Tasks inspector.
+  Phones open Bloom. Choose a theme under **Settings → Appearance**. A saved
+  choice applies on compatible devices. Available themes include One Dark,
+  Lagoon, and Ember on phones.
 - **Workspaces** — a folder plus the agents working in it, project or not.
   Each agent keeps a separate session, so two agents in the same repo do not
   share context.
@@ -83,11 +88,11 @@ them.
   later; the banner says what it is waiting for and when it returns.
 - **Git awareness** — branch, dirty count and open PRs per folder.
 - **Search** across every workspace's messages from the sidebar.
-- **Mobile-first UI** — installable PWA, safe-area aware, composer pinned above
+- **Mobile UI** — installable PWA, safe-area aware, composer pinned above
   the keyboard. Coming back from the background re-syncs the open transcript
   and replaces a socket the phone silently dropped, so a turn that finished
-  while the screen was off shows as finished. One bundled font (Sarasa Mono
-  SC) for Latin and Chinese, so both line up the same on every device.
+  while the screen was off shows as finished. Workbench and Bloom share the
+  bundled Google Sans Flex UI font and Sarasa Mono SC for monospaced text.
 - **Housekeeping** — workspaces idle past `archive_after_days` are archived:
   history leaves memory (still on disk) and idle CLI processes shut down.
   Sending a message restores them.
@@ -293,6 +298,9 @@ default variant); the prefix keeps them apart from the Claude and GPT ids
 that catalog shares.
 
 Agent identities (name, avatar, colour) are presets in the same file.
+Architect, Builder, Reviewer and Explorer use geometric badges. Saved built-in
+avatar paths also resolve to badges in avatar views. Bloom renders its animated
+sprites.
 
 ## Running it as a service
 

@@ -1,3 +1,4 @@
+import "./loadThemes";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, fireEvent, within, act } from "@testing-library/react";
 import { AgentPopover, type AgentPopoverActions } from "../src/workspace/AgentPopover";
@@ -9,6 +10,7 @@ import {
   stateSummary,
 } from "../src/panels/scope";
 import { App } from "../src/App";
+import { updateAppearance } from "../src/appearance";
 import type { AgentInfo, Objective, Project, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
 
@@ -438,6 +440,7 @@ describe("the agent popover and board auto-selection in the app", () => {
       removeItem: (k: string) => void store.delete(k),
       clear: () => store.clear(),
     });
+    updateAppearance({ theme: "one-dark" });
     FakeSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeSocket);
     Element.prototype.scrollIntoView = vi.fn();

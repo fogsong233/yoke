@@ -1,7 +1,6 @@
 import { isAgentActive, liveMessage } from "../../workspace/agents";
 import { toolNameOf } from "../../state/stream";
 import type { AgentInfo, Message, Workspace } from "../../state/useServer";
-import "./activity.css";
 
 export function WorkspaceActivity({ workspace }: { workspace: Workspace }) {
   const agent = workspace.agents.find(isAgentActive);

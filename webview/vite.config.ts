@@ -2,12 +2,28 @@ import * as fs from "fs";
 import * as path from "path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { brandPage, manifest } from "./manifest";
 
 const outDir = "../dist/webview";
+const fileName = "manifest.webmanifest";
+const source = JSON.stringify(manifest);
 
 export default defineConfig({
   plugins: [
     react(),
+    {
+      name: "application-identity",
+      transformIndexHtml: brandPage,
+      configureServer(server) {
+        server.middlewares.use("/" + fileName, (_req, res) => {
+          res.setHeader("Content-Type", "application/manifest+json");
+          res.end(source);
+        });
+      },
+      generateBundle() {
+        this.emitFile({ type: "asset", fileName, source });
+      },
+    },
     (() => {
       let resolvedOutDir = "";
       return {

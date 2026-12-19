@@ -11,7 +11,6 @@ import {
   waitOrbit,
   type Frame,
 } from "./spritePoses";
-import "./sprite.css";
 
 export { spriteFrames };
 

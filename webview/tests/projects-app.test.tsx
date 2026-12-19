@@ -87,6 +87,7 @@ beforeEach(() => {
     removeItem: (k: string) => void store.delete(k),
     clear: () => store.clear(),
   });
+  updateAppearance({ theme: "one-dark" });
   FakeSocket.instances = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   Element.prototype.scrollIntoView = vi.fn();

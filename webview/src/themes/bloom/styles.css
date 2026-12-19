@@ -2,7 +2,7 @@
   font-family: "Google Sans Flex";
   font-weight: 100 1000;
   font-display: swap;
-  src: url("./google-sans-flex/latin.woff2") format("woff2");
+  src: url("../../fonts/google-sans-flex/latin.woff2") format("woff2");
 }
 @media screen {
   :root[data-theme="bloom"] {

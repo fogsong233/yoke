@@ -1,5 +1,4 @@
 import { createElement, type ComponentPropsWithRef, type JSX } from "react";
-import "./surface.css";
 
 type Tag = keyof HTMLElementTagNameMap & keyof JSX.IntrinsicElements;
 type SurfaceProps<T extends Tag> = {

@@ -159,26 +159,30 @@ describe("MessageItem", () => {
     expect(container.textContent).toContain("Found it");
   });
 
-  it("shows a forwarded message's agent avatar as an image", () => {
-    const { container } = render(
-      <MessageItem
-        msg={msg({
-          kind: "user",
-          agentId: null,
-          content: "look at this",
-          forwardRef: {
-            messageId: "x",
-            fromAgent: "Alice",
-            fromAvatar: "avatars/Alice.jpg",
-            preview: "the answer",
-          },
-        })}
-        agents={agents}
-      />,
+  it("shows a forwarded message's geometric or custom image avatar without path text", () => {
+    const forwarded = (fromAvatar: string) =>
+      msg({
+        kind: "user",
+        agentId: null,
+        content: "look at this",
+        forwardRef: {
+          messageId: "x",
+          fromAgent: "Alice",
+          fromAvatar,
+          preview: "the answer",
+        },
+      });
+    const { container, rerender } = render(
+      <MessageItem msg={forwarded("avatars/Alice.jpg")} agents={agents} />,
     );
     const who = container.querySelector(".forward-ref-agent")!;
     expect(who.textContent).toBe("Alice");
-    expect(who.querySelector("img")!.getAttribute("src")).toBe("avatars/Alice.jpg");
+    expect(who.querySelector("[data-glyph] svg")).not.toBeNull();
+    expect(who.querySelector("img")).toBeNull();
+    rerender(<MessageItem msg={forwarded("avatars/custom.png")} agents={agents} />);
+    const custom = container.querySelector(".forward-ref-agent")!;
+    expect(custom.textContent).toBe("Alice");
+    expect(custom.querySelector("img")?.getAttribute("src")).toBe("avatars/custom.png");
   });
 
   it("wires cancel through to the owning agent", () => {
@@ -503,12 +507,24 @@ describe("system messages", () => {
     status: "done",
   });
 
-  it("show an image avatar as the image, not its path", () => {
+  it.each(["avatars/Alice.jpg", "./avatars/Alice.jpg?v=2", "✦"])(
+    "renders %s as a geometric badge and keeps the notice text",
+    (avatar) => {
+      const { container } = render(
+        <MessageItem msg={system(`${avatar} **Alice** joined the team`)} agents={[]} />,
+      );
+      expect(container.querySelector(".system-avatar[data-glyph] svg")).not.toBeNull();
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.textContent).toBe("Alice joined the team");
+    },
+  );
+
+  it("keeps a system notice's custom image", () => {
     const { container } = render(
-      <MessageItem msg={system("avatars/Alice.jpg **Alice** joined the team")} agents={[]} />,
+      <MessageItem msg={system("avatars/custom.png **Alice** joined the team")} agents={[]} />,
     );
-    expect(container.querySelector(".system-avatar")!.getAttribute("src")).toBe(
-      "avatars/Alice.jpg",
+    expect(container.querySelector("img.system-avatar")!.getAttribute("src")).toBe(
+      "avatars/custom.png",
     );
     expect(container.textContent).toBe("Alice joined the team");
   });

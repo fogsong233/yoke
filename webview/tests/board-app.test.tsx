@@ -1,9 +1,11 @@
 // The board page wired into the App: asking the lead, dialogs over it, and
 // stream frames that must not re-render it.
+import "./loadThemes";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, act, fireEvent } from "@testing-library/react";
 import * as board from "../src/project/board";
 import { App } from "../src/App";
+import { updateAppearance } from "../src/appearance";
 import type { Project, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
 
@@ -106,6 +108,7 @@ beforeEach(() => {
     removeItem: (k: string) => void store.delete(k),
     clear: () => store.clear(),
   });
+  updateAppearance({ theme: "one-dark" });
   FakeSocket.instances = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   Element.prototype.scrollIntoView = vi.fn();

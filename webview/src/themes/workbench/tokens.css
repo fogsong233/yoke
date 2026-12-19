@@ -1,0 +1,63 @@
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url("../../fonts/google-sans-flex/latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+.wb-root {
+  color-scheme: dark;
+  --bg-chrome: #181818;
+  --bg-canvas: #1e1f20;
+  --bg-code: #161718;
+  --bg-surface: #252628;
+  --bg-surface-2: #2c2d30;
+  --bg-popover: #222326;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-selection: rgba(138, 180, 248, 0.14);
+  --border: #2b2c2f;
+  --border-subtle: rgba(255, 255, 255, 0.065);
+  --border-strong: #3c3e42;
+  --border-focus: #8ab4f8;
+  --text-strong: #e8eaed;
+  --text-primary: #d2d5da;
+  --text-secondary: #9aa0a6;
+  --text-muted: #6e737a;
+  --text-faint: #4b4f56;
+  --accent: #8ab4f8;
+  --accent-solid: #0078d4;
+  --accent-hover: #a8c7fa;
+  --accent-soft: rgba(138, 180, 248, 0.12);
+  --ok: #81c995;
+  --ok-soft: rgba(129, 201, 149, 0.12);
+  --warn: #fdd663;
+  --warn-soft: rgba(253, 214, 99, 0.12);
+  --err: #f28b82;
+  --err-soft: rgba(242, 139, 130, 0.12);
+  --info: #78d9ec;
+  --font-workbench:
+    "Google Sans Flex", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI",
+    system-ui, -apple-system, sans-serif;
+  --font-mono:
+    "Sarasa Mono SC", "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  --titlebar-h: 35px;
+  --activity-w: 48px;
+  --tabbar-h: 35px;
+  --statusbar-h: 22px;
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur: 120ms;
+  --shadow-popover: 0 8px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px var(--border-strong);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--border-strong);
+  --bg-primary: var(--bg-canvas);
+  --bg-secondary: var(--bg-surface);
+  --bg-tertiary: var(--bg-code);
+  --success: var(--ok);
+  --warning: var(--warn);
+  --error: var(--err);
+}

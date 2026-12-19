@@ -2,6 +2,38 @@ import { describe, it, expect } from "vitest";
 import { collectSnapshot, trimmedHtml, SNAPSHOT_SELECTORS } from "../src/dev/debugSnapshot";
 
 describe("debug snapshot", () => {
+  it("measures Workbench and leaves out theme CSS and message text beyond the sample", () => {
+    document.body.innerHTML = `
+      <style data-theme-styles="workbench">.sample { color: peachpuff }</style>
+      <div class="wb-root">
+        <main class="wb-stage">
+          <div class="wb-stream-scroll"><div data-transcript-list>
+            <article>first</article><article>second</article><article>third</article>
+            <article>fourth</article>
+          </div></div>
+          <nav class="wb-turn-rail"><button title="fourth">More</button></nav>
+          <form class="wb-composer"><textarea></textarea></form>
+        </main>
+        <aside class="wb-inspector"></aside>
+      </div>
+      <div class="settings-dialog">private settings</div>`;
+    const { elements, html } = collectSnapshot();
+    expect(elements.map((e) => e.selector)).toEqual(
+      expect.arrayContaining([
+        ".wb-root",
+        ".wb-stream-scroll",
+        ".wb-composer textarea",
+        ".wb-inspector",
+        "[data-transcript-list] > :last-child",
+      ]),
+    );
+    expect(html).toContain("third");
+    expect(html).not.toMatch(/fourth|peachpuff|private settings/);
+    expect(document.querySelectorAll("[data-transcript-list] article")).toHaveLength(4);
+    expect(document.querySelector(".wb-turn-rail button")?.getAttribute("title")).toBe("fourth");
+    document.body.replaceChildren();
+  });
+
   it("collects geometry for the shell elements that exist and trims message bodies", () => {
     document.body.innerHTML = `
       <div id="root"><div class="app"><div class="main-panel">

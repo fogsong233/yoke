@@ -4,8 +4,12 @@ import { BloomActivity, WorkspaceActivity } from "./Activity";
 import { BloomSprite } from "./Sprite";
 import { BloomOptions } from "./Controls";
 import { ModelMeter } from "./ModelMeter";
-import "./theme.css";
+import palette from "./palettes.css?inline";
+import styles from "./theme.css?inline";
+import activity from "./activity.css?inline";
+import sprite from "./sprite.css?inline";
 export default {
+  stylesheet: [palette, activity, sprite, styles],
   Options: BloomOptions,
   widgets: {
     Icon: BloomIcon,

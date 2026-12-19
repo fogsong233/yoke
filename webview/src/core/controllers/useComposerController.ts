@@ -1,0 +1,463 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { extractImageFiles, installMacCtrlClipboard } from "../../chat/clipboard";
+import { isImeKeyEvent, type ImeKeyEventLike } from "../../chat/ime";
+import { installMacTextKeys } from "../../chat/textKeys";
+import type { CodeQuote } from "../../panels/FilesPanel";
+import { imageCandidate, uploadImage } from "../../state/uploadImage";
+import type { AgentInfo, Message } from "../../state/useServer";
+import { agentQueues } from "../../workspace/agents";
+import { addressedTo, mentionToken, resolveMention } from "./mentions";
+import type { Drafts } from "./useDrafts";
+import type { InspectorController } from "./useInspectorController";
+import type { SessionController } from "./useSessionController";
+import type { WorkspaceContext } from "./useWorkspaceControllers";
+
+type ComposerKey = ImeKeyEventLike & { shiftKey: boolean; preventDefault(): void };
+type Completion = { query: string; index: number } | null;
+export type ComposerController = ReturnType<typeof useComposerController>;
+
+export function useComposerController(
+  { server, nav, activeWs, device, missingDevice, notify }: WorkspaceContext,
+  drafts: Drafts,
+  { member, openWorkspace, agentActions }: SessionController,
+  { boardLead, closeBoard, revealDraft }: InspectorController,
+) {
+  const {
+    activeWsId,
+    activeWsIdRef,
+    textareaRef,
+    inputMapRef,
+    pendingImages,
+    restoringImages,
+    quotedMsg,
+    setHasInput,
+    updateExtras,
+    confirmSend,
+    markSending,
+    sending,
+    sendingRef,
+  } = drafts;
+  const { sendMessage, interrupt } = server;
+  const activeWsRef = useRef(activeWs);
+  activeWsRef.current = activeWs;
+  const composing = useRef(false);
+  const compositionEndedAt = useRef(0);
+  const [mention, setMention] = useState<Completion>(null);
+  const [command, setCommand] = useState<Completion>(null);
+  const [, refreshText] = useState(0);
+  const text = activeWsId ? inputMapRef.current.get(activeWsId) : "";
+  const hasInput = !!text.trim();
+  const mentionTarget = addressedTo(text);
+  const targetAgent = activeWs
+    ? ((mentionTarget ? resolveMention(activeWs.agents, mentionTarget) : undefined) ??
+      member ??
+      activeWs.agents.find((agent) => agent.isDefault) ??
+      activeWs.agents[0])
+    : undefined;
+  const targetBusy = !!targetAgent && agentQueues(targetAgent);
+  const othersRunning = activeWs?.agents.some((a) => a.busy && a.id !== targetAgent?.id) ?? false;
+  const hasAgents = !!activeWs?.agents.length;
+  const sendingLabel = activeWsId ? sending.get(activeWsId) : undefined;
+  const canSend =
+    (hasInput || pendingImages.length > 0) && hasAgents && !sendingLabel && !restoringImages;
+  const clearCompletions = useCallback(() => {
+    setMention(null);
+    setCommand(null);
+  }, []);
+  useLayoutEffect(() => {
+    composing.current = false;
+    clearCompletions();
+    const restored = activeWsId ? inputMapRef.current.get(activeWsId) : "";
+    setHasInput(!!restored.trim());
+  }, [activeWsId, clearCompletions, inputMapRef, setHasInput]);
+
+  const focusNext = useRef<string | null>(null);
+  const focusAfterReveal = useRef(false);
+  const showingSent = !!nav.route.sent;
+  useLayoutEffect(() => {
+    if (!showingSent && focusAfterReveal.current) {
+      focusAfterReveal.current = false;
+      textareaRef.current?.focus();
+    }
+  }, [showingSent, textareaRef]);
+  const attachTextarea = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      if (!el) return;
+      textareaRef.current = el;
+      const storage = inputMapRef.current;
+      el.value = activeWsId ? storage.get(activeWsId) : "";
+      if (activeWsId && focusNext.current === activeWsId) {
+        focusNext.current = null;
+        el.focus();
+        el.selectionStart = el.selectionEnd = el.value.length;
+      }
+      // Some IMEs replace the value without dispatching the final input.
+      const flush = () => {
+        if (activeWsId && el.value !== storage.get(activeWsId)) {
+          storage.set(activeWsId, el.value);
+          refreshText((value) => value + 1);
+        }
+      };
+      window.addEventListener("pagehide", flush);
+      return () => {
+        window.removeEventListener("pagehide", flush);
+        flush();
+        if (textareaRef.current === el) textareaRef.current = null;
+      };
+    },
+    [activeWsId, inputMapRef, textareaRef],
+  );
+
+  const saveText = useCallback(
+    (value: string) => {
+      if (!activeWsId) return;
+      if (inputMapRef.current.get(activeWsId) !== value) {
+        inputMapRef.current.set(activeWsId, value);
+        refreshText((version) => version + 1);
+      }
+      setHasInput(!!value.trim());
+    },
+    [activeWsId, inputMapRef, setHasInput],
+  );
+  const changeText = useCallback(
+    (value: string, cursor = value.length) => {
+      saveText(value);
+      const at = value.slice(0, cursor).match(/(?:^|\s)@([^\s@]*)$/);
+      setMention(at ? { query: at[1], index: 0 } : null);
+      const slash = value.match(/^\/([\w-]*)$/);
+      setCommand(slash ? { query: slash[1], index: 0 } : null);
+    },
+    [saveText],
+  );
+  const setText = useCallback(
+    (value: string, cursor = value.length) => {
+      if (nav.route.sent) nav.patch({ sent: undefined }, "close");
+      saveText(value);
+      const el = textareaRef.current;
+      if (!el) {
+        focusNext.current = activeWsId;
+        return;
+      }
+      el.value = value;
+      if (showingSent) focusAfterReveal.current = true;
+      else el.focus();
+      el.setSelectionRange(cursor, cursor);
+    },
+    [activeWsId, nav, saveText, showingSent, textareaRef],
+  );
+  const currentText = useCallback(
+    () => textareaRef.current?.value ?? (activeWsId ? inputMapRef.current.get(activeWsId) : ""),
+    [activeWsId, inputMapRef, textareaRef],
+  );
+
+  const quoteMessage = useCallback(
+    (msg: Message) => {
+      const { id, agentId, content, from } = msg;
+      updateExtras((prev) => ({ ...prev, quote: { id, agentId, content, from } }));
+    },
+    [updateExtras],
+  );
+  const removeQuote = useCallback(
+    () => updateExtras((prev) => ({ ...prev, quote: null })),
+    [updateExtras],
+  );
+  const addImages = useCallback(
+    (files: File[]) => {
+      if (!activeWsId || activeWsRef.current?.id !== activeWsId || activeWsRef.current.task) return;
+      const images = files
+        .filter(imageCandidate)
+        .map((file) => ({ file, preview: URL.createObjectURL(file) }));
+      if (images.length) updateExtras((prev) => ({ ...prev, images: [...prev.images, ...images] }));
+    },
+    [updateExtras, activeWsId],
+  );
+  useEffect(
+    () => installMacCtrlClipboard(() => textareaRef.current, addImages),
+    [addImages, textareaRef],
+  );
+  useEffect(() => installMacTextKeys(), []);
+  const pasteImages = useCallback(
+    (data: DataTransfer | null) => {
+      if (activeWsRef.current?.task) return false;
+      const files = extractImageFiles(data);
+      if (!files.length) return false;
+      addImages(files);
+      return true;
+    },
+    [addImages],
+  );
+  const removePendingImage = useCallback(
+    (index: number) =>
+      updateExtras((prev) => ({ ...prev, images: prev.images.filter((_, i) => i !== index) })),
+    [updateExtras],
+  );
+
+  const askAbout = useCallback(
+    (q: CodeQuote, closeDock = false) => {
+      const cwd = activeWsRef.current?.cwd;
+      const path = cwd && q.path.startsWith(`${cwd}/`) ? q.path.slice(cwd.length + 1) : q.path;
+      const location = q.source ? `${q.source} · ${q.path}`.replace(/[`\r\n]/g, " ") : path;
+      const where = `\`${location}:${q.to > q.from ? `${q.from}-${q.to}` : q.from}\``;
+      let longest = 0;
+      for (const match of q.text.matchAll(/`{3,}/g)) longest = Math.max(longest, match[0].length);
+      const fence = "`".repeat(Math.max(3, longest + 1));
+      const quote = `${where}\n${fence}${q.lang ?? ""}\n${q.text}\n${fence}\n`;
+      const draft = currentText();
+      setText(draft.trim() ? `${draft.trimEnd()}\n\n${quote}` : quote);
+      revealDraft(!!q.source, closeDock);
+    },
+    [currentText, setText, revealDraft],
+  );
+  const askLead = useCallback(
+    (objectiveId: string) => {
+      if (!boardLead) return;
+      const onLead = activeWsIdRef.current === boardLead;
+      const draft = onLead ? currentText() : inputMapRef.current.get(boardLead);
+      const value = draft.trim()
+        ? `${draft.trimEnd()}\nAbout ${objectiveId}: `
+        : `About ${objectiveId}: `;
+      closeBoard();
+      if (onLead) setText(value);
+      else {
+        inputMapRef.current.set(boardLead, value);
+        focusNext.current = boardLead;
+        openWorkspace(boardLead);
+      }
+    },
+    [boardLead, closeBoard, setText, currentText, openWorkspace, activeWsIdRef, inputMapRef],
+  );
+
+  const mentionAgents =
+    activeWs?.agents.filter((agent) =>
+      mention ? agent.name.toLowerCase().startsWith(mention.query.toLowerCase()) : false,
+    ) ?? [];
+  const filteredCmds = (missingDevice ? [] : (device?.commands ?? server.commands)).filter((cmd) =>
+    command ? cmd.name.toLowerCase().startsWith(command.query.toLowerCase()) : false,
+  );
+  const applyCommand = useCallback(
+    (name: string) => {
+      setText(`/${name} `);
+      setCommand(null);
+    },
+    [setText],
+  );
+  const applyMention = useCallback(
+    (agent: AgentInfo, start?: number, end?: number) => {
+      const ws = activeWsRef.current;
+      if (!ws) return;
+      const value = currentText();
+      const el = textareaRef.current;
+      const before = value.slice(0, start ?? el?.selectionStart ?? value.length);
+      const at = before.lastIndexOf("@");
+      if (at !== -1) {
+        const prefix = before.slice(0, at) + "@" + mentionToken(ws.agents, agent);
+        const tail = value.slice(end ?? el?.selectionEnd ?? value.length);
+        setText(prefix + (tail.startsWith(" ") ? "" : " ") + tail, prefix.length + 1);
+      }
+      setMention(null);
+      el?.focus();
+    },
+    [currentText, setText, textareaRef],
+  );
+  const messageAgent = useCallback(
+    (agent: AgentInfo) => {
+      const ws = activeWsRef.current;
+      if (!ws) return;
+      const value = currentText();
+      const prev = value.match(/^@(\S+)(?:\s|$)/);
+      const body = prev && resolveMention(ws.agents, prev[1]) ? value.slice(prev[0].length) : value;
+      clearCompletions();
+      setText("@" + mentionToken(ws.agents, agent) + " " + body);
+    },
+    [currentText, clearCompletions, setText],
+  );
+  const startComposition = () => {
+    composing.current = true;
+  };
+  const endComposition = (value: string, cursor: number, timestamp: number) => {
+    composing.current = false;
+    compositionEndedAt.current = timestamp;
+    changeText(value, cursor);
+  };
+
+  const send = useCallback(async () => {
+    let raw = currentText();
+    const text = raw.trim();
+    const ws = activeWsRef.current;
+    if (
+      (!text && pendingImages.length === 0) ||
+      !ws ||
+      sendingRef.current.has(ws.id) ||
+      restoringImages
+    )
+      return false;
+    if (ws.task && pendingImages.length) {
+      notify("Remove attachments before sending in a conversation without file access.");
+      return false;
+    }
+    const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
+    const content = recipient ? ("@" + recipient + " " + text).trim() : text;
+    if (recipient && (server.managedCenter || ws.portable)) {
+      inputMapRef.current.set(ws.id, content, raw);
+      raw = content;
+      if (textareaRef.current) textareaRef.current.value = content;
+    }
+    if (inputMapRef.current.get(ws.id) !== raw) inputMapRef.current.set(ws.id, raw);
+    const draft = inputMapRef.current.snapshot(ws.id);
+    markSending(ws.id, pendingImages.length ? "Uploading..." : "Sending...");
+    let sent: boolean;
+    try {
+      sent = await sendMessage(
+        ws.id,
+        content,
+        undefined,
+        pendingImages.length
+          ? {
+              files: pendingImages.map(({ file }) => file),
+              upload: async () => {
+                try {
+                  const uploaded = await Promise.all(
+                    pendingImages.map(({ file }) => uploadImage(file)),
+                  );
+                  markSending(ws.id, "Sending...");
+                  return uploaded;
+                } catch (e) {
+                  console.error("Image upload failed:", e);
+                  alert(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`);
+                  return null;
+                }
+              },
+            }
+          : undefined,
+        quotedMsg
+          ? { messageId: quotedMsg.id, agentId: quotedMsg.agentId, content: quotedMsg.content }
+          : undefined,
+      );
+    } finally {
+      markSending(ws.id);
+    }
+    if (!sent) return false;
+    const el = textareaRef.current;
+    const active = activeWsIdRef.current === ws.id;
+    if (active && el && el.value !== raw && inputMapRef.current.snapshot(ws.id) === draft)
+      inputMapRef.current.set(ws.id, el.value);
+    if (!confirmSend({ images: pendingImages, quote: quotedMsg }, draft) || !active) return false;
+    clearCompletions();
+    if (el) el.value = "";
+    setHasInput(false);
+    refreshText((version) => version + 1);
+    return true;
+  }, [
+    currentText,
+    sendMessage,
+    server.managedCenter,
+    member,
+    pendingImages,
+    restoringImages,
+    quotedMsg,
+    activeWsIdRef,
+    inputMapRef,
+    sendingRef,
+    setHasInput,
+    markSending,
+    textareaRef,
+    confirmSend,
+    clearCompletions,
+    notify,
+  ]);
+
+  const handleKeyDown = (event: ComposerKey, submit = () => void send()) => {
+    if (isImeKeyEvent(event, composing.current, compositionEndedAt.current)) return;
+    if (
+      command &&
+      complete(event, command, filteredCmds, setCommand, ({ name }) => applyCommand(name))
+    )
+      return;
+    if (mention && complete(event, mention, mentionAgents, setMention, applyMention)) return;
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      submit();
+    }
+  };
+
+  return {
+    text,
+    hasInput,
+    hasAgents,
+    attachTextarea,
+    textareaRef,
+    currentText,
+    changeText,
+    setText,
+    sendingLabel,
+    canSend,
+    send,
+    quoteMessage,
+    quotedMsg,
+    removeQuote,
+    pendingImages,
+    restoringImages,
+    canAttach: !!activeWs && !activeWs.task && hasAgents,
+    addImages,
+    pasteImages,
+    removePendingImage,
+    askAbout,
+    askLead,
+    mentionQuery: mention?.query ?? null,
+    mentionIdx: mention?.index ?? 0,
+    mentionAgents,
+    applyMention,
+    mentionTarget,
+    cmdQuery: command?.query ?? null,
+    cmdIdx: command?.index ?? 0,
+    filteredCmds,
+    applyCommand,
+    messageAgent,
+    startComposition,
+    endComposition,
+    handleKeyDown,
+    targetAgent,
+    targetBusy,
+    othersRunning,
+    stopTarget: () => activeWs && targetAgent && interrupt(activeWs.id, targetAgent.id),
+    stopAll: () => activeWs && interrupt(activeWs.id),
+    setModel: (model: string) =>
+      activeWs && targetAgent && agentActions.onSetModel(activeWs.id, targetAgent.id, model),
+    setEffort: (effort: string) =>
+      activeWs && targetAgent && agentActions.onSetEffort(activeWs.id, targetAgent.id, effort),
+  };
+}
+
+function complete<T>(
+  event: ComposerKey,
+  completion: NonNullable<Completion>,
+  matches: T[],
+  update: (completion: Completion) => void,
+  apply: (candidate: T) => void,
+) {
+  if (matches.length === 0) return false;
+  switch (event.key) {
+    case "ArrowDown":
+    case "ArrowUp": {
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      update({
+        ...completion,
+        index: (completion.index + direction + matches.length) % matches.length,
+      });
+      break;
+    }
+    case "Enter":
+    case "Tab": {
+      const candidate = matches[completion.index];
+      if (candidate) apply(candidate);
+      break;
+    }
+    case "Escape":
+      update(null);
+      break;
+    default:
+      return false;
+  }
+  event.preventDefault();
+  return true;
+}

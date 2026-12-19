@@ -22,7 +22,8 @@ import { toolNameOf, toolSummary } from "../state/stream";
 import { copySelectionAsMarkdown } from "./clipboard";
 import { FileOpenContext, linkFileRef } from "./fileRef";
 import { CodeBlock, CopyButton, FileRefCode, MdBlock, StreamingMdBlock } from "./markdown";
-import { AgentAvatar, Avatar } from "../workspace/avatar";
+import { usesGeometricAvatar } from "../core/agent-identity";
+import { AgentAvatar, AgentGlyph, Avatar } from "../workspace/avatar";
 import { shortModel, formatTokens, formatDuration, formatRunTime } from "../format";
 import { backendOfModel } from "../workspace/ModelPicker";
 
@@ -1119,11 +1120,24 @@ export class MessageBoundary extends Component<
   }
 }
 
-// The server leads an agent's notices with its avatar ("avatars/Alice.jpg
-// **Alice** joined the team"): an image, not text to show.
-function systemAvatar(content: string): [string | null, string] {
-  const m = /^(avatars\/[^\s]+\.(?:jpe?g|png|webp|gif)) (.*)$/is.exec(content);
-  return m ? [m[1], m[2]] : [null, content];
+export function SystemMessageContent({ content }: { content: string }) {
+  const prefix = /^(\S+) (.*)$/s.exec(content);
+  if (!prefix) return <MdBlock>{content}</MdBlock>;
+  const [, avatar, text] = prefix;
+  const name = /^\*\*(.+?)\*\*/s.exec(text)?.[1];
+  const image = /^(?:\.?\/)?avatars\/\S+\.(?:jpe?g|png|webp|gif)(?:[?#]\S*)?$/i.test(avatar);
+  const geometric = (image || !!name) && usesGeometricAvatar(avatar);
+  if (!geometric && !image) return <MdBlock>{content}</MdBlock>;
+  return (
+    <>
+      {geometric ? (
+        <AgentGlyph agent={{ name: name ?? "", avatar }} size={16} className="system-avatar" />
+      ) : (
+        <img className="system-avatar" src={avatar} alt="" />
+      )}
+      <MdBlock>{text}</MdBlock>
+    </>
+  );
 }
 
 export const MessageItem = memo(function MessageItem({
@@ -1191,11 +1205,9 @@ export const MessageItem = memo(function MessageItem({
   );
 
   if (msg.kind === "system") {
-    const [avatar, text] = systemAvatar(msg.content);
     return (
       <div className="system-message">
-        {avatar && <img className="system-avatar" src={avatar} alt="" />}
-        <MdBlock>{text}</MdBlock>
+        <SystemMessageContent content={msg.content} />
       </div>
     );
   }

@@ -213,6 +213,7 @@ beforeEach(() => {
       memory.delete(k);
     },
   });
+  updateAppearance({ theme: "one-dark" });
   FakeSocket.instances = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   scrollIntoView = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
@@ -618,7 +619,7 @@ it("lets a theme replace the entire UI without reconnecting or discarding settin
 it("keeps drafts when another tab or a breakpoint replaces the root", () => {
   const media = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", () => media);
-  let stored: string | null = null;
+  let stored: string | null = JSON.stringify({ theme: "one-dark" });
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => (key === "agent-team.appearance" ? stored : null),
     setItem: () => {},
@@ -636,6 +637,7 @@ it("keeps drafts when another tab or a breakpoint replaces the root", () => {
       media.matches = true;
       media.dispatchEvent(new Event("change"));
     });
+    expect(document.documentElement.dataset.theme).toBe("bloom");
     expect(composer().value).toBe("stay here");
   } finally {
     stored = null;
@@ -645,8 +647,9 @@ it("keeps drafts when another tab or a breakpoint replaces the root", () => {
   }
 });
 
-it("remeasures the draft and follows only the pinned end on local and remote type changes", () => {
-  let stored: string | null = null;
+it("remeasures the classic draft and follows only the pinned end on local and remote type changes", () => {
+  const classic = JSON.stringify({ theme: "one-dark" });
+  let stored = classic;
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => (key === "agent-team.appearance" ? stored : null),
     setItem: () => {},
@@ -678,7 +681,7 @@ it("remeasures the draft and follows only the pinned end on local and remote typ
     expect(geo.top).toBe(300);
     geo.top = 1360;
     fireEvent.scroll(box);
-    stored = null;
+    stored = classic;
     fireEvent(window, new StorageEvent("storage"));
     expect(composer().style.height).toBe("54px");
     expect(geo.top).toBe(1500);
@@ -1100,12 +1103,23 @@ describe("search jumps", () => {
 });
 
 describe("agent avatars", () => {
-  it("shows the quoted agent's avatar as an image, not its file path", () => {
+  it("shows a geometric avatar for a quoted agent with a saved preset path", () => {
     boot([settled(1)], { agents: [{ ...AGENT, avatar: "avatars/Alice.jpg" }] });
     fireEvent.click(document.querySelector(".btn-quote")!);
     const who = document.querySelector(".quote-bar-agent")!;
+    expect(who.textContent.trim()).toBe("Alice");
     expect(who.textContent).not.toContain("avatars/");
-    expect(who.querySelector("img")!.getAttribute("src")).toBe("avatars/Alice.jpg");
+    expect(who.querySelector("[data-glyph] svg")).not.toBeNull();
+    expect(who.querySelector("img")).toBeNull();
+  });
+
+  it("keeps a quoted agent's custom image", () => {
+    const avatar = "avatars/custom.png";
+    boot([settled(1)], { agents: [{ ...AGENT, avatar }] });
+    fireEvent.click(document.querySelector(".btn-quote")!);
+    const who = document.querySelector(".quote-bar-agent")!;
+    expect(who.textContent.trim()).toBe("Alice");
+    expect(who.querySelector("img")?.getAttribute("src")).toBe(avatar);
   });
 });
 

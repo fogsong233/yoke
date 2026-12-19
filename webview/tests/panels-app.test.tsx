@@ -1,8 +1,10 @@
 // Side panels in the app: how wide, docked or floating, maximised, and the
 // chat header beside them.
+import "./loadThemes";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, fireEvent, act } from "@testing-library/react";
 import { App } from "../src/App";
+import { updateAppearance } from "../src/appearance";
 import type { Project, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
 
@@ -44,6 +46,7 @@ beforeEach(() => {
     removeItem: (k: string) => void store.delete(k),
     clear: () => store.clear(),
   });
+  updateAppearance({ theme: "one-dark" });
   vi.stubGlobal(
     "fetch",
     vi.fn(() =>

@@ -13,7 +13,7 @@ export default defineConfig({
     css: {
       include: [
         /styles\.css/,
-        /(?:bloom|ui)\/(?:[\w-]+\/)*[\w-]+\.css/,
+        /(?:bloom|ui|workbench)\/(?:[\w-]+\/)*[\w-]+\.css/,
         /sarasa-mono-sc\/[\w-]+\/result\.css/,
       ],
     },

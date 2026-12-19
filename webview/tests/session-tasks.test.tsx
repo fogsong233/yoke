@@ -1,8 +1,10 @@
+import "./loadThemes";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, fireEvent, within, act, cleanup } from "@testing-library/react";
 import { AgentPopover, type AgentPopoverActions } from "../src/workspace/AgentPopover";
 import { workCount } from "../src/panels/SessionTasks";
 import { App } from "../src/App";
+import { updateAppearance } from "../src/appearance";
 import type { AgentInfo, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
 
@@ -135,6 +137,7 @@ describe("Stop in the app", () => {
       removeItem: (k: string) => void store.delete(k),
       clear: () => store.clear(),
     });
+    updateAppearance({ theme: "one-dark" });
     FakeSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeSocket);
     Element.prototype.scrollIntoView = vi.fn();

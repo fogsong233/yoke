@@ -1,7 +1,8 @@
 // A new agent: its model (ordered by backend, Claude and Cursor folded by
 // default), and the reasoning effort the model takes.
 import { describe, it, expect, vi } from "vitest";
-import { render, fireEvent } from "@testing-library/react";
+import { render, fireEvent, within } from "@testing-library/react";
+import { AGENT_PRESETS } from "../../service/src/config/presets";
 import { AddAgentDialog } from "../src/workspace/dialogs";
 import type { ModelOption } from "../src/state/useServer";
 
@@ -83,6 +84,44 @@ const dialog = (list = models) => {
 };
 
 describe("adding an agent", () => {
+  it("uses geometric badges in the classic preset grid and still supports custom images", () => {
+    const presets = [
+      ...AGENT_PRESETS,
+      { name: "Alice", avatar: "avatars/Alice.jpg", color: "#888" },
+      { name: "Custom", avatar: "avatars/custom.png", color: "#888" },
+    ];
+    const onAdd = vi.fn();
+    const { getByText, getByRole } = render(
+      <AddAgentDialog
+        presets={presets}
+        models={models}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAdd={onAdd}
+      />,
+    );
+    for (const preset of presets.slice(0, -1)) {
+      const item = getByText(preset.name).closest(".preset-item")!;
+      expect(item.querySelector("[data-glyph] svg")).not.toBeNull();
+      expect(item.querySelector("img")).toBeNull();
+      expect(item.textContent).toBe(preset.name);
+    }
+    const custom = getByText("Custom").closest<HTMLElement>(".preset-item")!;
+    expect(within(custom).getByRole("img", { name: "Custom" }).getAttribute("src")).toBe(
+      "avatars/custom.png",
+    );
+    fireEvent.click(custom);
+    fireEvent.click(getByRole("button", { name: "Add" }));
+    expect(onAdd).toHaveBeenCalledWith(
+      "Custom",
+      "agy/gemini-4-carbon",
+      "avatars/custom.png",
+      "#888",
+      undefined,
+      undefined,
+    );
+  });
+
   it("offers Qoder CN without Claude effort controls", () => {
     const d = dialog([
       ...models,

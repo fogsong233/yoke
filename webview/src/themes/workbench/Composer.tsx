@@ -1,0 +1,336 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { subscribeAppearance, type ThemeProps } from "../../appearance";
+import { originLabel } from "../../chat/messages";
+import { mentionToken } from "../../core/controllers/mentions";
+import type { ComposerController } from "../../core/controllers/useComposerController";
+import { shortModel } from "../../format";
+import { AgentGlyph } from "../../workspace/avatar";
+import { toggleAgentPopover } from "./AgentPopover";
+import { WbIcon } from "./icons";
+
+function sizeInput(input: HTMLTextAreaElement) {
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`;
+}
+
+export function Composer({ controllers, nav, server }: ThemeProps) {
+  const { composer, session } = controllers;
+  const { attachTextarea, textareaRef, text, targetAgent, pendingImages, quotedMsg } = composer;
+  const ws = session.activeWs;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const attach = useCallback(
+    (input: HTMLTextAreaElement | null) => {
+      const release = attachTextarea(input);
+      if (input) sizeInput(input);
+      return release;
+    },
+    [attachTextarea],
+  );
+  useLayoutEffect(() => {
+    if (!session.showingSent && textareaRef.current) sizeInput(textareaRef.current);
+  }, [text, session.showingSent, textareaRef]);
+  useEffect(() => {
+    const input = textareaRef.current;
+    if (!input || session.showingSent) return;
+    const unsubscribe = subscribeAppearance(() => sizeInput(input));
+    let width = input.clientWidth;
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (width === input.clientWidth) return;
+            width = input.clientWidth;
+            sizeInput(input);
+          });
+    observer?.observe(input);
+    return () => {
+      unsubscribe();
+      observer?.disconnect();
+    };
+  }, [attach, session.showingSent, textareaRef]);
+
+  const commands = composer.cmdQuery != null ? composer.filteredCmds : [];
+  const mentions = composer.mentionQuery != null ? composer.mentionAgents : [];
+  const showCommands = commands.length > 0;
+  const showList = showCommands || mentions.length > 0;
+  const activeOption = showCommands ? composer.cmdIdx : composer.mentionIdx;
+  useEffect(() => {
+    if (showList)
+      popup.current
+        ?.querySelector('[aria-selected="true"]')
+        ?.scrollIntoView?.({ block: "nearest" });
+  }, [showList, activeOption]);
+  if (!ws) return null;
+
+  const models = ws.task ? session.conversationModels : server.models;
+  const modelLabel = (id: string) =>
+    models.find((model) => model.id === id)?.label ?? shortModel(id);
+  const quoteAgent = quotedMsg && ws.agents.find((agent) => agent.id === quotedMsg.agentId);
+  const context = targetAgent?.context;
+  const contextPct =
+    context && context.window > 0
+      ? Math.min(100, Math.round((context.tokens / context.window) * 100))
+      : null;
+  const submit = () => void composer.send();
+  const sendLabel = composer.targetBusy ? "Queue" : "Send";
+
+  return (
+    <div className="wb-composer-dock" hidden={session.showingSent}>
+      <form
+        className="wb-composer"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (composer.canSend) submit();
+        }}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.files.length) return;
+          event.preventDefault();
+          if (composer.canAttach) composer.addImages(Array.from(event.dataTransfer.files));
+        }}
+      >
+        {showList && (
+          <div
+            className="wb-completions"
+            id={listId}
+            ref={popup}
+            role="listbox"
+            aria-label={showCommands ? "Commands" : "Agents"}
+          >
+            {showCommands
+              ? commands.map((cmd, i) => (
+                  <button
+                    type="button"
+                    role="option"
+                    id={`${listId}-${i}`}
+                    key={cmd.name}
+                    aria-selected={i === activeOption}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => composer.applyCommand(cmd.name)}
+                  >
+                    <code>/{cmd.name}</code>
+                    {cmd.argumentHint && (
+                      <code className="wb-completion-hint">{cmd.argumentHint}</code>
+                    )}
+                    <span className="wb-stream-clip">{cmd.description}</span>
+                  </button>
+                ))
+              : mentions.map((agent, i) => (
+                  <button
+                    type="button"
+                    role="option"
+                    id={`${listId}-${i}`}
+                    key={agent.id}
+                    aria-selected={i === activeOption}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => composer.applyMention(agent)}
+                  >
+                    <AgentGlyph agent={agent} size={14} />
+                    <code>@{mentionToken(ws.agents, agent)}</code>
+                    <span className="wb-stream-clip">{modelLabel(agent.model)}</span>
+                  </button>
+                ))}
+          </div>
+        )}
+        {quotedMsg && (
+          <div className="wb-composer-quote">
+            {quoteAgent && <AgentGlyph agent={quoteAgent} size={14} />}
+            <span className="wb-stream-clip">
+              Replying to{" "}
+              <strong>
+                {quoteAgent?.name ?? (quotedMsg.from ? originLabel(quotedMsg.from) : "User")}
+              </strong>{" "}
+              · {quotedMsg.content}
+            </span>
+            <button
+              type="button"
+              className="wb-mini-action"
+              aria-label="Remove quote"
+              onClick={composer.removeQuote}
+            >
+              <WbIcon name="close" size={14} />
+            </button>
+          </div>
+        )}
+        {pendingImages.length > 0 && (
+          <div className="wb-composer-images">
+            {pendingImages.map(({ preview, file }, i) => (
+              <div className="wb-pending-image" key={preview}>
+                <img src={preview} alt={file.name} />
+                <button
+                  type="button"
+                  className="wb-mini-action"
+                  aria-label={`Remove ${file.name}`}
+                  onClick={() => composer.removePendingImage(i)}
+                >
+                  <WbIcon name="close" size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={attach}
+          rows={1}
+          name="chat-message"
+          aria-label="Message"
+          aria-autocomplete="list"
+          aria-controls={showList ? listId : undefined}
+          aria-activedescendant={showList ? `${listId}-${activeOption}` : undefined}
+          disabled={!composer.hasAgents}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          placeholder={
+            targetAgent
+              ? `Ask ${targetAgent.name}…  (/ commands, @ mention)`
+              : "Add an agent to start writing"
+          }
+          onChange={(event) =>
+            composer.changeText(event.currentTarget.value, event.currentTarget.selectionStart)
+          }
+          onKeyDown={(event) => composer.handleKeyDown(event, submit)}
+          onCompositionStart={composer.startComposition}
+          onCompositionEnd={(event) =>
+            composer.endComposition(
+              event.currentTarget.value,
+              event.currentTarget.selectionStart,
+              event.timeStamp,
+            )
+          }
+          onPaste={(event) => {
+            if (composer.pasteImages(event.clipboardData)) event.preventDefault();
+          }}
+        />
+        <div className="wb-composer-foot">
+          <div className="wb-composer-targets">
+            {!ws.task && (
+              <>
+                <input
+                  type="file"
+                  hidden
+                  ref={fileInput}
+                  accept="image/*"
+                  multiple
+                  onChange={(event) => {
+                    composer.addImages(Array.from(event.currentTarget.files ?? []));
+                    event.currentTarget.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  className="wb-mini-action"
+                  aria-label="Attach image"
+                  title="Attach image"
+                  disabled={!composer.canAttach}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <WbIcon name="plus" size={16} />
+                </button>
+              </>
+            )}
+            {targetAgent && (
+              <button
+                type="button"
+                className="wb-composer-target"
+                data-wb-agents-trigger=""
+                aria-label="Switch agent, model or reasoning effort"
+                aria-haspopup="dialog"
+                aria-expanded={session.agentsOpen && session.selectedAgentId === targetAgent.id}
+                title="Switch agent, model or reasoning effort"
+                onClick={() => toggleAgentPopover(nav, targetAgent.id)}
+              >
+                <AgentGlyph agent={targetAgent} size={14} />
+                <span className="wb-stream-clip">{targetAgent.name}</span>
+                <span className="wb-composer-model wb-stream-clip">
+                  {modelLabel(targetAgent.model)}
+                  {targetAgent.effort && ` · ${targetAgent.effort}`}
+                </span>
+                <WbIcon name="chevronDown" size={13} />
+              </button>
+            )}
+          </div>
+          <div className="wb-composer-actions">
+            {composer.sendingLabel && (
+              <span
+                className="wb-send-status wb-stream-clip"
+                role="status"
+                title={composer.sendingLabel}
+              >
+                {composer.sendingLabel}
+              </span>
+            )}
+            {!composer.sendingLabel && composer.restoringImages && (
+              <span
+                className="wb-send-status wb-stream-clip"
+                role="status"
+                title="Restoring attachments…"
+              >
+                Restoring attachments…
+              </span>
+            )}
+            {context && contextPct != null && (
+              <span
+                className="wb-composer-context"
+                title={`Context: ${context.tokens.toLocaleString()} / ${context.window.toLocaleString()} tokens`}
+              >
+                {contextPct}%
+              </span>
+            )}
+            <ComposerStops composer={composer} />
+            {(!composer.targetBusy || composer.canSend || composer.sendingLabel) && (
+              <button
+                type="submit"
+                className="wb-send-circle"
+                aria-label={sendLabel}
+                aria-busy={!!composer.sendingLabel}
+                title={
+                  composer.targetBusy
+                    ? `Queue for ${targetAgent?.name ?? "agent"} (Enter)`
+                    : "Send (Enter)"
+                }
+                disabled={!composer.canSend}
+              >
+                <WbIcon name={composer.targetBusy ? "tasks" : "send"} size={15} />
+              </button>
+            )}
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export function ComposerStops({ composer }: { composer: ComposerController }) {
+  return (
+    <>
+      {composer.othersRunning && (
+        <button
+          type="button"
+          className="wb-head-action"
+          aria-label="Stop all"
+          title="Interrupt all running turns"
+          onClick={composer.stopAll}
+        >
+          Stop all
+        </button>
+      )}
+      {composer.targetBusy && composer.targetAgent && (
+        <button
+          type="button"
+          className="wb-send-circle wb-stop-circle"
+          aria-label={`Stop ${composer.targetAgent.name}`}
+          title={`Interrupt ${composer.targetAgent.name}'s turn`}
+          onClick={composer.stopTarget}
+        >
+          <WbIcon name="stop" size={15} />
+        </button>
+      )}
+    </>
+  );
+}

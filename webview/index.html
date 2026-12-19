@@ -10,14 +10,32 @@
     <!-- Installable as a home-screen app: standalone display hides the browser
          chrome, the status bar overlays the page (safe-area insets in CSS). -->
     <link rel="manifest" href="manifest.webmanifest" />
-    <meta name="theme-color" content="#21252b" />
+    <meta name="theme-color" content="#181818" />
+    <style>
+      :root:has(#root:empty) {
+        background: #181818;
+      }
+      :root[data-theme="bloom"]:not([data-night="1"]):has(#root:empty) {
+        background: #f5f5fd;
+      }
+      @media (max-width: 768px), (max-height: 500px) {
+        :root:not(
+            [data-theme="one-dark"],
+            [data-theme="lagoon"],
+            [data-theme="ember"],
+            [data-night="1"]
+          ):has(#root:empty) {
+          background: #f5f5fd;
+        }
+      }
+    </style>
     <script>
       // Select the palette before the stylesheet paints, even while the app bundle loads.
       try {
         const prefs = JSON.parse(localStorage.getItem("agent-team.appearance"));
         const data = document.documentElement.dataset;
         if (typeof prefs?.theme === "string") data.theme = prefs.theme;
-        if (data.theme) {
+        if (prefs) {
           data.tone = [0, 1, 2, 3].includes(prefs.tone) ? prefs.tone : 0;
           data.night = prefs.night === true ? 1 : 0;
         }
@@ -26,10 +44,10 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="Agents" />
+    <meta name="apple-mobile-web-app-title" content="__APP_NAME__" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
-    <title>Agent Team</title>
+    <title>__APP_NAME__</title>
   </head>
   <body>
     <div id="root"></div>

@@ -1,10 +1,10 @@
 import type { Theme } from "../../appearance";
-import "./palettes.css";
 export const tones = ["Iris", "Jade", "Rose", "Amber"];
 export default {
   id: "bloom",
   name: "Bloom",
   order: 30,
+  defaultFor: "mobile",
   defaults: {
     font: { name: "Google Sans Flex", family: '"Google Sans Flex", system-ui, sans-serif' },
     size: 15,

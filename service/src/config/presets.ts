@@ -4,10 +4,12 @@ export interface AgentPreset {
   color: string;
 }
 
+// Avatar strings also appear as text in agent notices and older clients.
 export const AGENT_PRESETS: AgentPreset[] = [
-  { name: "Kisara", avatar: "avatars/Kisara.jpg", color: "#D8A0D8" },
-  { name: "Isla", avatar: "avatars/Isla.jpg", color: "#C0C0C0" },
-  { name: "Alice", avatar: "avatars/Alice.jpg", color: "#F0D264" },
+  { name: "Architect", avatar: "✦", color: "#8ab4f8" },
+  { name: "Builder", avatar: "⬡", color: "#9aa0a6" },
+  { name: "Reviewer", avatar: "△", color: "#81c995" },
+  { name: "Explorer", avatar: "⊙", color: "#fdd663" },
 ];
 
 export type Backend = "claude" | "codex" | "cursor" | "agy" | "qoder";

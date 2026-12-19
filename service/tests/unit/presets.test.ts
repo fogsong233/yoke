@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  AGENT_PRESETS,
   MODEL_OPTIONS,
   agyModelId,
   backendForModel,
@@ -12,6 +13,15 @@ import {
   supportsAdaptiveThinking,
   supportsFastMode,
 } from "../../src/config/presets";
+
+it("provides four engineering roles in the existing preset fields", () => {
+  expect(AGENT_PRESETS).toEqual([
+    { name: "Architect", avatar: "✦", color: "#8ab4f8" },
+    { name: "Builder", avatar: "⬡", color: "#9aa0a6" },
+    { name: "Reviewer", avatar: "△", color: "#81c995" },
+    { name: "Explorer", avatar: "⊙", color: "#fdd663" },
+  ]);
+});
 
 it("routes Qoder CN models without Claude options", () => {
   expect(MODEL_OPTIONS.find((m) => m.id === "qoder/auto")?.backend).toBe("qoder");
