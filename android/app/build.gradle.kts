@@ -1,8 +1,38 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application") version "8.5.2"
     id("org.jetbrains.kotlin.android") version "2.0.21"
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21"
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun signingValue(envName: String, propName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val releaseStorePath = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning =
+    !releaseStorePath.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
+val resolvedVersionName = providers.gradleProperty("versionName").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: "0.3.0"
+val resolvedVersionCode = providers.gradleProperty("versionCode").orNull
+    ?.toIntOrNull()
+    ?: 300
 
 android {
     namespace = "com.arteam.node"
@@ -13,8 +43,28 @@ android {
         applicationId = "com.arteam.node"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {
@@ -66,11 +116,31 @@ val codexBinary = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libco
 val checkCodexBinary by tasks.registering {
     doLast {
         if (!codexBinary.asFile.isFile) {
-            logger.warn("Building without Codex. Run node scripts/fetch-codex-android.mjs from the repository root to package the ARM64 runtime.")
+            val message = "Missing ARM64 Codex binary at ${codexBinary.asFile}. Run node scripts/fetch-codex-android.mjs from the repository root."
+            if (System.getenv("ANDROID_REQUIRE_CODEX") == "true") {
+                throw GradleException(message)
+            }
+            logger.warn("Building without Codex. $message")
+        }
+    }
+}
+
+val checkReleaseSigning by tasks.registering {
+    doLast {
+        if (System.getenv("ANDROID_REQUIRE_RELEASE_SIGNING") == "true") {
+            if (!hasReleaseSigning || !rootProject.file(releaseStorePath!!).isFile) {
+                throw GradleException("Release signing is required but keystore credentials or file are missing.")
+            }
         }
     }
 }
 
 tasks.named("preBuild") {
     dependsOn(checkCodexBinary)
+}
+
+tasks.configureEach {
+    if (name == "assembleRelease" || name == "bundleRelease") {
+        dependsOn(checkReleaseSigning)
+    }
 }
