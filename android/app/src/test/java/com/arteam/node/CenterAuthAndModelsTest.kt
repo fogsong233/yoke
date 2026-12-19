@@ -117,4 +117,59 @@ class CenterAuthAndModelsTest {
         assertEquals(listOf("gpt-5-codex"), phone.availableModels(models).map { it.id })
         assertEquals(3, pc.availableModels(models).size)
     }
+
+    @Test
+    fun remoteSettingsAndRawBytesEnforceOriginAndSettingsHeader() = runBlocking {
+        val server = MockWebServer()
+        var settingsGet: RecordedRequest? = null
+        var settingsPatch: RecordedRequest? = null
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when {
+                    request.path == "/api/settings?host=pc1" && request.method == "GET" -> {
+                        settingsGet = request
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"version":"v1","groups":[{"section":"projects","values":{"model":"gpt-5-codex"}}]}""",
+                        )
+                    }
+                    request.path == "/api/settings?host=pc1" && request.method == "PATCH" -> {
+                        settingsPatch = request
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"version":"v2","groups":[{"section":"projects","values":{"model":"claude-opus-5-5"}}]}""",
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        var stored: String? = null
+        val client = CenterClient(CenterCookieJar({ stored }, { stored = it }, FakeCipher()), Handler(Looper.getMainLooper()))
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            client.configure(CenterAddress.parse(origin))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val snap = client.fetchRemoteSettings("pc1").getOrThrow()
+            assertEquals("v1", snap.version)
+            assertEquals("gpt-5-codex", snap.group("projects")?.values?.get("model"))
+            assertEquals("settings", settingsGet?.getHeader("X-Agent-Team"))
+            assertEquals(origin, settingsGet?.getHeader("Origin"))
+
+            val changes = org.json.JSONArray().put(
+                org.json.JSONObject().put("section", "projects").put("values", org.json.JSONObject().put("model", "claude-opus-5-5")),
+            )
+            val updated = client.patchRemoteSettings("pc1", "v1", changes).getOrThrow()
+            assertEquals("v2", updated.version)
+            assertEquals("settings", settingsPatch?.getHeader("X-Agent-Team"))
+            assertEquals(origin, settingsPatch?.getHeader("Origin"))
+
+            // Cross-origin raw fetch must be rejected before hitting the network
+            val blocked = client.fetchRawBytes("https://evil.example/secret.pdf")
+            assertTrue(blocked.isFailure)
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
 }

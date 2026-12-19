@@ -1,6 +1,8 @@
 package com.arteam.node.ui.motion
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -46,9 +48,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlin.math.hypot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -417,3 +429,67 @@ internal fun parseHexColor(hex: String, fallback: Color): Color = runCatching {
         else -> fallback
     }
 }.getOrDefault(fallback)
+
+/**
+ * Custom radial circular reveal transition matching Bloom's web reveal() curve:
+ * cubic-bezier(0.2, 0.8, 0.2, 1), expanding from the last tapped point (or center).
+ */
+@Composable
+internal fun CircularRevealPulse(
+    triggerKey: Any,
+    origin: Offset?,
+    rippleColor: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val progress = remember { Animatable(1f) }
+    var lastKey by remember { mutableStateOf<Any?>(triggerKey) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(triggerKey) {
+        if (lastKey != triggerKey) {
+            lastKey = triggerKey
+            progress.snapTo(0f)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 440, easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)),
+            )
+        }
+    }
+
+    val p = progress.value
+    Box(
+        modifier = modifier
+            .onSizeChanged { containerSize = it }
+            .drawWithContent {
+                drawContent()
+                if (p < 0.999f && containerSize.width > 0 && containerSize.height > 0) {
+                    val cx = origin?.x ?: (size.width / 2f)
+                    val cy = origin?.y ?: (size.height / 2f)
+                    val maxR = hypot(
+                        maxOf(cx, size.width - cx),
+                        maxOf(cy, size.height - cy),
+                    )
+                    val radius = maxR * p
+                    val ringPath = Path().apply {
+                        addOval(Rect(cx - radius, cy - radius, cx + radius, cy + radius))
+                    }
+                    clipPath(ringPath) {
+                        drawCircle(
+                            color = rippleColor.copy(alpha = (1f - p) * 0.22f),
+                            radius = radius,
+                            center = Offset(cx, cy),
+                        )
+                    }
+                    drawCircle(
+                        color = rippleColor.copy(alpha = (1f - p) * 0.45f),
+                        radius = radius,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = (3.dp.toPx() * (1f - p)).coerceAtLeast(1f)),
+                    )
+                }
+            },
+    ) {
+        content()
+    }
+}

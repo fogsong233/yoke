@@ -120,8 +120,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -143,7 +146,9 @@ import com.arteam.node.client.RegisteredNode
 import com.arteam.node.client.RemoteSettingsSnapshot
 import com.arteam.node.client.ThemeMode
 import com.arteam.node.ui.markdown.MarkdownView
+import com.arteam.node.ui.motion.CircularRevealPulse
 import com.arteam.node.ui.panels.DownloadsScreen
+import com.arteam.node.ui.panels.RemoteSettingsEditor
 import com.arteam.node.ui.theme.BloomExpressiveTheme
 import com.arteam.node.ui.theme.LocalSemanticColors
 import com.arteam.node.ui.theme.SettingsDivider
@@ -672,109 +677,127 @@ private fun AppearanceSettingsPage(
     onUpdate: ((AppearancePrefs) -> AppearancePrefs) -> Unit,
     onBack: () -> Unit,
 ) {
-    SettingsSubScaffold("外观与显示", onBack) {
-        SettingsSectionHeader("主题模式")
-        SettingsGroupCard {
-            Box(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    ThemeMode.entries.forEachIndexed { idx, mode ->
-                        SegmentedButton(
-                            shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
-                            onClick = { onUpdate { it.copy(themeMode = mode) } },
-                            selected = prefs.themeMode == mode,
-                        ) { Text(mode.label) }
-                    }
-                }
-            }
-        }
-
-        SettingsSectionHeader("Bloom 色板")
-        SettingsGroupCard {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                BloomTone.entries.forEach { tone ->
-                    val selected = prefs.tone == tone && !prefs.dynamicColor
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.clickable { onUpdate { it.copy(tone = tone, dynamicColor = false) } },
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Color(tone.swatchHex))
-                                .border(
-                                    width = if (selected) 3.dp else 0.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                    shape = CircleShape,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White)
+    var revealOrigin by remember { mutableStateOf<Offset?>(null) }
+    val revealKey = "${prefs.tone.index}:${prefs.themeMode.wire}:${prefs.dynamicColor}"
+    CircularRevealPulse(
+        triggerKey = revealKey,
+        origin = revealOrigin,
+        rippleColor = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        SettingsSubScaffold("外观与显示", onBack) {
+            SettingsSectionHeader("主题模式")
+            SettingsGroupCard {
+                Box(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        ThemeMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
+                                onClick = { onUpdate { it.copy(themeMode = mode) } },
+                                selected = prefs.themeMode == mode,
+                            ) { Text(mode.label) }
                         }
-                        Text(
-                            tone.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        )
                     }
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+
+            SettingsSectionHeader("Bloom 色板")
+            SettingsGroupCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    BloomTone.entries.forEach { tone ->
+                        val selected = prefs.tone == tone && !prefs.dynamicColor
+                        var centerOffset by remember { mutableStateOf<Offset?>(null) }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInRoot()
+                                    centerOffset = Offset(pos.x + coords.size.width / 2f, pos.y + coords.size.height / 2f)
+                                }
+                                .clickable {
+                                    revealOrigin = centerOffset
+                                    onUpdate { it.copy(tone = tone, dynamicColor = false) }
+                                },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(tone.swatchHex))
+                                    .border(
+                                        width = if (selected) 3.dp else 0.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White)
+                            }
+                            Text(
+                                tone.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SettingsDivider()
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Material You 动态取色",
+                        summary = "从系统壁纸提取配色（Android 12+）",
+                        checked = prefs.dynamicColor,
+                        onCheckedChange = { checked -> onUpdate { it.copy(dynamicColor = checked) } },
+                    )
+                }
+            }
+
+            SettingsSectionHeader("阅读与交互")
+            SettingsGroupCard {
+                SettingsSliderRow(
+                    icon = Icons.Rounded.Tune,
+                    title = "阅读字号",
+                    valueLabel = "${prefs.readingSizeSp.toInt()}sp",
+                    value = prefs.readingSizeSp,
+                    valueRange = 13f..18f,
+                    steps = 4,
+                    onValueChange = { v -> onUpdate { it.copy(readingSizeSp = v) } },
+                )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = Icons.Rounded.AutoAwesome,
-                    title = "Material You 动态取色",
-                    summary = "从系统壁纸提取配色（Android 12+）",
-                    checked = prefs.dynamicColor,
-                    onCheckedChange = { checked -> onUpdate { it.copy(dynamicColor = checked) } },
+                    icon = Icons.Rounded.Layers,
+                    title = "紧凑消息间距",
+                    summary = "在同屏展示更多对话内容",
+                    checked = prefs.compactMode,
+                    onCheckedChange = { c -> onUpdate { it.copy(compactMode = c) } },
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Download,
+                    title = "流式输出自动滚底",
+                    summary = "处于底部时跟随最新回复滚动",
+                    checked = prefs.autoScroll,
+                    onCheckedChange = { c -> onUpdate { it.copy(autoScroll = c) } },
                 )
             }
-        }
 
-        SettingsSectionHeader("阅读与交互")
-        SettingsGroupCard {
-            SettingsSliderRow(
-                icon = Icons.Rounded.Tune,
-                title = "阅读字号",
-                valueLabel = "${prefs.readingSizeSp.toInt()}sp",
-                value = prefs.readingSizeSp,
-                valueRange = 13f..18f,
-                steps = 4,
-                onValueChange = { v -> onUpdate { it.copy(readingSizeSp = v) } },
-            )
-            SettingsDivider()
-            SettingsSwitchRow(
-                icon = Icons.Rounded.Layers,
-                title = "紧凑消息间距",
-                summary = "在同屏展示更多对话内容",
-                checked = prefs.compactMode,
-                onCheckedChange = { c -> onUpdate { it.copy(compactMode = c) } },
-            )
-            SettingsDivider()
-            SettingsSwitchRow(
-                icon = Icons.Rounded.Download,
-                title = "流式输出自动滚底",
-                summary = "处于底部时跟随最新回复滚动",
-                checked = prefs.autoScroll,
-                onCheckedChange = { c -> onUpdate { it.copy(autoScroll = c) } },
-            )
-        }
-
-        SettingsSectionHeader("实时预览")
-        Surface(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Box(Modifier.padding(16.dp)) {
-                MarkdownView(
-                    markdown = "**Bloom 原生渲染**：支持 `inline code`、**中文加粗** 与数学公式 \$E = mc^2\$。",
-                    selectable = false,
-                )
+            SettingsSectionHeader("实时预览")
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Box(Modifier.padding(16.dp)) {
+                    MarkdownView(
+                        markdown = "**Bloom 原生渲染**：支持 `inline code`、**中文加粗** 与数学公式 \$E = mc^2\$。",
+                        selectable = false,
+                    )
+                }
             }
         }
     }
@@ -788,20 +811,7 @@ private fun CenterGeneralSettingsPage(
 ) {
     val centerState by centerClient.state.collectAsState()
     val scope = rememberCoroutineScope()
-    var remoteSnapshot by remember { mutableStateOf<RemoteSettingsSnapshot?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(centerState.centerOrigin) {
-        if (centerState.centerOrigin != null) {
-            loading = true
-            centerClient.fetchRemoteSettings(null)
-                .onSuccess { remoteSnapshot = it; error = null }
-                .onFailure { error = it.message }
-            loading = false
-        }
-    }
 
     SettingsSubScaffold("Center 与工作区", onBack) {
         SettingsSectionHeader("当前连接")
@@ -814,29 +824,19 @@ private fun CenterGeneralSettingsPage(
                 enabled = false,
                 onClick = {},
             )
-            SettingsDivider()
-            val archiveVal = remoteSnapshot?.group("workspace")?.values?.get("archive_after_days")?.toString()
-                ?: centerState.archiveAfterDays.toString()
-            SettingsNavRow(
-                icon = Icons.Rounded.Tune,
-                title = "自动归档天数",
-                summary = if (archiveVal == "0") "已禁用" else "$archiveVal 天",
-                enabled = false,
-                onClick = {},
-            )
         }
 
-        if (loading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp))
-        }
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-        }
+        RemoteSettingsEditor(
+            centerClient = centerClient,
+            centerState = centerState,
+            initialHostId = null,
+        )
+
         statusMsg?.let {
             Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
         }
 
-        SettingsSectionHeader("模型与账号")
+        SettingsSectionHeader("会话与全局操作")
         SettingsGroupCard {
             SettingsNavRow(
                 icon = Icons.Rounded.Refresh,

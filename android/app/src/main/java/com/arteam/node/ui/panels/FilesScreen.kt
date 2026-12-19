@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -94,11 +95,28 @@ internal fun FilesScreen(
     var selectedDiffPath by remember { mutableStateOf<String?>(null) }
     var diffContent by remember { mutableStateOf<String?>(null) }
     var loadingDiff by remember { mutableStateOf(false) }
+    var pdfBytes by remember(workspace.id, currentPath) { mutableStateOf<ByteArray?>(null) }
+    var pdfError by remember(workspace.id, currentPath) { mutableStateOf<String?>(null) }
+    val isPdfPath = remember(currentPath) { currentPath.endsWith(".pdf", ignoreCase = true) }
 
     LaunchedEffect(workspace.id, currentPath, reloadTick) {
-        loadingFile = true
-        fileResult = client.fetchFile(workspace.id, currentPath, isProject = false)
-        loadingFile = false
+        if (isPdfPath) {
+            loadingFile = true
+            pdfError = null
+            val url = client.rawFileUrl(workspace.id, currentPath)
+            if (url != null) {
+                client.fetchRawBytes(url)
+                    .onSuccess { pdfBytes = it }
+                    .onFailure { pdfError = it.message ?: "无法加载 PDF" }
+            } else {
+                pdfError = "未配置 Center 地址"
+            }
+            loadingFile = false
+        } else {
+            loadingFile = true
+            fileResult = client.fetchFile(workspace.id, currentPath, isProject = false)
+            loadingFile = false
+        }
     }
 
     LaunchedEffect(tab, workspace.id, reloadTick) {
@@ -153,7 +171,7 @@ internal fun FilesScreen(
                     }
                 },
                 actions = {
-                    if (tab == 0 && fileResult != null && !fileResult!!.isDirectory && fileResult!!.error == null) {
+                    if (tab == 0 && (isPdfPath || (fileResult != null && !fileResult!!.isDirectory && fileResult!!.error == null))) {
                         val rawUrl = client.rawFileUrl(workspace.id, currentPath)
                         if (rawUrl != null) {
                             IconButton(onClick = {
@@ -206,6 +224,13 @@ internal fun FilesScreen(
                 val res = fileResult
                 when {
                     loadingFile -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    isPdfPath && pdfError != null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(pdfError!!, color = MaterialTheme.colorScheme.error)
+                    }
+                    isPdfPath && pdfBytes != null -> PdfViewerPane(
+                        pdfBytes = pdfBytes!!,
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                     res?.error != null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                         Text(res.error, color = MaterialTheme.colorScheme.error)
                     }

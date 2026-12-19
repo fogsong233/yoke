@@ -50,6 +50,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
@@ -57,11 +59,15 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Forward
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
@@ -74,15 +80,21 @@ import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SuggestionChip
@@ -91,6 +103,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -143,6 +156,7 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 internal data class PendingAttachment(val uri: Uri, val name: String)
 
@@ -164,10 +178,16 @@ internal fun ChatScreen(
     onNewChat: () -> Unit,
     onNewProject: () -> Unit,
     onLoadOlder: (String, Long) -> Unit,
+    onRefreshMessages: (String) -> Unit,
     onLoadMessageDetails: (String, String) -> Unit,
     onLoadSubagentEvents: (String, String, String) -> Unit,
     onCancelSubagent: (String, String, String) -> Unit,
-    onSendMessage: suspend (WorkspaceInfo, String, List<PendingAttachment>, String?) -> Boolean,
+    onSendMessage: suspend (WorkspaceInfo, String, List<PendingAttachment>, JSONObject?, String?) -> Boolean,
+    onForwardMessage: (String, String, String) -> Unit,
+    onAddAgent: (wsId: String, name: String, model: String, avatar: String, color: String, effort: String?) -> Unit,
+    onRemoveAgent: (wsId: String, agentId: String) -> Unit,
+    onClearContext: (wsId: String, agentId: String) -> Unit,
+    onCancelWakeup: (wsId: String, agentId: String) -> Unit,
     onInterrupt: (String, String?) -> Unit,
     onAbort: (String, String?) -> Unit,
     onCancelQueued: (String, String) -> Unit,
@@ -178,6 +198,10 @@ internal fun ChatScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var attachments by remember(workspace?.id) { mutableStateOf<List<PendingAttachment>>(emptyList()) }
+    var quotedMessage by remember(workspace?.id) { mutableStateOf<ChatMessage?>(null) }
+    var actionTarget by remember(workspace?.id) { mutableStateOf<ChatMessage?>(null) }
+    var showAgentsSheet by remember(workspace?.id) { mutableStateOf(false) }
+    var refreshing by remember(workspace?.id) { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showSentRail by remember(workspace?.id) { mutableStateOf(false) }
@@ -303,6 +327,11 @@ internal fun ChatScreen(
                                 onClick = { menuExpanded = false; onOpenDownloads() },
                             )
                             if (workspace != null) {
+                                DropdownMenuItem(
+                                    text = { Text("管理 Agents (${workspace.agents.size})") },
+                                    leadingIcon = { Icon(Icons.Rounded.Group, contentDescription = null) },
+                                    onClick = { menuExpanded = false; showAgentsSheet = true },
+                                )
                                 if (workspace.isBusy) {
                                     DropdownMenuItem(
                                         text = { Text("强制终止当前回合") },
@@ -339,8 +368,10 @@ internal fun ChatScreen(
                     state = state,
                     draft = draftText,
                     attachments = attachments,
+                    quotedMessage = quotedMessage,
                     sending = sending,
                     onDraftChange = onDraftChange,
+                    onClearQuote = { quotedMessage = null },
                     onPickImages = { imagePicker.launch(arrayOf("image/*")) },
                     onRemoveAttachment = { target -> attachments = attachments.filterNot { it.uri == target.uri } },
                     onSend = {
@@ -348,13 +379,20 @@ internal fun ChatScreen(
                         val text = draftText.trim()
                         val files = attachments
                         if (text.isEmpty() && files.isEmpty()) return@ChatComposer
+                        val quoteJson = quotedMessage?.let {
+                            JSONObject()
+                                .put("messageId", it.id)
+                                .put("agentId", it.agentId ?: JSONObject.NULL)
+                                .put("content", it.content.take(1200))
+                        }
                         sending = true
                         scope.launch {
-                            val ok = onSendMessage(workspace, draftText, files, null)
+                            val ok = onSendMessage(workspace, draftText, files, quoteJson, null)
                             sending = false
                             if (ok) {
                                 onDraftChange("")
                                 attachments = emptyList()
+                                quotedMessage = null
                             } else {
                                 Toast.makeText(context, "发送失败，请检查网络后重试", Toast.LENGTH_SHORT).show()
                             }
@@ -364,13 +402,20 @@ internal fun ChatScreen(
                         if (sending) return@ChatComposer
                         val text = draftText.trim()
                         if (text.isEmpty() && attachments.isEmpty()) return@ChatComposer
+                        val quoteJson = quotedMessage?.let {
+                            JSONObject()
+                                .put("messageId", it.id)
+                                .put("agentId", it.agentId ?: JSONObject.NULL)
+                                .put("content", it.content.take(1200))
+                        }
                         sending = true
                         scope.launch {
-                            val ok = onSendMessage(workspace, draftText, attachments, "steer")
+                            val ok = onSendMessage(workspace, draftText, attachments, quoteJson, "steer")
                             sending = false
                             if (ok) {
                                 onDraftChange("")
                                 attachments = emptyList()
+                                quotedMessage = null
                             }
                         }
                     },
@@ -416,6 +461,18 @@ internal fun ChatScreen(
                     )
                 }
                 Box(modifier = Modifier.fillMaxSize().then(swipeModifier)) {
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = {
+                        refreshing = true
+                        onRefreshMessages(workspace.id)
+                        scope.launch {
+                            delay(650L)
+                            refreshing = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -484,6 +541,7 @@ internal fun ChatScreen(
                                 onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
                                 onDownloadUrl = onDownloadUrl,
                                 onCopied = { holdFeedback = "已复制消息" },
+                                onLongPressActions = { actionTarget = msg },
                             )
                             "system" -> SystemMessageBanner(msg)
                             else -> AgentMessageCard(
@@ -501,9 +559,11 @@ internal fun ChatScreen(
                                     onCancelSubagent(workspace.id, msg.agentId ?: defaultAgent?.id.orEmpty(), taskId)
                                 },
                                 onCopied = { holdFeedback = "已复制回复" },
+                                onLongPressActions = { actionTarget = msg },
                             )
                         }
                     }
+                }
                 }
 
                 // Bloom signature swipe-left Sent Messages quick-jump overlay
@@ -613,6 +673,41 @@ internal fun ChatScreen(
             }
         }
     }
+
+    // Long-press Message Action Sheet (Copy / Quote / Forward)
+    actionTarget?.let { target ->
+        if (workspace != null) {
+            MessageActionSheet(
+                message = target,
+                agents = workspace.agents,
+                onCopy = {
+                    copyToClipboard(context, "消息", target.content)
+                    holdFeedback = "已复制"
+                },
+                onQuote = { quotedMessage = target },
+                onForward = { targetAgentId ->
+                    onForwardMessage(workspace.id, target.id, targetAgentId)
+                    holdFeedback = "已转发"
+                },
+                onDismiss = { actionTarget = null },
+            )
+        }
+    }
+
+    // Manage Workspace Agents Sheet
+    if (showAgentsSheet && workspace != null) {
+        ManageAgentsSheet(
+            workspace = workspace,
+            state = state,
+            onAddAgent = { name, model, avatar, color, effort ->
+                onAddAgent(workspace.id, name, model, avatar, color, effort)
+            },
+            onRemoveAgent = { agentId -> onRemoveAgent(workspace.id, agentId) },
+            onClearContext = { agentId -> onClearContext(workspace.id, agentId) },
+            onCancelWakeup = { agentId -> onCancelWakeup(workspace.id, agentId) },
+            onDismiss = { showAgentsSheet = false },
+        )
+    }
 }
 
 @Composable
@@ -683,6 +778,7 @@ private fun UserMessageBubble(
     onCancelQueued: () -> Unit,
     onDownloadUrl: (String, String?) -> Unit,
     onCopied: () -> Unit,
+    onLongPressActions: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -706,8 +802,7 @@ private fun UserMessageBubble(
                     onClick = {},
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        copyToClipboard(context, "消息", message.content)
-                        onCopied()
+                        onLongPressActions()
                     },
                 ),
             shape = RoundedCornerShape(topStart = 22.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
@@ -784,6 +879,7 @@ private fun AgentMessageCard(
     onLoadSubagent: (String) -> Unit,
     onCancelSubagent: (String) -> Unit,
     onCopied: () -> Unit,
+    onLongPressActions: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -836,6 +932,12 @@ private fun AgentMessageCard(
                 )
             }
             if (message.content.isNotBlank()) {
+                IconButton(
+                    onClick = onLongPressActions,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "操作", modifier = Modifier.size(16.dp))
+                }
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1223,8 +1325,10 @@ private fun ChatComposer(
     state: CenterUiState,
     draft: String,
     attachments: List<PendingAttachment>,
+    quotedMessage: ChatMessage?,
     sending: Boolean,
     onDraftChange: (String) -> Unit,
+    onClearQuote: () -> Unit,
     onPickImages: () -> Unit,
     onRemoveAttachment: (PendingAttachment) -> Unit,
     onSend: () -> Unit,
@@ -1282,6 +1386,36 @@ private fun ChatComposer(
                             onClick = { onDraftChange(draft + agent.name + " ") },
                             label = { Text("@${agent.name}") },
                         )
+                    }
+                }
+            }
+
+            // Quoted message preview strip
+            AnimatedVisibility(visible = quotedMessage != null) {
+                quotedMessage?.let { qm ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.FormatQuote, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = qm.content.replace('\n', ' '),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = onClearQuote, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "取消引用", modifier = Modifier.size(14.dp))
+                            }
+                        }
                     }
                 }
             }
@@ -1384,4 +1518,129 @@ private fun formatDuration(ms: Long): String = when {
     ms < 1000L -> "${ms}ms"
     ms < 60_000L -> "${ms / 1000}s"
     else -> "${ms / 60_000}m ${(ms % 60_000) / 1000}s"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageActionSheet(
+    message: ChatMessage,
+    agents: List<AgentInfo>,
+    onCopy: () -> Unit,
+    onQuote: () -> Unit,
+    onForward: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+            ListItem(
+                modifier = Modifier.clickable { onCopy(); onDismiss() },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                leadingContent = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                headlineContent = { Text("复制 Markdown 原文") },
+            )
+            ListItem(
+                modifier = Modifier.clickable { onQuote(); onDismiss() },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                leadingContent = { Icon(Icons.Rounded.FormatQuote, contentDescription = null) },
+                headlineContent = { Text("引用并回复") },
+            )
+            val targets = agents.filter { it.id != message.agentId }
+            if (targets.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                Text(
+                    text = "转发给其他 Agent",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                targets.forEach { ag ->
+                    ListItem(
+                        modifier = Modifier.clickable { onForward(ag.id); onDismiss() },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        leadingContent = { Icon(Icons.Rounded.Forward, contentDescription = null) },
+                        headlineContent = { Text(ag.name) },
+                        supportingContent = { Text(ag.model.substringAfterLast('/')) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun ManageAgentsSheet(
+    workspace: WorkspaceInfo,
+    state: CenterUiState,
+    onAddAgent: (name: String, model: String, avatar: String, color: String, effort: String?) -> Unit,
+    onRemoveAgent: (String) -> Unit,
+    onClearContext: (String) -> Unit,
+    onCancelWakeup: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val host = state.hostById(workspace.hostId)
+    val models = remember(host, state.models) { host?.availableModels(state.models) ?: state.models }
+    var adding by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf(state.presets.firstOrNull()?.name ?: "Helper") }
+    var modelId by remember(models) { mutableStateOf(models.firstOrNull()?.id.orEmpty()) }
+    var effort by remember(modelId) { mutableStateOf(models.firstOrNull { it.id == modelId }?.defaultEffort) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("会话 Agents (${workspace.agents.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (!workspace.task) {
+                    FilledTonalButton(onClick = { adding = !adding }) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (adding) "收起" else "添加")
+                    }
+                }
+            }
+            workspace.agents.forEach { ag ->
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BloomAgentOrb(ag.avatar, parseHexColor(ag.color, MaterialTheme.colorScheme.primary), ag.state, size = 32.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(ag.name + if (ag.isDefault) " · 默认" else "", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(ag.model.substringAfterLast('/') + (ag.effort?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        ag.wake?.let {
+                            TextButton(onClick = { onCancelWakeup(ag.id) }) { Text("取消唤醒", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        TextButton(onClick = { onClearContext(ag.id) }) { Text("清上下文", style = MaterialTheme.typography.labelSmall) }
+                        if (!ag.isDefault && workspace.agents.size > 1) {
+                            IconButton(onClick = { onRemoveAgent(ag.id) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "移除", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(visible = adding) {
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            models.take(10).forEach { m ->
+                                FilterChip(selected = modelId == m.id, onClick = { modelId = m.id }, label = { Text(m.label) })
+                            }
+                        }
+                        Button(
+                            enabled = name.isNotBlank() && modelId.isNotBlank(),
+                            onClick = {
+                                val preset = state.presets.firstOrNull { it.name == name } ?: state.presets.firstOrNull()
+                                onAddAgent(name.trim(), modelId, preset?.avatar ?: "✦", preset?.color ?: "#8ab4f8", effort)
+                                adding = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("添加到会话") }
+                    }
+                }
+            }
+        }
+    }
 }

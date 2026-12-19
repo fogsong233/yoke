@@ -324,10 +324,11 @@ internal class MainActivity : ComponentActivity() {
                                                     onNewChat = { newChatProjectId = null; showNewChat = true },
                                                     onNewProject = { showNewProject = true },
                                                     onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
+                                                    onRefreshMessages = { wsId -> centerClient.loadMessages(wsId) },
                                                     onLoadMessageDetails = centerClient::loadMessageDetails,
                                                     onLoadSubagentEvents = centerClient::loadSubagentEvents,
                                                     onCancelSubagent = centerClient::cancelSubagent,
-                                                    onSendMessage = { ws, text, atts, mode ->
+                                                    onSendMessage = { ws, text, atts, quote, mode ->
                                                         val uploaded = ArrayList<MessageImage>()
                                                         for (att in atts) {
                                                             val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
@@ -337,8 +338,13 @@ internal class MainActivity : ComponentActivity() {
                                                             }
                                                             uploaded.add(img)
                                                         }
-                                                        centerClient.sendMessage(ws.id, text, images = uploaded, deliveryMode = mode)
+                                                        centerClient.sendMessage(ws.id, text, images = uploaded, quote = quote, deliveryMode = mode)
                                                     },
+                                                    onForwardMessage = centerClient::forwardMessage,
+                                                    onAddAgent = centerClient::addAgent,
+                                                    onRemoveAgent = centerClient::removeAgent,
+                                                    onClearContext = centerClient::clearContext,
+                                                    onCancelWakeup = centerClient::cancelWakeup,
                                                     onInterrupt = centerClient::interrupt,
                                                     onAbort = centerClient::abort,
                                                     onCancelQueued = centerClient::cancelQueued,

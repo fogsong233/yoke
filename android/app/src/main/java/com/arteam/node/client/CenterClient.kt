@@ -883,6 +883,7 @@ internal class CenterClient(
         content: String,
         target: String? = null,
         images: List<MessageImage> = emptyList(),
+        quote: JSONObject? = null,
         deliveryMode: String? = null,
     ): Boolean {
         val payload = JSONObject()
@@ -891,12 +892,33 @@ internal class CenterClient(
             .put("content", content)
         if (!target.isNullOrBlank()) payload.put("target", target)
         if (images.isNotEmpty()) payload.put("images", JSONArray(images.map(MessageImage::toJson)))
+        if (quote != null) payload.put("quote", quote)
         if (deliveryMode == "queue") payload.put("delivery", "queue")
         if (sendAckSupported) payload.put("clientId", UUID.randomUUID().toString())
         val ok = sendJson(payload)
         if (!ok) mutableState.update { it.copy(lastError = "未连接，消息未发送") }
         return ok
     }
+
+    fun forwardMessage(wsId: String, messageId: String, targetAgentId: String) =
+        sendJson(
+            JSONObject()
+                .put("type", "forward_message")
+                .put("workspaceId", wsId)
+                .put("messageId", messageId)
+                .put("targetAgentId", targetAgentId),
+        )
+
+    fun promoteTask(wsId: String, name: String) =
+        sendJson(JSONObject().put("type", "promote_task").put("workspaceId", wsId).put("name", name))
+
+    fun setDefaultAccount(account: String?, hostId: String? = null) =
+        sendJson(
+            JSONObject()
+                .put("type", "set_default_account")
+                .put("account", account ?: JSONObject.NULL)
+                .apply { if (!hostId.isNullOrBlank()) put("hostId", hostId) },
+        )
 
     fun abort(wsId: String, agentId: String? = null) =
         sendJson(JSONObject().put("type", "abort").put("workspaceId", wsId).apply { agentId?.let { put("agentId", it) } })
@@ -1183,6 +1205,25 @@ internal class CenterClient(
         val encPath = URLEncoder.encode(path, "UTF-8")
         return "${target.origin}/api/file/raw?$key=$encId&path=$encPath"
     }
+
+    suspend fun fetchRawBytes(url: String, maxBytes: Int = 24 * 1024 * 1024): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val target = address ?: error("未配置 Center 地址")
+                val parsed = CenterAddress.parse(url) ?: error("无效地址")
+                require(parsed.origin == target.origin) { "仅允许读取当前 Center 同源资源" }
+                val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val body = resp.body ?: error("空响应体")
+                    val declared = body.contentLength()
+                    require(declared <= maxBytes) { "文件过大，请直接下载查看" }
+                    val bytes = body.bytes()
+                    require(bytes.size <= maxBytes) { "文件过大，请直接下载查看" }
+                    bytes
+                }
+            }
+        }
 
     suspend fun fetchDiffList(workspaceId: String): Result<List<GitChangedFile>> = withContext(Dispatchers.IO) {
         runCatching {
