@@ -1,7 +1,7 @@
 import type { FileTarget } from "../../../service/src/protocol/shares";
 import { fileQuery } from "./file-target";
 import { MultiplexPeer } from "../../../service/src/transport/multiplex";
-import { receivePeerPacket } from "../../../service/src/transport/peer-packet";
+import { encodePeerPacket, receivePeerPacket } from "../../../service/src/transport/peer-packet";
 import type { RtcFactory } from "../../../service/src/transport/peer";
 import { PeerPool, untilAborted } from "../../../service/src/transport/pool";
 import { channelClient, peerId } from "../../../service/src/transport/pooled-client";
@@ -13,11 +13,15 @@ import { connectPooledSurface, type ConnectSurfacePeer } from "../surface/transp
 type BrowserPath = Pick<MultiplexPeer, "route" | "available" | "open" | "close"> & {
   id: string;
   connection: RTCPeerConnection;
+  media?: MediaStream;
+  onMedia?: (listener: (stream: MediaStream | null) => void) => () => void;
 };
 type KnownWorkspace = { id: string; hostId: string; archivedAt?: number | null };
 type PeerTarget = FileTarget | { surfaceHost: string };
+type MediaOffer = { media: "av" | "video"; surfaceId: string };
 let workspaces = new Map<string, string>();
 let devices = new Set<string>();
+let mediaDevices = new Set<string>();
 let centerOnline = false;
 let page: string | undefined;
 const pool = new PeerPool<string, BrowserPath>();
@@ -34,13 +38,16 @@ export function peerClientHeaders() {
 
 export function syncPeerWorkspaces(
   list: KnownWorkspace[],
-  hosts: { id: string; connected: boolean }[],
+  hosts: { id: string; connected: boolean; peerMedia?: true }[],
   online: boolean,
 ) {
   workspaces = new Map(list.filter((w) => !w.archivedAt).map((w) => [w.id, w.hostId]));
   const present = new Set(hosts.filter((host) => host.connected).map((host) => host.id));
   for (const host of devices) if (!present.has(host)) unsupported.delete(host);
   devices = present;
+  mediaDevices = new Set(
+    hosts.filter((host) => host.connected && host.peerMedia === true).map((host) => host.id),
+  );
   centerOnline = online;
 }
 
@@ -124,13 +131,92 @@ async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, 
       message ?? (response.status === 401 ? "Sign in again." : "Peer negotiation failed"),
     );
   }
-  const reply = parsePeerReply(JSON.parse(raw));
+  const reply = parsePeerReply(JSON.parse(raw), request.op === "offer" && Boolean(request.media));
   if (reply.op === "unsupported" && request.op === "offer") throw new PeerUnsupported();
   if (reply.op === "lost") throw new StaleConnection();
   return reply;
 }
 
-function dial(ws: PeerTarget, host: string) {
+function attachMediaTracker(connection: RTCPeerConnection) {
+  if (typeof MediaStream === "undefined") return;
+  const mediaStream = new MediaStream();
+  const listeners = new Set<(stream: MediaStream | null) => void>();
+  const trackCleanups = new Map<MediaStreamTrack, () => void>();
+  let lastSignature = "";
+  let closed = false;
+
+  const current = () => {
+    const tracks = mediaStream.getTracks();
+    return tracks.some((t) => t.readyState !== "ended") ? mediaStream : null;
+  };
+  const emit = () => {
+    if (closed) return;
+    for (const track of [...mediaStream.getTracks()]) {
+      if (track.readyState === "ended") {
+        mediaStream.removeTrack(track);
+        trackCleanups.get(track)?.();
+        trackCleanups.delete(track);
+      }
+    }
+    const tracks = mediaStream.getTracks();
+    const signature = tracks
+      .map((t) => `${t.id}:${t.kind}:${t.readyState}:${t.muted}`)
+      .sort()
+      .join("|");
+    if (signature === lastSignature) return;
+    lastSignature = signature;
+    const active = current();
+    for (const listener of listeners) listener(active);
+  };
+  const addTrack = (track: MediaStreamTrack) => {
+    if (closed || trackCleanups.has(track) || track.readyState === "ended") return;
+    mediaStream.addTrack(track);
+    const changed = () => emit();
+    track.addEventListener("unmute", changed);
+    track.addEventListener("mute", changed);
+    track.addEventListener("ended", changed);
+    trackCleanups.set(track, () => {
+      track.removeEventListener("unmute", changed);
+      track.removeEventListener("mute", changed);
+      track.removeEventListener("ended", changed);
+    });
+    emit();
+  };
+  connection.ontrack = (event) => {
+    if (event.track) addTrack(event.track);
+    for (const stream of event.streams ?? []) {
+      for (const track of stream.getTracks()) addTrack(track);
+    }
+  };
+  return {
+    get media() {
+      return current() ?? undefined;
+    },
+    onMedia(listener: (stream: MediaStream | null) => void) {
+      listeners.add(listener);
+      const active = current();
+      if (active) listener(active);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      connection.ontrack = null;
+      for (const [track, cleanup] of trackCleanups) {
+        cleanup();
+        mediaStream.removeTrack(track);
+      }
+      trackCleanups.clear();
+      lastSignature = "";
+      for (const listener of listeners) listener(null);
+      listeners.clear();
+    },
+  };
+}
+
+function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
   const isSurface = typeof ws !== "string" && "surfaceHost" in ws;
   async function connect(
     route: Route,
@@ -140,6 +226,7 @@ function dial(ws: PeerTarget, host: string) {
     if (!isSurface && unsupported.has(host)) throw new PeerUnsupported();
     const id = peerId();
     let peer: MultiplexPeer | undefined;
+    let mediaTracker: ReturnType<typeof attachMediaTracker>;
     let connected = false;
     let closing = false;
     const stop = () => {
@@ -153,16 +240,21 @@ function dial(ws: PeerTarget, host: string) {
       void post(workspace, { op: "close", link: id }, undefined, true).catch(() => undefined);
     };
     try {
-      const reply = await post(ws, { op: "offer", link: id, route }, signal);
+      const offer: PeerRequest = mediaOffer
+        ? { op: "offer", link: id, route, media: mediaOffer.media, surfaceId: mediaOffer.surfaceId }
+        : { op: "offer", link: id, route };
+      const reply = await post(ws, offer, signal);
       if (reply.op !== "description") throw Error("Invalid peer offer");
       let connection!: RTCPeerConnection;
       const browser: RtcFactory = (config) => {
         connection = new RTCPeerConnection(config);
+        if (mediaOffer) mediaTracker = attachMediaTracker(connection);
         return connection as unknown as ReturnType<RtcFactory>;
       };
       peer = new MultiplexPeer(browser, route, reply.servers, () => {
+        mediaTracker?.close();
         stop();
-        if (connected && !closing && route === "direct") {
+        if (!mediaOffer && connected && !closing && route === "direct") {
           setTimeout(() => focused.get(host)?.warm(), 500);
         }
       });
@@ -180,20 +272,27 @@ function dial(ws: PeerTarget, host: string) {
       }
       connected = true;
       const link = peer;
+      const tracker = mediaTracker;
       return {
         id,
         connection,
         route,
+        get media() {
+          return tracker?.media;
+        },
+        onMedia: tracker ? (listener) => tracker.onMedia(listener) : undefined,
         get available() {
           return link.available;
         },
         open: (label, ended, respond) => link.open(label, ended, respond),
         close() {
           closing = true;
+          tracker?.close();
           link.close();
         },
       };
     } catch (error) {
+      mediaTracker?.close();
       if (peer) peer.close();
       else if (!(error instanceof PeerUnsupported)) stop();
       if (!isSurface && error instanceof PeerUnsupported) unsupported.add(host);
@@ -241,10 +340,85 @@ const pooledSurface = connectPooledSurface<BrowserPath>(
     }
   },
 );
-export const connectSurfacePeer: ConnectSurfacePeer = (target, receive, lost, signal) =>
-  typeof RTCPeerConnection === "undefined"
-    ? Promise.reject(new PeerUnsupported())
-    : pooledSurface(target, receive, lost, signal);
+
+async function connectSurfaceMedia(
+  target: Parameters<ConnectSurfacePeer>[0],
+  receive: Parameters<ConnectSurfacePeer>[1],
+  disconnected: Parameters<ConnectSurfacePeer>[2],
+  signal: AbortSignal,
+  mediaOffer: MediaOffer,
+) {
+  const mediaPool = new PeerPool<string, BrowserPath>();
+  const lease = mediaPool.acquire(
+    target.hostId,
+    dial({ surfaceHost: target.hostId }, target.hostId, mediaOffer),
+  );
+  let closed = false;
+  let offMedia: (() => void) | undefined;
+  let channel: ReturnType<BrowserPath["open"]> | undefined;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    signal.removeEventListener("abort", close);
+    channel?.close();
+    lease.close();
+    mediaPool.close();
+    offMedia?.();
+    offMedia = undefined;
+  };
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    const path = await lease.ready(undefined, signal);
+    const label = peerId();
+    channel = path.open(
+      label,
+      () => {
+        if (!closed) disconnected();
+      },
+      receivePeerPacket(receive),
+    );
+    await untilAborted(channel.ready(), signal);
+    signal.throwIfAborted();
+    const activeChannel = channel;
+    return {
+      route: path.route,
+      ref: { page: peerClientHeaders()[peerClientHeader], link: path.id, channel: label },
+      get media() {
+        return path.media;
+      },
+      onMedia(listener: (stream: MediaStream | null) => void) {
+        offMedia?.();
+        const detach = path.onMedia?.(listener);
+        offMedia = detach;
+        return () => {
+          detach?.();
+          if (offMedia === detach) offMedia = undefined;
+        };
+      },
+      sendInput(packet: object) {
+        if (closed || !path.available || !activeChannel.available) return false;
+        const encoded = encodePeerPacket(packet);
+        if (!encoded) return false;
+        return activeChannel.notify(encoded);
+      },
+      close,
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export const connectSurfacePeer: ConnectSurfacePeer = (target, receive, lost, signal, options) => {
+  if (typeof RTCPeerConnection === "undefined") return Promise.reject(new PeerUnsupported());
+  const wantsMedia = Boolean(options?.stream) || mediaDevices.has(target.hostId);
+  if (wantsMedia)
+    return connectSurfaceMedia(target, receive, lost, signal, {
+      media: options?.stream ?? "av",
+      surfaceId: target.surfaceId,
+    });
+  return pooledSurface(target, receive, lost, signal);
+};
 
 export function focusPeer(ws: FileTarget, host: string) {
   if (typeof RTCPeerConnection === "undefined") return;

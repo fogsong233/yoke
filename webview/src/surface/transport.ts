@@ -40,7 +40,7 @@ type FrameHistory = {
 };
 type WatchEvents = {
   receive: ReceiveWatch;
-  snapshotState(): Pick<SurfaceInfo, "projection"> & { revision: number };
+  snapshotState(): Pick<SurfaceInfo, "projection" | "stream"> & { revision: number };
   acceptsState: (state: SurfaceState) => boolean;
   receiveFrame: (frame: Frame, history: FrameHistory, snapshotRevision?: number) => void;
 };
@@ -83,9 +83,12 @@ export interface SurfaceCenter {
   subscribe(receive: ReceivePacket, connectionChanged: (online: boolean) => void): () => void;
 }
 
-type SurfacePeer = {
+export type SurfacePeer = {
   route: Exclude<SurfaceRouteTier, "server">;
   ref?: SurfacePeerRef;
+  media?: MediaStream;
+  onMedia?: (listener: (stream: MediaStream | null) => void) => (() => void) | void;
+  sendInput?: (packet: Extract<SurfaceRequest, { type: "surface_human_input" }>) => boolean;
   close(): void;
 };
 
@@ -94,6 +97,7 @@ export type ConnectSurfacePeer = (
   receive: ReceivePacket,
   disconnected: () => void,
   signal: AbortSignal,
+  options?: { stream?: "av" | "video" },
 ) => Promise<SurfacePeer>;
 
 export function connectPooledSurface<Path extends PooledPath>(
@@ -220,13 +224,26 @@ function receiveMedia(
   };
 }
 
+function mediaEvent(stream: MediaStream | null): Extract<SurfaceEvent, { type: "media" }> {
+  const tracks = stream?.getTracks?.() ?? [];
+  const hasVideo = tracks.some((track) => track.kind === "video" && track.readyState !== "ended");
+  const hasAudio = tracks.some((track) => track.kind === "audio" && track.readyState !== "ended");
+  return { type: "media", stream: hasVideo || hasAudio ? stream : null, hasVideo, hasAudio };
+}
+
 function watchRemote(
   { center, connectPeer, connection }: RouteOptions,
   target: SurfaceTarget,
   events: WatchEvents,
   { nativeControl, media }: SurfaceDedupers,
+  initialStream?: "av" | "video",
 ): OpenWatch {
-  type Attempt = { controller: AbortController; connection?: SurfacePeer; lost(): void };
+  type Attempt = {
+    controller: AbortController;
+    connection?: SurfacePeer;
+    offMedia?: () => void;
+    lost(): void;
+  };
   const { receive, acceptsState } = events;
   const { deduper: control } = connection.control(target);
   const deliverMedia = receiveMedia(events, media);
@@ -242,6 +259,9 @@ function watchRemote(
   function stopPeer() {
     const attempt = peer;
     peer = undefined;
+    attempt?.offMedia?.();
+    if (attempt?.connection?.media || attempt?.connection?.onMedia)
+      receive({ type: "media", stream: null, hasVideo: false, hasAudio: false });
     attempt?.controller.abort();
     attempt?.connection?.close();
   }
@@ -427,7 +447,8 @@ function watchRemote(
     void Promise.resolve()
       .then(() => {
         signal.throwIfAborted();
-        return connectPeer(target, decodePeer, lost, signal);
+        const stream = events.snapshotState().stream ?? initialStream;
+        return connectPeer(target, decodePeer, lost, signal, stream ? { stream } : undefined);
       })
       .then((connection) => {
         if (peer !== attempt) {
@@ -435,6 +456,15 @@ function watchRemote(
           return;
         }
         attempt.connection = connection;
+        if (connection.onMedia) {
+          const forward = (stream: MediaStream | null) => {
+            if (peer === attempt && !closed) receive(mediaEvent(stream));
+          };
+          const cleanup = connection.onMedia(forward);
+          if (typeof cleanup === "function") attempt.offMedia = cleanup;
+        } else if (connection.media) {
+          receive(mediaEvent(connection.media));
+        }
         advertise(connection.route);
       })
       .catch(lost);
@@ -468,6 +498,18 @@ function watchRemote(
       )
         return false;
       if (action.type === "surface_list") return queryState(receive);
+      if (
+        action.type === "surface_human_input" &&
+        tier &&
+        tier !== "server" &&
+        peer?.connection?.sendInput
+      ) {
+        try {
+          if (peer.connection.sendInput({ ...action, ...target })) return true;
+        } catch {
+          // Fall through to the authoritative Center WebSocket channel.
+        }
+      }
       if (write(controlRequest(target, action))) return true;
       if (action.type === "surface_lease_revoke") {
         unwatch();
@@ -494,12 +536,14 @@ function openSurfaceWatch(
   options: RouteOptions,
   target: SurfaceTarget,
   events: WatchEvents,
+  initialStream?: "av" | "video",
 ): OpenWatch {
   const { receive, acceptsState } = events;
   const dedupers = { nativeControl: surfaceDeduper(), media: surfaceDeduper() };
   const deliverMedia = receiveMedia(events, dedupers.media);
   const node = options.localNode === undefined ? detectLocalNode() : options.localNode;
-  if (!node || node.hostId !== target.hostId) return watchRemote(options, target, events, dedupers);
+  if (!node || node.hostId !== target.hostId)
+    return watchRemote(options, target, events, dedupers, initialStream);
 
   let closed = false;
   let remote: OpenWatch | undefined;
@@ -548,7 +592,7 @@ function openSurfaceWatch(
         receive({ type: "disconnected" });
         if (closed) return;
         if (bridge && loopback) startLocal(undefined, loopback);
-        else remote = watchRemote(options, target, events, dedupers);
+        else remote = watchRemote(options, target, events, dedupers, initialStream);
       },
     };
     local = attempt;
@@ -856,13 +900,22 @@ function shareWatch(
 
   function start() {
     try {
-      const opened = openSurfaceWatch(options, target, {
-        receive: publish,
-        snapshotState: () => ({ projection: geometry?.projection, revision }),
-        acceptsState: ({ surface, geometryEpoch: epoch }) =>
-          control.acceptsState(surface) && !olderGeometry(epoch),
-        receiveFrame,
-      });
+      const opened = openSurfaceWatch(
+        options,
+        target,
+        {
+          receive: publish,
+          snapshotState: () => ({
+            projection: geometry?.projection,
+            stream: geometry?.stream,
+            revision,
+          }),
+          acceptsState: ({ surface, geometryEpoch: epoch }) =>
+            control.acceptsState(surface) && !olderGeometry(epoch),
+          receiveFrame,
+        },
+        geometry?.stream,
+      );
       if (viewers.size) watch = opened;
       else opened.close();
     } catch {

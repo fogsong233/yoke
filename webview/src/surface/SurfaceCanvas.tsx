@@ -146,11 +146,14 @@ function dragDistance(gesture: Gesture, x: number, y: number) {
 export function SurfaceCanvas({
   size,
   frame,
+  media,
+  muted = true,
   overlay,
   title,
   leaseId,
   sendInput,
   imageLoaded,
+  videoReady,
   placeholder,
 }: {
   size: Size;
@@ -161,24 +164,60 @@ export function SurfaceCanvas({
     decoded: boolean;
     coordinatesReady: boolean;
   };
+  media?: {
+    stream: MediaStream;
+    hasVideo: boolean;
+    hasAudio: boolean;
+    generation: number;
+    ready: boolean;
+    width?: number;
+    height?: number;
+  };
+  muted?: boolean;
   overlay?: OverlayEvent;
   title: string;
   leaseId?: string;
   sendInput: SendInput;
   imageLoaded: (url: string, width: number, height: number) => void;
+  videoReady?: (stream: MediaStream, width: number, height: number) => void;
   placeholder: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const gesture = useRef<Gesture | undefined>(undefined);
   const send = useRef(sendInput);
   send.current = sendInput;
   const { width, height } = size;
-  const pointFrame = leaseId && frame?.decoded && frame.coordinatesReady ? frame : undefined;
-  const frameUrl = pointFrame?.url;
+  const videoActive = Boolean(media?.hasVideo);
+  const audioOnly = Boolean(!videoActive && media?.hasAudio);
+  const mediaStream = media?.stream;
+  const pointTarget = !leaseId
+    ? undefined
+    : videoActive
+      ? media?.ready
+        ? { generation: media.generation, url: undefined }
+        : undefined
+      : frame?.decoded && frame.coordinatesReady
+        ? { generation: frame.generation, url: frame.url }
+        : undefined;
+  const frameUrl = pointTarget?.url;
+  const pointActive = Boolean(pointTarget);
+
+  useEffect(() => {
+    const element = videoActive ? videoRef.current : audioOnly ? audioRef.current : null;
+    if (!element) return;
+    if (element.srcObject !== (mediaStream ?? null)) element.srcObject = mediaStream ?? null;
+    element.muted = muted;
+    if (!muted || mediaStream) void element.play?.()?.catch?.(() => {});
+    return () => {
+      if (element.srcObject === mediaStream) element.srcObject = null;
+    };
+  }, [videoActive, audioOnly, mediaStream, muted]);
 
   useEffect(() => {
     const stage = ref.current;
-    if (!stage || !frameUrl || !leaseId) return;
+    if (!stage || !pointActive || !leaseId) return;
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.defaultPrevented) return;
       const bounds = stage.getBoundingClientRect();
@@ -194,9 +233,16 @@ export function SurfaceCanvas({
     };
     stage.addEventListener("wheel", wheel, { passive: false });
     return () => stage.removeEventListener("wheel", wheel);
-  }, [frameUrl, leaseId, width, height]);
+  }, [pointActive, frameUrl, leaseId, width, height]);
 
-  const box = frame?.meta ?? size;
+  const box =
+    videoActive && media?.width && media?.height
+      ? { width: media.width, height: media.height }
+      : (frame?.meta ?? size);
+  const empty = videoActive ? !media?.ready : !frame;
+  const reportVideo = (video: HTMLVideoElement) => {
+    if (mediaStream) videoReady?.(mediaStream, video.videoWidth, video.videoHeight);
+  };
   return (
     <div
       ref={ref}
@@ -204,11 +250,11 @@ export function SurfaceCanvas({
       aria-label={`${title}画面`}
       tabIndex={leaseId ? 0 : undefined}
       className="live-viewport-canvas"
-      data-empty={(!frame && !overlay) || undefined}
-      data-interactive={Boolean(pointFrame) || undefined}
+      data-empty={(empty && !overlay) || undefined}
+      data-interactive={pointActive || undefined}
       style={{ "--live-viewport-ratio": box.width / box.height } as CSSProperties}
       onPointerDown={(event) => {
-        if (!pointFrame || !leaseId || event.isPrimary === false || gesture.current) return;
+        if (!pointTarget || !leaseId || event.isPrimary === false || gesture.current) return;
         const button = (["left", "middle", "right"] as const)[event.button];
         if (!button) return;
         const { currentTarget, pointerId, clientX: x, clientY: y, timeStamp: time } = event;
@@ -221,7 +267,7 @@ export function SurfaceCanvas({
         gesture.current = {
           pointerId,
           leaseId,
-          generation: pointFrame.generation,
+          generation: pointTarget.generation,
           size,
           bounds,
           point,
@@ -245,9 +291,9 @@ export function SurfaceCanvas({
         if (!active || active.pointerId !== event.pointerId) return;
         gesture.current = undefined;
         if (
-          !pointFrame ||
+          !pointTarget ||
           active.leaseId !== leaseId ||
-          active.generation !== pointFrame.generation ||
+          active.generation !== pointTarget.generation ||
           active.size.width !== width ||
           active.size.height !== height
         )
@@ -275,10 +321,10 @@ export function SurfaceCanvas({
               durationMs: Math.max(1, Math.min(2000, Math.round(event.timeStamp - active.time))),
             },
             leaseId,
-            pointFrame.url,
+            pointTarget.url,
           );
         } else if (!dragged && !active.moved) {
-          sendInput({ type: "click", ...point, button: active.button }, leaseId, pointFrame.url);
+          sendInput({ type: "click", ...point, button: active.button }, leaseId, pointTarget.url);
         }
       }}
       onPointerCancel={() => {
@@ -288,7 +334,7 @@ export function SurfaceCanvas({
         gesture.current = undefined;
       }}
       onContextMenu={(event) => {
-        if (pointFrame) event.preventDefault();
+        if (pointTarget) event.preventDefault();
       }}
       onKeyDown={(event) => {
         if (!leaseId) return;
@@ -306,7 +352,21 @@ export function SurfaceCanvas({
         }
       }}
     >
-      {frame ? (
+      {videoActive ? (
+        <>
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted={muted}
+            aria-label={`${title}的远程画面`}
+            onLoadedData={({ currentTarget }) => reportVideo(currentTarget)}
+            onPlaying={({ currentTarget }) => reportVideo(currentTarget)}
+            onResize={({ currentTarget }) => reportVideo(currentTarget)}
+          />
+          {!media?.ready && <span className="live-viewport-placeholder">{placeholder}</span>}
+        </>
+      ) : frame ? (
         <img
           key={frame.url}
           src={frame.url}
@@ -323,6 +383,7 @@ export function SurfaceCanvas({
       ) : (
         <span className="live-viewport-placeholder">{placeholder}</span>
       )}
+      {audioOnly && <audio ref={audioRef} autoPlay muted={muted} aria-hidden="true" />}
       {overlay && <Overlay key={overlay.overlay.seq} {...overlay} width={width} height={height} />}
     </div>
   );

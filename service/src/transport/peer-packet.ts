@@ -13,6 +13,22 @@ export function encodePeerPacket(header: object, payload?: Uint8Array) {
   return packet;
 }
 
+export function decodePeerPacket(
+  data: Uint8Array,
+): { header: unknown; payload?: Uint8Array } | undefined {
+  if (data.length < 5) return;
+  const boundary = 4 + new DataView(data.buffer, data.byteOffset, 4).getUint32(0);
+  if (boundary <= 4 || boundary > data.length) return;
+  try {
+    const header: unknown = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(4, boundary)),
+    );
+    return { header, payload: boundary < data.length ? data.subarray(boundary) : undefined };
+  } catch {
+    return;
+  }
+}
+
 export function receivePeerPacket(receive: (packet: string | ArrayBuffer) => void): Respond {
   return ({ offset, data }) => {
     if (offset || data.length < 5) throw new LinkLost();

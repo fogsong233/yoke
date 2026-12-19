@@ -78,6 +78,7 @@ export function isSurfaceInfo(value: unknown): value is SurfaceInfo {
       value.projection === "idle" ||
       value.projection === "requesting" ||
       value.projection === "active") &&
+    (value.stream === undefined || value.stream === "av" || value.stream === "video") &&
     (value.controlMode === "idle" || value.controlMode === "ai" || value.controlMode === "human") &&
     (value.leaseExpiresAt === undefined || sequence(value.leaseExpiresAt)) &&
     (value.geometryEpoch === undefined || sequence(value.geometryEpoch)) &&

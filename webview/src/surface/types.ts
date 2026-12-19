@@ -11,6 +11,7 @@ export interface SurfaceInfo {
   height: number;
   available: boolean;
   projection?: "idle" | "requesting" | "active";
+  stream?: "av" | "video";
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
   leaseExpiresAt?: number;
@@ -103,4 +104,5 @@ export type SurfaceEvent =
       geometryEpoch?: number;
       coordinatesReady?: boolean;
     }
+  | { type: "media"; stream: MediaStream | null; hasVideo: boolean; hasAudio: boolean }
   | { type: "overlay"; overlay: SurfaceOverlay; coordinateSpace?: "normalized" | "viewport" };

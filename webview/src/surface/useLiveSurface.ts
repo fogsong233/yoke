@@ -11,6 +11,16 @@ import type {
 } from "./types";
 import { surfaceFrameFits } from "./wire";
 
+interface MediaView {
+  stream: MediaStream;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  generation: number;
+  ready: boolean;
+  width?: number;
+  height?: number;
+}
+
 interface View {
   tier?: SurfaceRouteTier;
   local?: boolean;
@@ -18,10 +28,12 @@ interface View {
   waitingForControlState?: boolean;
   offline?: boolean;
   surface?: SurfaceInfo;
+  geometryEpoch?: number;
   mode?: SurfaceControlMode;
   ownedLeaseId?: string;
   takeoverAllowed?: boolean;
   secondsLeft?: number;
+  media?: MediaView;
   frame?: {
     meta: SurfaceFrameMeta;
     url: string;
@@ -35,6 +47,11 @@ interface View {
   error?: string;
   snapshotError?: string;
 }
+
+const DEFAULT_SNAPSHOT_POLL_MS = 1500;
+const FAST_SNAPSHOT_POLL_MS = 600;
+const FAST_SNAPSHOT_WINDOW_MS = 2000;
+const SNAPSHOT_STALE_MS = 12_000;
 
 interface Scope {
   hostId: string;
@@ -50,6 +67,10 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
   let generation = 0;
   let stopped = false;
   let leaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let inFlightTimer: ReturnType<typeof setTimeout> | undefined;
+  let snapshotInFlight = false;
+  let fastPollUntil = 0;
 
   function update(changes: View) {
     view = { ...view, ...changes };
@@ -63,7 +84,68 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
   function invalidateFrame() {
     generation++;
     releaseFrame();
-    update({ frame: undefined, overlay: undefined, snapshotError: undefined });
+    const media = view.media
+      ? { ...view.media, generation, ready: false, width: undefined, height: undefined }
+      : undefined;
+    update({ frame: undefined, media, overlay: undefined, snapshotError: undefined });
+  }
+
+  function canPoll() {
+    const info = view.surface ?? initial;
+    return (
+      !stopped &&
+      view.tier === "server" &&
+      !view.offline &&
+      info.available &&
+      (!info.projection || info.projection === "active") &&
+      document.visibilityState === "visible"
+    );
+  }
+
+  function stopPolling() {
+    clearTimeout(pollTimer);
+    pollTimer = undefined;
+  }
+
+  function clearInFlight() {
+    clearTimeout(inFlightTimer);
+    inFlightTimer = undefined;
+    snapshotInFlight = false;
+  }
+
+  function markInFlight() {
+    clearTimeout(inFlightTimer);
+    snapshotInFlight = true;
+    inFlightTimer = setTimeout(() => {
+      inFlightTimer = undefined;
+      snapshotInFlight = false;
+      if (canPoll()) schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
+    }, SNAPSHOT_STALE_MS);
+  }
+
+  function schedulePoll(delayOverride?: number) {
+    stopPolling();
+    if (!canPoll() || snapshotInFlight) return;
+    const delay =
+      delayOverride ??
+      (Date.now() < fastPollUntil ? FAST_SNAPSHOT_POLL_MS : DEFAULT_SNAPSHOT_POLL_MS);
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      if (!canPoll() || snapshotInFlight) return;
+      sendSnapshot(false);
+    }, delay);
+  }
+
+  function sendSnapshot(manual: boolean) {
+    if (view.tier !== "server") return;
+    if (snapshotInFlight) return;
+    stopPolling();
+    markInFlight();
+    if (!watch.snapshot()) {
+      clearInFlight();
+      if (manual) update({ snapshotError: "快照请求发送失败。" });
+      if (canPoll()) schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
+    }
   }
 
   function countDown(expiresAt?: number) {
@@ -91,15 +173,33 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     if (stopped) return;
     switch (event.type) {
       case "error":
-        if (event.operation === "surface_snapshot")
+        if (event.operation === "surface_snapshot") {
+          clearInFlight();
           update({ snapshotError: "未能获取快照，请刷新后重试。" });
+          schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
+        }
         break;
       case "disconnected":
+        clearInFlight();
+        stopPolling();
         invalidateFrame();
-        update({ connected: false, offline: true, tier: undefined, local: undefined });
+        update({
+          connected: false,
+          offline: true,
+          tier: undefined,
+          local: undefined,
+          media: undefined,
+        });
         break;
       case "route":
         update({ connected: true, tier: event.tier, local: event.local, offline: false });
+        if (event.tier === "server") {
+          clearInFlight();
+          schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
+        } else {
+          clearInFlight();
+          stopPolling();
+        }
         break;
       case "connected":
         update({ connected: true, offline: false });
@@ -107,13 +207,43 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
       case "state": {
         const source = view.surface ?? initial;
         const { surface } = event;
-        if (
-          !surface.available ||
-          source.width !== surface.width ||
-          source.height !== surface.height
-        )
-          invalidateFrame();
-        update({ surface });
+        const projectionChanged = source.projection !== surface.projection;
+        const geometryChanged = source.width !== surface.width || source.height !== surface.height;
+        if (!surface.available || geometryChanged) invalidateFrame();
+        update({
+          surface,
+          geometryEpoch: event.geometryEpoch ?? surface.geometryEpoch,
+          ...(!surface.available ? { media: undefined } : {}),
+        });
+        if (!canPoll()) {
+          clearInFlight();
+          stopPolling();
+        } else if (projectionChanged || geometryChanged || (!pollTimer && !snapshotInFlight)) {
+          clearInFlight();
+          schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
+        }
+        break;
+      }
+      case "media": {
+        if (!event.stream || (!event.hasVideo && !event.hasAudio)) {
+          update({ media: undefined });
+          break;
+        }
+        const prev = view.media;
+        if (prev?.stream === event.stream && prev.hasVideo === event.hasVideo) {
+          update({ media: { ...prev, hasAudio: event.hasAudio } });
+          break;
+        }
+        if (event.hasVideo) generation++;
+        update({
+          media: {
+            stream: event.stream,
+            hasVideo: event.hasVideo,
+            hasAudio: event.hasAudio,
+            generation,
+            ready: false,
+          },
+        });
         break;
       }
       case "frame-invalidated":
@@ -135,6 +265,10 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
             geometryEpoch: event.geometryEpoch,
           },
         });
+        if (event.meta.tier === "server") {
+          clearInFlight();
+          schedulePoll();
+        }
         break;
       }
       case "overlay":
@@ -158,28 +292,70 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         update({ frame: { ...frame, decoded: true } });
       else invalidateFrame();
     },
+    videoReady(stream: MediaStream, width: number, height: number) {
+      const media = view.media;
+      if (stopped || !media || !media.hasVideo || media.stream !== stream) return;
+      if (media.generation !== generation) return;
+      const source = view.surface ?? initial;
+      if (
+        width > 0 &&
+        height > 0 &&
+        Number.isFinite(width) &&
+        Number.isFinite(height) &&
+        source.available &&
+        surfaceFrameFits({ width, height }, source)
+      ) {
+        if (!media.ready || media.width !== width || media.height !== height)
+          update({ snapshotError: undefined, media: { ...media, ready: true, width, height } });
+      } else if (media.ready || media.width !== undefined || media.height !== undefined) {
+        update({ media: { ...media, ready: false, width: undefined, height: undefined } });
+      }
+    },
     input(input: SurfaceHumanInput, leaseId?: string, frameUrl?: string) {
       if (!canControl || !leaseId || view.ownedLeaseId !== leaseId) return false;
       const positional = "x" in input || input.type === "swipe";
+      const videoActive = Boolean(view.media?.hasVideo);
       if (positional) {
-        const frame = view.frame;
-        if (
-          !frame?.decoded ||
-          !frame.coordinatesReady ||
-          frame.generation !== generation ||
-          frame.url !== frameUrl
-        )
-          return false;
+        if (videoActive) {
+          const media = view.media;
+          const source = view.surface ?? initial;
+          if (
+            !media?.ready ||
+            media.generation !== generation ||
+            !media.width ||
+            !media.height ||
+            !surfaceFrameFits({ width: media.width, height: media.height }, source)
+          )
+            return false;
+        } else {
+          const frame = view.frame;
+          if (
+            !frame?.decoded ||
+            !frame.coordinatesReady ||
+            frame.generation !== generation ||
+            frame.url !== frameUrl
+          )
+            return false;
+        }
       }
       if (input.type === "text" && input.text.length > 16_384) {
         update({ error: "远程文字最多可发送 16384 个字符。" });
         return false;
       }
-      return watch.input(leaseId, input, positional ? view.frame?.geometryEpoch : undefined);
+      const epoch = positional
+        ? videoActive
+          ? (view.geometryEpoch ?? view.surface?.geometryEpoch)
+          : view.frame?.geometryEpoch
+        : undefined;
+      const sent = watch.input(leaseId, input, epoch);
+      if (sent && view.tier === "server") {
+        fastPollUntil = Date.now() + FAST_SNAPSHOT_WINDOW_MS;
+        if (canPoll() && !snapshotInFlight) schedulePoll(FAST_SNAPSHOT_POLL_MS);
+      }
+      return sent;
     },
     snapshot() {
-      if (view.tier === "server" && !watch.snapshot())
-        update({ snapshotError: "快照请求发送失败。" });
+      sendSnapshot(true);
     },
     takeOver() {
       if (canControl && view.tier && view.takeoverAllowed) watch.takeOver();
@@ -193,6 +369,8 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     close() {
       if (stopped) return;
       stopped = true;
+      stopPolling();
+      clearInFlight();
       clearTimeout(leaseTimer);
       releaseFrame();
       watch.close();
@@ -260,6 +438,8 @@ export function useLiveSurface(
     surface: view?.surface ?? surface,
     imageLoaded: (url: string, width: number, height: number) =>
       session()?.imageLoaded(url, width, height),
+    videoReady: (stream: MediaStream, width: number, height: number) =>
+      session()?.videoReady(stream, width, height),
     sendInput: (input: SurfaceHumanInput, leaseId?: string, frameUrl?: string) =>
       session()?.input(input, leaseId, frameUrl) ?? false,
     takeOver: () => session()?.takeOver(),

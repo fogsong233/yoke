@@ -25,6 +25,13 @@ import type { SurfaceRouter } from "./surface";
 import { NodeSync, type PersistNodeMessage } from "../../workspace/node-sync";
 import type { SurfaceSnapshotReply } from "../../protocol/surface";
 import { rtcResponse, type RtcEndpoint } from "../../protocol/transfer";
+import { mediaSdp } from "../../transport/signal";
+
+const surfaceMediaResponse = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("description"), sdp: mediaSdp }),
+  z.strictObject({ op: z.literal("ok") }),
+  z.strictObject({ op: z.literal("lost") }),
+]);
 
 export class RemoteHost implements Host, RemoteDevice {
   ice?: IceProvider;
@@ -106,6 +113,7 @@ export class RemoteHost implements Host, RemoteDevice {
             taskChat: data.taskChat === true ? true : undefined,
             codexOnly: data.codexOnly === true ? true : undefined,
             peerPool: data.peerPool === 1 ? 1 : undefined,
+            peerMedia: data.peerMedia === true ? true : undefined,
             shares: sharedFolders.safeParse(data.shares).data,
             metrics: metrics.safeParse(data.metrics).data,
             accounts: z.array(z.string()).parse(data.accounts),
@@ -191,13 +199,17 @@ export class RemoteHost implements Host, RemoteDevice {
 
   surfacePeer() {
     if (this.settings.peerPool !== 1 || !this.connected || !this.ice) return;
+    const allowMedia = this.settings.peerMedia === true;
     return {
       device: this,
       ice: this.ice,
-      pool: (async (owner, command) =>
-        rtcResponse.parse(
-          await this.request("surface_peer_pool", { owner, command }),
-        )) satisfies NonNullable<RtcEndpoint["pool"]>,
+      ...(allowMedia ? { media: true as const } : {}),
+      pool: (async (owner, command) => {
+        const reply = await this.request("surface_peer_pool", { owner, command });
+        return (
+          allowMedia && command.op === "offer" && command.media ? surfaceMediaResponse : rtcResponse
+        ).parse(reply);
+      }) satisfies NonNullable<RtcEndpoint["pool"]>,
     };
   }
   hasStarted(id: string) {

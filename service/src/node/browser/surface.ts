@@ -1,12 +1,13 @@
 import type { LiveBrowserConfig } from "../../config/config";
 import {
   surfaceNodeMessage,
+  surfacePeerInputMessage,
   type SurfaceNodeMessage,
   type SurfacePeerBinding,
   type SurfaceRegistration,
 } from "../../protocol/surface";
 import type { PoolLinkCommand } from "../../transport/pool-signal";
-import { encodePeerPacket } from "../../transport/peer-packet";
+import { decodePeerPacket, encodePeerPacket } from "../../transport/peer-packet";
 import { untilAborted } from "../../transport/pool";
 import type { DeviceLink } from "../../transport/device-pool";
 import { devicePeerPool } from "../transfer";
@@ -192,6 +193,24 @@ export class DesktopSurface {
     if (packet) for (const stream of this.media.values()) stream.push(packet, !!bytes);
   }
 
+  handlePeerInput(channel: string, sender: SurfaceMedia, packet: Uint8Array) {
+    if (this.media.get(channel) !== sender) return;
+    const decoded = decodePeerPacket(packet);
+    if (!decoded || decoded.payload) return;
+    const parsed = surfacePeerInputMessage.safeParse(decoded.header);
+    if (
+      !parsed.success ||
+      parsed.data.hostId !== this.registration.hostId ||
+      parsed.data.surfaceId !== this.registration.id
+    )
+      return;
+    try {
+      void Promise.resolve(this.control.handle(parsed.data)).catch(() => {});
+    } catch {
+      // Stale, expired, or unauthorized DataChannel inputs are rejected silently.
+    }
+  }
+
   private reconcile(peers: SurfacePeerBinding[]) {
     this.configuredPeers = peers.length > 0;
     const labels = new Set(peers.map((peer) => peer.channel));
@@ -199,10 +218,16 @@ export class DesktopSurface {
     for (const { owner, link, channel } of peers) {
       if (this.media.has(channel)) continue;
       try {
-        const stream = this.pool
-          .link(link, owner)
-          .stream(channel, () => this.media.delete(channel));
-        this.media.set(channel, new SurfaceMedia(stream));
+        const holder: { entry?: SurfaceMedia } = {};
+        const stream = this.pool.link(link, owner).stream(
+          channel,
+          () => this.media.delete(channel),
+          (data) => {
+            if (holder.entry) this.handlePeerInput(channel, holder.entry, data);
+          },
+        );
+        holder.entry = new SurfaceMedia(stream);
+        this.media.set(channel, holder.entry);
       } catch {
         // A peer may have closed before the device receives its watch update.
       }

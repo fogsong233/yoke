@@ -2,6 +2,7 @@ import { MultiplexPeer, type Respond } from "./multiplex";
 import type { Block, BlockChannel, RtcFactory } from "./peer";
 import { directIdle, peerTimer, relayIdle } from "./pool";
 import { LinkLost, type IceServer, type Route } from "./route";
+import { validMediaSdp, validSdp } from "./peer-reply";
 import type { PoolLinkCommand } from "./pool-signal";
 import type { RtcResponse } from "../protocol/transfer";
 
@@ -81,6 +82,7 @@ export class ChannelLease {
 
 export class DeviceLink {
   readonly peer: MultiplexPeer;
+  media?: "av" | "video";
   private readonly channels = new Map<string, { owner: object; lease: ChannelLease }>();
   private readonly streams = new Map<string, ReturnType<MultiplexPeer["listen"]>>();
   private timer?: ReturnType<typeof peerTimer>;
@@ -118,12 +120,17 @@ export class DeviceLink {
       );
   }
 
-  stream(id: string, ended: () => void) {
-    const stream = this.peer.listen(id, undefined, () => {
-      this.streams.delete(id);
-      this.idle();
-      ended();
-    });
+  stream(id: string, ended: () => void, onNotify?: (data: Uint8Array) => void) {
+    const stream = this.peer.listen(
+      id,
+      undefined,
+      () => {
+        this.streams.delete(id);
+        this.idle();
+        ended();
+      },
+      onNotify,
+    );
     this.streams.set(id, stream);
     this.idle();
     return stream;
@@ -148,12 +155,17 @@ export class DeviceLink {
   }
 }
 
+export type MediaOfferRequest = { media: "av" | "video"; surfaceId?: string };
+
 export class DevicePool {
   private readonly links = new Map<string, { owner: string } | DeviceLink>();
 
   constructor(
     private readonly factory: () => Promise<RtcFactory>,
     private readonly signal: AbortSignal,
+    private readonly options?: {
+      onMediaOffer?: (link: DeviceLink, offer: MediaOfferRequest) => void | Promise<void>;
+    },
   ) {
     signal.addEventListener("abort", () => this.close(), { once: true });
   }
@@ -165,6 +177,7 @@ export class DevicePool {
     }
     if (q.op === "accept") {
       const link = this.link(q.link, owner);
+      if (!(link.media ? validMediaSdp(q.sdp) : validSdp(q.sdp))) throw new LinkLost();
       await link.peer.accept(q.sdp);
       await link.peer.ready();
       link.connected();
@@ -172,6 +185,10 @@ export class DevicePool {
     }
     const link = await this.create(q.link, owner, q.route, q.servers);
     try {
+      if (q.op === "offer" && q.media) {
+        link.media = q.media;
+        await this.options?.onMediaOffer?.(link, { media: q.media, surfaceId: q.surfaceId });
+      }
       const sdp = await link.peer.describe(q.op === "answer" ? q.sdp : undefined);
       if (q.op === "answer")
         void link.peer.ready().then(

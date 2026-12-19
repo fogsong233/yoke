@@ -104,7 +104,8 @@
   border-color: transparent;
 }
 
-.live-viewport .live-viewport-zoom {
+.live-viewport .live-viewport-zoom,
+.live-viewport .live-viewport-audio {
   padding-inline: 4px;
 }
 
@@ -206,12 +207,17 @@
 }
 
 .live-viewport-canvas img,
+.live-viewport-canvas video,
 .live-viewport-overlay {
   position: absolute;
   inset: 0;
   inline-size: 100%;
   block-size: 100%;
   pointer-events: none;
+}
+
+.live-viewport-canvas video {
+  object-fit: contain;
 }
 
 .live-viewport-hint,

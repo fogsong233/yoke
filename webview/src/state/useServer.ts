@@ -333,6 +333,8 @@ export interface HostInfo {
   taskChat?: boolean;
   codexOnly?: boolean;
   pdfImages?: boolean;
+  peerPool?: 1;
+  peerMedia?: true;
 }
 
 export interface HostConfig {

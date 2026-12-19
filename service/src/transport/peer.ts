@@ -40,6 +40,7 @@ const burst = 2;
 const initialFrames = 4;
 const initialGap = 2;
 export const blockSize = 256 * 1024;
+export const peerNotifyOffset = 0xfffffffe;
 const echo = 0xffffffff;
 const empty = new Uint8Array(0);
 export interface Block {
@@ -159,6 +160,7 @@ export class BlockChannel {
     private readonly dc: Channel,
     private readonly ended: () => void,
     private readonly respond?: (msg: Block) => Promise<Block>,
+    private readonly onNotify?: (data: Uint8Array) => void,
   ) {
     dc.binaryType = "arraybuffer";
     dc.onclose = dc.onerror = () => this.close();
@@ -270,7 +272,12 @@ export class BlockChannel {
   }
 
   private receive(frame: ArrayBuffer) {
-    if (this.closed || this.sending || this.responding || (!this.respond && !this.pending))
+    if (
+      this.closed ||
+      this.sending ||
+      this.responding ||
+      (!this.respond && !this.pending && !this.onNotify)
+    )
       throw new LinkLost();
     const n = frame.byteLength;
     if (!this.partial) {
@@ -291,6 +298,12 @@ export class BlockChannel {
     if (this.received !== this.partial.data.length) return;
     const msg = this.partial;
     this.partial = undefined;
+    if (msg.offset === peerNotifyOffset && this.onNotify) {
+      if (msg.tag) throw new LinkLost();
+      this.onNotify(msg.data);
+      return;
+    }
+    if (!this.respond && !this.pending) throw new LinkLost();
     if (!this.respond) return this.pending!(msg);
     if (msg.tag) throw new LinkLost();
     if (msg.offset === echo) return this.send(msg);
@@ -301,6 +314,25 @@ export class BlockChannel {
         this.send(reply);
       })
       .catch(() => this.close());
+  }
+
+  notify(data: Uint8Array): boolean {
+    if (
+      this.closed ||
+      this.sending ||
+      this.responding ||
+      this.dc.readyState !== "open" ||
+      !data.length ||
+      data.length > frameSize ||
+      this.dc.bufferedAmount > blockSize + 72
+    )
+      return false;
+    try {
+      this.send({ offset: peerNotifyOffset, data });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async exchange(offset: number, data: Uint8Array = empty): Promise<Block> {

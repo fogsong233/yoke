@@ -8,6 +8,7 @@ import {
   type PeerRequest,
 } from "../../transport/pool-signal";
 import { directIdle, peerTimer, relayIdle } from "../../transport/pool";
+import { validMediaSdp, validSdp } from "../../transport/peer-reply";
 import { LinkLost } from "../../transport/route";
 import type { Route } from "../../transport/route";
 import { transferError, transferTarget, shareTarget } from "./transfer";
@@ -52,12 +53,14 @@ type Connection = {
   pool: SurfacePeerEndpoint["pool"];
   access: BrowserAccess;
   route: Route;
+  media?: "av" | "video";
   channels: Map<string, FileGrant>;
   streams: Set<string>;
   timer?: ReturnType<typeof peerTimer>;
   phase: "offer" | "accept" | "connecting" | "ready";
 };
 export type SurfacePeerEndpoint = Pick<RtcEndpoint, "device" | "ice"> & {
+  media?: true;
   pool: (owner: string, command: PoolLinkCommand) => ReturnType<NonNullable<RtcEndpoint["pool"]>>;
 };
 
@@ -359,6 +362,12 @@ export class BrowserPeers {
     try {
       const parsed = peerRequest.safeParse(JSON.parse(raw.toString("utf8")));
       if (!parsed.success) return { status: 400, body: { error: "Invalid peer request." } };
+      if (
+        ws &&
+        parsed.data.op === "offer" &&
+        (parsed.data.media !== undefined || parsed.data.surfaceId !== undefined)
+      )
+        return { status: 400, body: { error: "Invalid peer request." } };
       const body: PeerReply = ws
         ? await this.signal(ws, access, parsed.data)
         : await this.signalSurface(host!, access, parsed.data);
@@ -463,6 +472,7 @@ export class BrowserPeers {
         device: peer.device,
         pool: peer.pool,
         route: q.route,
+        media: peer.media ? q.media : undefined,
         channels: new Map(),
         streams: new Set(),
         phase: "offer",
@@ -473,8 +483,17 @@ export class BrowserPeers {
       try {
         const servers = await peer.ice(q.route);
         if (!valid()) throw Error("Peer access revoked");
-        const reply = await this.command(link, { ...q, servers });
-        if (reply.op !== "description") throw new LinkLost();
+        const command: PoolLinkCommand = {
+          op: "offer",
+          link: q.link,
+          route: q.route,
+          servers,
+          ...(peer.media && q.media !== undefined ? { media: q.media } : {}),
+          ...(peer.media && q.surfaceId !== undefined ? { surfaceId: q.surfaceId } : {}),
+        };
+        const reply = await this.command(link, command);
+        if (reply.op !== "description" || (link.media && !validMediaSdp(reply.sdp)))
+          throw new LinkLost();
         link.phase = "accept";
         this.idle(link);
         return { op: "description", sdp: reply.sdp, servers };
@@ -485,6 +504,7 @@ export class BrowserPeers {
     }
     const link = this.findLink(q.link, host, peer.device, access);
     if (link.phase !== "accept") throw new LinkLost();
+    if (!(link.media ? validMediaSdp(q.sdp) : validSdp(q.sdp))) throw new LinkLost();
     link.phase = "connecting";
     try {
       if ((await this.command(link, q)).op !== "ok" || !valid()) throw new LinkLost();

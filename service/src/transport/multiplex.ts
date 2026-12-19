@@ -85,7 +85,7 @@ export class MultiplexPeer {
     this.link.close();
   }
 
-  open(id: string, ended?: () => void, respond?: Respond) {
+  open(id: string, ended?: () => void, respond?: Respond, onNotify?: (data: Uint8Array) => void) {
     this.reserve(id);
     try {
       const channel = new BlockChannel(
@@ -95,6 +95,7 @@ export class MultiplexPeer {
           ended?.();
         },
         respond,
+        onNotify,
       );
       this.channels.set(id, () => channel.close());
       return channel;
@@ -104,7 +105,12 @@ export class MultiplexPeer {
     }
   }
 
-  listen(id: string, respond?: Respond, ended: () => void = () => {}) {
+  listen(
+    id: string,
+    respond?: Respond,
+    ended: () => void = () => {},
+    onNotify?: (data: Uint8Array) => void,
+  ) {
     this.reserve(id);
     const ready = new Promise<BlockChannel>((resolve, reject) => {
       const attach = (channel: Channel) => {
@@ -116,6 +122,7 @@ export class MultiplexPeer {
             ended();
           },
           respond,
+          onNotify,
         );
         this.channels.set(id, () => blocks.close());
         resolve(blocks);

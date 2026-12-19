@@ -93,6 +93,7 @@ export type DeviceSettings = {
   pdfImages?: true;
   shares?: import("./shares").ShareInfo[];
   peerPool?: 1;
+  peerMedia?: true;
   metrics?: z.infer<typeof metrics>;
   accounts: string[];
   defaultAccount: string | null;

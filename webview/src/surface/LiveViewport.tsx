@@ -31,6 +31,8 @@ const icons = {
   zoom: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
   restore: "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
   stop: "M5 5h14v14H5z",
+  volumeOn: "M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13",
+  volumeOff: "M11 5 6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6",
 };
 
 function Icon({ name }: { name: keyof typeof icons }) {
@@ -74,6 +76,7 @@ export function LiveViewport({
 }: LiveViewportProps) {
   const [inlineOpen, setInlineOpen] = useState(defaultOpen);
   const [zoom, setZoom] = useState(false);
+  const [muted, setMuted] = useState(true);
   const open = controlledOpen ?? inlineOpen;
   const enlarged = open && zoom;
   const dialog = useRef<HTMLDialogElement>(null);
@@ -85,6 +88,10 @@ export function LiveViewport({
   const android = info.kind === "android";
   const ready = !info.projection || info.projection === "active";
   const leaseId = ready ? live.ownedLeaseId : undefined;
+  const hasAudio = Boolean(live.media?.hasAudio);
+  useEffect(() => {
+    if (!open || !hasAudio) setMuted(true);
+  }, [open, hasAudio]);
   const [draft, setDraft] = useState<{ leaseId: string; text: string }>();
   const text = draft && draft.leaseId === leaseId ? draft.text : "";
   useEffect(() => {
@@ -127,7 +134,9 @@ export function LiveViewport({
       }[live.pending]
     : live.waitingForControlState
       ? "正在确认控制状态"
-      : leaseId && live.frame?.coordinatesReady === false
+      : leaseId &&
+          ((live.media?.hasVideo && !live.media.ready) ||
+            (!live.media?.hasVideo && live.frame?.coordinatesReady === false))
         ? "等待当前布局确认"
         : leaseId && live.local && android
           ? "交回 AI 仅授权本机任务。"
@@ -200,6 +209,18 @@ export function LiveViewport({
                 接管
               </button>
             ))}
+          {hasAudio && (
+            <button
+              className="live-viewport-audio"
+              type="button"
+              aria-label={muted ? "开启声音" : "静音"}
+              aria-pressed={!muted}
+              title={muted ? "开启声音" : "静音"}
+              onClick={() => setMuted((current) => !current)}
+            >
+              <Icon name={muted ? "volumeOff" : "volumeOn"} />
+            </button>
+          )}
           {live.tier === "server" && info.available && (
             <button
               className="live-viewport-refresh"
@@ -266,9 +287,12 @@ export function LiveViewport({
         title={info.title}
         leaseId={leaseId}
         frame={live.frame}
+        media={live.media}
+        muted={muted}
         overlay={live.overlay}
         sendInput={live.sendInput}
         imageLoaded={live.imageLoaded}
+        videoReady={live.videoReady}
         placeholder={placeholder}
       />
       {live.overlay?.overlay.label && (

@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { validSdp, validServers } from "./peer-reply";
+import { validMediaSdp, validSdp, validServers } from "./peer-reply";
 import type { IceServer, Route } from "./route";
 
 export const route = z.enum(["direct", "relay"]);
 const id = z.uuid();
 export const sdp = z.string().refine(validSdp);
+export const mediaSdp = z.string().refine(validMediaSdp);
 export const iceServers = z.custom<IceServer[]>(validServers);
 
 export const negotiation = z.discriminatedUnion("op", [

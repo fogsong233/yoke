@@ -1,0 +1,537 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  closePeerConnections,
+  connectSurfacePeer,
+  pooledTransfer,
+  syncPeerWorkspaces,
+} from "../src/panels/browser-peer-pool";
+import { LiveViewport } from "../src/surface/LiveViewport";
+import {
+  createSurfaceTransport,
+  type ConnectSurfacePeer,
+  type SurfaceCenter,
+} from "../src/surface/transport";
+import type { SurfaceInfo, SurfaceLease, SurfaceRequest } from "../src/surface/types";
+
+const avSdp =
+  "v=0\r\n" +
+  "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n" +
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" +
+  "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" +
+  "a=fingerprint:sha-256 ab\r\n";
+const appSdp =
+  "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 ab\r\n";
+
+class FakeTrack extends EventTarget {
+  readyState: "live" | "ended" = "live";
+  muted = false;
+  constructor(
+    public id: string,
+    public kind: "video" | "audio",
+  ) {
+    super();
+  }
+  stop() {
+    this.readyState = "ended";
+    this.dispatchEvent(new Event("ended"));
+  }
+}
+
+class FakeMediaStream {
+  private tracks: FakeTrack[] = [];
+  addTrack(track: FakeTrack) {
+    if (!this.tracks.includes(track)) this.tracks.push(track);
+  }
+  removeTrack(track: FakeTrack) {
+    this.tracks = this.tracks.filter((t) => t !== track);
+  }
+  getTracks() {
+    return [...this.tracks];
+  }
+}
+
+function makeLease(holder: "human" | "ai" = "human", leaseId = "lease-1"): SurfaceLease {
+  const now = Date.now();
+  return { leaseId, holder, workspaceId: "ws-1", grantedAt: now, expiresAt: now + 60_000 };
+}
+
+const phone: SurfaceInfo = {
+  id: "android:screen",
+  hostId: "phone",
+  kind: "android",
+  title: "Android",
+  width: 1080,
+  height: 1920,
+  available: true,
+  stream: "av",
+  controlMode: "idle",
+};
+
+beforeEach(() => {
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = vi.fn(() => "blob:frame");
+      static revokeObjectURL = vi.fn();
+    },
+  );
+  Object.defineProperty(HTMLMediaElement.prototype, "play", {
+    configurable: true,
+    value: vi.fn(() => Promise.resolve()),
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  closePeerConnections();
+  syncPeerWorkspaces([], [], false);
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it("creates an isolated RTCPeerConnection for media surfaces with ontrack aggregation", async () => {
+  const created: {
+    pc: FakePc;
+    closed: boolean;
+  }[] = [];
+  const offers: { url: string; body: Record<string, unknown> }[] = [];
+
+  class FakeDc {
+    label = "peer-pool-v1";
+    binaryType = "arraybuffer";
+    readyState = "open";
+    bufferedAmount = 0;
+    onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onopen: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    sent: ArrayBuffer[] = [];
+    send(frame: ArrayBuffer) {
+      this.sent.push(frame);
+    }
+    close() {
+      this.readyState = "closed";
+      this.onclose?.();
+    }
+  }
+
+  class FakePc {
+    iceConnectionState = "connected";
+    iceGatheringState = "complete";
+    localDescription: { type: "answer"; sdp: string } | null = null;
+    ontrack: ((event: { track: FakeTrack; streams: FakeMediaStream[] }) => void) | null = null;
+    onicecandidate: (() => void) | null = null;
+    onicegatheringstatechange: (() => void) | null = null;
+    oniceconnectionstatechange: (() => void) | null = null;
+    ondatachannel: ((event: { channel: FakeDc }) => void) | null = null;
+    record: { pc: FakePc; closed: boolean };
+    constructor() {
+      this.record = { pc: this, closed: false };
+      created.push(this.record);
+    }
+    createDataChannel() {
+      return new FakeDc();
+    }
+    setRemoteDescription() {
+      return Promise.resolve();
+    }
+    createAnswer() {
+      return Promise.resolve({
+        type: "answer" as const,
+        sdp: avSdp + "a=candidate:1 1 UDP 1 127.0.0.1 9 typ host\r\n",
+      });
+    }
+    setLocalDescription(desc: { type: "answer"; sdp: string }) {
+      this.localDescription = desc;
+      return Promise.resolve();
+    }
+    close() {
+      this.record.closed = true;
+      this.iceConnectionState = "closed";
+    }
+  }
+
+  vi.stubGlobal("RTCPeerConnection", FakePc);
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (typeof init.body !== "string") throw Error("Expected JSON body");
+    const body = JSON.parse(init.body) as Record<string, unknown>;
+    if (body.op === "offer") {
+      offers.push({ url, body });
+      const isMedia = Boolean(body.media);
+      const sdp = (isMedia ? avSdp : appSdp) + "a=candidate:1 1 UDP 1 127.0.0.1 9 typ host\r\n";
+      return Promise.resolve(Response.json({ op: "description", sdp, servers: [] }));
+    }
+    return Promise.resolve(Response.json({ op: "ok" }));
+  });
+
+  syncPeerWorkspaces(
+    [{ id: "w1", hostId: "phone" }],
+    [{ id: "phone", connected: true, peerMedia: true }],
+    true,
+  );
+
+  const fileTransfer = pooledTransfer(
+    "w1",
+    "phone",
+    "file-1",
+    new AbortController().signal,
+    () => {},
+    () => {
+      throw Error("Unexpected legacy fallback");
+    },
+  );
+  const surfacePeer = await connectSurfacePeer(
+    { hostId: "phone", surfaceId: "android:screen" },
+    () => {},
+    () => {},
+    new AbortController().signal,
+    { stream: "av" },
+  );
+
+  expect(offers).toHaveLength(1);
+  expect(offers[0].url).toBe("api/peer?surfaceHost=phone");
+  expect(offers[0].body).toMatchObject({ op: "offer", media: "av", surfaceId: "android:screen" });
+  expect(created).toHaveLength(1);
+
+  const mediaEvents: { hasVideo: boolean; hasAudio: boolean }[] = [];
+  surfacePeer.onMedia?.((stream) => {
+    const tracks = stream?.getTracks() ?? [];
+    mediaEvents.push({
+      hasVideo: tracks.some((t) => t.kind === "video" && t.readyState !== "ended"),
+      hasAudio: tracks.some((t) => t.kind === "audio" && t.readyState !== "ended"),
+    });
+  });
+
+  const video = new FakeTrack("v1", "video");
+  const audio = new FakeTrack("a1", "audio");
+  created[0].pc.ontrack?.({ track: video, streams: [] });
+  created[0].pc.ontrack?.({ track: audio, streams: [] });
+  expect(mediaEvents.at(-1)).toEqual({ hasVideo: true, hasAudio: true });
+
+  expect(
+    surfacePeer.sendInput?.({
+      type: "surface_human_input",
+      hostId: "phone",
+      surfaceId: "android:screen",
+      leaseId: "lease-1",
+      input: { type: "click", x: 10, y: 20 },
+    }),
+  ).toBe(true);
+
+  video.stop();
+  expect(mediaEvents.at(-1)).toEqual({ hasVideo: false, hasAudio: true });
+
+  surfacePeer.close();
+  expect(created[0].closed).toBe(true);
+  expect(mediaEvents.at(-1)).toEqual({ hasVideo: false, hasAudio: false });
+  fileTransfer.close();
+});
+
+function tap(element: HTMLElement, clientX: number, clientY: number, pointerId: number) {
+  for (const type of ["pointerdown", "pointerup"]) {
+    const event = new MouseEvent(type, {
+      clientX,
+      clientY,
+      button: 0,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(event, "pointerId", { value: pointerId });
+    Object.defineProperty(event, "isPrimary", { value: true });
+    fireEvent(element, event);
+  }
+}
+
+it("prefers native video, keeps audio muted by default, and gates clicks across rotation", async () => {
+  let onMedia: ((stream: MediaStream | null) => void) | undefined;
+  let receiveCenter: ((packet: unknown) => void) | undefined;
+  const wsSent: SurfaceRequest[] = [];
+  const peerInputs: SurfaceRequest[] = [];
+  let peerAccepts = true;
+
+  const center: SurfaceCenter = {
+    connected: () => true,
+    disconnect: vi.fn(),
+    send(packet) {
+      wsSent.push(packet);
+      return true;
+    },
+    request(packet, reply) {
+      wsSent.push(packet);
+      if (packet.type === "surface_list")
+        reply({ type: "surface_list", surfaces: [{ ...phone, geometryEpoch: 1 }] });
+      return true;
+    },
+    subscribe(listener) {
+      receiveCenter = listener;
+      return () => {
+        receiveCenter = undefined;
+      };
+    },
+  };
+
+  const connectPeer: ConnectSurfacePeer = (_target, _receive, _lost, _signal, options) => {
+    expect(options).toEqual({ stream: "av" });
+    return Promise.resolve({
+      route: "direct",
+      onMedia(listener) {
+        onMedia = listener;
+        return () => {
+          onMedia = undefined;
+        };
+      },
+      sendInput(packet) {
+        if (!peerAccepts) return false;
+        peerInputs.push(packet);
+        return true;
+      },
+      close() {},
+    });
+  };
+
+  const transport = createSurfaceTransport({ center, connectPeer, localNode: null });
+  const getUserMedia = vi.fn();
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia },
+  });
+
+  const view = render(
+    <LiveViewport
+      surface={phone}
+      transport={transport}
+      workspaceId="ws-1"
+      canControl
+      defaultOpen
+    />,
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  const stream = new FakeMediaStream();
+  stream.addTrack(new FakeTrack("v1", "video"));
+  stream.addTrack(new FakeTrack("a1", "audio"));
+  act(() => {
+    onMedia?.(stream as unknown as MediaStream);
+  });
+
+  const video = view.container.querySelector("video")!;
+  expect(video).toBeTruthy();
+  expect(video.muted).toBe(true);
+  expect(view.container.querySelector("img")).toBeNull();
+  expect(getUserMedia).not.toHaveBeenCalled();
+
+  const audioBtn = screen.getByRole("button", { name: "开启声音" });
+  expect(audioBtn.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(audioBtn);
+  expect(video.muted).toBe(false);
+  expect(screen.getByRole("button", { name: "静音" }).getAttribute("aria-pressed")).toBe("true");
+
+  // Grant human lease via authoritative Center WS.
+  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  expect(wsSent.some((p) => p.type === "surface_lease_grant")).toBe(true);
+  act(() => {
+    receiveCenter?.({
+      type: "surface_state",
+      geometryEpoch: 1,
+      surface: { ...phone, geometryEpoch: 1, controlMode: "human", lease: makeLease() },
+    });
+  });
+
+  const stage = screen.getByRole("group", { name: "Android画面" });
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 270,
+    bottom: 480,
+    width: 270,
+    height: 480,
+    toJSON: () => ({}),
+  });
+
+  // Before video dimensions are confirmed, positional clicks are blocked.
+  tap(stage, 100, 100, 1);
+  expect(peerInputs).toHaveLength(0);
+
+  // Confirm matching portrait dimensions.
+  Object.defineProperty(video, "videoWidth", { configurable: true, value: 540 });
+  Object.defineProperty(video, "videoHeight", { configurable: true, value: 960 });
+  fireEvent.loadedData(video);
+
+  // Valid click goes over P2P DataChannel with geometryEpoch: 1.
+  tap(stage, 135, 240, 2);
+  expect(peerInputs).toHaveLength(1);
+  expect(peerInputs[0]).toMatchObject({
+    type: "surface_human_input",
+    geometryEpoch: 1,
+    input: { type: "click" },
+  });
+
+  // When DataChannel returns false, input seamlessly falls back to Center WS.
+  peerAccepts = false;
+  tap(stage, 135, 240, 3);
+  expect(wsSent.some((p) => p.type === "surface_human_input")).toBe(true);
+
+  // Rotate to landscape: clicks immediately re-gate until fresh video resize matches!
+  peerAccepts = true;
+  act(() => {
+    receiveCenter?.({
+      type: "surface_state",
+      geometryEpoch: 2,
+      surface: {
+        ...phone,
+        width: 1920,
+        height: 1080,
+        geometryEpoch: 2,
+        controlMode: "human",
+        lease: makeLease(),
+      },
+    });
+  });
+  tap(stage, 135, 240, 4);
+  expect(peerInputs).toHaveLength(1);
+
+  Object.defineProperty(video, "videoWidth", { configurable: true, value: 960 });
+  Object.defineProperty(video, "videoHeight", { configurable: true, value: 540 });
+  fireEvent.resize(video);
+  tap(stage, 135, 240, 5);
+  expect(peerInputs).toHaveLength(2);
+  expect(peerInputs[1]).toMatchObject({ geometryEpoch: 2 });
+
+  // Collapse resets audio mute state to true.
+  fireEvent.click(screen.getByRole("button", { name: "收起预览" }));
+  fireEvent.click(screen.getByRole("button", { name: "查看屏幕" }));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  act(() => {
+    onMedia?.(stream as unknown as MediaStream);
+  });
+  expect(view.container.querySelector("video")!.muted).toBe(true);
+});
+
+it("polls server snapshots serially without overlap, speeds up after input, and stops when hidden", async () => {
+  vi.useFakeTimers();
+  let visibility: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+
+  let receiveCenter: ((packet: unknown) => void) | undefined;
+  let pendingReply: ((packet: unknown) => void) | undefined;
+  let snapshots = 0;
+  let seq = 0;
+  const activePhone: SurfaceInfo = { ...phone, projection: "active", geometryEpoch: 1 };
+
+  const center: SurfaceCenter = {
+    connected: () => true,
+    disconnect: vi.fn(),
+    send: () => true,
+    request(packet, reply) {
+      if (packet.type === "surface_list") {
+        reply({ type: "surface_list", surfaces: [activePhone] });
+        return true;
+      }
+      if (packet.type === "surface_snapshot") {
+        snapshots++;
+        pendingReply = reply;
+        return true;
+      }
+      return false;
+    },
+    subscribe(listener) {
+      receiveCenter = listener;
+      return () => {
+        receiveCenter = undefined;
+      };
+    },
+  };
+
+  const deliverFrame = () => {
+    const reply = pendingReply;
+    pendingReply = undefined;
+    seq++;
+    act(() => {
+      reply?.({
+        type: "surface_frame",
+        hostId: activePhone.hostId,
+        geometryEpoch: 1,
+        data: btoa("x"),
+        meta: {
+          surfaceId: activePhone.id,
+          seq,
+          timestamp: Date.now(),
+          mime: "image/jpeg",
+          width: 360,
+          height: 640,
+          tier: "server",
+          bytes: 1,
+        },
+      });
+    });
+  };
+
+  const transport = createSurfaceTransport({ center, localNode: null });
+  render(
+    <LiveViewport
+      surface={activePhone}
+      transport={transport}
+      workspaceId="ws-1"
+      canControl
+      defaultOpen
+    />,
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  // Initial snapshot comes from transport.advertise("server").
+  expect(snapshots).toBe(1);
+  deliverFrame();
+
+  // Next poll fires at 1500ms.
+  act(() => {
+    vi.advanceTimersByTime(1499);
+  });
+  expect(snapshots).toBe(1);
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(snapshots).toBe(2);
+
+  // While snapshot #2 is in flight, advancing 5000ms must NOT stack another request!
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
+  expect(snapshots).toBe(2);
+
+  deliverFrame();
+
+  // Grant lease and send a nav input -> fast poll at 600ms!
+  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  act(() => {
+    receiveCenter?.({
+      type: "surface_state",
+      geometryEpoch: 1,
+      surface: { ...activePhone, controlMode: "human", lease: makeLease() },
+    });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  act(() => {
+    vi.advanceTimersByTime(600);
+  });
+  expect(snapshots).toBe(3);
+  deliverFrame();
+
+  // Hiding the page stops polling immediately.
+  visibility = "hidden";
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    vi.advanceTimersByTime(10_000);
+  });
+  expect(snapshots).toBe(3);
+});

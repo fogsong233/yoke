@@ -22,6 +22,7 @@ export interface SurfaceInfo {
   available: boolean;
   /** On-demand capture can be available before the user approves projection. */
   projection?: "idle" | "requesting" | "active";
+  stream?: "av" | "video";
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
   leaseExpiresAt?: number;
@@ -167,6 +168,7 @@ export const surfaceRegistration = z.object({
   height: dimension,
   available: z.boolean(),
   projection: z.enum(["idle", "requesting", "active"]).optional(),
+  stream: z.enum(["av", "video"]).optional(),
 });
 
 export const surfaceLease = z.object({
@@ -232,6 +234,8 @@ export const surfaceNodeMessage = z.discriminatedUnion("type", [
   snapshot,
 ]);
 
+export const surfacePeerInputMessage = input;
+export type SurfacePeerInputMessage = z.infer<typeof surfacePeerInputMessage>;
 export type SurfaceClientMessage = z.infer<typeof surfaceClientMessage>;
 export type SurfaceNodeMessage = z.infer<typeof surfaceNodeMessage>;
 export type SurfaceSnapshotMessage = z.infer<typeof snapshot>;
