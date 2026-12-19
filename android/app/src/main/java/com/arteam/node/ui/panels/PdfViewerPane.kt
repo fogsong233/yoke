@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -75,21 +76,36 @@ internal fun PdfViewerPane(
     }
 
     LaunchedEffect(pdfBytes) {
-        withContext(Dispatchers.IO) {
+        val opened = withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(context.cacheDir, "pdf_preview_${System.nanoTime()}.pdf")
                 file.writeBytes(pdfBytes)
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                val r = PdfRenderer(pfd)
+                val r = try {
+                    PdfRenderer(pfd)
+                } catch (t: Throwable) {
+                    runCatching { pfd.close() }
+                    runCatching { file.delete() }
+                    throw t
+                }
+                Triple(file, pfd, r)
+            }
+        }
+        opened.onSuccess { (file, pfd, r) ->
+            if (isActive) {
                 tempFile = file
                 descriptor = pfd
                 renderer = r
                 pageCount = r.pageCount
                 pageIndex = 0
                 error = null
-            }.onFailure {
-                error = it.message ?: "无法解析 PDF 文件"
+            } else {
+                runCatching { r.close() }
+                runCatching { pfd.close() }
+                runCatching { file.delete() }
             }
+        }.onFailure {
+            error = it.message ?: "无法解析 PDF 文件"
         }
     }
 
@@ -117,6 +133,9 @@ internal fun PdfViewerPane(
             runCatching { renderer?.close() }
             runCatching { descriptor?.close() }
             runCatching { tempFile?.delete() }
+            renderer = null
+            descriptor = null
+            tempFile = null
         }
     }
 

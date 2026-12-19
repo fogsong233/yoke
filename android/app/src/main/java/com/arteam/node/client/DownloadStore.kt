@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.Call
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -184,6 +185,13 @@ internal class DownloadStore(
     private val centerOrigin: () -> String?,
     private val downloadDir: File = File(context.filesDir, "downloads"),
     private val exportToPublicDownloads: Boolean = true,
+    private val publicHttpClient: () -> OkHttpClient = {
+        OkHttpClient.Builder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    },
 ) {
     private val db = DownloadsDb(context.applicationContext)
     private val executor = Executors.newFixedThreadPool(3)
@@ -214,6 +222,15 @@ internal class DownloadStore(
         )
     }
 
+    internal fun safeDownloadFile(rawPath: String?): File? {
+        if (rawPath.isNullOrBlank()) return null
+        return runCatching {
+            val base = downloadDir.canonicalPath + File.separator
+            val candidate = File(rawPath)
+            if (candidate.canonicalPath.startsWith(base)) candidate else null
+        }.getOrNull()
+    }
+
     private fun readAll(): List<DownloadEntry> {
         val result = ArrayList<DownloadEntry>()
         db.readableDatabase.query(
@@ -226,6 +243,8 @@ internal class DownloadStore(
             "created_at DESC",
         ).use { c ->
             while (c.moveToNext()) {
+                val storedPath = c.getString(c.getColumnIndexOrThrow("local_path"))
+                val safePath = safeDownloadFile(storedPath)?.absolutePath
                 result.add(
                     DownloadEntry(
                         id = c.getString(c.getColumnIndexOrThrow("id")),
@@ -237,7 +256,7 @@ internal class DownloadStore(
                         downloadedBytes = c.getLong(c.getColumnIndexOrThrow("downloaded_bytes")),
                         status = DownloadStatus.parse(c.getString(c.getColumnIndexOrThrow("status"))),
                         error = c.getString(c.getColumnIndexOrThrow("error")),
-                        localPath = c.getString(c.getColumnIndexOrThrow("local_path")),
+                        localPath = safePath,
                         contentUri = c.getString(c.getColumnIndexOrThrow("content_uri")),
                         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
                         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at")),
@@ -348,7 +367,7 @@ internal class DownloadStore(
         } else {
             val cur = findById(id) ?: return
             if (cur.status != DownloadStatus.COMPLETED) {
-                cur.localPath?.let { runCatching { File(it).delete() } }
+                safeDownloadFile(cur.localPath)?.let { runCatching { it.delete() } }
                 upsert(cur.copy(status = DownloadStatus.CANCELLED, error = null, updatedAt = System.currentTimeMillis()))
             }
         }
@@ -369,7 +388,7 @@ internal class DownloadStore(
         cancelFlags.add(id)
         activeCalls.remove(id)?.cancel()
         if (deleteFile) {
-            cur.localPath?.let { runCatching { File(it).delete() } }
+            safeDownloadFile(cur.localPath)?.let { runCatching { it.delete() } }
             cur.contentUri?.let { uriStr ->
                 runCatching { context.contentResolver.delete(Uri.parse(uriStr), null, null) }
             }
@@ -385,7 +404,7 @@ internal class DownloadStore(
         }
         for (entry in targets) {
             if (deleteFiles) {
-                entry.localPath?.let { runCatching { File(it).delete() } }
+                safeDownloadFile(entry.localPath)?.let { runCatching { it.delete() } }
                 entry.contentUri?.let { uriStr ->
                     runCatching { context.contentResolver.delete(Uri.parse(uriStr), null, null) }
                 }
@@ -398,7 +417,7 @@ internal class DownloadStore(
 
     fun openUri(entry: DownloadEntry): Uri? {
         entry.contentUri?.let { return runCatching { Uri.parse(it) }.getOrNull() }
-        val file = entry.localPath?.let(::File)?.takeIf { it.isFile } ?: return null
+        val file = safeDownloadFile(entry.localPath)?.takeIf { it.isFile } ?: return null
         return runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }.getOrNull()
@@ -435,21 +454,24 @@ internal class DownloadStore(
         }
         pauseFlags.remove(id)
         if (!downloadDir.isDirectory) downloadDir.mkdirs()
-        val destFile = File(startEntry.localPath ?: File(downloadDir, "${startEntry.createdAt}_${startEntry.fileName}").absolutePath)
+        val destFile = safeDownloadFile(startEntry.localPath)
+            ?: File(downloadDir, "${startEntry.createdAt}_${DownloadFileHelper.sanitizeFileName(startEntry.fileName, startEntry.mimeType)}")
         val existingBytes = if (destFile.isFile) destFile.length() else 0L
         val origin = centerOrigin()
         val targetOrigin = CenterAddress.parse(startEntry.url)?.origin
+        val sameOrigin = origin != null && targetOrigin == origin
 
         val reqBuilder = Request.Builder().url(startEntry.url).get()
-        // Only attach Origin on same-origin Center requests so we never leak origin/credentials elsewhere.
-        if (origin != null && targetOrigin == origin) {
-            reqBuilder.header("Origin", origin)
+        // Only use the authenticated CookieJar client and Origin header for paired Center same-origin requests.
+        if (sameOrigin) {
+            reqBuilder.header("Origin", origin!!)
         }
         if (existingBytes > 0L) {
             reqBuilder.header("Range", "bytes=$existingBytes-")
         }
 
-        val call = httpClient().newCall(reqBuilder.build())
+        val client = if (sameOrigin) httpClient() else publicHttpClient()
+        val call = client.newCall(reqBuilder.build())
         activeCalls[id] = call
         upsert(
             startEntry.copy(

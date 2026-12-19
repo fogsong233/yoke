@@ -92,7 +92,8 @@ internal fun FilesScreen(
     var reloadTick by remember { mutableIntStateOf(0) }
 
     var diffFiles by remember { mutableStateOf<List<GitChangedFile>>(emptyList()) }
-    var selectedDiffPath by remember { mutableStateOf<String?>(null) }
+    var diffAgainst by remember { mutableStateOf("") }
+    var selectedDiffFile by remember { mutableStateOf<GitChangedFile?>(null) }
     var diffContent by remember { mutableStateOf<String?>(null) }
     var loadingDiff by remember { mutableStateOf(false) }
     var pdfBytes by remember(workspace.id, currentPath) { mutableStateOf<ByteArray?>(null) }
@@ -122,15 +123,18 @@ internal fun FilesScreen(
     LaunchedEffect(tab, workspace.id, reloadTick) {
         if (tab == 1) {
             loadingDiff = true
-            client.fetchDiffList(workspace.id).onSuccess { diffFiles = it }
+            client.fetchDiffList(workspace.id).onSuccess {
+                diffAgainst = it.against
+                diffFiles = it.files
+            }
             loadingDiff = false
         }
     }
 
-    LaunchedEffect(selectedDiffPath) {
-        val path = selectedDiffPath ?: return@LaunchedEffect
+    LaunchedEffect(selectedDiffFile, diffAgainst) {
+        val file = selectedDiffFile ?: return@LaunchedEffect
         loadingDiff = true
-        diffContent = client.fetchFileDiff(workspace.id, path).getOrNull()
+        diffContent = client.fetchFileDiff(workspace.id, file, diffAgainst).getOrNull()
         loadingDiff = false
     }
 
@@ -143,8 +147,8 @@ internal fun FilesScreen(
                 navigationIcon = {
                     IconButton(onClick = {
                         when {
-                            tab == 1 && selectedDiffPath != null -> {
-                                selectedDiffPath = null
+                            tab == 1 && selectedDiffFile != null -> {
+                                selectedDiffFile = null
                                 diffContent = null
                             }
                             tab == 0 && currentPath != "." && '/' in currentPath -> {
@@ -161,7 +165,7 @@ internal fun FilesScreen(
                     Column {
                         Text(workspace.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (tab == 0) currentPath else selectedDiffPath ?: "Git 变更",
+                            if (tab == 0) currentPath else selectedDiffFile?.path ?: "Git 变更",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -307,7 +311,7 @@ internal fun FilesScreen(
                 // Changes / Diff tab
                 when {
                     loadingDiff -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    selectedDiffPath != null -> {
+                    selectedDiffFile != null -> {
                         val semantic = LocalSemanticColors.current
                         val highlighted = remember(diffContent, semantic.isDark) {
                             SyntaxHighlighter.highlight(diffContent.orEmpty(), "diff", semantic.isDark)
@@ -335,18 +339,18 @@ internal fun FilesScreen(
                     }
                     else -> {
                         LazyColumn(contentPadding = PaddingValues(12.dp)) {
-                            items(diffFiles, key = { it.path }) { f ->
+                            items(diffFiles, key = { "${it.status}:${it.path}" }) { f ->
                                 val semantic = LocalSemanticColors.current
                                 ListItem(
-                                    modifier = Modifier.clickable { selectedDiffPath = f.path },
+                                    modifier = Modifier.clickable { selectedDiffFile = f },
                                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                     leadingContent = {
                                         Text(
-                                            f.status,
+                                            f.statusLetter,
                                             fontFamily = FontFamily.Monospace,
                                             fontWeight = FontWeight.Bold,
-                                            color = when (f.status) {
-                                                "A" -> semantic.diffAddText
+                                            color = when (f.statusLetter) {
+                                                "A", "U" -> semantic.diffAddText
                                                 "D" -> semantic.diffRemoveText
                                                 else -> MaterialTheme.colorScheme.primary
                                             },
@@ -355,8 +359,8 @@ internal fun FilesScreen(
                                     headlineContent = { Text(f.path, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                                     trailingContent = {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (f.additions > 0) Text("+${f.additions}", color = semantic.diffAddText, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                                            if (f.deletions > 0) Text("-${f.deletions}", color = semantic.diffRemoveText, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                            f.added?.takeIf { it > 0 }?.let { Text("+$it", color = semantic.diffAddText, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
+                                            f.removed?.takeIf { it > 0 }?.let { Text("-$it", color = semantic.diffRemoveText, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
                                         }
                                     },
                                 )

@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,14 +91,17 @@ internal fun SurfaceScreen(
         }
     }
 
+    val latestHostId by rememberUpdatedState(state.activeSurfaceHostId)
+    val latestSurfaceId by rememberUpdatedState(state.activeSurfaceId)
+
     LaunchedEffect(Unit) {
         client.listSurfaces()
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            val hostId = state.activeSurfaceHostId
-            val surfId = state.activeSurfaceId
+            val hostId = latestHostId
+            val surfId = latestSurfaceId
             if (hostId != null && surfId != null) {
                 client.unwatchSurface(hostId, surfId)
             }
@@ -363,28 +367,31 @@ private fun LiveViewportPane(
                     Text("正在等待画面首帧…", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
                 }
             } else {
-                val frameW = if (state.surfaceFrameWidth > 0) state.surfaceFrameWidth else bitmap.width
-                val frameH = if (state.surfaceFrameHeight > 0) state.surfaceFrameHeight else bitmap.height
+                val coordW = if (surface.width > 0) surface.width else if (state.surfaceFrameWidth > 0) state.surfaceFrameWidth else bitmap.width
+                val coordH = if (surface.height > 0) surface.height else if (state.surfaceFrameHeight > 0) state.surfaceFrameHeight else bitmap.height
+                val epoch = state.surfaceGeometryEpoch
                 Box(
                     modifier = Modifier
                         .aspectRatio(aspect)
                         .fillMaxWidth()
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(holdingHuman, surface.leaseId, canvasSize, frameW, frameH) {
+                        .pointerInput(holdingHuman, surface.leaseId, canvasSize, coordW, coordH, epoch) {
                             if (!holdingHuman || canvasSize.width == 0 || canvasSize.height == 0) return@pointerInput
                             detectTapGestures { offset ->
-                                val x = (offset.x / canvasSize.width) * frameW
-                                val y = (offset.y / canvasSize.height) * frameH
+                                val (x, y) = mapCanvasToSurfacePoint(
+                                    offset.x, offset.y, canvasSize.width, canvasSize.height, coordW, coordH,
+                                )
                                 client.sendHumanInput(
                                     surface.hostId,
                                     surface.id,
                                     surface.leaseId!!,
                                     JSONObject().put("type", "click").put("x", x).put("y", y),
+                                    geometryEpoch = epoch,
                                 )
                                 client.requestSurfaceSnapshot(surface.hostId, surface.id)
                             }
                         }
-                        .pointerInput(holdingHuman, surface.leaseId, canvasSize, frameW, frameH) {
+                        .pointerInput(holdingHuman, surface.leaseId, canvasSize, coordW, coordH, epoch) {
                             if (!holdingHuman || canvasSize.width == 0 || canvasSize.height == 0) return@pointerInput
                             var start = Offset.Zero
                             var end = Offset.Zero
@@ -392,10 +399,12 @@ private fun LiveViewportPane(
                                 onDragStart = { start = it; end = it },
                                 onDrag = { change, _ -> end = change.position },
                                 onDragEnd = {
-                                    val x1 = (start.x / canvasSize.width) * frameW
-                                    val y1 = (start.y / canvasSize.height) * frameH
-                                    val x2 = (end.x / canvasSize.width) * frameW
-                                    val y2 = (end.y / canvasSize.height) * frameH
+                                    val (x1, y1) = mapCanvasToSurfacePoint(
+                                        start.x, start.y, canvasSize.width, canvasSize.height, coordW, coordH,
+                                    )
+                                    val (x2, y2) = mapCanvasToSurfacePoint(
+                                        end.x, end.y, canvasSize.width, canvasSize.height, coordW, coordH,
+                                    )
                                     client.sendHumanInput(
                                         surface.hostId,
                                         surface.id,
@@ -404,6 +413,7 @@ private fun LiveViewportPane(
                                             .put("x1", x1).put("y1", y1)
                                             .put("x2", x2).put("y2", y2)
                                             .put("durationMs", 280),
+                                        geometryEpoch = epoch,
                                     )
                                     client.requestSurfaceSnapshot(surface.hostId, surface.id)
                                 },
@@ -416,25 +426,43 @@ private fun LiveViewportPane(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    // Overlay rects / action indicators
+                    // Overlay rects / action indicators mapped from surface pixels OR normalized [0..1]
                     val accent = MaterialTheme.colorScheme.primary
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         state.surfaceOverlays.forEach { ov ->
                             if (ov.rectX != null && ov.rectY != null && ov.rectW != null && ov.rectH != null) {
+                                val normalized = isNormalizedOverlay(ov.rectX, ov.rectY, ov.rectW, ov.rectH)
+                                val left = mapOverlayCoord(ov.rectX, coordW, size.width, normalized)
+                                val top = mapOverlayCoord(ov.rectY, coordH, size.height, normalized)
+                                val w = mapOverlayCoord(ov.rectW, coordW, size.width, normalized)
+                                val h = mapOverlayCoord(ov.rectH, coordH, size.height, normalized)
                                 drawRect(
                                     color = accent.copy(alpha = 0.85f),
-                                    topLeft = Offset(ov.rectX * size.width, ov.rectY * size.height),
-                                    size = Size(ov.rectW * size.width, ov.rectH * size.height),
+                                    topLeft = Offset(left, top),
+                                    size = Size(w, h),
                                     style = Stroke(width = 2.dp.toPx()),
                                 )
                             }
                             if (ov.pointX != null && ov.pointY != null) {
+                                val normalized = isNormalizedOverlay(ov.pointX, ov.pointY)
+                                val px = mapOverlayCoord(ov.pointX, coordW, size.width, normalized)
+                                val py = mapOverlayCoord(ov.pointY, coordH, size.height, normalized)
                                 drawCircle(
                                     color = accent.copy(alpha = 0.65f),
                                     radius = 12.dp.toPx(),
-                                    center = Offset(ov.pointX * size.width, ov.pointY * size.height),
+                                    center = Offset(px, py),
                                     style = Stroke(width = 2.dp.toPx()),
                                 )
+                                if (ov.endX != null && ov.endY != null) {
+                                    val ex = mapOverlayCoord(ov.endX, coordW, size.width, normalized)
+                                    val ey = mapOverlayCoord(ov.endY, coordH, size.height, normalized)
+                                    drawLine(
+                                        color = accent.copy(alpha = 0.75f),
+                                        start = Offset(px, py),
+                                        end = Offset(ex, ey),
+                                        strokeWidth = 2.dp.toPx(),
+                                    )
+                                }
                             }
                         }
                     }
@@ -450,10 +478,10 @@ private fun LiveViewportPane(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalIconButton(onClick = {
-                    client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "nav").put("action", "back"))
+                    client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "nav").put("action", "back"), geometryEpoch = state.surfaceGeometryEpoch)
                 }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回") }
                 FilledTonalIconButton(onClick = {
-                    client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "nav").put("action", "home"))
+                    client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "nav").put("action", "home"), geometryEpoch = state.surfaceGeometryEpoch)
                 }) { Icon(Icons.Rounded.Home, contentDescription = "主页") }
                 OutlinedTextField(
                     value = textInput,
@@ -465,7 +493,7 @@ private fun LiveViewportPane(
                 FilledTonalButton(
                     enabled = textInput.isNotEmpty(),
                     onClick = {
-                        client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "text").put("text", textInput))
+                        client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "text").put("text", textInput), geometryEpoch = state.surfaceGeometryEpoch)
                         textInput = ""
                         client.requestSurfaceSnapshot(surface.hostId, surface.id)
                     },
@@ -473,4 +501,27 @@ private fun LiveViewportPane(
             }
         }
     }
+}
+
+internal fun mapCanvasToSurfacePoint(
+    canvasX: Float,
+    canvasY: Float,
+    canvasWidth: Int,
+    canvasHeight: Int,
+    surfaceWidth: Int,
+    surfaceHeight: Int,
+): Pair<Double, Double> {
+    if (canvasWidth <= 0 || canvasHeight <= 0 || surfaceWidth <= 0 || surfaceHeight <= 0) return 0.0 to 0.0
+    val x = ((canvasX.toDouble() / canvasWidth) * surfaceWidth).coerceIn(0.0, (surfaceWidth - 1).coerceAtLeast(0).toDouble())
+    val y = ((canvasY.toDouble() / canvasHeight) * surfaceHeight).coerceIn(0.0, (surfaceHeight - 1).coerceAtLeast(0).toDouble())
+    return x to y
+}
+
+internal fun isNormalizedOverlay(vararg values: Float): Boolean =
+    values.isNotEmpty() && values.all { it in 0f..1f }
+
+internal fun mapOverlayCoord(value: Float, surfaceDim: Int, canvasDim: Float, normalized: Boolean): Float = when {
+    normalized -> value * canvasDim
+    surfaceDim > 0 -> (value / surfaceDim.toFloat()) * canvasDim
+    else -> 0f
 }

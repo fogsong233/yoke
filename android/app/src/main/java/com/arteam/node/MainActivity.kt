@@ -64,12 +64,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.arteam.node.client.AppearanceStore
-import com.arteam.node.client.CenterClient
-import com.arteam.node.client.CenterCookieJar
-import com.arteam.node.client.DownloadStore
-import com.arteam.node.client.ImageLoader
 import com.arteam.node.client.MessageImage
+import com.arteam.node.client.NativeAppContainer
 import com.arteam.node.ui.chat.ChatScreen
 import com.arteam.node.ui.drawer.WorkspaceDrawerSheet
 import com.arteam.node.ui.panels.BoardScreen
@@ -98,10 +94,11 @@ internal class MainActivity : ComponentActivity() {
 
     private val main = Handler(Looper.getMainLooper())
     private val reconnect = Runnable(::bindNode)
-    private val appearanceStore by lazy { AppearanceStore.create(this) }
-    private val centerClient by lazy { CenterClient(CenterCookieJar.create(this)) }
-    private val downloadStore by lazy { DownloadStore(this, { centerClient.httpClient }, { centerClient.currentOrigin }) }
-    private val imageLoader by lazy { ImageLoader(this, { centerClient.httpClient }, { centerClient.currentOrigin }) }
+    private val app by lazy { NativeAppContainer.get(this) }
+    private val appearanceStore get() = app.appearanceStore
+    private val centerClient get() = app.centerClient
+    private val downloadStore get() = app.downloadStore
+    private val imageLoader get() = app.imageLoader
 
     private var connection: NodeConnection? = null
     private var closing = false
@@ -137,6 +134,7 @@ internal class MainActivity : ComponentActivity() {
         configureImmersiveEdgeToEdge(this)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         activeWorkspaceId = appearanceStore.activeWorkspaceId
+        centerClient.setActiveWorkspace(activeWorkspaceId)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -177,9 +175,15 @@ internal class MainActivity : ComponentActivity() {
                         ?.id
                     if (first != null) {
                         activeWorkspaceId = first
+                        centerClient.setActiveWorkspace(first)
                         appearanceStore.activeWorkspaceId = first
                     }
                 }
+            }
+
+            // Keep CenterClient aware of the active workspace so reconnect init triggers latest-page resync
+            LaunchedEffect(activeWorkspaceId) {
+                centerClient.setActiveWorkspace(activeWorkspaceId)
             }
 
             // Load messages for active workspace when opened or reconnected
@@ -188,6 +192,12 @@ internal class MainActivity : ComponentActivity() {
                 val id = activeWorkspaceId ?: return@LaunchedEffect
                 if (centerState.connected && centerState.initialized && currentWs != null && !currentWs.messagesLoaded) {
                     centerClient.loadMessages(id)
+                    centerClient.markSeen(id)
+                }
+            }
+            LaunchedEffect(centerState.initCount, activeWorkspaceId) {
+                val id = activeWorkspaceId ?: return@LaunchedEffect
+                if (centerState.initCount > 1 && centerState.connected && currentWs != null && currentWs.unread > 0) {
                     centerClient.markSeen(id)
                 }
             }
@@ -255,6 +265,7 @@ internal class MainActivity : ComponentActivity() {
                                         downloads = downloads,
                                         onSelectWorkspace = { id ->
                                             activeWorkspaceId = id
+                                            centerClient.setActiveWorkspace(id)
                                             appearanceStore.activeWorkspaceId = id
                                             route = Route.Chat
                                             centerClient.markSeen(id)
@@ -368,6 +379,7 @@ internal class MainActivity : ComponentActivity() {
                                                             onBack = { route = Route.Chat },
                                                             onOpenWorkspace = { wsId ->
                                                                 activeWorkspaceId = wsId
+                                                                centerClient.setActiveWorkspace(wsId)
                                                                 appearanceStore.activeWorkspaceId = wsId
                                                                 route = Route.Chat
                                                             },
@@ -445,6 +457,7 @@ internal class MainActivity : ComponentActivity() {
                         onSearch = centerClient::searchServer,
                         onSelectHit = { hit ->
                             activeWorkspaceId = hit.workspaceId
+                            centerClient.setActiveWorkspace(hit.workspaceId)
                             appearanceStore.activeWorkspaceId = hit.workspaceId
                             route = Route.Chat
                         },
@@ -461,7 +474,7 @@ internal class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         appearanceStore.reload()
-        centerClient.setForeground(true)
+        app.onActivityStarted()
         activePageId?.let { id ->
             send(NodeIpc.VISIBILITY) { putString("page", id); putBoolean("visible", true) }
         }
@@ -480,7 +493,7 @@ internal class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        centerClient.setForeground(false)
+        app.onActivityStopped()
         activePageId?.let { id ->
             send(NodeIpc.VISIBILITY) { putString("page", id); putBoolean("visible", false) }
         }
@@ -493,8 +506,6 @@ internal class MainActivity : ComponentActivity() {
         main.removeCallbacks(expireConsent)
         dismissConsent(allowed = false)
         closeNativePage()
-        centerClient.close()
-        downloadStore.close()
         connection?.let(::dropBinding)
         super.onDestroy()
     }

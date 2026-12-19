@@ -134,14 +134,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import com.arteam.node.client.AppearancePrefs
-import com.arteam.node.client.AppearanceStore
 import com.arteam.node.client.BloomTone
 import com.arteam.node.client.CenterClient
-import com.arteam.node.client.CenterCookieJar
 import com.arteam.node.client.DownloadFileHelper
 import com.arteam.node.client.DownloadStore
-import com.arteam.node.client.ImageLoader
 import com.arteam.node.client.IssuedNodeCredentials
+import com.arteam.node.client.NativeAppContainer
 import com.arteam.node.client.RegisteredNode
 import com.arteam.node.client.RemoteSettingsSnapshot
 import com.arteam.node.client.ThemeMode
@@ -178,10 +176,11 @@ private enum class SettingsPage(val title: String) {
 internal class SettingsActivity : ComponentActivity() {
     private val pairing by lazy { ViewModelProvider(this)[PairingDraft::class.java] }
     private val guide by lazy { DeviceSetupGuide(this) }
-    private val appearanceStore by lazy { AppearanceStore.create(this) }
-    private val centerClient by lazy { CenterClient(CenterCookieJar.create(this)) }
-    private val downloadStore by lazy { DownloadStore(this, { centerClient.httpClient }, { centerClient.currentOrigin }) }
-    private val imageLoader by lazy { ImageLoader(this, { centerClient.httpClient }, { centerClient.currentOrigin }) }
+    private val app by lazy { NativeAppContainer.get(this) }
+    private val appearanceStore get() = app.appearanceStore
+    private val centerClient get() = app.centerClient
+    private val downloadStore get() = app.downloadStore
+    private val imageLoader get() = app.imageLoader
     private val main = Handler(Looper.getMainLooper())
     private var snapshot by mutableStateOf<SettingsSnapshot?>(null)
     private var currentPage by mutableStateOf(SettingsPage.ROOT)
@@ -280,7 +279,7 @@ internal class SettingsActivity : ComponentActivity() {
         super.onStart()
         started = true
         appearanceStore.reload()
-        centerClient.setForeground(true)
+        app.onActivityStarted()
         bindNode()
     }
 
@@ -291,7 +290,7 @@ internal class SettingsActivity : ComponentActivity() {
 
     override fun onStop() {
         started = false
-        centerClient.setForeground(false)
+        app.onActivityStopped()
         main.removeCallbacks(retryBinding)
         if (service != null) send(NodeIpc.SETTINGS_UNSUBSCRIBE)
         binding?.let(::dropBinding)
@@ -299,8 +298,6 @@ internal class SettingsActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        centerClient.close()
-        downloadStore.close()
         super.onDestroy()
     }
 

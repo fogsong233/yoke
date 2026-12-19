@@ -1035,22 +1035,23 @@ internal data class SurfaceOverlayItem(
 
 internal data class DirEntryItem(
     val name: String,
-    val type: String,
+    val isDir: Boolean,
     val size: Long = 0L,
 ) {
-    val isDir: Boolean get() = type == "dir" || type == "directory"
-
     companion object {
         fun parse(obj: JSONObject?): DirEntryItem? {
             obj ?: return null
             val name = obj.optStringOrNull("name") ?: return null
-            return DirEntryItem(name, obj.optString("type", "file"), obj.optLong("size", 0L))
+            val isDir = if (obj.has("dir")) obj.optBoolean("dir", false)
+            else obj.optString("type", "file") in setOf("dir", "directory")
+            return DirEntryItem(name, isDir, obj.optLong("size", 0L))
         }
     }
 }
 
 internal data class FileViewResult(
     val path: String,
+    val kind: String,
     val isDirectory: Boolean,
     val entries: List<DirEntryItem> = emptyList(),
     val content: String? = null,
@@ -1065,26 +1066,48 @@ internal data class FileViewResult(
 internal data class GitChangedFile(
     val path: String,
     val status: String,
-    val additions: Int = 0,
-    val deletions: Int = 0,
+    val oldPath: String? = null,
+    val added: Int? = null,
+    val removed: Int? = null,
 ) {
+    val isUntracked: Boolean get() = status == "untracked"
+
+    val statusLetter: String
+        get() = when (status.lowercase()) {
+            "added", "a" -> "A"
+            "deleted", "d" -> "D"
+            "renamed", "r" -> "R"
+            "untracked", "u" -> "U"
+            else -> "M"
+        }
+
     companion object {
         fun parse(obj: JSONObject?): GitChangedFile? {
             obj ?: return null
             val path = obj.optStringOrNull("path") ?: return null
+            val added = obj.optIntOrNull("added") ?: obj.optIntOrNull("additions")
+            val removed = obj.optIntOrNull("removed") ?: obj.optIntOrNull("deletions")
             return GitChangedFile(
-                path,
-                obj.optString("status", "M"),
-                obj.optInt("additions", 0),
-                obj.optInt("deletions", 0),
+                path = path,
+                status = obj.optString("status", "modified"),
+                oldPath = obj.optStringOrNull("oldPath"),
+                added = added,
+                removed = removed,
             )
         }
     }
 }
 
+internal data class GitChangesResult(
+    val against: String,
+    val files: List<GitChangedFile>,
+    val truncated: Boolean = false,
+)
+
 internal data class CenterUiState(
     val connected: Boolean = false,
     val initialized: Boolean = false,
+    val initCount: Int = 0,
     val authRequired: Boolean = false,
     val authError: String? = null,
     val authChecking: Boolean = false,

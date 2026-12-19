@@ -1,0 +1,703 @@
+package com.arteam.node
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.os.Handler
+import android.os.Looper
+import com.arteam.node.client.CenterClient
+import com.arteam.node.client.CenterCookieJar
+import com.arteam.node.client.DownloadStatus
+import com.arteam.node.client.DownloadStore
+import com.arteam.node.client.ImageFetchPolicy
+import com.arteam.node.client.ImageLoader
+import com.arteam.node.client.LoginResult
+import com.arteam.node.client.SessionCipher
+import com.arteam.node.client.classifyImageUrl
+import com.arteam.node.client.readBoundedBytes
+import com.arteam.node.ui.panels.isNormalizedOverlay
+import com.arteam.node.ui.panels.mapCanvasToSurfacePoint
+import com.arteam.node.ui.panels.mapOverlayCoord
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class AuditRegressionTest {
+    private class FakeCipher : SessionCipher {
+        override fun encrypt(plain: String): String = "enc:$plain"
+        override fun decrypt(encoded: String): String? =
+            if (encoded.startsWith("enc:")) encoded.removePrefix("enc:") else null
+    }
+
+    private fun awaitCondition(timeoutMs: Long = 5_000L, step: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (step()) return
+            Thread.sleep(15)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Condition timed out after ${timeoutMs}ms", step())
+    }
+
+    private fun baseInitJson(workspaceId: String = "w1", sendAck: Boolean = true): String =
+        JSONObject()
+            .put("type", "init")
+            .put(
+                "config",
+                JSONObject().put("capabilities", JSONObject().put("sendAck", sendAck)),
+            )
+            .put(
+                "workspaces",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", workspaceId)
+                        .put("name", "Main")
+                        .put("hostId", "h1"),
+                ),
+            )
+            .put("hosts", JSONArray())
+            .put("projects", JSONArray())
+            .toString()
+
+    // 1. send_message wire protocol + send_ack failure surfacing
+    @Test
+    fun sendMessageUsesSendMessageTypeAndSurfacesSendAckFailure() {
+        val server = MockWebServer()
+        val received = CopyOnWriteArrayList<JSONObject>()
+        val openLatch = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.getHeader("Upgrade")?.equals("websocket", ignoreCase = true) == true) {
+                    return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send(baseInitJson())
+                            openLatch.countDown()
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val json = JSONObject(text)
+                            received.add(json)
+                            if (json.optString("type") == "send_message") {
+                                webSocket.send(
+                                    JSONObject()
+                                        .put("type", "send_ack")
+                                        .put("workspaceId", json.optString("workspaceId"))
+                                        .put("clientId", json.optString("clientId"))
+                                        .put("ok", false)
+                                        .put("error", "agent busy")
+                                        .toString(),
+                                )
+                            }
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(code, reason)
+                        }
+                    })
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        var stored: String? = null
+        val client = CenterClient(CenterCookieJar({ stored }, { stored = it }, FakeCipher()), Handler(Looper.getMainLooper()))
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            client.configure(CenterAddress.parse(origin))
+            assertTrue(openLatch.await(5, TimeUnit.SECONDS))
+            awaitCondition { client.state.value.initialized }
+
+            assertTrue(client.sendMessage("w1", "hello world"))
+            awaitCondition { received.any { it.optString("type") == "send_message" } }
+            assertFalse(received.any { it.optString("type") == "send" })
+            val sent = received.first { it.optString("type") == "send_message" }
+            assertEquals("w1", sent.optString("workspaceId"))
+            assertEquals("hello world", sent.optString("content"))
+            assertTrue(sent.optString("clientId").isNotBlank())
+
+            awaitCondition { client.state.value.lastError == "agent busy" }
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    // 2. Exact Content-Type: application/json (no "; charset=utf-8")
+    @Test
+    fun settingsPatchAndRegisterNodeSendExactApplicationJsonHeader() = runBlocking {
+        val server = MockWebServer()
+        var patchReq: RecordedRequest? = null
+        var registerReq: RecordedRequest? = null
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.method == "PATCH" && request.path == "/api/settings?host=pc1" -> {
+                    patchReq = request
+                    MockResponse().setResponseCode(200).setBody("""{"version":"v2","groups":[]}""")
+                }
+                request.method == "POST" && request.path == "/api/registered-nodes" -> {
+                    registerReq = request
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"id":"n1","label":"Phone","token":"tok","createdAt":1234}""",
+                    )
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        var stored: String? = null
+        val client = CenterClient(CenterCookieJar({ stored }, { stored = it }, FakeCipher()), Handler(Looper.getMainLooper()))
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            client.configure(CenterAddress.parse(origin))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            client.patchRemoteSettings("pc1", "v1", JSONArray()).getOrThrow()
+            client.registerNode("n1", "Phone").getOrThrow()
+
+            assertEquals("application/json", patchReq?.getHeader("Content-Type"))
+            assertEquals("settings", patchReq?.getHeader("X-Agent-Team"))
+            assertEquals(origin, patchReq?.getHeader("Origin"))
+            assertEquals("application/json", registerReq?.getHeader("Content-Type"))
+            assertEquals(origin, registerReq?.getHeader("Origin"))
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
+    // 3. Diff query params (against, old, untracked=1) and fetchFile kind parsing
+    @Test
+    fun diffQueriesPassRequiredParamsAndFetchFileParsesAllKinds() = runBlocking {
+        val server = MockWebServer()
+        val seenPaths = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                seenPaths.add(path)
+                return when {
+                    path == "/api/diff?ws=w1" -> MockResponse().setResponseCode(200).setBody(
+                        """{
+                            "against":"abc1234",
+                            "truncated":false,
+                            "files":[
+                                {"path":"new.kt","oldPath":"old.kt","status":"renamed","added":5,"removed":2},
+                                {"path":"tmp.txt","status":"untracked","added":null,"removed":null}
+                            ]
+                        }""",
+                    )
+                    path.startsWith("/api/diff/file?") -> MockResponse().setResponseCode(200).setBody("""{"diff":"@@ -1 +1 @@"}""")
+                    path.contains("path=dir") -> MockResponse().setResponseCode(200).setBody(
+                        """{"kind":"dir","path":"dir","entries":[{"name":"sub","dir":true,"size":0},{"name":"a.kt","dir":false,"size":10}]}""",
+                    )
+                    path.contains("path=pic.bin") -> MockResponse().setResponseCode(200).setBody(
+                        """{"kind":"image","path":"pic.bin","size":2048}""",
+                    )
+                    path.contains("path=data.out") -> MockResponse().setResponseCode(200).setBody(
+                        """{"kind":"binary","path":"data.out","size":4096}""",
+                    )
+                    path.contains("path=readme.txt") -> MockResponse().setResponseCode(200).setBody(
+                        """{"kind":"text","path":"readme.txt","content":"hi","totalLines":1,"size":2,"truncated":false}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        var stored: String? = null
+        val client = CenterClient(CenterCookieJar({ stored }, { stored = it }, FakeCipher()), Handler(Looper.getMainLooper()))
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            client.configure(CenterAddress.parse(origin))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val changes = client.fetchDiffList("w1").getOrThrow()
+            assertEquals("abc1234", changes.against)
+            assertEquals(2, changes.files.size)
+            val renamed = changes.files[0]
+            val untracked = changes.files[1]
+            assertEquals("R", renamed.statusLetter)
+            assertEquals("old.kt", renamed.oldPath)
+            assertEquals(5, renamed.added)
+            assertEquals(2, renamed.removed)
+            assertEquals("U", untracked.statusLetter)
+            assertTrue(untracked.isUntracked)
+            assertNull(untracked.added)
+            assertNull(untracked.removed)
+
+            client.fetchFileDiff("w1", renamed, changes.against).getOrThrow()
+            client.fetchFileDiff("w1", untracked, changes.against).getOrThrow()
+            assertTrue(client.fetchFileDiff("w1", renamed, "").isFailure)
+
+            val renamedReq = seenPaths.first { it.startsWith("/api/diff/file?") && it.contains("path=new.kt") }
+            assertTrue(renamedReq.contains("against=abc1234"))
+            assertTrue(renamedReq.contains("old=old.kt"))
+            assertFalse(renamedReq.contains("untracked=1"))
+
+            val untrackedReq = seenPaths.first { it.startsWith("/api/diff/file?") && it.contains("path=tmp.txt") }
+            assertTrue(untrackedReq.contains("against=abc1234"))
+            assertTrue(untrackedReq.contains("untracked=1"))
+
+            val dirView = client.fetchFile("w1", "dir")
+            assertEquals("dir", dirView.kind)
+            assertTrue(dirView.isDirectory)
+            assertTrue(dirView.entries[0].isDir)
+            assertFalse(dirView.entries[1].isDir)
+
+            val imgView = client.fetchFile("w1", "pic.bin")
+            assertEquals("image", imgView.kind)
+            assertTrue(imgView.isImage)
+            assertFalse(imgView.binary)
+
+            val binView = client.fetchFile("w1", "data.out")
+            assertEquals("binary", binView.kind)
+            assertTrue(binView.binary)
+            assertFalse(binView.isImage)
+
+            val txtView = client.fetchFile("w1", "readme.txt")
+            assertEquals("text", txtView.kind)
+            assertEquals("hi", txtView.content)
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
+    // 4. Reconnect init resyncs active workspace via latest-page load_messages & mergeLatestPage
+    @Test
+    fun reconnectInitResyncsActiveWorkspaceAndMergesOfflineMessages() {
+        val server = MockWebServer()
+        val connIndex = AtomicInteger(0)
+        val loadRequests = CopyOnWriteArrayList<Pair<Int, JSONObject>>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.getHeader("Upgrade")?.equals("websocket", ignoreCase = true) == true) {
+                    val idx = connIndex.incrementAndGet()
+                    return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send(baseInitJson())
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val json = JSONObject(text)
+                            if (json.optString("type") == "load_messages") {
+                                loadRequests.add(idx to json)
+                                val messages = JSONArray().put(
+                                    JSONObject().put("id", "m1").put("role", "user").put("content", "first").put("timestamp", 100L),
+                                )
+                                if (idx >= 2) {
+                                    messages.put(
+                                        JSONObject().put("id", "m2").put("role", "assistant").put("content", "offline").put("timestamp", 200L),
+                                    )
+                                }
+                                webSocket.send(
+                                    JSONObject()
+                                        .put("type", "workspace_messages")
+                                        .put("workspaceId", "w1")
+                                        .put("hasMore", false)
+                                        .put("messages", messages)
+                                        .toString(),
+                                )
+                            }
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(code, reason)
+                        }
+                    })
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        var stored: String? = null
+        val client = CenterClient(CenterCookieJar({ stored }, { stored = it }, FakeCipher()), Handler(Looper.getMainLooper()))
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            client.setActiveWorkspace("w1")
+            client.configure(CenterAddress.parse(origin))
+            awaitCondition { client.state.value.initCount == 1 }
+
+            client.loadMessages("w1")
+            awaitCondition { client.state.value.workspaceById("w1")?.messagesLoaded == true }
+            assertEquals(listOf("m1"), client.state.value.workspaceById("w1")?.messages?.map { it.id })
+
+            client.retryConnect()
+            awaitCondition { client.state.value.initCount == 2 }
+            awaitCondition { loadRequests.any { it.first >= 2 && it.second.optString("workspaceId") == "w1" && !it.second.has("before") } }
+            awaitCondition { client.state.value.workspaceById("w1")?.messages?.map { it.id } == listOf("m1", "m2") }
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    // 5. Surface coordinate mapping, overlay mapping & geometryEpoch
+    @Test
+    fun surfaceCoordinateHelpersAndGeometryEpochWorkCorrectly() {
+        val (sx, sy) = mapCanvasToSurfacePoint(270f, 480f, 540, 960, 1080, 1920)
+        assertEquals(540.0, sx, 0.01)
+        assertEquals(960.0, sy, 0.01)
+        val (cx, cy) = mapCanvasToSurfacePoint(9999f, -10f, 540, 960, 1080, 1920)
+        assertEquals(1079.0, cx, 0.01)
+        assertEquals(0.0, cy, 0.01)
+
+        assertTrue(isNormalizedOverlay(0.1f, 0.2f, 0.5f, 0.8f))
+        assertFalse(isNormalizedOverlay(540f, 960f))
+        assertEquals(200f, mapOverlayCoord(0.5f, 1080, 400f, normalized = true), 0.01f)
+        assertEquals(200f, mapOverlayCoord(540f, 1080, 400f, normalized = false), 0.01f)
+
+        val server = MockWebServer()
+        val received = CopyOnWriteArrayList<JSONObject>()
+        val openLatch = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send(baseInitJson())
+                        openLatch.countDown()
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        received.add(JSONObject(text))
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(code, reason)
+                    }
+                })
+        }
+        server.start()
+        var stored: String? = null
+        val client = CenterClient(CenterCookieJar({ stored }, { stored = it }, FakeCipher()), Handler(Looper.getMainLooper()))
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            client.configure(CenterAddress.parse(origin))
+            assertTrue(openLatch.await(5, TimeUnit.SECONDS))
+            awaitCondition { client.state.value.initialized }
+            client.sendHumanInput(
+                "h1",
+                "s1",
+                "lease-1",
+                JSONObject().put("type", "tap").put("x", 540).put("y", 960),
+                geometryEpoch = 7L,
+            )
+            awaitCondition { received.any { it.optString("type") == "surface_human_input" } }
+            val inputMsg = received.first { it.optString("type") == "surface_human_input" }
+            assertEquals(7L, inputMsg.getLong("geometryEpoch"))
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    // 6. AuthStore purge/validation + stale-cookie HTTP 200 login guard + logout callback
+    @Test
+    fun authStorePurgesCorruptCookiesBlocksStale200LoginAndCallsLogoutHook() = runBlocking {
+        // Corrupted ciphertext must be purged on restore()
+        var rawStore: String? = "not-valid-ciphertext"
+        CenterCookieJar({ rawStore }, { rawStore = it }, FakeCipher())
+        assertNull(rawStore)
+
+        // Mismatched origin & insecure __Host- cookie must be dropped during restore()
+        val future = System.currentTimeMillis() + 600_000L
+        val poisonedJson = JSONObject()
+            .put(
+                "https://a.example",
+                JSONArray().put(
+                    JSONObject()
+                        .put("name", "agent_team_session")
+                        .put("value", "evil")
+                        .put("domain", "b.example")
+                        .put("path", "/")
+                        .put("expiresAt", future)
+                        .put("secure", true)
+                        .put("httpOnly", true)
+                        .put("hostOnly", true),
+                ),
+            )
+            .put(
+                "http://c.example",
+                JSONArray().put(
+                    JSONObject()
+                        .put("name", "__Host-agent_team_session")
+                        .put("value", "bad")
+                        .put("domain", "c.example")
+                        .put("path", "/")
+                        .put("expiresAt", future)
+                        .put("secure", true)
+                        .put("httpOnly", true)
+                        .put("hostOnly", true),
+                ),
+            )
+            .toString()
+        rawStore = "enc:$poisonedJson"
+        val validatedJar = CenterCookieJar({ rawStore }, { rawStore = it }, FakeCipher())
+        assertFalse(validatedJar.hasSessionCookie("https://a.example"))
+        assertFalse(validatedJar.hasSessionCookie("http://c.example"))
+        assertEquals("enc:{}", rawStore)
+
+        // Stale cookie + HTTP 200 without Set-Cookie must fail login
+        val server = MockWebServer()
+        var returnFreshCookie = false
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/login" -> {
+                    val resp = MockResponse().setResponseCode(200).setBody("ok")
+                    if (returnFreshCookie) {
+                        resp.setHeader("Set-Cookie", "agent_team_local=fresh; Path=/; HttpOnly; Max-Age=3600")
+                    }
+                    resp
+                }
+                "/logout" -> MockResponse().setResponseCode(200)
+                else -> MockResponse().setResponseCode(401)
+            }
+        }
+        server.start()
+        var stored: String? = null
+        val jar = CenterCookieJar({ stored }, { stored = it }, FakeCipher())
+        val loggedOutCount = AtomicInteger(0)
+        val client = CenterClient(
+            jar,
+            Handler(Looper.getMainLooper()),
+            onLoggedOut = { loggedOutCount.incrementAndGet() },
+        )
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            val url = origin.toHttpUrl()
+            jar.saveFromResponse(
+                url,
+                listOf(
+                    Cookie.Builder()
+                        .name("agent_team_local")
+                        .value("stale-old")
+                        .hostOnlyDomain(url.host)
+                        .path("/")
+                        .expiresAt(System.currentTimeMillis() + 60_000L)
+                        .build(),
+                ),
+            )
+            assertTrue(jar.hasSessionCookie(origin))
+            client.configure(CenterAddress.parse(origin))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val failed = client.login("wrong-pass")
+            assertTrue(failed is LoginResult.Failure)
+            assertFalse(jar.hasSessionCookie(origin))
+
+            returnFreshCookie = true
+            val ok = client.login("right-pass")
+            assertTrue(ok is LoginResult.Success)
+            assertTrue(jar.hasSessionCookie(origin))
+
+            client.logout()
+            assertEquals(1, loggedOutCount.get())
+            assertFalse(jar.hasSessionCookie(origin))
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    // 7. ImageLoader SSRF/cap/logout cache clear + DownloadStore cookie isolation & path traversal
+    @Test
+    fun imageLoaderBlocksSsrfCapsStreamsAndDownloadStoreIsolatesCookiesAndPaths() {
+        val publicResolver: (String) -> Array<InetAddress> = { host ->
+            when (host) {
+                "cdn.example.com" -> arrayOf(InetAddress.getByName("93.184.216.34"))
+                "rebind.example.com" -> arrayOf(InetAddress.getByName("127.0.0.1"))
+                else -> emptyArray()
+            }
+        }
+        val center = "http://127.0.0.1:9800"
+        assertEquals(ImageFetchPolicy.CENTER_AUTH, classifyImageUrl("$center/uploads/a.png", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("http://127.0.0.1:9999/secret", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("http://192.168.1.5/a.png", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("https://10.0.0.1/a.png", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("https://169.254.169.254/meta", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("https://localhost/a.png", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("https://[::ffff:127.0.0.1]/a.png", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("https://[fc00::1]/a.png", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("http://cdn.example.com/a.png", center, publicResolver))
+        assertEquals(ImageFetchPolicy.BLOCKED, classifyImageUrl("https://rebind.example.com/a.png", center, publicResolver))
+        assertEquals(ImageFetchPolicy.PUBLIC_NO_COOKIE, classifyImageUrl("https://cdn.example.com/a.png", center, publicResolver))
+
+        // Streaming byte cap
+        assertEquals(4, readBoundedBytes(ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)), 4).size)
+        val overflowed = runCatching {
+            readBoundedBytes(ByteArrayInputStream(byteArrayOf(1, 2, 3, 4, 5)), 4)
+        }.exceptionOrNull()
+        assertTrue(overflowed is IOException)
+
+        // ImageLoader clearCache deletes cached files
+        val ctx = RuntimeEnvironment.getApplication()
+        val loader = ImageLoader(ctx, { OkHttpClient() }, { center }, resolver = publicResolver)
+        val cacheDir = File(ctx.cacheDir, "arteam_images").apply { mkdirs() }
+        val dummy = File(cacheDir, "deadbeef").apply { writeText("cached") }
+        assertTrue(dummy.exists())
+        loader.clearCache()
+        assertFalse(dummy.exists())
+
+        // DownloadStore cross-origin uses publicHttpClient (no Center CookieJar) + path traversal guard
+        var stored: String? = null
+        val jar = CenterCookieJar({ stored }, { stored = it }, FakeCipher())
+        val centerUrl = center.toHttpUrl()
+        jar.saveFromResponse(
+            centerUrl,
+            listOf(
+                Cookie.Builder()
+                    .name("agent_team_local")
+                    .value("super-secret")
+                    .hostOnlyDomain("127.0.0.1")
+                    .path("/")
+                    .expiresAt(System.currentTimeMillis() + 60_000L)
+                    .build(),
+            ),
+        )
+        val authCalls = AtomicInteger(0)
+        val publicCalls = AtomicInteger(0)
+        var publicSawCookieHeader: String? = null
+        val authClient = OkHttpClient.Builder()
+            .cookieJar(jar)
+            .addInterceptor { chain ->
+                authCalls.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(500)
+                    .message("auth client must not be called")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+        val publicClient = OkHttpClient.Builder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .addInterceptor { chain ->
+                publicCalls.incrementAndGet()
+                publicSawCookieHeader = chain.request().header("Cookie")
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "text/plain")
+                    .header("Set-Cookie", "agent_team_local=poisoned; Path=/")
+                    .body("public payload".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val tempDir = File(ctx.cacheDir, "dl-sec-${System.nanoTime()}").apply { mkdirs() }
+        val outsideFile = File(ctx.cacheDir, "outside-secret-${System.nanoTime()}.txt").apply { writeText("keep-me") }
+        val store = DownloadStore(
+            context = ctx,
+            httpClient = { authClient },
+            centerOrigin = { center },
+            downloadDir = tempDir,
+            exportToPublicDownloads = false,
+            publicHttpClient = { publicClient },
+        )
+        try {
+            assertNotNull(store.safeDownloadFile(File(tempDir, "ok.txt").absolutePath))
+            assertNull(store.safeDownloadFile(File(tempDir, "../${outsideFile.name}").absolutePath))
+            assertNull(store.safeDownloadFile(outsideFile.absolutePath))
+            assertNull(store.safeDownloadFile(File(tempDir.parentFile, "${tempDir.name}_evil/a.txt").absolutePath))
+
+            val entry = store.enqueue("https://files.example.com/report.txt", suggestedName = "report.txt")
+            awaitCondition {
+                val cur = store.entries.value.firstOrNull { it.id == entry.id }
+                cur?.status == DownloadStatus.COMPLETED || cur?.status == DownloadStatus.FAILED
+            }
+            val done = store.entries.value.first { it.id == entry.id }
+            assertEquals(DownloadStatus.COMPLETED, done.status)
+            assertEquals(0, authCalls.get())
+            assertEquals(1, publicCalls.get())
+            assertNull(publicSawCookieHeader)
+            assertEquals("agent_team_local=super-secret", jar.cookieHeader(center))
+            store.delete(done.id, deleteFile = true)
+        } finally {
+            store.close()
+            tempDir.deleteRecursively()
+            outsideFile.delete()
+        }
+
+        // Verify SQLite row with traversal local_path is stripped on readAll() and never deleted
+        val dbFile = ctx.getDatabasePath("arteam_downloads.db")
+        val guardFile = File(ctx.cacheDir, "outside-db-${System.nanoTime()}.txt").apply { writeText("do-not-delete") }
+        val dir2 = File(ctx.cacheDir, "dl-sec2-${System.nanoTime()}").apply { mkdirs() }
+        val rowId = "traversal-row-${System.nanoTime()}"
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
+            val values = ContentValues().apply {
+                put("id", rowId)
+                put("file_name", "evil.txt")
+                put("mime_type", "text/plain")
+                put("url", "https://files.example.com/evil.txt")
+                put("source_label", "")
+                put("total_bytes", 13L)
+                put("downloaded_bytes", 13L)
+                put("status", DownloadStatus.COMPLETED.wire)
+                put("local_path", File(dir2, "../${guardFile.name}").absolutePath)
+                put("created_at", 1L)
+                put("updated_at", 1L)
+            }
+            db.insert("downloads", null, values)
+        }
+        val reloaded = DownloadStore(
+            context = ctx,
+            httpClient = { authClient },
+            centerOrigin = { center },
+            downloadDir = dir2,
+            exportToPublicDownloads = false,
+            publicHttpClient = { publicClient },
+        )
+        try {
+            val loadedRow = reloaded.entries.value.firstOrNull { it.id == rowId }
+            assertNotNull(loadedRow)
+            assertNull(loadedRow!!.localPath)
+            reloaded.delete(rowId, deleteFile = true)
+            assertTrue(guardFile.exists())
+        } finally {
+            reloaded.close()
+            dir2.deleteRecursively()
+            guardFile.delete()
+        }
+    }
+}

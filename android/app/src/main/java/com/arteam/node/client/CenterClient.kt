@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,7 @@ internal class CenterClient(
     val cookieJar: CenterCookieJar,
     private val main: Handler = Handler(Looper.getMainLooper()),
     private val managedHint: Boolean = true,
+    private val onLoggedOut: (() -> Unit)? = null,
 ) {
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
@@ -64,6 +66,9 @@ internal class CenterClient(
     private val pendingEvents = ArrayList<StreamMerger.PendingStreamEvent>()
     private var flushScheduled = false
     private val pendingDetailRefetches = LinkedHashSet<String>()
+    private val pendingSends = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var activeWorkspaceId: String? = null
     private var probeInFlight = false
     private val reconnectTask = Runnable { connectLocked() }
     private val probeTask = Runnable {
@@ -87,6 +92,13 @@ internal class CenterClient(
 
     val currentOrigin: String? get() = address?.origin
 
+    fun setActiveWorkspace(workspaceId: String?) {
+        activeWorkspaceId = workspaceId
+    }
+
+    private fun exactJsonBody(json: String) =
+        json.toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType())
+
     fun configure(next: CenterAddress?) {
         val apply = {
             if (!closed) {
@@ -97,6 +109,7 @@ internal class CenterClient(
                     }
                 } else {
                     disconnectSocket()
+                    if (address != null) activeWorkspaceId = null
                     address = next
                     mutableState.value = CenterUiState(centerOrigin = next?.origin, managedCenter = managedHint)
                     if (next != null && foreground) {
@@ -142,6 +155,7 @@ internal class CenterClient(
         main.removeCallbacks(flushTask)
         flushScheduled = false
         pendingEvents.clear()
+        pendingSends.clear()
         probeInFlight = false
         val old = socket
         socket = null
@@ -219,11 +233,14 @@ internal class CenterClient(
         socket = null
         probeInFlight = false
         main.removeCallbacks(probeTask)
+        val hadPendingSends = pendingSends.isNotEmpty()
+        pendingSends.clear()
         mutableState.update { cur ->
             cur.copy(
                 connected = false,
                 refreshingModels = emptySet(),
                 hosts = cur.hosts.map { if (it.metrics != null) it.copy(metrics = null) else it },
+                lastError = if (hadPendingSends && code != 1000 && code != 1008) "连接已断开，请确认消息是否送达" else cur.lastError,
             )
         }
         if (code == 1008) {
@@ -279,6 +296,8 @@ internal class CenterClient(
         val target = address ?: return@withContext LoginResult.Failure("未配置 Center 地址")
         mutableState.update { it.copy(authChecking = true, authError = null) }
         try {
+            // Clear any stale session cookies for this origin so an HTTP 200 failure cannot masquerade as success.
+            cookieJar.clearSessionCookies(target.origin)
             val form = FormBody.Builder().apply {
                 if (!username.isNullOrBlank()) add("username", username.trim())
                 add("password", password)
@@ -291,7 +310,7 @@ internal class CenterClient(
             val result = httpClient.newCall(req).execute().use { resp ->
                 val location = resp.header("Location").orEmpty()
                 val ok = (resp.code in 300..399 && !location.contains("/login")) ||
-                    (resp.code == 200 && cookieJar.hasSessionCookie(target.origin))
+                    (resp.code == 200 && resp.headers("Set-Cookie").isNotEmpty() && cookieJar.hasSessionCookie(target.origin))
                 when {
                     ok -> LoginResult.Success
                     resp.code == 401 -> LoginResult.Failure("密码或账号错误，请重试")
@@ -333,8 +352,10 @@ internal class CenterClient(
             httpClient.newCall(req).execute().close()
         }
         cookieJar.clearOrigin(target.origin)
+        onLoggedOut?.invoke()
         main.post {
             disconnectSocket()
+            activeWorkspaceId = null
             mutableState.value = CenterUiState(
                 centerOrigin = target.origin,
                 managedCenter = managedHint,
@@ -371,16 +392,21 @@ internal class CenterClient(
                 val hosts = msg.optJSONArray("hosts")?.toObjects(HostInfo::parse).orEmpty()
                 val projects = msg.optJSONArray("projects")?.toObjects(ProjectInfo::parse).orEmpty()
                 val issues = parseIssuesMap(msg.optJSONObject("issues"))
+                val prevById = mutableState.value.workspaces.associateBy { it.id }
+                val resyncWsId = activeWorkspaceId?.takeIf { id ->
+                    prevById[id]?.messagesLoaded == true && incomingWs.any { it.id == id }
+                }
                 mutableState.update { cur ->
-                    val prevById = cur.workspaces.associateBy { it.id }
+                    val curById = cur.workspaces.associateBy { it.id }
                     val mergedWs = incomingWs.map { w ->
-                        val prev = prevById[w.id]
+                        val prev = curById[w.id]
                         if (prev?.messagesLoaded == true) {
                             w.copy(messages = prev.messages, messagesLoaded = true, hasMore = prev.hasMore)
                         } else w
                     }
                     cur.copy(
                         initialized = true,
+                        initCount = cur.initCount + 1,
                         authRequired = false,
                         authError = null,
                         workspaces = mergedWs,
@@ -395,6 +421,9 @@ internal class CenterClient(
                         defaultAccount = defaultAcc,
                         archiveAfterDays = archiveDays,
                     )
+                }
+                if (resyncWsId != null) {
+                    loadMessages(resyncWsId)
                 }
             }
             "workspace_updated" -> {
@@ -788,7 +817,16 @@ internal class CenterClient(
                 val err = msg.optStringOrNull("message") ?: return
                 mutableState.update { it.copy(lastError = err) }
             }
-            "pong", "send_ack" -> Unit
+            "pong" -> Unit
+            "send_ack" -> {
+                val clientId = msg.optStringOrNull("clientId")
+                if (clientId != null) pendingSends.remove(clientId)
+                val ok = !msg.has("ok") || msg.optBoolean("ok", true)
+                if (!ok) {
+                    val err = msg.optStringOrNull("error")?.takeIf { it.isNotBlank() } ?: "消息发送失败"
+                    mutableState.update { it.copy(lastError = err) }
+                }
+            }
         }
     }
 
@@ -887,16 +925,23 @@ internal class CenterClient(
         deliveryMode: String? = null,
     ): Boolean {
         val payload = JSONObject()
-            .put("type", "send")
+            .put("type", "send_message")
             .put("workspaceId", wsId)
             .put("content", content)
         if (!target.isNullOrBlank()) payload.put("target", target)
         if (images.isNotEmpty()) payload.put("images", JSONArray(images.map(MessageImage::toJson)))
         if (quote != null) payload.put("quote", quote)
         if (deliveryMode == "queue") payload.put("delivery", "queue")
-        if (sendAckSupported) payload.put("clientId", UUID.randomUUID().toString())
+        val clientId = if (sendAckSupported) UUID.randomUUID().toString() else null
+        if (clientId != null) {
+            payload.put("clientId", clientId)
+            pendingSends[clientId] = wsId
+        }
         val ok = sendJson(payload)
-        if (!ok) mutableState.update { it.copy(lastError = "未连接，消息未发送") }
+        if (!ok) {
+            if (clientId != null) pendingSends.remove(clientId)
+            mutableState.update { it.copy(lastError = "未连接，消息未发送") }
+        }
         return ok
     }
 
@@ -1092,14 +1137,21 @@ internal class CenterClient(
                 .apply { leaseId?.let { put("leaseId", it) } },
         )
 
-    fun sendHumanInput(hostId: String, surfaceId: String, leaseId: String, input: JSONObject) =
+    fun sendHumanInput(
+        hostId: String,
+        surfaceId: String,
+        leaseId: String,
+        input: JSONObject,
+        geometryEpoch: Long? = null,
+    ) =
         sendJson(
             JSONObject()
                 .put("type", "surface_human_input")
                 .put("hostId", hostId)
                 .put("surfaceId", surfaceId)
                 .put("leaseId", leaseId)
-                .put("input", input),
+                .put("input", input)
+                .apply { if (geometryEpoch != null) put("geometryEpoch", geometryEpoch) },
         )
 
     // --- Authenticated HTTP REST endpoints ---
@@ -1163,7 +1215,7 @@ internal class CenterClient(
 
     suspend fun fetchFile(workspaceId: String, path: String, isProject: Boolean = false): FileViewResult =
         withContext(Dispatchers.IO) {
-            val target = address ?: return@withContext FileViewResult(path, false, error = "未配置 Center 地址")
+            val target = address ?: return@withContext FileViewResult(path, kind = "error", isDirectory = false, error = "未配置 Center 地址")
             val key = if (isProject) "project" else "ws"
             val encId = URLEncoder.encode(workspaceId, "UTF-8")
             val encPath = URLEncoder.encode(path, "UTF-8")
@@ -1174,28 +1226,50 @@ internal class CenterClient(
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                        return@use FileViewResult(path, false, error = err ?: "HTTP ${resp.code}")
+                        return@use FileViewResult(path, kind = "error", isDirectory = false, error = err ?: "HTTP ${resp.code}")
                     }
                     val json = JSONObject(body)
                     val entries = json.optJSONArray("entries")?.toObjects(DirEntryItem::parse)
-                    if (entries != null || json.optString("type") == "directory") {
-                        FileViewResult(path = path, isDirectory = true, entries = entries.orEmpty())
-                    } else {
-                        val ext = path.substringAfterLast('.', "").lowercase()
-                        val isImage = ext in setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
-                        FileViewResult(
+                    val rawKind = json.optString("kind").takeIf { it.isNotBlank() }
+                    val kind = rawKind ?: when {
+                        entries != null || json.optString("type") == "directory" -> "dir"
+                        json.optBoolean("image", false) -> "image"
+                        json.optBoolean("binary", false) -> "binary"
+                        else -> "text"
+                    }
+                    when (kind) {
+                        "dir" -> FileViewResult(
+                            path = json.optString("path", path),
+                            isDirectory = true,
+                            kind = "dir",
+                            entries = entries.orEmpty(),
+                        )
+                        "image" -> FileViewResult(
                             path = json.optString("path", path),
                             isDirectory = false,
+                            kind = "image",
+                            isImage = true,
+                            size = json.optLong("size", 0L),
+                        )
+                        "binary" -> FileViewResult(
+                            path = json.optString("path", path),
+                            isDirectory = false,
+                            kind = "binary",
+                            binary = true,
+                            size = json.optLong("size", 0L),
+                        )
+                        else -> FileViewResult(
+                            path = json.optString("path", path),
+                            isDirectory = false,
+                            kind = "text",
                             content = json.optStringOrNull("content"),
                             truncated = json.optBoolean("truncated", false),
-                            binary = json.optBoolean("binary", false),
-                            isImage = isImage || json.optBoolean("image", false),
                             size = json.optLong("size", 0L),
                             totalLines = json.optInt("totalLines", 0),
                         )
                     }
                 }
-            }.getOrElse { FileViewResult(path, false, error = it.message ?: "读取失败") }
+            }.getOrElse { FileViewResult(path, kind = "error", isDirectory = false, error = it.message ?: "读取失败") }
         }
 
     fun rawFileUrl(workspaceId: String, path: String, isProject: Boolean = false): String? {
@@ -1218,14 +1292,12 @@ internal class CenterClient(
                     val body = resp.body ?: error("空响应体")
                     val declared = body.contentLength()
                     require(declared <= maxBytes) { "文件过大，请直接下载查看" }
-                    val bytes = body.bytes()
-                    require(bytes.size <= maxBytes) { "文件过大，请直接下载查看" }
-                    bytes
+                    readBoundedBytes(body.byteStream(), maxBytes)
                 }
             }
         }
 
-    suspend fun fetchDiffList(workspaceId: String): Result<List<GitChangedFile>> = withContext(Dispatchers.IO) {
+    suspend fun fetchDiffList(workspaceId: String): Result<GitChangesResult> = withContext(Dispatchers.IO) {
         runCatching {
             val target = address ?: error("未配置 Center 地址")
             val url = "${target.origin}/api/diff?ws=${URLEncoder.encode(workspaceId, "UTF-8")}"
@@ -1234,24 +1306,44 @@ internal class CenterClient(
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val json = JSONObject(body)
-                json.optJSONArray("files")?.toObjects(GitChangedFile::parse).orEmpty()
+                GitChangesResult(
+                    against = json.optString("against"),
+                    files = json.optJSONArray("files")?.toObjects(GitChangedFile::parse).orEmpty(),
+                    truncated = json.optBoolean("truncated", false),
+                )
             }
         }
     }
 
-    suspend fun fetchFileDiff(workspaceId: String, path: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val target = address ?: error("未配置 Center 地址")
-            val url = "${target.origin}/api/diff/file?ws=${URLEncoder.encode(workspaceId, "UTF-8")}&path=${URLEncoder.encode(path, "UTF-8")}"
-            val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val json = JSONObject(body)
-                json.optString("diff", body)
+    suspend fun fetchFileDiff(workspaceId: String, file: GitChangedFile, against: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val target = address ?: error("未配置 Center 地址")
+                require(against.isNotBlank()) { "缺少 git diff 基线参数" }
+                val url = buildString {
+                    append("${target.origin}/api/diff/file")
+                    append("?ws=${URLEncoder.encode(workspaceId, "UTF-8")}")
+                    append("&path=${URLEncoder.encode(file.path, "UTF-8")}")
+                    append("&against=${URLEncoder.encode(against, "UTF-8")}")
+                    if (!file.oldPath.isNullOrBlank()) {
+                        append("&old=${URLEncoder.encode(file.oldPath, "UTF-8")}")
+                    }
+                    if (file.isUntracked) {
+                        append("&untracked=1")
+                    }
+                }
+                val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                        error(err?.takeIf { it.isNotBlank() } ?: "HTTP ${resp.code}")
+                    }
+                    val json = JSONObject(body)
+                    json.optString("diff", body)
+                }
             }
         }
-    }
 
     suspend fun fetchRemoteSettings(hostId: String?): Result<RemoteSettingsSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1284,7 +1376,7 @@ internal class CenterClient(
                     .url("${target.origin}/api/settings$query")
                     .header("Origin", target.origin)
                     .header("X-Agent-Team", "settings")
-                    .patch(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .patch(exactJsonBody(payload.toString()))
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
@@ -1325,7 +1417,7 @@ internal class CenterClient(
             val req = Request.Builder()
                 .url("${target.origin}/api/registered-nodes")
                 .header("Origin", target.origin)
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .post(exactJsonBody(payload.toString()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
