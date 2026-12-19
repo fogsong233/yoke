@@ -373,7 +373,7 @@
   z-index: 1;
   flex: none;
   background: var(--bg-code);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: pre;
   user-select: none;
 }
@@ -467,7 +467,7 @@
 }
 
 .wb-root .wb-inspector :is(.diff-hunk, .diff-note) {
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .wb-root .wb-inspector .wb-quote-bar {

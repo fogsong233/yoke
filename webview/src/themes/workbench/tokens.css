@@ -6,37 +6,40 @@
   font-display: swap;
 }
 
-.wb-root {
+.wb-root,
+:root[data-theme="workbench"] [data-standalone-settings] {
   color-scheme: dark;
-  --bg-chrome: #181818;
-  --bg-canvas: #1e1f20;
-  --bg-code: #161718;
-  --bg-surface: #252628;
-  --bg-surface-2: #2c2d30;
-  --bg-popover: #222326;
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(255, 255, 255, 0.09);
-  --bg-selection: rgba(138, 180, 248, 0.14);
-  --border: #2b2c2f;
-  --border-subtle: rgba(255, 255, 255, 0.065);
-  --border-strong: #3c3e42;
-  --border-focus: #8ab4f8;
-  --text-strong: #e8eaed;
-  --text-primary: #d2d5da;
-  --text-secondary: #9aa0a6;
-  --text-muted: #6e737a;
-  --text-faint: #4b4f56;
-  --accent: #8ab4f8;
-  --accent-solid: #0078d4;
-  --accent-hover: #a8c7fa;
-  --accent-soft: rgba(138, 180, 248, 0.12);
-  --ok: #81c995;
-  --ok-soft: rgba(129, 201, 149, 0.12);
-  --warn: #fdd663;
-  --warn-soft: rgba(253, 214, 99, 0.12);
-  --err: #f28b82;
-  --err-soft: rgba(242, 139, 130, 0.12);
-  --info: #78d9ec;
+  --bg-chrome: #010409;
+  --bg-canvas: #0d1117;
+  --bg-code: #161b22;
+  --bg-surface: #161b22;
+  --bg-surface-2: #21262d;
+  --bg-popover: var(--bg-surface);
+  --bg-hover: rgba(177, 186, 196, 0.09);
+  --bg-active: rgba(177, 186, 196, 0.16);
+  --bg-selection: rgba(56, 139, 253, 0.25);
+  --border: #30363d;
+  --border-subtle: rgba(240, 246, 252, 0.1);
+  --border-strong: #484f58;
+  --border-focus: var(--accent);
+  --text-strong: #f0f6fc;
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --text-muted: #6e7681;
+  --text-faint: #484f58;
+  --text-on-accent: #fff;
+  --accent: #58a6ff;
+  --accent-solid: #1f6feb;
+  --accent-solid-hover: #1158c7;
+  --accent-hover: #79c0ff;
+  --accent-soft: rgba(56, 139, 253, 0.15);
+  --ok: #3fb950;
+  --ok-soft: rgba(63, 185, 80, 0.15);
+  --warn: #d29922;
+  --warn-soft: rgba(210, 153, 34, 0.15);
+  --err: #f85149;
+  --err-soft: rgba(248, 81, 73, 0.15);
+  --info: #56d4dd;
   --font-workbench:
     "Google Sans Flex", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI",
     system-ui, -apple-system, sans-serif;

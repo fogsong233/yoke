@@ -815,8 +815,9 @@
   tab-size: 4;
 }
 
-.wb-root .wb-turn .code-block code {
+.wb-root :is(.wb-turn, .wb-board, .wb-inspector) .code-block code {
   background: transparent;
+  color: var(--text-primary);
   font: inherit;
 }
 
@@ -843,13 +844,15 @@
   opacity: 1;
 }
 
-.wb-root .wb-turn .hljs-addition {
-  color: var(--ok);
+.wb-root .hljs-section {
+  color: var(--accent);
+}
+
+.wb-root .hljs-addition {
   background: var(--ok-soft);
 }
 
-.wb-root .wb-turn .hljs-deletion {
-  color: var(--err);
+.wb-root .hljs-deletion {
   background: var(--err-soft);
 }
 
@@ -893,7 +896,7 @@
 }
 
 .wb-root .wb-composer:focus-within {
-  border-color: #5a5e66;
+  border-color: var(--border-focus);
 }
 
 .wb-root .wb-composer > textarea {
@@ -989,7 +992,7 @@
 }
 
 .wb-root .wb-send-circle:hover:not(:disabled) {
-  background: #fff;
+  background: var(--accent-hover);
 }
 
 .wb-root .wb-send-circle:disabled {
@@ -1136,7 +1139,7 @@
   padding: 0 8px;
   border-radius: var(--radius-xs);
   background: var(--accent-solid);
-  color: #fff;
+  color: var(--text-on-accent);
 }
 
 .wb-root .wb-agent-filters {
@@ -1270,7 +1273,7 @@
 
 .wb-root .wb-stream-dialogs .dialog-actions .btn-primary {
   background: var(--accent-solid);
-  color: #fff;
+  color: var(--text-on-accent);
 }
 
 .wb-root .wb-agent-presets {

@@ -161,7 +161,7 @@ it("keeps explicit defaults across themes and reloads, then resets each field in
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByText("Save changes")).toBeNull();
   expect(root.dataset.theme).toBe("workbench");
-  expect(meta.content).toBe("#181818");
+  expect(meta.content).toBe("#010409");
   change("Font", "sarasa");
   change("Font size", "16");
   change("Theme", "lagoon");

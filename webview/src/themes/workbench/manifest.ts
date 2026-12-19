@@ -8,7 +8,7 @@ export default {
   devices: ["desktop"],
   standalone: true,
   defaultFor: "desktop",
-  themeColor: "#181818",
+  themeColor: "#010409",
   defaults: {
     font: {
       name: "Google Sans Flex",

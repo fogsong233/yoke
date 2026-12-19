@@ -1,17 +1,18 @@
 import type { ThemeProps } from "../../appearance";
 import { WbIcon } from "./icons";
 
-export type SidebarView = "workspaces" | "search" | "hosts";
+export type SidebarView = "projects" | "conversations" | "search" | "hosts";
 
 export const viewLabels: Record<SidebarView, string> = {
-  workspaces: "Workspaces",
+  projects: "Projects",
+  conversations: "Conversations",
   search: "Search",
   hosts: "Hosts",
 };
 
 export function ActivityBar({
   server,
-  controllers: { session, inspector, tree },
+  controllers: { session, inspector },
   view,
   primaryOpen,
   onView,
@@ -23,32 +24,40 @@ export function ActivityBar({
   onView: (view: SidebarView) => void;
   onToggleBoard: () => void;
 }) {
-  const unread = server.workspaces.reduce(
-    (sum, w) => sum + (w.id === session.activeWsId ? 0 : (w.unread ?? 0)),
-    0,
-  );
-  const item = (id: SidebarView) => (
-    <button
-      type="button"
-      className="wb-activity-button"
-      aria-label={viewLabels[id]}
-      aria-keyshortcuts={id === "search" ? "Control+Shift+F Meta+Shift+F" : undefined}
-      aria-pressed={view === id && primaryOpen}
-      title={viewLabels[id]}
-      onClick={() => onView(id)}
-    >
-      <WbIcon name={id} size={20} />
-      {id === "workspaces" && unread > 0 && (
-        <span className="wb-activity-badge" aria-label={`${unread} unread messages`}>
-          {unread}
-        </span>
-      )}
-    </button>
-  );
+  const projectIds = new Set(server.projects.map((project) => project.id));
+  const unread = { projects: 0, conversations: 0 };
+  for (const workspace of server.workspaces) {
+    if (workspace.id === session.activeWsId) continue;
+    const inProject = workspace.projectLink && projectIds.has(workspace.projectLink.projectId);
+    unread[inProject ? "projects" : "conversations"] += workspace.unread ?? 0;
+  }
+  function item(id: SidebarView) {
+    const count = id === "projects" || id === "conversations" ? unread[id] : 0;
+    return (
+      <button
+        type="button"
+        className="wb-activity-button"
+        aria-label={viewLabels[id]}
+        aria-description={count ? `${count} unread messages` : undefined}
+        aria-keyshortcuts={id === "search" ? "Control+Shift+F Meta+Shift+F" : undefined}
+        aria-pressed={view === id && primaryOpen}
+        title={viewLabels[id]}
+        onClick={() => onView(id)}
+      >
+        <WbIcon name={id === "conversations" ? "chat" : id} size={20} />
+        {count > 0 && (
+          <span className="wb-activity-badge" aria-hidden="true">
+            {count}
+          </span>
+        )}
+      </button>
+    );
+  }
   return (
     <nav className="wb-activity" aria-label="Activity Bar">
       <div className="wb-activity-group">
-        {item("workspaces")}
+        {item("projects")}
+        {item("conversations")}
         {item("search")}
         <button
           type="button"
@@ -64,16 +73,6 @@ export function ActivityBar({
         {item("hosts")}
       </div>
       <div className="wb-activity-group">
-        <button
-          type="button"
-          className="wb-activity-button"
-          aria-label="Replay rendering demo"
-          title="Replay rendering demo"
-          disabled={!server.initialized}
-          onClick={tree.onReplayDemo}
-        >
-          <WbIcon name="play" size={20} />
-        </button>
         <button
           type="button"
           className="wb-activity-button"

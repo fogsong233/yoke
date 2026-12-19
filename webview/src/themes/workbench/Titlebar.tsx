@@ -14,7 +14,6 @@ export function Titlebar({
   onToggleSecondary,
   onSearch,
   shortcutsDisabled,
-  openSettings,
 }: ThemeProps & {
   primaryOpen: boolean;
   secondaryOpen: boolean;
@@ -111,15 +110,6 @@ export function Titlebar({
           onClick={onToggleSecondary}
         >
           <WbIcon name="inspector" />
-        </button>
-        <button
-          type="button"
-          className="wb-title-button"
-          aria-label="Settings"
-          title="Settings"
-          onClick={openSettings}
-        >
-          <WbIcon name="settings" />
         </button>
       </div>
     </header>

@@ -250,6 +250,129 @@ it("starts Workbench on desktop and opens project creation from an empty workspa
   expect(screen.getByRole("dialog", { name: "New project" })).toBeTruthy();
 });
 
+it("uses the Workbench palette on the shell and the standalone Settings dialog", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  const { container, open, init, resize } = await launch({ hash: "#/" });
+  open();
+  init();
+  const shell = container.querySelector(".wb-root")!;
+  const chrome = getComputedStyle(shell);
+  expect(chrome.backgroundColor).toBe("var(--bg-chrome)");
+  expect(chrome.getPropertyValue("--bg-chrome")).toBe("#010409");
+  const stage = getComputedStyle(screen.getByRole("main"));
+  expect(stage.backgroundColor).toBe("var(--bg-canvas)");
+  expect(stage.getPropertyValue("--bg-canvas")).toBe("#0d1117");
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("alert");
+  const settings = screen.getByRole("dialog", { name: "Settings" });
+  const layer = settings.closest("[data-standalone-settings]")!;
+  expect(shell.contains(settings)).toBe(false);
+  expect(getComputedStyle(layer).getPropertyValue("--accent-solid")).toBe("#1f6feb");
+  const panel = getComputedStyle(settings);
+  expect(panel.backgroundColor).toBe("var(--bg-popover)");
+  expect(panel.getPropertyValue("--bg-popover")).toBe("var(--bg-surface)");
+  expect(panel.getPropertyValue("--bg-surface")).toBe("#161b22");
+  await resize(true);
+  expect(settings.closest("[data-standalone-settings]")).toBeNull();
+  expect(headStyles()).not.toMatch(/data-theme="workbench"/);
+});
+
+it("follows search, palette and drawer destinations while respecting manual sidebar navigation", async () => {
+  const project: Project = {
+    id: "atlas",
+    name: "Atlas",
+    root: "/atlas",
+    leadWorkspaceId: "lead",
+    createdAt: 1,
+    objectives: [],
+  };
+  const lead = workspace("lead", {
+    name: "Atlas Leader",
+    projectLink: { projectId: project.id, role: "lead" },
+  });
+  const worker = workspace("worker", {
+    name: "Atlas Worker",
+    projectLink: { projectId: project.id, role: "worker" },
+  });
+  const { open, init, receive, socket } = await launch({ hash: "#/workspace/note" });
+  open();
+  init([conversation("note"), lead, worker], [project]);
+  const bar = within(screen.getByRole("navigation", { name: "Activity Bar" }));
+  const crumbs = () => within(screen.getByRole("navigation", { name: "Project breadcrumb" }));
+  const expectDrill = () => {
+    expect(crumbs().getByText("Atlas").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("region", { name: "Atlas sessions" })).toBeTruthy();
+  };
+  function jumpWithPalette() {
+    fireEvent.click(screen.getByRole("button", { name: "Command Palette" }));
+    const palette = within(screen.getByRole("dialog", { name: "Command Palette" }));
+    fireEvent.change(palette.getByRole("combobox"), { target: { value: "Atlas Leader" } });
+    fireEvent.click(palette.getByRole("option", { name: /Atlas Leader/ }));
+  }
+  function follow(hash: string) {
+    act(() => {
+      history.pushState(null, "", hash);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+  }
+  fireEvent.click(bar.getByRole("button", { name: "Search" }));
+  const search = screen.getByRole("searchbox", { name: "Search workspace history" });
+  fireEvent.change(search, { target: { value: "follow up" } });
+  await waitFor(() =>
+    expect(socket.frames()).toContainEqual({ type: "search", query: "follow up" }),
+  );
+  receive({
+    type: "search_results",
+    query: "follow up",
+    hits: [
+      {
+        workspaceId: worker.id,
+        workspaceName: worker.name,
+        messageId: "m",
+        timestamp: 1,
+        snippet: "follow up",
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Atlas Worker.*follow up/ }));
+  expect(location.hash).toBe("#/workspace/worker/message/m");
+  expectDrill();
+  fireEvent.click(crumbs().getByRole("button", { name: "Projects" }));
+  receive({ type: "workspace_updated", workspace: { ...worker, unread: 3 } });
+  expect(crumbs().getByText("Projects").getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByRole("region", { name: "Atlas sessions" })).toBeNull();
+  expect(location.hash).toBe("#/workspace/worker/message/m");
+
+  fireEvent.click(bar.getByRole("button", { name: "Hosts" }));
+  receive({ type: "workspace_updated", workspace: { ...worker, unread: 4 } });
+  expect(screen.getByRole("complementary", { name: "Hosts" })).toBeTruthy();
+  jumpWithPalette();
+  expect(location.hash).toBe("#/workspace/lead");
+  expectDrill();
+
+  fireEvent.click(bar.getByRole("button", { name: "Conversations" }));
+  jumpWithPalette();
+  expect(location.hash).toBe("#/workspace/lead");
+  expectDrill();
+  fireEvent.click(bar.getByRole("button", { name: "Search" }));
+  receive({ type: "workspace_updated", workspace: { ...lead, unread: 1 } });
+  expect(screen.getByRole("complementary", { name: "Search" })).toBeTruthy();
+
+  const toggle = screen.getByRole("button", { name: "Toggle Primary Side Bar" });
+  fireEvent.click(toggle);
+  follow("#/workspace/lead/drawer");
+  expectDrill();
+  fireEvent.click(crumbs().getByRole("button", { name: "Projects" }));
+  receive({ type: "workspace_updated", workspace: { ...lead, unread: 2 } });
+  expect(crumbs().getByText("Projects").getAttribute("aria-current")).toBe("page");
+  fireEvent.click(toggle);
+  follow("#/workspace/note/drawer");
+  expect(screen.getByRole("complementary", { name: "Conversations" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "note", current: true })).toBeTruthy();
+  follow("#/workspace/worker");
+  expectDrill();
+});
+
 it("unmounts each theme's styles and keeps the active file route and draft across breakpoints", async () => {
   const fetcher = vi.fn((url: string) => {
     const path = new URL(url, document.baseURI).searchParams.get("path");
@@ -545,7 +668,9 @@ it("upgrades a conversation in place and returns from Board Ask Lead to the focu
   expect(draft().value).toBe("Question");
   expect(screen.queryByRole("button", { name: "Upgrade to project" })).toBeNull();
   expect(
-    within(screen.getByRole("region", { name: "Projects" })).getByRole("button", { name: "Study" }),
+    within(screen.getByRole("region", { name: "Research sessions" })).getByRole("button", {
+      name: "Study",
+    }),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Board" }));
   expect(location.hash).toBe("#/project/p1/board");

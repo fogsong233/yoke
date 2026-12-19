@@ -1,11 +1,8 @@
 import type { ReactNode } from "react";
 
 const icons: Record<string, ReactNode> = {
-  workspaces: (
-    <>
-      <rect x="2.5" y="3" width="11" height="10" rx="1.2" />
-      <path d="M6.2 3v10" />
-    </>
+  projects: (
+    <path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.7H13a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
   ),
   search: (
     <>

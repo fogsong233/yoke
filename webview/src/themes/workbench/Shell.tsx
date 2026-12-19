@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ThemeProps } from "../../appearance";
+import { routeHash, type Route } from "../../core/navigation";
 import type { Project, Workspace } from "../../state/useServer";
 import { ActivityBar, type SidebarView } from "./ActivityBar";
 import { BoardStage } from "./BoardStage";
@@ -14,10 +15,25 @@ import { StreamView } from "./StreamView";
 import { Titlebar } from "./Titlebar";
 import { WbIcon } from "./icons";
 
+type SidebarSelection = { view: SidebarView; projectId?: string };
+
+function workspaceSidebar(projectId?: string): SidebarSelection {
+  return projectId ? { view: "projects", projectId } : { view: "conversations" };
+}
+
 export function Shell(props: ThemeProps) {
-  const { nav, server, controllers, openSettings } = props;
+  const { nav, server, controllers, openSettings, drafts } = props;
   const { session, inspector, tree, notice, notify, takeSnapshot } = controllers;
-  const [view, setView] = useState<SidebarView>("workspaces");
+  const [sidebar, setSidebar] = useState<SidebarSelection>({ view: "projects" });
+  const { view } = sidebar;
+  const sidebarProject = tree.projects.find((project) => project.id === sidebar.projectId);
+  const previousNavigation = useRef<{
+    key?: number;
+    route?: Route;
+    workspaceId?: string;
+    projectId?: string;
+    leader?: boolean;
+  }>({});
   const [launcher, setLauncher] = useState<{ mode: "menu" | "palette"; query?: string } | null>(
     null,
   );
@@ -53,17 +69,55 @@ export function Shell(props: ThemeProps) {
   const archived = activeWs?.archivedAt != null;
   const hasFiles = !!activeWs && !activeWs.task;
   const boardTarget = activeProject ?? (tree.projects.length === 1 ? tree.projects[0] : undefined);
-  const historyKey = nav.getSnapshot().key;
+  const { key: historyKey, route } = nav.getSnapshot();
+  const workspaceId = activeWs?.id;
+  const projectId = activeProject?.id;
+  const leader = activeWs?.projectLink?.role === "lead";
+  const { workspaceIds } = drafts;
 
   useEffect(() => {
     if (taskWorkspace !== null && !tasksOpen) setTaskWorkspace(null);
   }, [taskWorkspace, tasksOpen]);
   useEffect(() => {
-    if (nav.route.drawer || nav.searches.has(historyKey)) {
-      setView(nav.route.drawer ? "workspaces" : "search");
+    const previous = previousNavigation.current;
+    const openedDrawer =
+      route.drawer && (!previous.route?.drawer || route.workspace !== previous.route.workspace);
+    const restoredSearch =
+      historyKey !== previous.key &&
+      nav.searches.has(historyKey) &&
+      (!previous.route || routeHash(route) !== routeHash(previous.route));
+    previousNavigation.current = {
+      key: historyKey,
+      route,
+      workspaceId: workspaceId ?? previous.workspaceId,
+      projectId: workspaceId ? projectId : previous.projectId,
+      leader: workspaceId ? leader : previous.leader,
+    };
+    if (openedDrawer) {
+      setSidebar(workspaceId ? workspaceSidebar(projectId) : { view: "projects" });
       setPrimaryOpen(true);
+    } else if (restoredSearch) {
+      setSidebar({ view: "search" });
+      setPrimaryOpen(true);
+    } else if (
+      workspaceId &&
+      (workspaceId !== previous.workspaceId || (projectId && projectId !== previous.projectId))
+    ) {
+      const removedLeader =
+        previous.leader && previous.workspaceId && !workspaceIds.has(previous.workspaceId);
+      setSidebar((current) =>
+        removedLeader && current.projectId && current.projectId === previous.projectId
+          ? current
+          : workspaceSidebar(projectId),
+      );
     }
-  }, [historyKey, nav, setPrimaryOpen]);
+  }, [workspaceId, projectId, leader, workspaceIds, historyKey, route, nav, setPrimaryOpen]);
+  useEffect(() => {
+    if (sidebar.projectId && !sidebarProject)
+      setSidebar((current) =>
+        current.projectId === sidebar.projectId ? { view: "projects" } : current,
+      );
+  }, [sidebar.projectId, sidebarProject]);
   useEffect(() => {
     if (!operation) return;
     const entries = operation.kind === "rename-project" ? tree.projects : server.workspaces;
@@ -73,13 +127,31 @@ export function Shell(props: ThemeProps) {
   function showView(next: SidebarView) {
     if (next === "search" && view === "search" && primaryOpen)
       document.getElementById("wb-history-search")?.focus();
-    setView(next);
+    if (view !== next) setSidebar({ view: next });
     setPrimaryOpen(true);
   }
 
   function toggleView(next: SidebarView) {
     if (primaryOpen && view === next) setPrimaryOpen(false);
     else showView(next);
+  }
+
+  function revealWorkspace(workspace: Workspace) {
+    const id = workspace.projectLink?.projectId;
+    setSidebar(
+      workspaceSidebar(tree.projects.some((project) => project.id === id) ? id : undefined),
+    );
+  }
+
+  function openSearchHit(id: string, messageId: string) {
+    const workspace = server.workspaces.find((w) => w.id === id);
+    if (workspace) revealWorkspace(workspace);
+    if (nav.route.board || nav.route.devices) {
+      nav.searches.set(nav.getSnapshot().key, tree.searchQuery);
+      tree.setSearchQuery("");
+      nav.navigate({ workspace: id, message: messageId });
+    } else tree.openSearchHit(id, messageId);
+    if (floating) dismiss();
   }
 
   function toggleTasks() {
@@ -134,11 +206,12 @@ export function Shell(props: ThemeProps) {
     setLauncher((current) => (current?.mode === "palette" ? null : { mode: "palette" }));
   const toggleTelemetry = () => setTelemetryOpen((open) => !open);
   const showDevices = () => inspector.setDevices(true);
-  const startWorker = () => {
-    const project = inspector.boardProject ?? activeProject;
-    if (!project || project.archivedAt != null) return;
+  const startWorker = (project: Project) => {
+    if (project.archivedAt != null) return;
     const host =
-      project.hostId ?? server.workspaces.find((w) => w.id === project.leadWorkspaceId)?.hostId;
+      project.hostId ??
+      server.workspaces.find((w) => w.id === project.leadWorkspaceId)?.hostId ??
+      server.workspaces.find((w) => w.projectLink?.projectId === project.id)?.hostId;
     tree.onCreateWorkspaceIn(
       project.taskProject ? "" : project.root,
       host,
@@ -180,7 +253,9 @@ export function Shell(props: ThemeProps) {
       title: "New worker",
       icon: "plus",
       disabled: !operable || !commandProject || commandProject.archivedAt != null,
-      run: startWorker,
+      run: () => {
+        if (commandProject) startWorker(commandProject);
+      },
     },
     {
       id: "project.rename",
@@ -240,10 +315,16 @@ export function Shell(props: ThemeProps) {
       run: () => tree.onPurgeArchived(commandProject?.id ?? null),
     },
     {
-      id: "view.workspaces",
-      title: "Show Workspaces",
-      icon: "workspaces",
-      run: () => showView("workspaces"),
+      id: "view.projects",
+      title: "Show Projects",
+      icon: "projects",
+      run: () => showView("projects"),
+    },
+    {
+      id: "view.conversations",
+      title: "Show Conversations",
+      icon: "chat",
+      run: () => showView("conversations"),
     },
     { id: "view.primary", title: "Toggle Primary Side Bar", icon: "sidebar", run: togglePrimary },
     {
@@ -368,7 +449,10 @@ export function Shell(props: ThemeProps) {
         detail: [w.cwd, w.hostId, w.archivedAt != null && "Archived"].filter(Boolean).join(" · "),
         icon: "chat",
         destination: true,
-        run: () => session.onSelectWorkspace(w.id),
+        run: () => {
+          revealWorkspace(w);
+          session.onSelectWorkspace(w.id);
+        },
       })),
       ...tree.projects.map((project): Command => ({
         id: `board:${project.id}`,
@@ -386,7 +470,6 @@ export function Shell(props: ThemeProps) {
     <div className="wb-root">
       <Titlebar
         {...props}
-        openSettings={showSettings}
         primaryOpen={primaryOpen}
         secondaryOpen={secondaryOpen}
         menuOpen={launcher?.mode === "menu"}
@@ -411,9 +494,13 @@ export function Shell(props: ThemeProps) {
         <Sidebar
           {...props}
           view={view}
+          project={sidebarProject}
           open={primaryOpen}
           floating={floating}
           onDismiss={dismiss}
+          onShowProject={(projectId) => setSidebar({ view: "projects", projectId })}
+          onStartWorker={startWorker}
+          onSearchHit={openSearchHit}
           onRenameProject={beginRename}
           onDeleteWorkspace={beginDelete}
         />

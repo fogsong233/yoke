@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -10,7 +11,7 @@ import type { ThemeProps } from "../../appearance";
 import { workerDevices } from "../../core/conversation";
 import { deviceLabel } from "../../core/device-label";
 import { formatRelative } from "../../format";
-import { isGroupExpanded, type WorkspaceGroup } from "../../sidebar/groups";
+import type { WorkspaceGroup } from "../../sidebar/groups";
 import type { Project, Workspace } from "../../state/useServer";
 import { agentState, isAgentActive } from "../../workspace/agents";
 import { viewLabels, type SidebarView } from "./ActivityBar";
@@ -49,12 +50,14 @@ function IconButton({
   onClick,
   disabled,
   expanded,
+  controls,
 }: {
   icon: string;
   label: string;
   onClick: () => void;
   disabled?: boolean;
   expanded?: boolean;
+  controls?: string;
 }) {
   return (
     <button
@@ -63,29 +66,11 @@ function IconButton({
       aria-label={label}
       title={label}
       aria-expanded={expanded}
+      aria-controls={controls}
       disabled={disabled}
       onClick={onClick}
     >
       <WbIcon name={icon} size={13} />
-    </button>
-  );
-}
-
-function Fold({
-  children,
-  expanded,
-  onToggle,
-}: {
-  children: ReactNode;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button type="button" className="wb-tree-fold" aria-expanded={expanded} onClick={onToggle}>
-      <span className="wb-tree-chevron" data-expanded={expanded}>
-        <WbIcon name="chevron" size={12} />
-      </span>
-      {children}
     </button>
   );
 }
@@ -107,35 +92,51 @@ export function Sidebar({
   nav,
   controllers: { session, tree, inspector },
   view,
+  project,
   open,
   floating,
   onDismiss,
+  onShowProject,
+  onStartWorker,
+  onSearchHit,
   onRenameProject,
   onDeleteWorkspace,
 }: ThemeProps & {
   view: SidebarView;
+  project?: Project;
   open: boolean;
   floating: boolean;
   onDismiss: () => void;
+  onShowProject: (id?: string) => void;
+  onStartWorker: (project: Project) => void;
+  onSearchHit: (workspaceId: string, messageId: string) => void;
   onRenameProject: (project: Project) => void;
   onDeleteWorkspace: (workspace: Workspace) => void;
 }) {
   const [width, setWidth] = useState(initialWidth);
-  const [filter, setFilter] = useState("");
+  const [filters, setFilters] = useState<Record<string, string>>({});
   const [archiveOverrides, setArchiveOverrides] = useState<Record<string, boolean>>({});
   const [projectActions, setProjectActions] = useState<string>();
+  const archiveId = useId();
+  const actionsId = useId();
   const searchInput = useRef<HTMLInputElement>(null);
+  const filterInput = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const slot = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; startX: number; width: number } | null>(null);
   const { connected, initialized, searchServer } = server;
   const wasConnected = useRef(connected);
   const { activeWsId } = session;
   const { workspaces, groups, hosts, projects } = tree;
+  const scope = project ? `project:${project.id}` : view;
+  const filter = filters[scope] ?? "";
   const query = filter.trim().toLowerCase();
   const search = tree.searchQuery.trim();
   const now = Date.now();
-  const project = inspector.boardProject ?? session.activeProject;
-  const workerTargets = workerDevices(project, workspaces, hosts);
+  const workerProject = inspector.boardProject ?? session.activeProject;
+  const workerTargets = workerDevices(workerProject, workspaces, hosts);
+  const operable = connected && initialized;
+  const conversations = view === "conversations";
   function narrowWidth(next: number) {
     const stage = slot.current?.parentElement?.querySelector<HTMLElement>(".wb-stage");
     const stageWidth = stage?.offsetWidth;
@@ -149,6 +150,9 @@ export function Sidebar({
   useEffect(() => {
     if (view === "search" && open) searchInput.current?.focus();
   }, [view, open]);
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [scope]);
   useEffect(() => {
     if (!floating || !open) return;
     const keydown = (event: KeyboardEvent) => {
@@ -172,10 +176,11 @@ export function Sidebar({
   const match = (w: Workspace) =>
     !query || `${w.name} ${w.cwd} ${deviceName(w.hostId)}`.toLowerCase().includes(query);
 
-  function row(w: Workspace, newInFolder = false) {
+  function row(w: Workspace) {
     const active = w.id === activeWsId;
     const archived = w.archivedAt != null;
-    const lead = w.projectLink?.role === "lead";
+    const link = conversations ? undefined : w.projectLink;
+    const lead = link?.role === "lead";
     const running = !archived && w.agents.some(isAgentActive);
     const unread = active ? 0 : (w.unread ?? 0);
     const awaitsUser = !active && !running && w.awaitsUser;
@@ -187,12 +192,27 @@ export function Sidebar({
         ? "waiting"
         : (session.finishedStatus[w.id] ?? "idle");
     const device = deviceName(w.hostId);
-    const role = lead ? "Lead" : w.projectLink ? "Worker" : undefined;
+    const role = lead ? "Leader" : link ? "Worker" : undefined;
+    const folder = conversations && !w.task ? w.cwd : "";
+    const deviceStatus = `${device} · ${online ? "online" : "offline"}`;
+    const showDevice = w.task || w.hostId !== "local" || !online || (conversations && !folder);
+    const subtitle = [
+      folder && (folder.split(/[\\/]/).filter(Boolean).pop() ?? folder),
+      showDevice && (online ? device : `${device} · offline`),
+    ]
+      .filter(Boolean)
+      .join(" · ");
     const time = formatRelative(w.lastMessageAt ?? w.createdAt, now)
       .replace(/ ago$/, "")
       .replace("just now", "now");
     return (
-      <div key={w.id} className="wb-tree-row" data-current={active} data-archived={archived}>
+      <div
+        key={w.id}
+        className="wb-tree-row"
+        data-current={active}
+        data-archived={archived}
+        data-conversation={conversations}
+      >
         <button
           type="button"
           className="wb-tree-open"
@@ -200,6 +220,7 @@ export function Sidebar({
           aria-label={w.name}
           aria-description={[
             role,
+            folder,
             device,
             online ? "online" : "offline",
             awaitsUser ? "waiting for your reply" : null,
@@ -208,26 +229,19 @@ export function Sidebar({
           ]
             .filter(Boolean)
             .join(", ")}
-          title={[w.name, w.cwd, `${device} · ${online ? "online" : "offline"}`]
-            .filter(Boolean)
-            .join("\n")}
+          title={[w.name, w.cwd, deviceStatus].filter(Boolean).join("\n")}
           onClick={() => {
             session.onSelectWorkspace(w.id);
             if (floating) onDismiss();
           }}
         >
           <span className="wb-dot" data-tone={archived ? "idle" : online ? status : "offline"} />
-          <span className="wb-clip">{w.name}</span>
-          {(w.task || w.hostId !== "local" || !online) && (
-            <span
-              className="wb-tree-device wb-clip"
-              title={`${device} · ${online ? "online" : "offline"}`}
-            >
-              {device}
-              {!online && " · offline"}
-            </span>
-          )}
-          {w.projectLink?.role === "worker" && w.projectLink.isolated && (
+          <span className="wb-tree-label">
+            <span className="wb-clip">{w.name}</span>
+            {subtitle && <span className="wb-tree-device wb-clip">{subtitle}</span>}
+          </span>
+          {lead && <span className="wb-tree-role">Leader</span>}
+          {link?.role === "worker" && link.isolated && (
             <span className="wb-tree-device" title="Can see only its own task">
               isolated
             </span>
@@ -245,26 +259,24 @@ export function Sidebar({
         >
           {time}
         </span>
-        {(!lead || archived || newInFolder) && (
+        {(!lead || archived) && (
           <div className="wb-tree-row-tools">
-            {newInFolder && (
+            {folder && (
               <IconButton
                 icon="plus"
-                label={`New workspace in ${w.cwd || device}`}
-                disabled={!connected}
+                label={`New workspace in ${folder}`}
+                disabled={!operable}
                 onClick={() => tree.onCreateWorkspaceIn(w.cwd, w.hostId)}
               />
             )}
-            {(archived || !lead) && (
-              <IconButton
-                icon="archive"
-                label={`${archived ? "Restore" : "Archive"} ${w.name}`}
-                disabled={!connected || running}
-                onClick={() =>
-                  archived ? session.unarchiveWorkspace(w.id) : session.archiveWorkspace(w.id)
-                }
-              />
-            )}
+            <IconButton
+              icon="archive"
+              label={`${archived ? "Restore" : "Archive"} ${w.name}`}
+              disabled={!connected || running}
+              onClick={() =>
+                archived ? session.unarchiveWorkspace(w.id) : session.archiveWorkspace(w.id)
+              }
+            />
             {!lead && (
               <IconButton
                 icon="trash"
@@ -279,204 +291,210 @@ export function Sidebar({
     );
   }
 
-  function archiveFold(
-    key: string,
-    label: string,
-    defaultOpen: boolean,
-    body: ReactNode,
-    clear?: () => void,
-  ) {
-    const expanded = archiveOverrides[key] ?? defaultOpen;
+  function archiveFold(label: string, defaultOpen: boolean, body: ReactNode, clear?: () => void) {
+    const expanded = archiveOverrides[scope] ?? defaultOpen;
     return (
       <div className="wb-tree-archive">
         <div className="wb-tree-archive-head">
-          <Fold
-            expanded={expanded}
-            onToggle={() => setArchiveOverrides((previous) => ({ ...previous, [key]: !expanded }))}
+          <button
+            type="button"
+            className="wb-tree-fold"
+            aria-expanded={expanded}
+            aria-controls={archiveId}
+            onClick={() => setArchiveOverrides((previous) => ({ ...previous, [scope]: !expanded }))}
           >
-            <span>{label}</span>
-          </Fold>
+            <span className="wb-tree-chevron" data-expanded={expanded}>
+              <WbIcon name="chevron" size={12} />
+            </span>
+            {label}
+          </button>
           {expanded && clear && (
             <button type="button" className="wb-tree-clear" disabled={!connected} onClick={clear}>
               Clear
             </button>
           )}
         </div>
-        {expanded && body}
+        <div id={archiveId} hidden={!expanded}>
+          {expanded && body}
+        </div>
       </div>
     );
   }
 
-  function group(g: WorkspaceGroup) {
-    const pr = g.project;
-    const all = [...g.workspaces, ...g.archived];
-    const containsActive = all.some((w) => w.id === activeWsId);
-    const wholeGroup = g.label.toLowerCase().includes(query);
-    const live = wholeGroup ? g.workspaces : g.workspaces.filter(match);
-    const archived = wholeGroup ? g.archived : g.archived.filter(match);
-    if (query && !wholeGroup && !live.length && !archived.length) return null;
-    if (!pr && !g.temporary && all.length === 1) return row(all[0], true);
-    const expanded = g.temporary
-      ? tree.groupOverrides[g.key] !== false
-      : isGroupExpanded(g, tree.groupOverrides, now, containsActive);
-    const first = all[0];
-    const cwd = pr?.root ?? first?.cwd ?? "";
-    const hostId = pr?.hostId ?? first?.hostId;
-    const git = first?.git;
-    const branch = git?.branch && !/^(main|master)$/.test(git.branch) ? git.branch : null;
-    const actions = !!pr && projectActions === pr.id;
-    const addLabel = pr
-      ? `New worker in ${pr.name}`
-      : g.temporary
-        ? "New conversation"
-        : `New workspace in ${cwd}`;
-    const hasClearableArchive = g.archived.some((w) => w.projectLink?.role !== "lead");
+  function showProject(id?: string) {
+    setProjectActions(undefined);
+    onShowProject(id);
+    filterInput.current?.focus();
+  }
+
+  function projectTools(pr: Project, className: string) {
+    const expanded = projectActions === pr.id;
     return (
-      <div key={g.key} className="wb-tree-section">
-        <div className="wb-tree-group-head">
-          <Fold expanded={expanded} onToggle={() => tree.toggleGroup(g.key, !expanded)}>
-            <span className="wb-clip" title={cwd || g.label}>
-              {g.temporary ? "Conversations" : g.label}
-            </span>
-            {branch && (
-              <span className="wb-tree-branch wb-clip" title={branch}>
-                {branch}
+      <div className={className} data-open={expanded}>
+        <IconButton
+          icon="board"
+          label={`Open ${pr.name} Board`}
+          onClick={() => {
+            inspector.openBoard(pr.id);
+            if (floating) onDismiss();
+          }}
+        />
+        {pr.archivedAt == null && (
+          <IconButton
+            icon="plus"
+            label={`New worker in ${pr.name}`}
+            disabled={!operable}
+            onClick={() => onStartWorker(pr)}
+          />
+        )}
+        <IconButton
+          icon="more"
+          label={`Actions for ${pr.name}`}
+          expanded={expanded}
+          controls={expanded ? actionsId : undefined}
+          onClick={() => setProjectActions(expanded ? undefined : pr.id)}
+        />
+      </div>
+    );
+  }
+
+  function projectOptions(pr: Project) {
+    if (projectActions !== pr.id) return null;
+    return (
+      <div
+        id={actionsId}
+        role="group"
+        className="wb-project-actions"
+        aria-label={`Project actions for ${pr.name}`}
+      >
+        <button
+          type="button"
+          disabled={!connected}
+          onClick={() => {
+            setProjectActions(undefined);
+            onRenameProject(pr);
+          }}
+        >
+          Rename
+        </button>
+        <button
+          type="button"
+          disabled={!connected}
+          onClick={() => {
+            setProjectActions(undefined);
+            if (pr.archivedAt != null) tree.onRestoreProject(pr.id);
+            else tree.onArchiveProject(pr.id);
+          }}
+        >
+          {pr.archivedAt != null ? "Restore" : "Archive"}
+        </button>
+        <button
+          type="button"
+          disabled={!connected}
+          onClick={() => {
+            setProjectActions(undefined);
+            tree.askDeleteProject(pr.id);
+          }}
+        >
+          Delete
+        </button>
+      </div>
+    );
+  }
+
+  function projectRow(pr: Project, group?: WorkspaceGroup) {
+    const sessions = [...(group?.workspaces ?? []), ...(group?.archived ?? [])];
+    const unread = sessions.reduce(
+      (sum, w) => sum + (w.id === activeWsId ? 0 : (w.unread ?? 0)),
+      0,
+    );
+    const replies =
+      group?.workspaces.filter(
+        (w) => w.id !== activeWsId && w.awaitsUser && !w.agents.some(isAgentActive),
+      ).length ?? 0;
+    const status = group?.running ? "Sessions running" : "Idle";
+    const replyStatus =
+      replies === 1
+        ? "1 session waiting for your reply"
+        : `${replies} sessions waiting for your reply`;
+    return (
+      <div key={pr.id}>
+        <div className="wb-tree-row wb-project-row">
+          <button
+            type="button"
+            className="wb-tree-open"
+            aria-label={pr.name}
+            aria-description={[
+              status,
+              replies > 0 && replyStatus,
+              unread > 0 && `${unread} unread messages`,
+              pr.archivedAt != null && "archived",
+            ]
+              .filter(Boolean)
+              .join(", ")}
+            title={[pr.name, pr.root].filter(Boolean).join("\n")}
+            onClick={() => showProject(pr.id)}
+          >
+            <span
+              className="wb-dot"
+              data-tone={group?.running ? "working" : "idle"}
+              title={status}
+            />
+            <span className="wb-project-name wb-clip">{pr.name}</span>
+            {replies > 0 && (
+              <span className="wb-tree-reply" title={replyStatus}>
+                reply
               </span>
             )}
-            {!expanded && g.running && (
-              <span className="wb-dot" data-tone="working" title="Sessions running" />
-            )}
-          </Fold>
-          <div className="wb-tree-group-tools" data-open={actions}>
-            {pr && (
-              <IconButton
-                icon="board"
-                label={`Open ${pr.name} Board`}
-                onClick={() => {
-                  inspector.openBoard(pr.id);
-                  if (floating) onDismiss();
-                }}
-              />
-            )}
-            {pr?.archivedAt == null && (
-              <IconButton
-                icon="plus"
-                label={addLabel}
-                disabled={!connected || !initialized}
-                onClick={() => {
-                  if (g.temporary) tree.startConversation();
-                  else
-                    tree.onCreateWorkspaceIn(
-                      pr?.taskProject ? "" : cwd,
-                      hostId,
-                      pr?.taskProject ? pr.id : undefined,
-                    );
-                }}
-              />
-            )}
-            {pr && (
-              <IconButton
-                icon="more"
-                label={`Actions for ${pr.name}`}
-                expanded={actions}
-                onClick={() => setProjectActions(actions ? undefined : pr.id)}
-              />
-            )}
-          </div>
+            {unread > 0 && <span className="wb-tree-unread">{unread}</span>}
+            <span className="wb-project-chevron">
+              <WbIcon name="chevron" size={12} />
+            </span>
+          </button>
+          {projectTools(pr, "wb-tree-row-tools")}
         </div>
-        {actions && (
-          <div className="wb-project-actions" aria-label={`Project actions for ${pr.name}`}>
-            <button
-              type="button"
-              disabled={!connected}
-              onClick={() => {
-                setProjectActions(undefined);
-                onRenameProject(pr);
-              }}
-            >
-              Rename
-            </button>
-            <button
-              type="button"
-              disabled={!connected}
-              onClick={() => {
-                setProjectActions(undefined);
-                if (pr.archivedAt != null) tree.onRestoreProject(pr.id);
-                else tree.onArchiveProject(pr.id);
-              }}
-            >
-              {pr.archivedAt != null ? "Restore" : "Archive"}
-            </button>
-            <button
-              type="button"
-              disabled={!connected}
-              onClick={() => {
-                setProjectActions(undefined);
-                tree.askDeleteProject(pr.id);
-              }}
-            >
-              Delete
-            </button>
-          </div>
-        )}
-        {expanded && (
-          <>
-            {live.map((w) => row(w))}
-            {archived.length > 0 &&
-              archiveFold(
-                g.key,
-                `Archived (${archived.length})`,
-                archived.some((w) => w.id === activeWsId),
-                archived.map((w) => row(w)),
-                pr && hasClearableArchive ? () => tree.onPurgeArchived(pr.id) : undefined,
-              )}
-            {!all.length && <p className="wb-side-message">No sessions.</p>}
-          </>
-        )}
+        {projectOptions(pr)}
       </div>
     );
   }
 
-  const projectGroups = groups.filter((g) => g.project);
-  const groupedProjects = new Set(projectGroups.map((g) => g.project?.id));
-  for (const pr of projects) {
-    if (!groupedProjects.has(pr.id))
-      projectGroups.push({
-        key: `project:${pr.id}`,
-        label: pr.name,
-        project: pr,
-        workspaces: [],
-        archived: [],
-        running: false,
-        lastActive: pr.createdAt,
-      });
-  }
-  const shelved = projectGroups.filter((g) => g.project?.archivedAt != null);
-  const folders = groups.filter((g) => !g.project && !g.temporary);
-  const temporary = groups.find((g) => g.temporary);
-  const looseArchives = tree.archived.filter(match);
-  const liveProjects = projectGroups
-    .filter((g) => g.project?.archivedAt == null)
-    .map(group)
-    .filter(Boolean);
-  const standalone = folders.map(group).filter(Boolean);
-  const archivedProjects = shelved.map(group).filter(Boolean);
-  const conversations = temporary && group(temporary);
-
-  function jump(workspaceId: string, messageId: string) {
-    if (nav.route.board || nav.route.devices) {
-      nav.searches.set(nav.getSnapshot().key, tree.searchQuery);
-      tree.setSearchQuery("");
-      nav.navigate({ workspace: workspaceId, message: messageId });
-    } else tree.openSearchHit(workspaceId, messageId);
-    if (floating) onDismiss();
-  }
+  const projectGroups = new Map(
+    groups.flatMap((group) => (group.project ? [[group.project.id, group] as const] : [])),
+  );
+  const group = project && projectGroups.get(project.id);
+  const showProjects = view === "projects" && !project;
+  const visibleProjects = showProjects
+    ? projects
+        .filter((pr) => `${pr.name} ${pr.root}`.toLowerCase().includes(query))
+        .sort(
+          (a, b) =>
+            (projectGroups.get(b.id)?.lastActive ?? b.createdAt) -
+            (projectGroups.get(a.id)?.lastActive ?? a.createdAt),
+        )
+    : [];
+  const liveProjects = visibleProjects.filter((pr) => pr.archivedAt == null);
+  const archivedProjects = visibleProjects.filter((pr) => pr.archivedAt != null);
+  const projectArchives = group?.archived ?? [];
+  const sessions = conversations
+    ? session.sortedWorkspaces.filter(
+        (w) =>
+          w.archivedAt == null && (!w.projectLink || !projectGroups.has(w.projectLink.projectId)),
+      )
+    : [
+        ...projectArchives.filter((w) => w.projectLink?.role === "lead"),
+        ...(group?.workspaces ?? []),
+      ];
+  const archivedSessions = conversations
+    ? tree.archived
+    : projectArchives.filter((w) => w.projectLink?.role !== "lead");
+  const visibleSessions = sessions.filter(match);
+  const visibleArchives = archivedSessions.filter(match);
 
   function startOnDevice(hostId: string, worker: boolean) {
     nav.patch({
       start: "conversation",
       startHost: hostId,
-      workerProject: worker ? project?.id : undefined,
+      workerProject: worker ? workerProject?.id : undefined,
     });
   }
 
@@ -500,14 +518,55 @@ export function Sidebar({
       >
         <aside className="wb-sidebar" aria-label={viewLabels[view]} id="wb-primary-sidebar">
           <header className="wb-side-head">
-            <span>{viewLabels[view]}</span>
-            {view === "workspaces" && (
+            {view === "projects" ? (
+              <nav className="wb-breadcrumb" aria-label="Project breadcrumb">
+                <ol>
+                  <li>
+                    {project ? (
+                      <button type="button" onClick={() => showProject()}>
+                        Projects
+                      </button>
+                    ) : (
+                      <span aria-current="page">Projects</span>
+                    )}
+                  </li>
+                  {project && (
+                    <li>
+                      <span aria-hidden="true">/</span>
+                      <span className="wb-clip" aria-current="page" title={project.name}>
+                        {project.name}
+                      </span>
+                    </li>
+                  )}
+                </ol>
+              </nav>
+            ) : (
+              <span className="wb-clip">{viewLabels[view]}</span>
+            )}
+            {project && projectTools(project, "wb-side-tools")}
+            {showProjects && (
               <IconButton
                 icon="plus"
-                label="New workspace"
-                disabled={!initialized || !connected}
-                onClick={tree.onCreateWorkspace}
+                label="New project"
+                disabled={!operable}
+                onClick={tree.startProject}
               />
+            )}
+            {conversations && (
+              <div className="wb-side-tools">
+                <IconButton
+                  icon="plus"
+                  label="New conversation"
+                  disabled={!operable}
+                  onClick={tree.startConversation}
+                />
+                <IconButton
+                  icon="projects"
+                  label="New workspace"
+                  disabled={!operable}
+                  onClick={() => tree.onCreateWorkspaceIn("~")}
+                />
+              </div>
             )}
             {view === "hosts" && (
               <IconButton
@@ -517,6 +576,7 @@ export function Sidebar({
               />
             )}
           </header>
+          {project && projectOptions(project)}
           {view !== "hosts" && (
             <div className="wb-side-filter">
               {view === "search" ? (
@@ -532,65 +592,67 @@ export function Sidebar({
                 />
               ) : (
                 <input
+                  ref={filterInput}
                   className="wb-side-input"
                   type="search"
-                  aria-label="Filter workspaces"
+                  aria-label={showProjects ? "Filter projects" : "Filter sessions"}
                   placeholder="Filter"
                   value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
+                  onChange={(e) => setFilters({ ...filters, [scope]: e.target.value })}
                 />
               )}
             </div>
           )}
-          <div className="wb-side-scroll">
-            {view === "workspaces" && (
+          <div className="wb-side-scroll" ref={list}>
+            {showProjects && (
               <>
-                {liveProjects.length > 0 && <section aria-label="Projects">{liveProjects}</section>}
-                {conversations && <section aria-label="Conversations">{conversations}</section>}
-                {standalone.length > 0 && (
-                  <section aria-label="Standalone">
-                    <h2 className="wb-tree-heading">Standalone</h2>
-                    {standalone}
+                {liveProjects.length > 0 && (
+                  <section aria-label="Projects">
+                    {liveProjects.map((pr) => projectRow(pr, projectGroups.get(pr.id)))}
                   </section>
                 )}
                 {archivedProjects.length > 0 &&
                   archiveFold(
-                    "archived-projects",
                     "Archived projects",
-                    shelved.some((g) =>
-                      [...g.workspaces, ...g.archived].some((w) => w.id === activeWsId),
-                    ),
-                    archivedProjects,
+                    false,
+                    archivedProjects.map((pr) => projectRow(pr, projectGroups.get(pr.id))),
                   )}
-                {looseArchives.length > 0 &&
+                {visibleProjects.length === 0 && (
+                  <p className="wb-side-message">
+                    {query
+                      ? "No matching projects."
+                      : initialized
+                        ? "No projects yet."
+                        : connected
+                          ? "Loading projects…"
+                          : "Connecting to center…"}
+                  </p>
+                )}
+              </>
+            )}
+            {(project || conversations) && (
+              <>
+                {visibleSessions.length > 0 && (
+                  <section aria-label={project ? `${project.name} sessions` : "Conversations"}>
+                    {visibleSessions.map(row)}
+                  </section>
+                )}
+                {visibleArchives.length > 0 &&
                   archiveFold(
-                    "archived-sessions",
-                    `Archived (${looseArchives.length})`,
-                    looseArchives.some((w) => w.id === activeWsId),
-                    looseArchives.map((w) => row(w)),
-                    looseArchives.some(
-                      (w) =>
-                        w.projectLink?.role !== "lead" ||
-                        !groupedProjects.has(w.projectLink.projectId),
-                    )
-                      ? () => tree.onPurgeArchived(null)
-                      : undefined,
+                    `Archived (${visibleArchives.length})`,
+                    archivedSessions.some((w) => w.id === activeWsId),
+                    visibleArchives.map(row),
+                    () => tree.onPurgeArchived(project?.id ?? null),
                   )}
-                {!liveProjects.length &&
-                  !conversations &&
-                  !standalone.length &&
-                  !archivedProjects.length &&
-                  !looseArchives.length && (
-                    <p className="wb-side-message">
-                      {query
-                        ? "No matching workspaces."
-                        : initialized
-                          ? "No workspaces yet."
-                          : connected
-                            ? "Loading workspaces…"
-                            : "Connecting to center…"}
-                    </p>
-                  )}
+                {!visibleSessions.length && !visibleArchives.length && (
+                  <p className="wb-side-message">
+                    {query
+                      ? "No matching sessions."
+                      : project
+                        ? "No sessions."
+                        : "No conversations yet."}
+                  </p>
+                )}
               </>
             )}
             {view === "search" &&
@@ -612,7 +674,7 @@ export function Sidebar({
                       type="button"
                       className="wb-history-hit"
                       key={`${hit.workspaceId}:${hit.messageId}:${index}`}
-                      onClick={() => jump(hit.workspaceId, hit.messageId)}
+                      onClick={() => onSearchHit(hit.workspaceId, hit.messageId)}
                     >
                       <span className="wb-history-top">
                         <strong className="wb-clip">{hit.workspaceName}</strong>
