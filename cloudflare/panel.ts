@@ -172,6 +172,24 @@ export class Panel {
     this.scan(host);
     this.broadcast({ type: "hosts_update", hosts: this.info() });
   }
+  addHost(host: RemoteHost) {
+    this.hosts.set(host.id, host);
+    this.searches.attach(host);
+    this.libraries.attach(host);
+    this.broadcast({ type: "hosts_update", hosts: this.info() });
+  }
+  removeHost(id: string) {
+    const host = this.hosts.get(id);
+    if (!host) return;
+    this.hosts.delete(id);
+    host.onTaskSearch = undefined;
+    host.channel.close(false);
+    this.searches.changed(host);
+    this.libraries.detach(host);
+    this.core.connectionChanged(host);
+    this.resourceChanged();
+    this.broadcast({ type: "hosts_update", hosts: this.info() });
+  }
   disconnect(socket: WorkerSocket) {
     this.searches.close(socket);
     this.clients.delete(socket);

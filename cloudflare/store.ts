@@ -20,6 +20,11 @@ type Saved = {
   hot: Map<string, { position: number; message: Message; steering?: boolean }>;
 };
 type Options = { newestFirst?: boolean; limit?: number; offset?: number };
+export interface RegisteredNodeRecord {
+  id: string;
+  label: string | null;
+  createdAt: number;
+}
 
 export class Store {
   recoveredInterrupted = false;
@@ -37,6 +42,13 @@ export class Store {
     state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS history (
       workspace TEXT NOT NULL, position INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
       PRIMARY KEY(workspace,position,part)
+    )`);
+    state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS registered_nodes (
+      id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL,
+      label TEXT,
+      created_at INTEGER NOT NULL,
+      revoked_at INTEGER
     )`);
     this.catalog = new HistoryCatalog(state);
     this.checkCapacity();
@@ -484,5 +496,73 @@ export class Store {
     });
     this.previous.delete(id);
     this.checkCapacity();
+  }
+
+  listActiveNodes(): RegisteredNodeRecord[] {
+    return this.state.storage.sql
+      .exec<{ id: string; label: string | null; created_at: number }>(
+        "SELECT id, label, created_at FROM registered_nodes WHERE revoked_at IS NULL ORDER BY created_at ASC, id ASC",
+      )
+      .toArray()
+      .map((row) => ({ id: row.id, label: row.label, createdAt: row.created_at }));
+  }
+
+  activeNodeHash(id: string): string | undefined {
+    return this.state.storage.sql
+      .exec<{ token_hash: string }>(
+        "SELECT token_hash FROM registered_nodes WHERE id=? AND revoked_at IS NULL",
+        id,
+      )
+      .toArray()[0]?.token_hash;
+  }
+
+  registerNode(id: string, tokenHash: string, label: string | null, createdAt: number): boolean {
+    let registered = false;
+    this.state.storage.transactionSync(() => {
+      const existing = this.state.storage.sql
+        .exec<{ revoked_at: number | null }>(
+          "SELECT revoked_at FROM registered_nodes WHERE id=?",
+          id,
+        )
+        .toArray()[0];
+      if (existing && existing.revoked_at === null) return;
+      this.state.storage.sql.exec(
+        `INSERT INTO registered_nodes (id, token_hash, label, created_at, revoked_at)
+         VALUES (?, ?, ?, ?, NULL)
+         ON CONFLICT(id) DO UPDATE SET
+           token_hash=excluded.token_hash,
+           label=excluded.label,
+           created_at=excluded.created_at,
+           revoked_at=NULL`,
+        id,
+        tokenHash,
+        label,
+        createdAt,
+      );
+      registered = true;
+    });
+    if (registered) this.checkCapacity();
+    return registered;
+  }
+
+  revokeNode(id: string, revokedAt: number): boolean {
+    let revoked = false;
+    this.state.storage.transactionSync(() => {
+      const existing = this.state.storage.sql
+        .exec<{ id: string }>(
+          "SELECT id FROM registered_nodes WHERE id=? AND revoked_at IS NULL",
+          id,
+        )
+        .toArray()[0];
+      if (!existing) return;
+      this.state.storage.sql.exec(
+        "UPDATE registered_nodes SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+        revokedAt,
+        id,
+      );
+      revoked = true;
+    });
+    if (revoked) this.checkCapacity();
+    return revoked;
   }
 }

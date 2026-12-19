@@ -6,6 +6,7 @@ import { effortOf } from "./EffortSelect";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
 import { PeerStatus, type PeerWorkspace } from "./PeerStatus";
 import { Appearance } from "./Appearance";
+import { DeviceRegistry } from "../panels/DeviceRegistry";
 import "./settings.css";
 
 type Values = Record<string, string | number | boolean | null>;
@@ -67,16 +68,14 @@ export const SettingsDialog = memo(function SettingsDialog({
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [changes, setChanges] = useState<Change[]>([]);
   const [selection, setSelection] = useState(appearanceOnly ? "Appearance" : tabs[0]);
-  const visibleTabs = tabs.filter(
-    (t) =>
-      t === "P2P" ||
-      (appearanceOnly
-        ? t === "Appearance"
-        : !split ||
-          t === "General" ||
-          t === "Appearance" ||
-          (center ? t === "Login" : t !== "Login")),
-  );
+  const visibleTabs = tabs.filter((t) => {
+    if (t === "Devices") return !centerSettings;
+    if (t === "P2P") return true;
+    if (appearanceOnly) return t === "Appearance";
+    return (
+      !split || t === "General" || t === "Appearance" || (center ? t === "Login" : t !== "Login")
+    );
+  });
   const requested = selectedTab ?? selection;
   const tab = visibleTabs.includes(requested) ? requested : visibleTabs[0];
   const setTab = (name: string) => {
@@ -88,7 +87,8 @@ export const SettingsDialog = memo(function SettingsDialog({
     if (selectedTab && selectedTab !== tab) onTab?.(tab);
   }, [selectedTab, tab, onTab]);
   const network = tab === "P2P";
-  const local = tab === "Appearance" || network;
+  const devices = tab === "Devices";
+  const local = tab === "Appearance" || network || devices;
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -107,7 +107,7 @@ export const SettingsDialog = memo(function SettingsDialog({
     if (!centerSettings && !host && firstOnline) setHost(firstOnline);
   }, [centerSettings, host, firstOnline]);
   useEffect(() => {
-    if (network || appearanceOnly || snapshot || (!centerSettings && offline)) return;
+    if (network || devices || appearanceOnly || snapshot || (!centerSettings && offline)) return;
     const controller = new AbortController();
     const timer = host ? setTimeout(() => controller.abort(), 20000) : undefined;
     let active = true;
@@ -124,7 +124,7 @@ export const SettingsDialog = memo(function SettingsDialog({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [revision, host, appearanceOnly, snapshot, centerSettings, offline, network]);
+  }, [revision, host, appearanceOnly, snapshot, centerSettings, offline, network, devices]);
 
   useEffect(() => {
     if (offline) pendingSave.current?.abort();
@@ -327,7 +327,7 @@ export const SettingsDialog = memo(function SettingsDialog({
         <div ref={title} tabIndex={-1} id="settings-title" className="dialog-title">
           Settings
         </div>
-        {split && !appearanceOnly && !network && (
+        {split && !appearanceOnly && !network && !devices && (
           <label className="dialog-field">
             <span>Configuration</span>
             <select
@@ -369,6 +369,7 @@ export const SettingsDialog = memo(function SettingsDialog({
         </div>
         <fieldset key={tab} disabled={!local && saving} className="settings-content">
           {tab === "Appearance" && <Appearance />}
+          {devices && <DeviceRegistry hosts={hosts} />}
           {network && (
             <PeerStatus
               workspaces={peerWorkspaces ?? []}

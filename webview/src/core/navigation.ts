@@ -12,6 +12,7 @@ import type { FileRef } from "../chat/fileRef";
 export const settingsTabs = [
   "General",
   "Appearance",
+  "Devices",
   "P2P",
   "Accounts",
   "Providers",

@@ -14,6 +14,25 @@ declare const Response: typeof ResponseClass;
 
 export const SESSION_PATH = "/.agent-team/session";
 export const SESSION_HEADER = "x-agent-team-session";
+export const NODE_AUTH_HEADER = "x-agent-node-auth";
+export const NODE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function isValidNodeId(id: string) {
+  return NODE_ID_RE.test(id) && id !== "local" && !Object.hasOwn(Object.prototype, id);
+}
+
+export function sha256Hex(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function matchesHexDigest(digestHex: string, storedHex: string) {
+  if (!/^[0-9a-f]{64}$/.test(digestHex) || !/^[0-9a-f]{64}$/.test(storedHex)) return false;
+  return timingSafeEqual(Buffer.from(digestHex, "hex"), Buffer.from(storedHex, "hex"));
+}
+
+export function matchesTokenHash(value: string, storedHex: string) {
+  return matchesHexDigest(sha256Hex(value), storedHex);
+}
 const lifetime = 8 * 60 * 60;
 const privateHeaders = {
   "Cache-Control": "private, no-store",

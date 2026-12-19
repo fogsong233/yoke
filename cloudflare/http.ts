@@ -20,8 +20,28 @@ import { DeviceUnavailable } from "../service/src/protocol/channel";
 import type { RemoteHost } from "../service/src/server/core/remote";
 import { requestFile } from "../service/src/server/core/files";
 import { RAW_TOO_LARGE, type FileQuery } from "../service/src/protocol/files";
+import { isValidNodeId } from "./auth";
 
 declare const Response: typeof ResponseClass;
+
+export interface RegisteredNodeEntry {
+  id: string;
+  label: string | null;
+  source: "secret" | "dynamic";
+  createdAt: number | null;
+  connected: boolean;
+}
+
+export interface RegisteredNodesApi {
+  list(): RegisteredNodeEntry[];
+  register(
+    id: string,
+    label: string | null,
+  ):
+    | { ok: true; node: { id: string; label: string | null; token: string; createdAt: number } }
+    | { ok: false; status: number; error: string };
+  revoke(id: string): { ok: true } | { ok: false; status: number; error: string };
+}
 
 interface Resources {
   hosts: Map<string, RemoteHost>;
@@ -157,15 +177,69 @@ async function openEditor(request: WorkerRequest, panel: Resources) {
   return json({ opened: result.opened });
 }
 
+const registerNodeRequest = z.object({
+  id: z.string(),
+  label: z.string().max(128).nullable().optional(),
+});
+
+async function handleRegisteredNodes(
+  request: WorkerRequest,
+  url: URL,
+  nodes: RegisteredNodesApi,
+): Promise<WorkerResponse> {
+  if (url.pathname === "/api/registered-nodes") {
+    if (request.method === "HEAD")
+      return new Response(null, {
+        status: 200,
+        headers: { ...noCache, "Content-Type": "application/json" },
+      });
+    if (request.method === "GET") return json({ supported: true, nodes: nodes.list() });
+    if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (
+      request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json"
+    )
+      return json({ error: "Expected JSON." }, 415);
+    const raw = await limitedBody(request, 8192);
+    if (!raw) return json({ error: "Request too large." }, 413);
+    let input: z.infer<typeof registerNodeRequest>;
+    try {
+      input = registerNodeRequest.parse(JSON.parse(raw.toString()));
+    } catch {
+      return json({ error: "Invalid device registration." }, 400);
+    }
+    if (!isValidNodeId(input.id)) return json({ error: "Invalid device ID." }, 400);
+    const label = input.label?.trim() || null;
+    const result = nodes.register(input.id, label);
+    if (!result.ok) return json({ error: result.error }, result.status);
+    return json(result.node, 201);
+  }
+  if (request.method !== "DELETE") return json({ error: "Use DELETE." }, 405);
+  const segment = url.pathname.slice("/api/registered-nodes/".length);
+  if (!segment || segment.includes("/")) return json({ error: "Invalid device ID." }, 400);
+  let id: string;
+  try {
+    id = decodeURIComponent(segment);
+  } catch {
+    return json({ error: "Invalid device ID." }, 400);
+  }
+  if (!isValidNodeId(id)) return json({ error: "Invalid device ID." }, 400);
+  const result = nodes.revoke(id);
+  if (!result.ok) return json({ error: result.error }, result.status);
+  return json({ id, revoked: true });
+}
+
 export async function resources(
   request: WorkerRequest,
   panel: Resources,
   peers?: BrowserPeers,
   session?: BrowserSession,
+  nodes?: RegisteredNodesApi,
 ): Promise<WorkerResponse> {
   const url = new URL(request.url),
     op = url.pathname;
   try {
+    if (nodes && (op === "/api/registered-nodes" || op.startsWith("/api/registered-nodes/")))
+      return await handleRegisteredNodes(request, url, nodes);
     if (op === "/api/transfer" || op === "/api/peer") {
       if (!session) return json({ error: "Sign in again." }, 401);
       if (!peers) return json({ error: "Unknown endpoint" }, 404);

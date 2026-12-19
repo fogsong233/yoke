@@ -1,5 +1,5 @@
 import { iceProvider, type IceOptions } from "../service/src/transport/ice";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type {
   DurableObjectNamespace,
@@ -18,7 +18,7 @@ import { BrowserPeers, browserPrincipal } from "../service/src/server/core/brows
 import { DeviceUnavailable } from "../service/src/protocol/channel";
 import { sharedDevice } from "../service/src/server/core/files";
 import { remoteEndpoint } from "../service/src/workspace/transfer";
-import { binary, resources } from "./http";
+import { binary, resources, type RegisteredNodeEntry, type RegisteredNodesApi } from "./http";
 import { Panel } from "./panel";
 import { Store } from "./store";
 import { Uploads } from "./uploads";
@@ -26,8 +26,13 @@ import {
   BrowserSessions,
   browserAccess,
   credentialQuery,
+  isValidNodeId,
+  matchesHexDigest,
+  matchesTokenHash,
+  NODE_AUTH_HEADER,
   SESSION_HEADER,
   SESSION_PATH,
+  sha256Hex,
 } from "./auth";
 
 declare const WebSocketPair: typeof Pair;
@@ -49,22 +54,19 @@ function registry(env: Env) {
   const values = Object.values(entries);
   if (
     new Set(values).size !== values.length ||
-    values.some((hash) => matches(env.PANEL_TOKEN, hash)) ||
-    Object.keys(entries).some((id) => id === "local" || Object.hasOwn(Object.prototype, id))
+    values.some((hash) => matchesTokenHash(env.PANEL_TOKEN, hash)) ||
+    Object.keys(entries).some((id) => !isValidNodeId(id))
   )
     throw Error("Invalid registry");
   return new Map(Object.entries(entries));
-}
-
-function matches(value: string, hash: string) {
-  return timingSafeEqual(createHash("sha256").update(value).digest(), Buffer.from(hash, "hex"));
 }
 
 function deny() {
   return new Response("Unauthorized", {
     status: 401,
     headers: {
-      "Cache-Control": "no-store",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }
@@ -89,9 +91,16 @@ export default {
     const write =
       (request.method === "PATCH" && url.pathname === "/api/settings") ||
       (request.method === "POST" &&
-        (transfer || ["/api/open", "/upload", "/login", "/logout"].includes(url.pathname)));
+        (transfer ||
+          ["/api/open", "/api/registered-nodes", "/upload", "/login", "/logout"].includes(
+            url.pathname,
+          ))) ||
+      (request.method === "DELETE" && url.pathname.startsWith("/api/registered-nodes/"));
     if (request.method !== "GET" && request.method !== "HEAD" && !write)
-      return new Response("Method not allowed", { status: 405 });
+      return new Response("Method not allowed", {
+        status: 405,
+        headers: { "Cache-Control": "private, no-store" },
+      });
     if (
       (write && headers.get("origin") !== url.origin) ||
       (url.pathname.startsWith("/api/") &&
@@ -101,7 +110,10 @@ export default {
         headers.has("sec-fetch-site") &&
         !["same-origin", "none"].includes(headers.get("sec-fetch-site")!))
     )
-      return new Response("Forbidden", { status: 403 });
+      return new Response("Forbidden", {
+        status: 403,
+        headers: { "Cache-Control": "private, no-store" },
+      });
     if (!env.PANEL_TOKEN || !/^[a-zA-Z0-9_-]{43,}$/.test(env.PANEL_TOKEN) || !env.NODE_HASHES)
       return new Response("Center not configured", { status: 503 });
     const auth = headers.get("authorization") ?? "";
@@ -109,22 +121,26 @@ export default {
     forwarded.delete("authorization");
     forwarded.delete("cookie");
     forwarded.delete(SESSION_HEADER);
+    forwarded.delete(NODE_AUTH_HEADER);
     if (url.pathname === "/api/node") {
       const id = headers.get("x-agent-node") ?? "";
-      let hash: string | undefined;
+      let staticNodes: Map<string, string>;
       try {
-        hash = registry(env).get(id);
+        staticNodes = registry(env);
       } catch {
         return new Response("Invalid device registry", { status: 503 });
       }
-      if (
-        !upgrade ||
-        headers.has("origin") ||
-        !hash ||
-        !auth.startsWith("Bearer ") ||
-        !matches(auth.slice(7), hash)
-      )
+      if (!upgrade || headers.has("origin") || !isValidNodeId(id) || !auth.startsWith("Bearer "))
         return deny();
+      const token = auth.slice(7);
+      if (!token) return deny();
+      const staticHash = staticNodes.get(id);
+      if (staticHash) {
+        if (!matchesTokenHash(token, staticHash)) return deny();
+        forwarded.set(NODE_AUTH_HEADER, "static");
+      } else {
+        forwarded.set(NODE_AUTH_HEADER, sha256Hex(token));
+      }
     } else if (upgrade || !installFiles.has(url.pathname)) {
       const grant = await browserAccess(request, env.PANEL_TOKEN, env.CENTER.getByName("panel"));
       if (typeof grant !== "string") return grant;
@@ -178,6 +194,10 @@ export class Center {
   private readonly peers: BrowserPeers;
   private readonly uploads: Uploads;
   private readonly store: Store;
+  private readonly staticNodes: Set<string>;
+  private readonly ice: ReturnType<typeof iceProvider>;
+  private readonly graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly nodesApi: RegisteredNodesApi;
   constructor(
     private state: DurableObjectState,
     env: Env,
@@ -205,32 +225,19 @@ export class Center {
     state.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'),
     );
-    const hosts = new Map<string, RemoteHost>();
-    const ice = iceProvider(env);
-    for (const id of registry(env).keys()) {
-      // The node backs off up to 15 s plus a 10 s handshake. Keep the
-      // channel epoch and replay queue through a short outage only.
-      let grace: ReturnType<typeof setTimeout> | undefined;
-      const host = new RemoteHost(id, id, undefined, () => {
-        if (grace) clearTimeout(grace);
-        grace = host.channel.connected
-          ? undefined
-          : setTimeout(() => {
-              grace = undefined;
-              if (!host.channel.connected)
-                console.warn("Execution device offline beyond reconnect window", { id });
-            }, 30_000);
-        this.panel.changed(host);
-      });
-      host.ice = ice;
-      this.uploads.enable(host);
-      hosts.set(id, host);
-    }
+    this.ice = iceProvider(env);
     const store = new Store(state, {
       budgetBytes:
         env.STORAGE_BUDGET_BYTES === undefined ? undefined : Number(env.STORAGE_BUDGET_BYTES),
     });
     this.store = store;
+    const staticIds = [...registry(env).keys()];
+    this.staticNodes = new Set(staticIds);
+    const hosts = new Map<string, RemoteHost>();
+    for (const id of staticIds) hosts.set(id, this.createHost(id, id));
+    for (const node of store.listActiveNodes()) {
+      if (!hosts.has(node.id)) hosts.set(node.id, this.createHost(node.id, node.label ?? node.id));
+    }
     this.panel = new Panel(
       hosts,
       store,
@@ -238,12 +245,98 @@ export class Center {
       (socket) => this.auth.allow(socket),
       () => this.peers.revalidate(),
     );
+    this.nodesApi = {
+      list: () => {
+        const items: RegisteredNodeEntry[] = [...this.staticNodes].map((id) => ({
+          id,
+          label: null,
+          source: "secret",
+          createdAt: null,
+          connected: Boolean(this.panel.hosts.get(id)?.connected),
+        }));
+        for (const node of this.store.listActiveNodes()) {
+          if (this.staticNodes.has(node.id)) continue;
+          items.push({
+            id: node.id,
+            label: node.label,
+            source: "dynamic" as const,
+            createdAt: node.createdAt,
+            connected: Boolean(this.panel.hosts.get(node.id)?.connected),
+          });
+        }
+        return items;
+      },
+      register: (id, label) => {
+        if (this.staticNodes.has(id))
+          return {
+            ok: false,
+            status: 409,
+            error: "Device ID is already configured in static secrets.",
+          };
+        let token = randomBytes(32).toString("base64url");
+        let tokenHash = sha256Hex(token);
+        while (matchesTokenHash(env.PANEL_TOKEN, tokenHash)) {
+          token = randomBytes(32).toString("base64url");
+          tokenHash = sha256Hex(token);
+        }
+        const createdAt = Date.now();
+        if (!this.store.registerNode(id, tokenHash, label, createdAt))
+          return { ok: false, status: 409, error: "Device ID is already registered." };
+        this.panel.addHost(this.createHost(id, label ?? id));
+        return { ok: true, node: { id, label, token, createdAt } };
+      },
+      revoke: (id) => {
+        if (this.staticNodes.has(id))
+          return {
+            ok: false,
+            status: 409,
+            error: "Static secret devices cannot be revoked from the web panel.",
+          };
+        if (!this.store.revokeNode(id, Date.now()))
+          return { ok: false, status: 404, error: "Device not found." };
+        const timer = this.graceTimers.get(id);
+        if (timer) {
+          clearTimeout(timer);
+          this.graceTimers.delete(id);
+        }
+        this.panel.removeHost(id);
+        return { ok: true };
+      },
+    };
     for (const socket of state.getWebSockets()) {
       if (socket.readyState !== 1) continue;
       if (!this.auth.allow(socket)) continue;
       if (store.recoveredInterrupted) socket.close(1012, "Reload interrupted conversations");
       else this.panel.connect(socket, true);
     }
+  }
+  private createHost(id: string, label: string) {
+    // The node backs off up to 15 s plus a 10 s handshake. Keep the
+    // channel epoch and replay queue through a short outage only.
+    const host = new RemoteHost(id, label, undefined, () => {
+      const existing = this.graceTimers.get(id);
+      if (existing) clearTimeout(existing);
+      if (this.panel.hosts.get(id) !== host) {
+        this.graceTimers.delete(id);
+        return;
+      }
+      if (host.channel.connected) {
+        this.graceTimers.delete(id);
+      } else {
+        this.graceTimers.set(
+          id,
+          setTimeout(() => {
+            this.graceTimers.delete(id);
+            if (this.panel.hosts.get(id) === host && !host.channel.connected)
+              console.warn("Execution device offline beyond reconnect window", { id });
+          }, 30_000),
+        );
+      }
+      this.panel.changed(host);
+    });
+    host.ice = this.ice;
+    this.uploads.enable(host);
+    return host;
   }
   alarm() {
     return this.auth.alarm();
@@ -283,22 +376,38 @@ export class Center {
         if (request.method === "POST" && response.ok) this.store.checkCapacity();
         return response;
       }
-      return resources(request, this.panel, this.peers, this.auth.transferSession(request));
+      return resources(
+        request,
+        this.panel,
+        this.peers,
+        this.auth.transferSession(request),
+        this.nodesApi,
+      );
     }
-    const [client, socket] = Object.values(new WebSocketPair());
     if (url.pathname === "/api/node") {
-      const host = this.panel.hosts.get(request.headers.get("x-agent-node") ?? "");
+      const id = request.headers.get("x-agent-node") ?? "";
+      const authProof = request.headers.get(NODE_AUTH_HEADER) ?? "";
+      if (!isValidNodeId(id)) return deny();
+      if (this.staticNodes.has(id)) {
+        if (authProof !== "static") return deny();
+      } else {
+        const storedHash = this.store.activeNodeHash(id);
+        if (!storedHash || !matchesHexDigest(authProof, storedHash)) return deny();
+      }
+      const host = this.panel.hosts.get(id);
       if (!host) return deny();
+      const [client, socket] = Object.values(new WebSocketPair());
       // Channel acknowledgements, RPCs and the peer epoch live in memory.
       // A fresh handshake would reset the device and destroy its sessions.
       socket.accept();
       host.channel.attach(new NodeSocket(socket));
-    } else {
-      const tags = this.auth.tags(request);
-      if (!tags) return deny();
-      this.state.acceptWebSocket(socket, tags);
-      this.panel.connect(socket);
+      return new Response(null, { status: 101, webSocket: client });
     }
+    const tags = this.auth.tags(request);
+    if (!tags) return deny();
+    const [client, socket] = Object.values(new WebSocketPair());
+    this.state.acceptWebSocket(socket, tags);
+    this.panel.connect(socket);
     return new Response(null, { status: 101, webSocket: client });
   }
 }
