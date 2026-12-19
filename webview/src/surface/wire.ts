@@ -8,6 +8,12 @@ import type {
 } from "./types";
 
 type SurfacePacket = Extract<SurfaceEvent, { type: "state" | "frame" | "overlay" | "listed" }>;
+export type ReceiveSurfacePacket = (
+  packet: SurfacePacket,
+  msgId?: string,
+  seq?: number,
+  timestamp?: number,
+) => void;
 type FrameHeader = { meta: SurfaceFrameMeta; msgId?: string; geometryEpoch?: number };
 const maximumClockSkewMs = 5 * 60_000;
 
@@ -117,9 +123,19 @@ export function surfaceDeduper() {
   const seen = new Set<string>();
   const sequences = new Map<SurfacePacket["type"], number>();
   const timestamps = new Map<SurfacePacket["type"], number>();
+
+  function keys(type: SurfacePacket["type"], msgId?: string, seq?: number, timestamp?: number) {
+    const identities: string[] = [];
+    if (msgId) identities.push(JSON.stringify([type, "msgId", msgId]));
+    if (seq !== undefined && timestamp !== undefined)
+      identities.push(JSON.stringify([type, "seq", seq, timestamp]));
+    return identities;
+  }
+
   return {
     switchMediaRoute() {
-      sequences.clear();
+      sequences.delete("frame");
+      sequences.delete("overlay");
       timestamps.delete("frame");
     },
     resetEpoch() {
@@ -127,17 +143,17 @@ export function surfaceDeduper() {
       timestamps.clear();
       seen.clear();
     },
+    hasSeen(type: SurfacePacket["type"], msgId?: string, seq?: number, timestamp?: number) {
+      return keys(type, msgId, seq, timestamp).some((key) => seen.has(key));
+    },
     accept(type: SurfacePacket["type"], msgId?: string, seq?: number, timestamp?: number) {
-      const keys: string[] = [];
-      if (msgId) keys.push(JSON.stringify([type, "msgId", msgId]));
-      if (seq !== undefined && timestamp !== undefined)
-        keys.push(JSON.stringify([type, "seq", seq, timestamp]));
-      if (keys.some((key) => seen.has(key))) return false;
+      const identities = keys(type, msgId, seq, timestamp);
+      if (identities.some((key) => seen.has(key))) return false;
       if (seq !== undefined && seq <= (sequences.get(type) ?? -1)) return false;
       if (timestamp !== undefined && timestamp < (timestamps.get(type) ?? -Infinity)) return false;
       if (seq !== undefined) sequences.set(type, seq);
       if (timestamp !== undefined) timestamps.set(type, timestamp);
-      for (const key of keys) {
+      for (const key of identities) {
         seen.add(key);
         const oldest = seen.values().next().value;
         if (seen.size > 512 && oldest !== undefined) seen.delete(oldest);
@@ -161,7 +177,7 @@ function fromBase64(data: string, size: number) {
 export function surfaceReceiver(
   target: SurfaceTarget,
   scoped: boolean,
-  receive: (packet: SurfacePacket, msgId?: string, seq?: number, timestamp?: number) => void,
+  receive: ReceiveSurfacePacket,
 ) {
   let pending: FrameHeader | undefined;
 
@@ -204,7 +220,17 @@ export function surfaceReceiver(
         (item): item is SurfaceInfo =>
           surface(item) && item.hostId === target.hostId && item.id === target.surfaceId,
       );
-      if (listed) receive({ type: "listed", surface: listed, ...layout }, msgId);
+      const { requestId } = message;
+      if (listed)
+        receive(
+          {
+            type: "listed",
+            surface: listed,
+            ...layout,
+            ...(typeof requestId === "string" ? { requestId } : {}),
+          },
+          msgId,
+        );
       return;
     }
     if (type === "surface_state" && surface(message.surface)) {

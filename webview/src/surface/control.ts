@@ -32,6 +32,7 @@ export interface SurfaceControlView {
 export class SurfaceControl {
   private surface?: SurfaceInfo;
   private owner?: { viewer: ControlViewer; leaseId: string };
+  private readonly claimedLeases = new Set<string>();
   private pending?: Pending;
   private confirmation?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
@@ -110,6 +111,10 @@ export class SurfaceControl {
     if (!this.send({ type: "surface_list" })) this.requestedState = undefined;
   }
 
+  invalidateStateQuery() {
+    this.requestedState = undefined;
+  }
+
   confirmState(surface: SurfaceInfo) {
     const version = this.requestedState;
     if (version === undefined) return false;
@@ -154,8 +159,10 @@ export class SurfaceControl {
       !this.waitingForState &&
       lease?.holder === "human" &&
       lease.leaseId !== pending.previous &&
+      !this.claimedLeases.has(lease.leaseId) &&
       lease.workspaceId === pending.viewer.workspaceId
     ) {
+      this.claimedLeases.add(lease.leaseId);
       this.owner = { viewer: pending.viewer, leaseId: lease.leaseId };
       this.error = undefined;
       this.setPending();

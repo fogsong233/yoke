@@ -76,11 +76,11 @@ export type SurfaceRequest =
         | { type: "surface_watch"; tier: SurfaceRouteTier }
         | { type: "surface_unwatch" }
       ))
-  | { type: "surface_list"; hostId: string };
+  | { type: "surface_list"; hostId: string; requestId?: string };
 
 export type SurfaceEvent =
   | { type: "connected" }
-  | { type: "listed"; surface: SurfaceInfo; geometryEpoch?: number }
+  | { type: "listed"; surface: SurfaceInfo; geometryEpoch?: number; requestId?: string }
   | { type: "route"; tier: SurfaceRouteTier }
   | { type: "disconnected" }
   | { type: "state"; surface: SurfaceInfo; geometryEpoch?: number }

@@ -28,7 +28,7 @@ const workspaceId = "work";
 const urlOf = vi.fn<(blob: Blob) => string>();
 const revoke = vi.fn<(url: string) => void>();
 
-function setup(tier: SurfaceRouteTier = "server") {
+function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
   let receive: ((packet: unknown) => void) | undefined;
   let receivePeer: ((packet: unknown) => void) | undefined;
   let peerLost: (() => void) | undefined;
@@ -55,6 +55,10 @@ function setup(tier: SurfaceRouteTier = "server") {
     tier === "server"
       ? undefined
       : (_target, listener, disconnected) => {
+          if (deferPeer)
+            return new Promise((_, reject) => {
+              peerLost = () => reject(new Error("Peer unavailable"));
+            });
           receivePeer = listener;
           peerLost = disconnected;
           return Promise.resolve({
@@ -72,11 +76,12 @@ function setup(tier: SurfaceRouteTier = "server") {
     reply?.(packet);
   };
   const packets = () => send.mock.calls.map(([packet]) => packet);
-  const state = (lease?: SurfaceLease, surface = phone, geometryEpoch?: number) =>
+  const state = (lease?: SurfaceLease, surface = phone, geometryEpoch?: number, seq?: number) =>
     act(() =>
       receive?.({
         type: "surface_state",
         geometryEpoch,
+        seq,
         surface: { ...surface, lease, controlMode: lease?.holder ?? surface.controlMode },
       }),
     );
@@ -87,6 +92,7 @@ function setup(tier: SurfaceRouteTier = "server") {
     disconnectCenter,
     packets,
     state,
+    listReply: () => queries.get("surface_list"),
     list: (surface = phone) =>
       act(() => respond("surface_list", { type: "surface_list", surfaces: [surface] })),
     enumeration: (surface = phone) =>
@@ -864,7 +870,11 @@ it("does not let a replaced image's decode unlock the current frame", async () =
   expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 540, y: 960 });
 });
 
-it("blocks unversioned portrait frames after returning to portrait until a requested snapshot arrives", () => {
+it.each([
+  { width: 1080, height: 1920 },
+  { width: 720, height: 1280 },
+  { width: 722, height: 1280 },
+])("blocks unversioned frames on returning to a compatible $width×$height layout", (size) => {
   const live = setup();
   render(
     <LiveViewport
@@ -881,17 +891,23 @@ it("blocks unversioned portrait frames after returning to portrait until a reque
   live.frame(1);
   live.state(human, { ...phone, width: 1920, height: 1080 });
   live.frame(2);
-  live.state(human);
+  live.state(human, { ...phone, ...size });
   tap(canvas(), 155, 280);
   expect(live.inputs()).toEqual([]);
   expect(screen.queryByRole("img")).toBeNull();
   live.frame(3);
-  tap(canvas(), 155, 280);
+  const stage = canvas();
+  tap(stage, 155, 280);
+  fireEvent.wheel(stage, { clientX: 155, clientY: 280, deltaY: 120 });
   expect(live.inputs()).toEqual([]);
   fireEvent.click(button("获取快照"));
   live.frame(4, "server", { width: 360, height: 640 }, { snapshot: true });
   tap(canvas(), 155, 280);
-  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 540, y: 960 });
+  expect(live.inputs().at(-1)?.input).toMatchObject({
+    type: "click",
+    x: size.width / 2,
+    y: size.height / 2,
+  });
 });
 
 it("accepts an early frame with the next layout epoch and rejects a delayed old frame of the same size", () => {
@@ -933,4 +949,89 @@ it("confirms a successful emergency revoke from an idle surface that emits no st
   expect(button("接管").disabled).toBe(true);
   live.list();
   expect(button("接管").disabled).toBe(false);
+});
+
+it("keeps the Center lease sequence watermark through a peer downgrade", async () => {
+  const live = setup("direct");
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  await screen.findByText("Direct");
+  fireEvent.click(button("接管"));
+  const oldLease = lease("human", "old");
+  live.state(oldLease, phone, undefined, 10);
+  live.state(undefined, phone, undefined, 11);
+  live.disconnect();
+  expect(screen.getByText("Snapshot")).toBeTruthy();
+  fireEvent.click(button("接管"));
+  live.state(oldLease, phone, undefined, 10);
+  fireEvent.keyDown(canvas(), { key: "x" });
+  expect(live.inputs()).toEqual([]);
+  live.state(lease("human", "fresh"), phone, undefined, 12);
+  fireEvent.keyDown(canvas(), { key: "x" });
+  expect(live.inputs()).toEqual([
+    {
+      type: "surface_human_input",
+      ...target,
+      leaseId: "fresh",
+      input: { type: "text", text: "x" },
+    },
+  ]);
+});
+
+it("retries the emergency confirmation when negotiation invalidates its outstanding reply", async () => {
+  const live = setup("direct", true);
+  render(<LiveViewport surface={phone} transport={live.transport} canControl defaultOpen />);
+  fireEvent.click(button("急停撤权"));
+  await vi.waitFor(() => expect(live.listReply()).toBeDefined());
+  const oldReply = live.listReply();
+  live.disconnect();
+  await screen.findByText("Snapshot");
+  act(() => oldReply?.({ type: "surface_list", surfaces: [phone] }));
+  expect(button("接管").disabled).toBe(true);
+  await vi.waitFor(() => {
+    expect(live.packets().filter((packet) => packet.type === "surface_list")).toHaveLength(2);
+  });
+  live.list();
+  expect(button("接管").disabled).toBe(false);
+});
+
+it("discards an older snapshot after a frame from the next layout arrives", () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  fireEvent.click(button("接管"));
+  const human = lease("human");
+  const portrait = { width: 360, height: 640 };
+  const landscape = { width: 640, height: 360 };
+  live.state(human, phone, 1);
+  live.frame(1, "server", portrait, { geometryEpoch: 1 });
+  fireEvent.click(button("获取快照"));
+  live.frame(2, "server", landscape, { geometryEpoch: 2 });
+  expect(screen.queryByRole("img")).toBeNull();
+  live.frame(99, "server", portrait, { geometryEpoch: 1, snapshot: true });
+  expect(screen.queryByRole("img")).toBeNull();
+  tap(canvas(), 155, 280);
+  expect(live.inputs()).toEqual([]);
+
+  live.state(human, { ...phone, width: 1920, height: 1080 }, 2);
+  const next = screen.getByRole<HTMLImageElement>("img");
+  loadImage(next, landscape);
+  tap(canvas(), 155, 280);
+  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 960, y: 540 });
+  live.frame(3, "server", landscape, { geometryEpoch: 2 });
+  expect(screen.getByRole("img")).not.toBe(next);
 });
