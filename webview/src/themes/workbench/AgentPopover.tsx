@@ -32,7 +32,7 @@ export function AgentPopover(props: ThemeProps) {
   useTransient(tree.closeUpgrade, tree.upgradeOpen);
   if (!ws) return null;
 
-  const models = ws.task ? session.conversationModels : session.deviceModels;
+  const models = session.conversationModels;
   if (tree.upgradeOpen) {
     return (
       <div className="wb-stream-dialogs">

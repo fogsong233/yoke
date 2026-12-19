@@ -67,6 +67,56 @@ class NodeLivenessTest {
         assertFalse(client.replies[2].has("requestId"))
     }
 
+    @Test fun visibleBoundPageCanEmergencyStopOtherOwnersButOrdinaryRevokesStayScoped() = withConnection(bound = true) { client ->
+        val leases: ControlLeases = ReflectionHelpers.getField(client.node, "leases")
+        val other = leases.grant("center:other", LeaseHolder.HUMAN, null, 10_000)
+        val stop = client.surface("surface_lease_revoke").put("reason", "emergency-stop")
+        client.request(client.surface("surface_lease_revoke").put("reason", "preview-closed"))
+        client.request(client.surface("surface_lease_revoke").put("reason", "emergency-stop")
+            .put("leaseId", other.permit.leaseId))
+        client.visible(false)
+        client.request(stop)
+        client.idle()
+        assertEquals(other, leases.current())
+
+        client.visible(true)
+        client.request(stop)
+        client.idle()
+        assertNull(leases.current())
+        assertEquals("idle", client.replies.last().getJSONObject("surface").getString("controlMode"))
+        leases.grant("center:other", LeaseHolder.AI, "workspace", 10_000)
+        client.request(stop)
+        client.idle()
+        assertNull(leases.current())
+    }
+
+    @Test fun unboundPageCannotEmergencyStopAnotherController() = withConnection { client ->
+        val leases: ControlLeases = ReflectionHelpers.getField(client.node, "leases")
+        val other = leases.grant("center:other", LeaseHolder.HUMAN, null, 10_000)
+        client.request(client.surface("surface_lease_revoke").put("reason", "emergency-stop"))
+        client.idle()
+        assertEquals(other, leases.current())
+    }
+
+    @Test fun staleOrMalformedLocalInputGeometryNeverReachesDriver() = withConnection { client ->
+        val leases: ControlLeases = ReflectionHelpers.getField(client.node, "leases")
+        val capture: ScreenCaptureManager = ReflectionHelpers.getField(client.node, "capture")
+        ReflectionHelpers.setField(client.node, "authorizedProjection", capture.generation())
+        client.request(client.surface("surface_watch").put("tier", "direct"))
+        client.idle()
+        val lease = leases.grant("owner", LeaseHolder.HUMAN, null, 10_000)
+        val current = ReflectionHelpers.getField<Long>(client.node, "geometryEpoch")
+        val input = client.surface("surface_human_input").put("leaseId", lease.permit.leaseId)
+            .put("input", json("type" to "tap", "x" to 10, "y" to 20))
+        client.request(input.put("geometryEpoch", current - 1))
+        client.request(input.put("geometryEpoch", current.toString()))
+        client.request(input.put("geometryEpoch", JSONObject.NULL))
+        client.idle()
+        val errors = client.replies.filter { it.string("type") == "node_error" }
+        assertEquals(List(3) { "Surface geometry changed" }, errors.map { it.string("error") })
+        assertEquals(lease, leases.current())
+    }
+
     private class Connection(
         val node: AndroidNodeService,
         private val readEnd: ParcelFileDescriptor,
@@ -80,7 +130,18 @@ class NodeLivenessTest {
             true
         })
 
-        fun connect() = send(NodeIpc.CONNECT)
+        private val hostId: String = ReflectionHelpers.getField(node, "hostId")
+
+        fun connect(bound: Boolean) {
+            if (bound) send(NodeIpc.SETTINGS_SAVE_CENTER, json(
+                "url" to "https://center.example/", "id" to hostId, "name" to "Phone", "token" to "",
+            ))
+            send(NodeIpc.CONNECT, bound = bound)
+        }
+
+        fun visible(value: Boolean) = send(NodeIpc.VISIBILITY, visible = value)
+
+        fun surface(type: String) = json("type" to type, "hostId" to hostId, "surfaceId" to SCREEN_ID)
 
         fun request(body: JSONObject) = send(NodeIpc.PACKET, body)
 
@@ -91,24 +152,28 @@ class NodeLivenessTest {
 
         fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-        private fun send(what: Int, body: JSONObject? = null) {
+        private fun send(what: Int, body: JSONObject? = null, visible: Boolean = true, bound: Boolean = false) {
             endpoint.send(Message.obtain(null, what).apply {
                 replyTo = reply
                 data.putString("page", "owner")
-                data.putBoolean("visible", true)
+                data.putBoolean("visible", visible)
+                if (bound) {
+                    data.putString("hostId", hostId)
+                    data.putString("origin", "https://center.example")
+                }
                 if (what == NodeIpc.CONNECT) data.putParcelable(NodeIpc.LIFETIME, readEnd)
                 if (body != null) data.putString("text", body.toString())
             })
         }
     }
 
-    private fun withConnection(block: (Connection) -> Unit) {
+    private fun withConnection(bound: Boolean = false, block: (Connection) -> Unit) {
         val monitor = TestPipeMonitor()
         val controller = ServiceController.of(AndroidNodeService(monitor), null).create()
         val (readEnd, writeEnd) = ParcelFileDescriptor.createPipe()
         try {
             val client = Connection(controller.get(), readEnd, writeEnd, monitor)
-            client.connect()
+            client.connect(bound)
             client.idle()
             assertEquals("surface_state", client.replies.single().getString("type"))
             block(client)

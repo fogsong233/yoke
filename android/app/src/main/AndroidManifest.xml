@@ -36,12 +36,15 @@
         <activity
             android:name=".RemoteConsentActivity"
             android:exported="false"
-            android:excludeFromRecents="true" />
+            android:process=":node"
+            android:excludeFromRecents="true"
+            android:theme="@style/ArteamPrompt" />
         <activity
             android:name=".ProjectionRequestActivity"
             android:exported="false"
+            android:process=":node"
             android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@style/ArteamPrompt" />
         <service
             android:name=".AndroidNodeService"
             android:exported="false"

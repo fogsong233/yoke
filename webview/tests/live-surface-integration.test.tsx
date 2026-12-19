@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { closePeerConnections } from "../src/panels/browser-peer-pool";
+import { DevicePicker } from "../src/panels/DevicePicker";
 import { useServer } from "../src/state/useServer";
 import { DeviceSurfaces } from "../src/surface/DeviceSurfaces";
 import { SurfaceProvider } from "../src/surface/SurfaceProvider";
@@ -25,6 +26,127 @@ afterEach(() => {
   closePeerConnections();
   FakeSocket.instances = [];
   vi.unstubAllGlobals();
+});
+
+it("waits for Android projection, requests the first server frame, refreshes and releases on collapse", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const revoke = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = () => "blob:android";
+      static revokeObjectURL = revoke;
+    },
+  );
+  const target = { hostId: "phone", surfaceId: "android:screen" };
+  const surface = {
+    hostId: target.hostId,
+    id: target.surfaceId,
+    kind: "android",
+    title: "Android 屏幕",
+    width: 1280,
+    height: 720,
+    available: true,
+    controlMode: "idle",
+    projection: "idle",
+    geometryEpoch: 1,
+  };
+  const host = { id: "phone", label: "Android", connected: true, taskChat: true, codexOnly: true };
+  const start = vi.fn();
+  function PhonePanel() {
+    const connection = useServer();
+    return (
+      <SurfaceProvider center={connection.surfaceCenter}>
+        <DevicePicker
+          hosts={[host]}
+          onClose={vi.fn()}
+          onSelect={vi.fn()}
+          actions={{ current: "phone", workspaceId: "active", chats: [], open: vi.fn(), start }}
+        />
+      </SurfaceProvider>
+    );
+  }
+  render(<PhonePanel />);
+  const socket = FakeSocket.instances[0];
+  const sent = (type: string) => socket.frames().filter((frame) => frame.type === type);
+  const state = (projection: string) =>
+    act(() =>
+      socket.receive({
+        type: "surface_state",
+        surface: { ...surface, projection },
+        geometryEpoch: 1,
+      }),
+    );
+  act(() => {
+    socket.open();
+    socket.receive({
+      type: "init",
+      workspaces: [],
+      projects: [],
+      hosts: [host],
+      config: { models: [], presets: [], commands: [] },
+    });
+    socket.receive({
+      type: "surface_list",
+      requestId: sent("surface_list")[0].requestId,
+      surfaces: [surface],
+    });
+  });
+  expect(screen.queryByText(/Update this device/)).toBeNull();
+  expect(await screen.findByText("按需共享")).toBeTruthy();
+  expect(sent("surface_watch")).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "接管" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看屏幕" }));
+  await screen.findByText("Snapshot");
+  expect(sent("surface_watch")).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);
+  state("requesting");
+  expect(screen.getByText("等待手机授权")).toBeTruthy();
+  expect(screen.getByText(/共享通知/)).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "接管" }).disabled).toBe(true);
+  expect(sent("surface_snapshot")).toHaveLength(0);
+  state("active");
+  state("active");
+  expect(sent("surface_snapshot")).toHaveLength(1);
+  const { requestId } = sent("surface_snapshot")[0];
+  expect(requestId).toBeTypeOf("string");
+  act(() =>
+    socket.receive({
+      type: "surface_frame",
+      hostId: "phone",
+      requestId,
+      geometryEpoch: 1,
+      data: SAMPLE_JPEG_BASE64,
+      meta: {
+        surfaceId: target.surfaceId,
+        width: 640,
+        height: 360,
+        bytes: 17,
+        tier: "server",
+        seq: 1,
+        timestamp: Date.now(),
+        mime: "image/jpeg",
+      },
+    }),
+  );
+  expect(screen.getByRole("img").getAttribute("src")).toBe("blob:android");
+  expect(screen.queryByText(/共享通知/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "获取快照" }));
+  expect(sent("surface_snapshot")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  expect(sent("surface_lease_grant")).toEqual([
+    expect.objectContaining({ ...target, holder: "human", workspaceId: "active" }),
+  ]);
+  act(() => socket.receive({ type: "surface_error", ...target, operation: "surface_lease_grant" }));
+  expect(screen.getByRole("alert").textContent).toContain("手机未授权");
+  fireEvent.click(screen.getByRole("button", { name: "收起预览" }));
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(revoke).toHaveBeenCalledWith("blob:android");
+  expect(sent("surface_unwatch")).toEqual([{ type: "surface_unwatch", ...target }]);
+  state("idle");
+  expect(screen.getByText("按需共享")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "New chat on Android" }));
+  expect(start).toHaveBeenCalledWith("phone", false);
 });
 
 it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, and wire protocol", async () => {

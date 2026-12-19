@@ -13,6 +13,7 @@ import { surfaceFrameFits } from "./wire";
 
 interface View {
   tier?: SurfaceRouteTier;
+  local?: boolean;
   connected?: boolean;
   waitingForControlState?: boolean;
   offline?: boolean;
@@ -32,6 +33,7 @@ interface View {
   overlay?: Extract<SurfaceEvent, { type: "overlay" }>;
   pending?: SurfaceControlView["pending"];
   error?: string;
+  snapshotError?: string;
 }
 
 interface Scope {
@@ -61,7 +63,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
   function invalidateFrame() {
     generation++;
     releaseFrame();
-    update({ frame: undefined, overlay: undefined });
+    update({ frame: undefined, overlay: undefined, snapshotError: undefined });
   }
 
   function countDown(expiresAt?: number) {
@@ -88,12 +90,16 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
   function receive(event: SurfaceEvent) {
     if (stopped) return;
     switch (event.type) {
+      case "error":
+        if (event.operation === "surface_snapshot")
+          update({ snapshotError: "未能获取快照，请刷新后重试。" });
+        break;
       case "disconnected":
         invalidateFrame();
-        update({ connected: false, offline: true, tier: undefined });
+        update({ connected: false, offline: true, tier: undefined, local: undefined });
         break;
       case "route":
-        update({ connected: true, tier: event.tier, offline: false });
+        update({ connected: true, tier: event.tier, local: event.local, offline: false });
         break;
       case "connected":
         update({ connected: true, offline: false });
@@ -119,6 +125,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         const url = URL.createObjectURL(new Blob([event.bytes], { type: event.meta.mime }));
         releaseFrame();
         update({
+          snapshotError: undefined,
           frame: {
             meta: event.meta,
             url,
@@ -171,7 +178,8 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
       return watch.input(leaseId, input, positional ? view.frame?.geometryEpoch : undefined);
     },
     snapshot() {
-      if (view.tier === "server" && !watch.snapshot()) update({ error: "快照请求发送失败。" });
+      if (view.tier === "server" && !watch.snapshot())
+        update({ snapshotError: "快照请求发送失败。" });
     },
     takeOver() {
       if (canControl && view.tier && view.takeoverAllowed) watch.takeOver();

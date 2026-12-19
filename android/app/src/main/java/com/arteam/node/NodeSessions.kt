@@ -103,7 +103,7 @@ internal class NodeSessions(
                     "environments" to jsonArray(emptyList()),
                     "input" to jsonArray(listOf(json("type" to "text", "text" to prompt, "text_elements" to jsonArray(emptyList())))),
                 ).apply {
-                    options.model?.let { put("model", it) }
+                    options.baseModel?.let { put("model", it) }
                     options.effort?.let { put("effort", it) }
                 }).optJSONObject("turn")
                 work.turnId = requireNotNull(turn?.string("id")) { "Codex returned no turn ID" }
@@ -135,7 +135,7 @@ internal class NodeSessions(
         }
     }
 
-    private fun newProxy(onAudit: (String) -> Unit = {}): LocalProxy {
+    fun newProxy(onAudit: (String) -> Unit = {}): LocalProxy {
         require(paths.binary.isFile && paths.binary.canExecute()) { "Codex ARM64 runtime is missing" }
         roots
         return LocalProxy(LocalProxy.OPENAI_DOMAINS, { event ->

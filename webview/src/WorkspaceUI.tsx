@@ -103,7 +103,6 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
     missingDevice,
     isTaskWs,
     conversation,
-    deviceModels,
     conversationModels,
     refreshDeviceModels,
     refreshingModels,
@@ -1683,6 +1682,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
             onClose={() => setDevices(false)}
             actions={{
               current: activeWs?.hostId,
+              workspaceId: !activeWs?.archivedAt ? activeWs?.id : undefined,
               chats: tree.deviceChats,
               worker:
                 activeProject && !activeWs?.archivedAt
@@ -1770,7 +1770,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
             expressive={expressive}
             session={activeWs}
             connected={connected}
-            models={isTaskWs ? conversationModels : deviceModels}
+            models={conversationModels}
             onRefreshModels={refreshDeviceModels}
             refreshingModels={refreshingModels}
             actions={agentActions}
@@ -1816,7 +1816,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
           <AddAgentDialog
             expressive={expressive}
             presets={presets}
-            models={isTaskWs ? conversationModels : deviceModels}
+            models={conversationModels}
             accounts={agentAccounts}
             onRefreshModels={connected ? refreshDeviceModels : undefined}
             refreshingModels={refreshingModels}

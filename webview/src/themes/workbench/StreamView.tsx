@@ -31,7 +31,7 @@ function ConversationStream({
   const { loadEarlier, pendingJump, jumpTarget, finishJump } = session;
   const messages = session.thread?.messages ?? NO_MESSAGES;
   const turns = useMemo(() => messages.filter((message) => message.kind === "user"), [messages]);
-  const models = workspace.task ? session.conversationModels : session.deviceModels;
+  const models = session.conversationModels;
   const names = useMemo(() => new Map(models.map((model) => [model.id, model.label])), [models]);
   const modelLabel = useCallback((model: string) => names.get(model) ?? shortModel(model), [names]);
   const actions = useMemo(

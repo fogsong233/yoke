@@ -5,20 +5,16 @@ import android.os.Build
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,15 +25,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,11 +36,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -62,72 +51,63 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-internal val ArteamSuccess = Color(0xFF3FB950)
-internal val ArteamSuccessContainer = Color(0xFF142E1D)
-internal val ArteamInfo = Color(0xFF58A6FF)
-internal val ArteamInfoContainer = Color(0xFF13263E)
+internal const val PAIRING_HINT = "在网页 Settings → Devices 中生成配对信息。"
+private val ArteamSuccess = Color(0xFF88DEB6)
+private val ArteamSuccessContainer = Color(0xFF163B34)
+private val ArteamInfo = Color(0xFFA6CBFF)
+private val ArteamInfoContainer = Color(0xFF1B385F)
 
-private val ArteamDarkColors = darkColorScheme(
-    primary = Color(0xFF58A6FF),
-    onPrimary = Color(0xFF061A33),
-    primaryContainer = Color(0xFF1F6FEB),
-    onPrimaryContainer = Color(0xFFF0F6FC),
-    secondary = Color(0xFF8B949E),
-    onSecondary = Color(0xFF0D1117),
-    secondaryContainer = Color(0xFF21262D),
-    onSecondaryContainer = Color(0xFFE6EDF3),
-    tertiary = Color(0xFF3FB950),
+internal val ArteamDarkColors = darkColorScheme(
+    primary = ArteamInfo,
+    onPrimary = Color(0xFF062E59),
+    primaryContainer = ArteamInfoContainer,
+    onPrimaryContainer = Color(0xFFD6E6FF),
+    secondary = Color(0xFFBAC8DF),
+    onSecondary = Color(0xFF16273C),
+    secondaryContainer = Color(0xFF2D4057),
+    onSecondaryContainer = Color(0xFFD8E6FF),
+    tertiary = ArteamSuccess,
     onTertiary = Color(0xFF05200D),
     background = Color(0xFF0D1117),
-    onBackground = Color(0xFFE6EDF3),
+    onBackground = Color(0xFFE8EDF6),
     surface = Color(0xFF0D1117),
-    onSurface = Color(0xFFE6EDF3),
-    surfaceVariant = Color(0xFF161B22),
-    onSurfaceVariant = Color(0xFF8B949E),
+    onSurface = Color(0xFFE8EDF6),
+    surfaceVariant = Color(0xFF272E39),
+    onSurfaceVariant = Color(0xFFB7C2D1),
     surfaceContainerLowest = Color(0xFF090C10),
-    surfaceContainerLow = Color(0xFF11161D),
-    surfaceContainer = Color(0xFF161B22),
-    surfaceContainerHigh = Color(0xFF1C2128),
-    surfaceContainerHighest = Color(0xFF262C36),
-    outline = Color(0xFF3D444D),
-    outlineVariant = Color(0xFF30363D),
-    error = Color(0xFFF85149),
-    onError = Color(0xFF3B0907),
-    errorContainer = Color(0xFF3D1619),
+    surfaceContainerLow = Color(0xFF161C24),
+    surfaceContainer = Color(0xFF1D2530),
+    surfaceContainerHigh = Color(0xFF242D3A),
+    surfaceContainerHighest = Color(0xFF303B49),
+    outline = Color(0xFF7D8A9B),
+    outlineVariant = Color(0xFF354151),
+    error = Color(0xFFFFAEA7),
+    onError = Color(0xFF5B1011),
+    errorContainer = Color(0xFF502427),
     onErrorContainer = Color(0xFFFFD8D5),
+)
+
+private val ArteamShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 @Composable
 internal fun ArteamTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = ArteamDarkColors,
-        content = content,
-    )
-}
-
-@Suppress("DEPRECATION")
-internal fun configureDarkWindow(activity: Activity) {
-    val bg = ArteamDarkColors.background.toArgb()
-    activity.window.apply {
-        statusBarColor = bg
-        navigationBarColor = bg
-        if (Build.VERSION.SDK_INT >= 28) {
-            attributes = attributes.apply {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-    }
-    applySystemBarAppearance(activity, isLight = false)
+    MaterialTheme(colorScheme = ArteamDarkColors, shapes = ArteamShapes, content = content)
 }
 
 @Suppress("DEPRECATION")
@@ -188,7 +168,7 @@ internal fun StatusBadge(
     }
     Surface(
         color = bg,
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         modifier = modifier,
     ) {
         Row(
@@ -204,6 +184,8 @@ internal fun StatusBadge(
             Spacer(Modifier.width(6.dp))
             Text(
                 text = text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelMedium,
                 color = fg,
                 fontWeight = FontWeight.SemiBold,
@@ -221,54 +203,54 @@ internal fun SectionCard(
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    ElevatedCard(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (!subtitle.isNullOrBlank()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+        Column(Modifier.padding(16.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = maxWidth.value < 276 * LocalDensity.current.fontScale
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold)
+                        if (!stacked) trailing?.invoke()
                     }
-                }
-                if (trailing != null) {
-                    Spacer(Modifier.width(8.dp))
-                    trailing()
+                    if (stacked) trailing?.invoke()
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             content()
         }
     }
+}
+
+@Composable
+internal fun SecretField(label: String, value: String, onChange: (String) -> Unit) {
+    var revealed by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        trailingIcon = {
+            IconButton(onClick = { revealed = !revealed }) {
+                Icon(
+                    if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (revealed) "隐藏 $label" else "显示 $label",
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -282,128 +264,40 @@ internal fun CenterFormFields(
     token: String,
     onTokenChange: (String) -> Unit,
 ) {
-    var showToken by remember { mutableStateOf(false) }
-
-    OutlinedTextField(
-        value = url,
-        onValueChange = onUrlChange,
-        label = { Text("Center URL") },
-        placeholder = { Text(RECOMMENDED_CENTER) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-        modifier = Modifier.fillMaxWidth(),
-    )
-    if (url.trim() != RECOMMENDED_CENTER) {
-        Spacer(Modifier.height(6.dp))
-        AssistChip(
-            onClick = { onUrlChange(RECOMMENDED_CENTER) },
-            label = { Text("填入默认 Center 地址") },
-            leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
-        )
-    }
-    Spacer(Modifier.height(10.dp))
-    OutlinedTextField(
-        value = deviceName,
-        onValueChange = onDeviceNameChange,
-        label = { Text("本机设备名") },
-        placeholder = { Text("例如 Pixel 9") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(10.dp))
-    OutlinedTextField(
-        value = deviceId,
-        onValueChange = onDeviceIdChange,
-        label = { Text("设备 ID") },
-        placeholder = { Text("Center 中登记的 ID") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(10.dp))
-    OutlinedTextField(
-        value = token,
-        onValueChange = onTokenChange,
-        label = { Text("节点 Token（可选，填写后自动连接节点）") },
-        placeholder = { Text("Center 为此设备签发的 Token") },
-        singleLine = true,
-        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-        trailingIcon = {
-            IconButton(onClick = { showToken = !showToken }) {
-                Icon(
-                    imageVector = if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = if (showToken) "隐藏 Token" else "显示 Token",
-                )
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-@Composable
-internal fun DiagnosticLogSection(
-    lines: List<String>,
-    onCopy: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (lines.isEmpty()) return
-    var expanded by remember { mutableStateOf(false) }
-
-    OutlinedCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        ),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = "诊断日志（${lines.size} 条，已脱敏）",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onCopy) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("复制")
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "收起诊断日志" else "展开诊断日志",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState())
-                            .padding(12.dp),
-                    ) {
-                        Text(
-                            text = lines.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = url,
+            onValueChange = onUrlChange,
+            label = { Text("Center URL") },
+            placeholder = { Text(RECOMMENDED_CENTER) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+            trailingIcon = if (url.trim() != RECOMMENDED_CENTER) {
+                {
+                    IconButton(onClick = { onUrlChange(RECOMMENDED_CENTER) }) {
+                        Icon(Icons.Rounded.Link, contentDescription = "填入默认 Center 地址")
                     }
                 }
-            }
-        }
+            } else null,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = deviceId,
+            onValueChange = onDeviceIdChange,
+            label = { Text("设备 ID") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = deviceName,
+            onValueChange = onDeviceNameChange,
+            label = { Text("设备名") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        SecretField("节点 Token", token, onTokenChange)
     }
 }
 
@@ -426,7 +320,7 @@ internal fun <T> SelectionBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column(
             modifier = Modifier
@@ -443,7 +337,7 @@ internal fun <T> SelectionBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
             ) {
                 for (option in options) {

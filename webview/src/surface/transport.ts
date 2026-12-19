@@ -40,6 +40,7 @@ type FrameHistory = {
 };
 type WatchEvents = {
   receive: ReceiveWatch;
+  snapshotState(): Pick<SurfaceInfo, "projection"> & { revision: number };
   acceptsState: (state: SurfaceState) => boolean;
   receiveFrame: (frame: Frame, history: FrameHistory, snapshotRevision?: number) => void;
 };
@@ -51,6 +52,7 @@ type SurfaceDedupers = {
 type OpenWatch = {
   send(action: TransportAction): boolean;
   snapshot(revision: number): boolean;
+  retryProjection(): void;
   close(): void;
 };
 
@@ -297,18 +299,39 @@ function watchRemote(
     center.disconnect();
   }
 
-  function advertise(next: SurfaceRouteTier) {
-    tier = next;
+  function sendWatch(next: SurfaceRouteTier) {
     const ref = peer?.connection?.ref;
     if (!write({ type: "surface_watch", ...target, tier: next, ...(ref && { peer: ref }) })) {
       unwatch();
       disconnect();
-      return;
+      return false;
     }
     if (online) watchSent = true;
-    if (tier !== next) return;
+    return tier === next;
+  }
+
+  function advertise(next: SurfaceRouteTier) {
+    tier = next;
+    if (!sendWatch(next)) return;
     receive({ type: "route", tier: next });
-    if (next === "server") write({ type: "surface_snapshot", ...target });
+    if (next === "server") {
+      const { projection, revision } = events.snapshotState();
+      if (projection === undefined) write({ type: "surface_snapshot", ...target });
+      else if (projection === "active") snapshot(revision);
+    }
+  }
+
+  function snapshot(revision: number) {
+    const deliverSnapshot = receiveMedia(events, media, revision);
+    return (
+      !closed &&
+      !!online &&
+      tier === "server" &&
+      query({ type: "surface_snapshot", ...target }, (packet, msgId, seq, time) => {
+        if (packet.type === "frame" && packet.meta.tier === "server")
+          deliverSnapshot(packet, msgId, seq, time);
+      })
+    );
   }
 
   function connectionChanged(connected: boolean) {
@@ -325,6 +348,10 @@ function watchRemote(
     }
     online = true;
     decodeCenter = surfaceReceiver(target, false, (packet, msgId, seq, timestamp) => {
+      if (packet.type === "error") {
+        if (tier && (tier === "server" || packet.operation !== "surface_snapshot")) receive(packet);
+        return;
+      }
       if (packet.type === "state") {
         if (
           acceptsState(packet) &&
@@ -448,17 +475,9 @@ function watchRemote(
       }
       return false;
     },
-    snapshot(revision) {
-      const deliverSnapshot = receiveMedia(events, media, revision);
-      return (
-        !closed &&
-        !!online &&
-        tier === "server" &&
-        query({ type: "surface_snapshot", ...target }, (packet, msgId, seq, time) => {
-          if (packet.type === "frame" && packet.meta.tier === "server")
-            deliverSnapshot(packet, msgId, seq, time);
-        })
-      );
+    snapshot,
+    retryProjection() {
+      if (!closed && online && tier && watchSent) sendWatch(tier);
     },
     close() {
       if (closed) return;
@@ -508,6 +527,14 @@ function openSurfaceWatch(
     }
   }
 
+  function sendWatch(attempt: Attempt) {
+    try {
+      attempt.send?.(JSON.stringify({ type: "surface_watch", ...target, tier: "direct" }));
+    } catch {
+      attempt.lost();
+    }
+  }
+
   function startLocal(bridge: LocalNode["bridge"], loopback: LocalNode["loopback"]) {
     const attempt: Attempt = {
       lost(force) {
@@ -527,6 +554,10 @@ function openSurfaceWatch(
     local = attempt;
     const decode = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
       if (local !== attempt || !attempt.send) return;
+      if (packet.type === "error") {
+        receive(packet);
+        return;
+      }
       if (packet.type === "listed") {
         if (attempt.stateRequest !== undefined && packet.requestId === attempt.stateRequest) {
           attempt.stateRequest = undefined;
@@ -548,12 +579,8 @@ function openSurfaceWatch(
     const ready = (send: SendLocal) => {
       if (local !== attempt) return;
       attempt.send = send;
-      try {
-        send(JSON.stringify({ type: "surface_watch", ...target, tier: "direct" }));
-        if (local === attempt) receive({ type: "route", tier: "direct" });
-      } catch {
-        attempt.lost();
-      }
+      sendWatch(attempt);
+      if (local === attempt) receive({ type: "route", tier: "direct", local: true });
     };
     try {
       if (bridge) {
@@ -595,6 +622,11 @@ function openSurfaceWatch(
     snapshot(revision) {
       return remote?.snapshot(revision) ?? false;
     },
+    retryProjection() {
+      if (closed) return;
+      if (remote) remote.retryProjection();
+      else if (local) sendWatch(local);
+    },
     close() {
       if (closed) return;
       closed = true;
@@ -622,6 +654,8 @@ function shareWatch(
   let geometry = initial;
   let geometryEpoch = initial?.geometryEpoch;
   let revision = 0;
+  let canRetryProjection = false;
+  let rotationTimer: ReturnType<typeof setTimeout> | undefined;
   let unconfirmedLayout: Pick<Frame["meta"], "seq" | "timestamp"> | undefined;
   let candidate: Frame | undefined;
   const control = new SurfaceControl(
@@ -640,6 +674,7 @@ function shareWatch(
   }
 
   function invalidateFrame() {
+    clearTimeout(rotationTimer);
     revision++;
     latest.delete("frame");
     latest.delete("overlay");
@@ -681,6 +716,8 @@ function shareWatch(
     const bufferedEpoch = candidate?.geometryEpoch;
     if (
       geometry?.available === false ||
+      (geometry?.projection !== undefined && geometry.projection !== "active") ||
+      (geometry?.projection && snapshotRevision !== undefined && snapshotRevision !== revision) ||
       olderGeometry(epoch) ||
       (bufferedEpoch !== undefined && (epoch === undefined || epoch < bufferedEpoch))
     )
@@ -718,6 +755,7 @@ function shareWatch(
 
   function stateChanged(surface: SurfaceInfo, epoch?: number) {
     const wasAvailable = geometry?.available;
+    const projectionChanged = geometry?.projection !== surface.projection;
     const geometryChanged =
       geometry !== undefined &&
       (geometry.width !== surface.width || geometry.height !== surface.height);
@@ -735,12 +773,34 @@ function shareWatch(
     }
     if (
       geometryChanged ||
+      projectionChanged ||
       epochChanged ||
       (wasAvailable !== undefined && wasAvailable !== surface.available) ||
       (displayed?.type === "frame" && !surfaceFrameFits(displayed.meta, surface))
     )
       invalidateFrame();
     emit({ type: "state", surface, ...(epoch === undefined ? {} : { geometryEpoch: epoch }) });
+    // The server route has no frame stream. Request the first frame once per
+    // shared watch, only when the phone has finished its permission dialog.
+    canRetryProjection = surface.available && surface.projection === "idle";
+    if (projectionChanged) candidate = undefined;
+    if (projectionChanged || geometryChanged || epochChanged) {
+      const route = latest.get("route");
+      if (
+        surface.available &&
+        surface.projection === "active" &&
+        route?.type === "route" &&
+        route.tier === "server"
+      ) {
+        if (projectionChanged) watch?.snapshot(revision);
+        else {
+          // Coalesce rotation updates and stay outside the phone's snapshot cooldown.
+          rotationTimer = setTimeout(() => {
+            if (!latest.has("frame")) watch?.snapshot(revision);
+          }, 300);
+        }
+      }
+    }
     if (!surface.available || geometryChanged || epochChanged) {
       const buffered = candidate;
       candidate = undefined;
@@ -758,6 +818,10 @@ function shareWatch(
 
   function publish(event: WatchEvent) {
     switch (event.type) {
+      case "error":
+        if (event.operation === "surface_lease_grant") control.grantFailed();
+        else for (const viewer of viewers) viewer.receive(event);
+        return;
       case "state-query-invalidated":
         control.invalidateStateQuery();
         queueMicrotask(() => control.requestState());
@@ -772,6 +836,8 @@ function shareWatch(
         stateChanged(event.surface, event.geometryEpoch);
         return;
       case "disconnected":
+        clearTimeout(rotationTimer);
+        canRetryProjection = false;
         revision++;
         geometryEpoch = undefined;
         unconfirmedLayout = undefined;
@@ -792,6 +858,7 @@ function shareWatch(
     try {
       const opened = openSurfaceWatch(options, target, {
         receive: publish,
+        snapshotState: () => ({ projection: geometry?.projection, revision }),
         acceptsState: ({ surface, geometryEpoch: epoch }) =>
           control.acceptsState(surface) && !olderGeometry(epoch),
         receiveFrame,
@@ -810,6 +877,11 @@ function shareWatch(
       const state = latest.get("state");
       if (state) viewer.receive(state);
       for (const event of latest.values()) if (event.type !== "state") viewer.receive(event);
+      // An explicit reopen can retry a refused projection while another viewer stays open.
+      if (canRetryProjection) {
+        canRetryProjection = false;
+        watch?.retryProjection();
+      }
     }
     viewer.update(control.view(viewer));
     return {
@@ -817,7 +889,8 @@ function shareWatch(
         if (viewers.has(viewer) && latest.has("route")) control.takeOver(viewer);
       },
       handBack() {
-        if (viewers.has(viewer)) control.handBack(viewer);
+        const route = latest.get("route");
+        if (viewers.has(viewer) && route?.type === "route") control.handBack(viewer, !!route.local);
       },
       stop() {
         if (viewers.has(viewer) && (latest.has("route") || latest.has("connected"))) control.stop();
@@ -826,12 +899,15 @@ function shareWatch(
         return viewers.has(viewer) && control.input(viewer, leaseId, input, epoch);
       },
       snapshot() {
-        return viewers.has(viewer) && (watch?.snapshot(revision) ?? false);
+        if (!viewers.has(viewer) || !watch?.snapshot(revision)) return false;
+        clearTimeout(rotationTimer);
+        return true;
       },
       close() {
         if (!viewers.delete(viewer)) return;
         const restart = control.leave(viewer);
         if (!viewers.size) {
+          clearTimeout(rotationTimer);
           retired(control.reset());
           const previous = watch;
           watch = undefined;

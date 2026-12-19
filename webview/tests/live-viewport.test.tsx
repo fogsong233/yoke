@@ -86,12 +86,15 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
       }),
     );
   return {
+    center,
     transport,
     anotherTransport,
     send,
     disconnectCenter,
     packets,
     state,
+    error: (operation: string, hostId = phone.hostId) =>
+      act(() => receive?.({ type: "surface_error", operation, ...target, hostId })),
     listReply: () => queries.get("surface_list"),
     snapshotReply: () => queries.get("surface_snapshot"),
     list: (surface = phone) =>
@@ -265,8 +268,8 @@ it("subscribes only while the preview is open and blocks pointer and keyboard in
   const live = setup();
   const ui = render(<LiveViewport surface={phone} transport={live.transport} canControl />);
   expect(live.packets()).toEqual([]);
-  expect(button("打开预览").getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(button("打开预览"));
+  expect(button("查看屏幕").getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(button("查看屏幕"));
   expect(live.packets()).toEqual([
     { type: "surface_watch", ...target, tier: "server" },
     { type: "surface_snapshot", ...target },
@@ -290,6 +293,159 @@ it("subscribes only while the preview is open and blocks pointer and keyboard in
   expect(live.packets().filter((packet) => packet.type === "surface_unwatch")).toHaveLength(1);
 });
 
+it("invalidates Android snapshots on stop and never restores a stale reply or input", () => {
+  const live = setup();
+  const active = { ...phone, projection: "active" } as const;
+  render(
+    <LiveViewport
+      surface={active}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  expect(live.snapshotReply()).toBeDefined();
+  live.frame(1, "server", undefined, { snapshot: true });
+  fireEvent.click(button("接管"));
+  expect(screen.getByText("等待手机确认接管")).toBeTruthy();
+  live.error("surface_lease_grant", "other");
+  expect(button("接管").disabled).toBe(true);
+  live.error("surface_lease_grant");
+  expect(screen.getByRole("alert").textContent).toContain("手机未授权");
+  expect(screen.queryByText("等待手机确认接管")).toBeNull();
+  expect(button("接管").disabled).toBe(false);
+  fireEvent.click(button("接管"));
+  live.state(lease("human"), active);
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(button("获取快照"));
+  const reply = live.snapshotReply();
+  expect(reply).toBeDefined();
+  live.state(undefined, { ...phone, projection: "idle" });
+  expect(revoke).toHaveBeenCalledWith("blob:frame-1");
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(button("接管").disabled).toBe(true);
+  live.frame(2);
+  expect(screen.queryByRole("img")).toBeNull();
+  live.state(undefined, active);
+  live.frame(3, "server", undefined, { geometryEpoch: 0, snapshot: reply });
+  live.state(undefined, active, 0);
+  expect(screen.queryByRole("img")).toBeNull();
+});
+
+it("uses one server watch and first snapshot across viewers, never after closing or refusal", () => {
+  const live = setup();
+  const standby = { ...phone, projection: "idle" } as const;
+  const view = render(
+    <>
+      <LiveViewport surface={standby} transport={live.transport} defaultOpen />
+      <LiveViewport surface={standby} transport={live.transport} defaultOpen />
+    </>,
+  );
+  live.state(undefined, { ...phone, projection: "requesting" });
+  live.state(undefined, standby);
+  expect(live.packets()).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);
+  const reopen = () => {
+    fireEvent.click(screen.getAllByRole("button", { name: "收起预览" })[1]);
+    fireEvent.click(button("查看屏幕"));
+  };
+  reopen();
+  reopen();
+  expect(live.packets()).toEqual(
+    Array(2).fill({ type: "surface_watch", ...target, tier: "server" }),
+  );
+  live.state(undefined, { ...phone, projection: "active" });
+  live.state(undefined, { ...phone, projection: "active" });
+  reopen();
+  expect(live.packets()).toHaveLength(3);
+  expect(live.packets()[2]).toEqual({ type: "surface_snapshot", ...target });
+  view.unmount();
+  live.state(undefined, { ...phone, projection: "active" });
+  expect(live.packets().at(-1)).toEqual({ type: "surface_unwatch", ...target });
+});
+
+it("refreshes a rotated phone snapshot once and cancels refresh on manual request, stop or close", () => {
+  vi.useFakeTimers();
+  const live = setup();
+  const active = { ...phone, projection: "active", geometryEpoch: 1 } as const;
+  const rotated = { ...active, width: 1920, height: 1080 };
+  const view = render(<LiveViewport surface={active} transport={live.transport} defaultOpen />);
+  const snapshots = () => live.packets().filter(({ type }) => type === "surface_snapshot");
+  live.frame(1, "server", undefined, { geometryEpoch: 1, snapshot: true });
+  live.state(undefined, rotated, 2);
+  live.state(undefined, rotated, 3);
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(snapshots()).toHaveLength(1);
+  act(() => {
+    vi.advanceTimersByTime(350);
+  });
+  expect(snapshots()).toHaveLength(2);
+  live.frame(2, "server", { width: 640, height: 360 }, { geometryEpoch: 3, snapshot: true });
+  expect(screen.getByRole("img")).toBeTruthy();
+  live.state(undefined, active, 4);
+  fireEvent.click(button("获取快照"));
+  act(() => {
+    vi.advanceTimersByTime(350);
+  });
+  expect(snapshots()).toHaveLength(3);
+  live.state(undefined, rotated, 5);
+  live.state(undefined, { ...rotated, projection: "idle" }, 5);
+  act(() => {
+    vi.advanceTimersByTime(350);
+  });
+  expect(snapshots()).toHaveLength(3);
+  live.state(undefined, active, 6);
+  live.state(undefined, rotated, 7);
+  view.unmount();
+  act(() => {
+    vi.advanceTimersByTime(350);
+  });
+  expect(snapshots()).toHaveLength(4);
+});
+
+it("explains the local AI scope for a WebView bridge takeover", () => {
+  const live = setup();
+  let receive: (packet: string) => void;
+  const postMessage = vi.fn();
+  const transport = createSurfaceTransport({
+    center: live.center,
+    localNode: {
+      hostId: phone.hostId,
+      bridge: {
+        hostId: phone.hostId,
+        postMessage,
+        onMessage(handler) {
+          receive = handler;
+          return () => {};
+        },
+      },
+    },
+  });
+  render(<LiveViewport surface={phone} transport={transport} canControl defaultOpen />);
+  fireEvent.click(button("接管"));
+  act(() =>
+    receive(
+      JSON.stringify({
+        type: "surface_state",
+        surface: {
+          ...phone,
+          lease: { ...lease("human"), workspaceId: undefined },
+          controlMode: "human",
+        },
+      }),
+    ),
+  );
+  expect(screen.getByText("交回 AI 仅授权本机任务。")).toBeTruthy();
+  fireEvent.click(button("交回 AI"));
+  expect(screen.getByText("等待手机确认本机 AI 控制")).toBeTruthy();
+  act(() => receive(JSON.stringify({ type: "surface_state", surface: phone })));
+  expect(postMessage).toHaveBeenLastCalledWith(
+    JSON.stringify({ type: "surface_lease_grant", holder: "ai", ttlMs: 60_000, ...target }),
+  );
+  expect(live.packets()).toEqual([]);
+});
+
 it("shows a normalized highlight and tap in original coordinates before the first Android frame", () => {
   const live = setup();
   const { container } = render(
@@ -303,7 +459,9 @@ it("shows a normalized highlight and tap in original coordinates before the firs
   });
   expect(screen.queryByRole("img")).toBeNull();
   expect(screen.getByText("打开设置")).toBeTruthy();
-  expect(container.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 1080 1920");
+  expect(container.querySelector("svg.live-viewport-overlay")?.getAttribute("viewBox")).toBe(
+    "0 0 1080 1920",
+  );
   expect(container.querySelector("rect")?.getAttribute("x")).toBe("270");
   expect(container.querySelector("rect")?.getAttribute("height")).toBe("240");
   expect(container.querySelector("circle")?.getAttribute("cx")).toBe("540");
@@ -493,7 +651,7 @@ it("cancels a folded takeover and waits for fresh control state before allowing 
   expect(second.getByRole("img")).toBeTruthy();
   expect(first.queryByRole("img")).toBeNull();
 
-  fireEvent.click(first.getByRole("button", { name: "打开预览" }));
+  fireEvent.click(first.getByRole("button", { name: "查看屏幕" }));
   const takeOver = first.getByRole<HTMLButtonElement>("button", { name: "接管" });
   expect(takeOver.disabled).toBe(true);
   await vi.waitFor(() =>
@@ -501,12 +659,12 @@ it("cancels a folded takeover and waits for fresh control state before allowing 
   );
   live.state({ ...lease("human", "canceled"), workspaceId: undefined });
   expect(takeOver.disabled).toBe(true);
-  expect(first.getByRole<HTMLButtonElement>("button", { name: "交回 AI" }).disabled).toBe(true);
+  expect(first.queryByRole("button", { name: "结束接管" })).toBeNull();
   live.list();
   expect(takeOver.disabled).toBe(false);
   fireEvent.click(takeOver);
   live.state({ ...lease("human", "new"), workspaceId: undefined });
-  expect(first.getByRole<HTMLButtonElement>("button", { name: "交回 AI" }).disabled).toBe(false);
+  expect(first.getByRole<HTMLButtonElement>("button", { name: "结束接管" }).disabled).toBe(false);
 });
 
 it("revokes immediately, including when a pointer gesture and an old state are in flight", async () => {
@@ -574,6 +732,29 @@ it("can revoke the current controller over Center before a peer tier is selected
   ]);
 });
 
+it.each(["server", "direct"] as const)(
+  "only releases an unscoped Android takeover on a remote %s route",
+  async (tier) => {
+    const live = setup(tier);
+    render(<LiveViewport surface={phone} transport={live.transport} canControl defaultOpen />);
+    await vi.waitFor(() => expect(button("接管").disabled).toBe(false));
+    fireEvent.click(button("接管"));
+    const human = { ...lease("human", "unscoped"), workspaceId: undefined };
+    live.state(human);
+    expect(screen.queryByRole("button", { name: "交回 AI" })).toBeNull();
+    const before = live.packets().length;
+    fireEvent.click(button("结束接管"));
+    expect(screen.getByText("正在结束接管")).toBeTruthy();
+    live.state(human);
+    live.state();
+    live.state();
+    expect(button("接管").disabled).toBe(false);
+    expect(live.packets().slice(before)).toEqual([
+      { type: "surface_lease_revoke", ...target, leaseId: "unscoped", reason: "hand-back" },
+    ]);
+  },
+);
+
 it("hands control back only after revocation is confirmed and expires an unused human lease", () => {
   vi.useFakeTimers();
   const live = setup();
@@ -609,7 +790,7 @@ it("hands control back only after revocation is confirmed and expires an unused 
   expect(screen.getByRole("timer").textContent).toBe("2 秒");
   void act(() => vi.advanceTimersByTime(1500));
   expect(screen.getByText("只读观看")).toBeTruthy();
-  expect(button("交回 AI").disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "交回 AI" })).toBeNull();
   fireEvent.keyDown(canvas(), { key: "x" });
   expect(live.inputs()).toEqual([]);
 });
@@ -659,7 +840,7 @@ it("releases the frame and viewing subscription when the page is hidden, then re
   expect(revoke).toHaveBeenCalledWith("blob:frame-1");
   void act(() => window.dispatchEvent(new Event("pageshow")));
   live.state(human);
-  expect(button("交回 AI").disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "交回 AI" })).toBeNull();
   expect(live.packets().filter(({ type }) => type === "surface_lease_grant")).toHaveLength(1);
 });
 
@@ -695,16 +876,32 @@ it("uses a modal dialog when enlarged and preserves the underlying watch and foc
     const live = setup();
     render(
       <div className="wb-root">
-        <LiveViewport surface={phone} transport={live.transport} defaultOpen />
+        <LiveViewport
+          surface={phone}
+          transport={live.transport}
+          defaultOpen
+          canControl
+          workspaceId={workspaceId}
+        />
       </div>,
     );
+    fireEvent.click(button("接管"));
+    live.state(lease("human"));
+    const input = () => screen.getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(input(), { target: { value: "draft" } });
     fireEvent.click(button("放大"));
     const dialog = screen.getByRole("dialog", { name: "Android" });
+    expect(input().value).toBe("draft");
     expect(fireEvent.keyDown(dialog, { key: "Escape" })).toBe(true);
     expect(outerEscape).not.toHaveBeenCalled();
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(button("放大"));
+    expect(input().value).toBe("draft");
+    live.state();
+    fireEvent.click(button("接管"));
+    live.state(lease("human", "fresh"));
+    expect(input().value).toBe("");
     expect(
       live.packets().filter(({ type }) => type === "surface_watch" || type === "surface_unwatch"),
     ).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);
@@ -747,7 +944,7 @@ it("rejects a late human confirmation after a second viewport stops the surface"
   live.state(lease("human"));
   fireEvent.keyDown(first.getByRole("group", { name: "Android画面" }), { key: "x" });
   expect(live.inputs()).toEqual([]);
-  expect(first.getByRole<HTMLButtonElement>("button", { name: "交回 AI" }).disabled).toBe(true);
+  expect(first.queryByRole("button", { name: "交回 AI" })).toBeNull();
 });
 
 it("synchronously locks the owning viewport before writing the emergency command", () => {

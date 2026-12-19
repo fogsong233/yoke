@@ -59,11 +59,48 @@
 .settings-field {
   align-items: flex-end;
 }
-.settings-local-node-actions {
+.settings-local-node,
+.settings-local-node-header {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 4px 12px;
+  align-items: center;
+}
+.settings-local-node {
+  margin-bottom: 14px;
+  font-size: var(--fs-meta, 13px);
+}
+.settings-local-node-header,
+.settings-local-node > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.settings-local-node-header > div {
+  min-width: 0;
+  flex: 1 1 8rem;
+}
+.settings-local-node-header bdi {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+.settings-local-node > button {
+  font: inherit;
+  cursor: pointer;
+  padding: 4px 0;
+  border: 0;
+  color: var(--selink, var(--accent));
+  background: transparent;
+}
+.settings-local-node > button:hover {
+  text-decoration: underline;
+}
+@media (pointer: coarse) {
+  .settings-local-node button {
+    min-height: 42px;
+  }
 }
 .settings-field .dialog-field {
   flex: 1;

@@ -30,9 +30,11 @@ internal fun screenSurface(
     available: Boolean,
     lease: ControlLease?,
     recipient: String,
+    projection: String = "idle",
 ): JSONObject = json(
     "id" to SCREEN_ID, "hostId" to hostId, "kind" to "android", "title" to "Android 屏幕",
     "width" to size.width, "height" to size.height, "available" to available,
+    "projection" to projection,
     "controlMode" to (lease?.permit?.holder?.wire ?: "idle"),
 ).apply {
     if (lease != null && lease.permit.owner == recipient) put("lease", lease.wire())

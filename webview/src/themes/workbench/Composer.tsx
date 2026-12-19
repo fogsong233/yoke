@@ -64,7 +64,7 @@ export function Composer({ controllers, nav }: ThemeProps) {
   }, [showList, activeOption]);
   if (!ws) return null;
 
-  const models = ws.task ? session.conversationModels : session.deviceModels;
+  const models = session.conversationModels;
   const modelLabel = (id: string) =>
     models.find((model) => model.id === id)?.label ?? shortModel(id);
   const quoteAgent = quotedMsg && ws.agents.find((agent) => agent.id === quotedMsg.agentId);

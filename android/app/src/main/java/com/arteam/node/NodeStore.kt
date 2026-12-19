@@ -65,12 +65,19 @@ internal class NodeStore(context: Context, name: String = "node.db") :
         setSetting(writableDatabase, "center", config.wire().toString())
     }
 
-    fun codexSelection(): CodexSelection = CodexSelection.parse(
-        setting(readableDatabase, "codex_selection")?.let(::JSONObject),
+    fun codexSelection(): CodexSelection = codexSelection(readableDatabase)
+
+    private fun codexSelection(db: SQLiteDatabase) = CodexSelection.parse(
+        setting(db, "codex_selection")?.let(::JSONObject),
     )
 
     fun setCodexSelection(selection: CodexSelection) {
         setSetting(writableDatabase, "codex_selection", selection.wire().toString())
+    }
+
+    // Check the Center snapshot version and commit the patch under one writer lock.
+    fun updateCodexSelection(change: (CodexSelection) -> CodexSelection): CodexSelection = transaction { db ->
+        change(codexSelection(db)).also { setSetting(db, "codex_selection", it.wire().toString()) }
     }
 
     fun threadId(workspaceId: String): String? = readableDatabase.rawQuery(

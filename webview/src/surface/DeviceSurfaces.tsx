@@ -1,29 +1,39 @@
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
 import { LiveViewport } from "./LiveViewport";
 import { SurfaceContext } from "./surface-context";
+
+export function useAndroidDevices() {
+  const { surfaces } = useContext(SurfaceContext);
+  return new Set(surfaces.filter((s) => s.kind === "android").map((s) => s.hostId));
+}
 
 export function DeviceSurfaces({
   hostId,
   workspaceId,
   outsideHosts = [],
+  empty,
 }: {
   hostId?: string;
   workspaceId?: string;
   outsideHosts?: readonly { id: string }[];
+  empty?: ReactNode;
 }) {
   const { surfaces, transport } = useContext(SurfaceContext);
-  if (!transport) return null;
-  return surfaces
-    .filter((surface) =>
-      hostId ? surface.hostId === hostId : !outsideHosts.some((host) => host.id === surface.hostId),
-    )
-    .map((surface) => (
-      <LiveViewport
-        key={JSON.stringify([surface.hostId, surface.id])}
-        surface={surface}
-        transport={transport}
-        workspaceId={workspaceId}
-        canControl
-      />
-    ));
+  const visible = surfaces.filter((surface) =>
+    hostId ? surface.hostId === hostId : !outsideHosts.some((host) => host.id === surface.hostId),
+  );
+  if (!transport || !visible.length) return empty ?? null;
+  return (
+    <div className="device-surfaces">
+      {visible.map((surface) => (
+        <LiveViewport
+          key={JSON.stringify([surface.hostId, surface.id])}
+          surface={surface}
+          transport={transport}
+          workspaceId={workspaceId}
+          canControl
+        />
+      ))}
+    </div>
+  );
 }

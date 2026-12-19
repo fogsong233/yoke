@@ -82,6 +82,8 @@ export function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () 
   useEffect(() => {
     focus.current?.focus();
     const onKey = (e: KeyboardEvent) => {
+      // A nested native dialog (e.g. the enlarged device screen) owns Tab and Escape.
+      if (e.target instanceof Element && e.target.closest("dialog[open]")) return;
       if (e.key === "Tab") {
         const sheet = focus.current;
         if (!sheet?.matches(".ui-sheet") || !sheet.contains(document.activeElement)) return;

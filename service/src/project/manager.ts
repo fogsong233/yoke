@@ -248,7 +248,12 @@ export class ProjectManager {
 
   private modelsFor(hostId?: string): readonly ModelOption[] {
     const host = hostId ? this.host.devices?.().find((h) => h.id === hostId) : undefined;
-    return host?.models?.length ? host.models : MODEL_OPTIONS;
+    const catalog = host?.models?.length ? host.models : MODEL_OPTIONS;
+    return host?.codexOnly ? catalog.filter((option) => option.backend === "codex") : catalog;
+  }
+
+  private codexOnly(hostId?: string) {
+    return this.host.devices?.().find((device) => device.id === hostId)?.codexOnly;
   }
 
   // The model leads, and workers started without one, run on: the
@@ -256,6 +261,11 @@ export class ProjectManager {
   private defaultModel(hostId?: string): { model: string; effort?: string } {
     const { model, effort } = this.host.projectDefaults?.(hostId) ?? {};
     const catalog = this.modelsFor(hostId);
+    if (this.codexOnly(hostId) && !catalog.some((option) => option.id === model)) {
+      return {
+        model: catalog[0]?.id ?? MODEL_OPTIONS.find((option) => option.backend === "codex")!.id,
+      };
+    }
     if (!model || !panelModels(catalog).includes(model)) return { model: LEAD_MODEL };
     return {
       model,
@@ -334,7 +344,7 @@ export class ProjectManager {
   create(name: string, root: string, model?: string, hostId = "local"): Project {
     const defaults = this.defaultModel(hostId);
     model ??= defaults.model;
-    if (!panelModels(this.modelsFor(hostId)).includes(model)) {
+    if (!this.workerModels(hostId).includes(model)) {
       throw new Error(`Unknown model for a lead: ${model}`);
     }
     const taken = this.store
@@ -779,7 +789,9 @@ export class ProjectManager {
           ),
         start: lead
           ? (name, prompt, hostId = workspace.hostId) => {
-              const model = workspace.resolveAgent()?.info.model;
+              let model = workspace.resolveAgent()?.info.model;
+              if (this.codexOnly(hostId) && !this.workerModels(hostId).includes(model ?? ""))
+                model = this.defaultModel(hostId).model;
               const worker = this.createTask({ name, hostId, model, projectId: project.id }, true);
               this.spaceStart(worker);
               this.deliver(worker, prompt, ...this.fromLead(project.id, prompt));

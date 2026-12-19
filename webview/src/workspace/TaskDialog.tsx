@@ -1,11 +1,11 @@
-import { taskModels } from "../core/conversation";
+import { modelsForDevice } from "../core/conversation";
 import { deviceLabel } from "../core/device-label";
 import { BACKEND_GROUPS } from "./ModelPicker";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
 import type { HostInfo, ModelOption } from "../state/useServer";
 
-type TaskHost = Pick<HostInfo, "id" | "label" | "connected" | "models"> & { taskChat?: boolean };
+type TaskHost = Pick<HostInfo, "id" | "label" | "connected" | "models" | "taskChat" | "codexOnly">;
 
 type Choice = { backend: string; model: string; effort: string };
 const empty: Choice = { backend: "", model: "", effort: "" };
@@ -84,8 +84,7 @@ export function TaskDialog({
   }, [hostId, hosts, chooseDevice, preferredHostId]);
 
   const chosen = hosts.find((h) => h.id === hostId);
-  const deviceModels = chosen?.models?.length ? chosen.models : models;
-  const compatible = taskModels(deviceModels, !!chosen?.taskChat);
+  const compatible = modelsForDevice(models, chosen, true);
   const chosenReady = !!chosen && chosen.connected && !!chosen.taskChat;
   const refreshing = !!(hostId && refreshingModels?.[hostId]);
   const selected = compatible.find((m) => m.id === choice.model && m.backend === choice.backend);

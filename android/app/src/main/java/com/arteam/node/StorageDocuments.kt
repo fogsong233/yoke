@@ -5,19 +5,28 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
 import java.net.URLConnection
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardOpenOption.READ
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Base64
+import java.util.PriorityQueue
 import org.json.JSONObject
 
-internal fun hasAllFilesAccess(context: Context): Boolean =
+// Environment may have no primary volume yet (for example before unlock).
+// Treat unavailable storage exactly like a missing grant.
+internal fun hasAllFilesAccess(context: Context): Boolean = try {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         Environment.isExternalStorageManager()
     } else {
         context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
+} catch (_: RuntimeException) {
+    false
+}
 
 internal fun documentPath(path: String): List<String> {
     if (path.isEmpty()) return emptyList()
@@ -27,7 +36,7 @@ internal fun documentPath(path: String): List<String> {
     return parts
 }
 
-private fun safeDocumentName(name: String) =
+internal fun safeDocumentName(name: String) =
     name.isNotEmpty() && name.length <= 255 && name !in listOf(".", "..") &&
         name.none { it in "/\\:%" || it.isISOControl() }
 
@@ -44,21 +53,95 @@ private fun guessMimeType(file: File): String {
     }
 }
 
-internal class ScopedDocuments(
-    private val rootDir: () -> File?,
-    private val hasAccess: () -> Boolean,
-) {
-    fun list(path: String): JSONObject {
-        val (root, directory) = resolve(path)
-        require(directory.isDirectory) { "Document is not a directory" }
-        val entries = (directory.listFiles() ?: emptyArray())
-            .asSequence()
-            .filter { safeDocumentName(it.name) }
-            .filter { isWithinRoot(root, it) }
-            .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
-            .take(257)
-            .toList()
+// Both the local MCP and the Center Inspector traverse a single canonical root.
+// A narrower scope (one workspace) cannot follow links into its siblings.
+internal class DocumentScope(val root: File, private val hasAccess: () -> Boolean) {
+    fun checkAccess() {
+        check(hasAccess()) { "请在「本机设置」中开启所有文件访问权限" }
+        require(root.isDirectory && root.toPath().toRealPath().toFile() == root) { "Invalid storage root" }
+    }
+
+    fun find(path: String, createLeaf: Boolean = false): File? {
+        val parts = documentPath(path)
         checkAccess()
+        var current = root
+        for ((index, part) in parts.withIndex()) {
+            require(current.isDirectory) { "A path component is not a directory" }
+            val next = File(current, part)
+            require(!Files.isSymbolicLink(next.toPath())) { "Linked paths are unavailable" }
+            if (!next.exists()) {
+                checkAccess()
+                if (!createLeaf || index != parts.lastIndex) return null
+                require(current.toPath().toRealPath().toFile() == current)
+                require(next.mkdir() || next.isDirectory) { "Cannot create directory" }
+            }
+            require(next.toPath().toRealPath().toFile() == next) { "Path escapes storage root" }
+            current = next
+        }
+        checkAccess()
+        return current
+    }
+
+    fun entries(directory: File, limit: Int, prefix: String? = null): List<File> {
+        checkAccess()
+        require(directory.isDirectory && directory.toPath().startsWith(root.toPath()) &&
+            directory.toPath().toRealPath().toFile() == directory) { "Invalid document directory" }
+        // Cache the sort keys: calling File.isDirectory in the comparator would issue
+        // a filesystem query for every comparison while scrolling a large folder.
+        class Entry(val file: File, val directory: Boolean, val key: String)
+        val order = compareBy<Entry>({ !it.directory }, { it.key }, { it.file.name })
+        // Bound memory even in a camera folder with tens of thousands of photos.
+        val kept = PriorityQueue(limit, order.reversed())
+        Files.newDirectoryStream(directory.toPath()).use { stream ->
+            for (path in stream) {
+                val entry = path.toFile()
+                val name = entry.name
+                if (!safeDocumentName(name) || Files.isSymbolicLink(path)) continue
+                if (prefix != null && (!name.startsWith(prefix) ||
+                        (name.startsWith('.') && !prefix.startsWith('.')))) continue
+                if (!runCatching { path.toRealPath() == path }.getOrDefault(false)) continue
+                val isDir = entry.isDirectory
+                if (prefix != null && !isDir) continue
+                kept.add(Entry(entry, isDir, if (prefix == null) name.lowercase() else name))
+                if (kept.size > limit) kept.poll()
+            }
+        }
+        return kept.sortedWith(order).map { it.file }.also { checkAccess() }
+    }
+
+    fun bytes(file: File, size: Long, limit: Int): ByteArray {
+        checkAccess()
+        val path = file.toPath()
+        require(path.startsWith(root.toPath()) && path.toRealPath() == path)
+        val before = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        require(before.isRegularFile && before.size() == size) { "Not a regular file or source changed" }
+        val output = ByteBuffer.allocate(minOf(size, limit.toLong()).toInt())
+        Files.newByteChannel(path, READ, NOFOLLOW_LINKS).use { channel ->
+            check(channel.size() == size)
+            while (output.hasRemaining()) check(channel.read(output) > 0) { "Source changed" }
+            check(channel.size() == size)
+        }
+        val after = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        check(before.fileKey() == after.fileKey() && path.toRealPath() == path) { "Source changed" }
+        checkAccess()
+        return output.array()
+    }
+}
+
+internal class ScopedDocuments private constructor(private val currentScope: () -> DocumentScope) {
+    // An already validated root must never be re-resolved through a replacement symlink.
+    constructor(scope: DocumentScope) : this({ scope })
+
+    constructor(rootDir: () -> File?, hasAccess: () -> Boolean) : this({
+        check(hasAccess()) { "请在「本机设置」中开启所有文件访问权限" }
+        val root = requireNotNull(rootDir()?.takeIf { it.isDirectory }) { "External shared storage is unavailable" }
+        DocumentScope(root.toPath().toRealPath().toFile(), hasAccess)
+    })
+
+    fun list(path: String): JSONObject {
+        val scope = currentScope()
+        val directory = requireNotNull(scope.find(path)) { "Document not found" }
+        val entries = scope.entries(directory, 257)
         return json(
             "entries" to jsonArray(entries.take(256).map { entry ->
                 json(
@@ -69,19 +152,16 @@ internal class ScopedDocuments(
                 )
             }),
             "truncated" to (entries.size > 256),
-        )
+        ).also { scope.checkAccess() }
     }
 
     fun read(path: String): JSONObject {
-        val (_, file) = resolve(path)
+        val scope = currentScope()
+        val file = requireNotNull(scope.find(path)) { "Document not found" }
         require(file.isFile) { "Cannot read a directory or missing file" }
-        require(file.length() <= MAX_BYTES) { "Document exceeds the read limit" }
-        val bytes = file.inputStream().use { stream ->
-            val output = ByteArrayOutputStream()
-            stream.copyExactlyUpTo(output, MAX_BYTES)
-            output.toByteArray()
-        }
-        checkAccess()
+        val size = file.length()
+        require(size <= MAX_BYTES) { "Document exceeds the read limit" }
+        val bytes = scope.bytes(file, size, MAX_BYTES)
         val text = runCatching { bytes.decodeUtf8() }.getOrNull()?.takeIf {
             it.none { char -> char.isISOControl() && char !in "\t\r\n" }
         }
@@ -91,57 +171,10 @@ internal class ScopedDocuments(
             "size" to bytes.size,
             "encoding" to if (text == null) "base64" else "utf-8",
             "data" to (text ?: Base64.getEncoder().encodeToString(bytes)),
-        )
-    }
-
-    private fun checkAccess() {
-        check(hasAccess()) { "请在「本机设置」中开启所有文件访问权限" }
-    }
-
-    private fun realFile(file: File): File =
-        runCatching { file.toPath().toRealPath().toFile() }.getOrElse { file.canonicalFile }
-
-    private fun resolve(path: String): Pair<File, File> {
-        val components = documentPath(path)
-        checkAccess()
-        val root = requireNotNull(rootDir()?.takeIf { it.isDirectory }?.let(::realFile)) {
-            "External shared storage is unavailable"
-        }
-        var current = root
-        for (part in components) {
-            require(current.isDirectory) { "A path component is not a directory" }
-            val next = File(current, part)
-            require(next.exists()) { "Document not found" }
-            val canonical = realFile(next)
-            require(isWithinCanonicalRoot(root, canonical)) { "Path escapes shared storage root" }
-            current = canonical
-        }
-        checkAccess()
-        return root to current
-    }
-
-    private fun isWithinRoot(canonicalRoot: File, candidate: File): Boolean =
-        runCatching { isWithinCanonicalRoot(canonicalRoot, realFile(candidate)) }.getOrDefault(false)
-
-    private fun isWithinCanonicalRoot(canonicalRoot: File, canonicalCandidate: File): Boolean {
-        val rootPath = canonicalRoot.path
-        val candidatePath = canonicalCandidate.path
-        if (candidatePath == rootPath) return true
-        val prefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
-        return candidatePath.startsWith(prefix)
+        ).also { scope.checkAccess() }
     }
 
     companion object {
         const val MAX_BYTES = 64 * 1024
-    }
-}
-
-private fun InputStream.copyExactlyUpTo(output: ByteArrayOutputStream, max: Int) {
-    val buffer = ByteArray(8_192)
-    while (true) {
-        val read = read(buffer)
-        if (read == -1) return
-        require(output.size() + read <= max) { "Document exceeds the read limit" }
-        output.write(buffer, 0, read)
     }
 }

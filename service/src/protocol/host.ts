@@ -50,6 +50,7 @@ export interface HostSessionHandle extends EventEmitter {
 
 export interface HostInfo {
   taskChat?: boolean;
+  codexOnly?: boolean;
   shares?: import("./shares").ShareInfo[];
   models?: ModelOption[];
   id: string;
@@ -64,9 +65,19 @@ export interface Host {
   readonly type: "local" | "remote";
   readonly connected: boolean;
   getInfo(): HostInfo;
-  createSession(agentId: string, config: SessionConfig, account?: string): HostSessionHandle;
+  createSession(
+    agentId: string,
+    config: SessionConfig,
+    account?: string,
+    workspaceId?: string,
+  ): HostSessionHandle;
   destroySession(agentId: string): void;
-  restoreSession(agentId: string, state: SessionState, account?: string): HostSessionHandle;
+  restoreSession(
+    agentId: string,
+    state: SessionState,
+    account?: string,
+    workspaceId?: string,
+  ): HostSessionHandle;
 }
 
 export class HostRegistry {

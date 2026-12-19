@@ -10,6 +10,7 @@ export interface SurfaceInfo {
   width: number;
   height: number;
   available: boolean;
+  projection?: "idle" | "requesting" | "active";
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
   leaseExpiresAt?: number;
@@ -88,9 +89,10 @@ export type SurfaceRequest =
   | { type: "surface_list"; hostId?: string; requestId?: string };
 
 export type SurfaceEvent =
+  | { type: "error"; operation: "surface_lease_grant" | "surface_snapshot" }
   | { type: "connected" }
   | { type: "listed"; surface: SurfaceInfo; geometryEpoch?: number; requestId?: string }
-  | { type: "route"; tier: SurfaceRouteTier }
+  | { type: "route"; tier: SurfaceRouteTier; local?: boolean }
   | { type: "disconnected" }
   | { type: "state"; surface: SurfaceInfo; geometryEpoch?: number }
   | { type: "frame-invalidated" }

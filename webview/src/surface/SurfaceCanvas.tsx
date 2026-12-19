@@ -204,6 +204,7 @@ export function SurfaceCanvas({
       aria-label={`${title}画面`}
       tabIndex={leaseId ? 0 : undefined}
       className="live-viewport-canvas"
+      data-empty={(!frame && !overlay) || undefined}
       data-interactive={Boolean(pointFrame) || undefined}
       style={{ "--live-viewport-ratio": box.width / box.height } as CSSProperties}
       onPointerDown={(event) => {

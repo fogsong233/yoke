@@ -87,4 +87,30 @@ describe("resolveWorkspacePath", () => {
   it("expands ~", () => {
     expect(resolveWorkspacePath("~")).toBe(os.homedir());
   });
+
+  it("creates only the last project directory, under an existing unlinked parent", () => {
+    const parent = fs.realpathSync(fs.mkdtempSync(path.join(root, ".create-")));
+    const create = { root: parent, createIfMissing: true };
+    const leaf = path.join(parent, "new project");
+    expect(resolveWorkspacePath("new project", { root: parent })).toBeNull();
+    expect(fs.existsSync(leaf)).toBe(false);
+    expect(resolveWorkspacePath("new project/", create)).toBe(leaf);
+    expect(fs.statSync(leaf).isDirectory()).toBe(true);
+    expect(resolveWorkspacePath(leaf, create)).toBe(leaf);
+    const link = path.join(parent, "linked");
+    fs.symlinkSync(path.join(root, "beta"), link, "junction");
+    for (const invalid of [
+      "../outside",
+      "new project/../escape",
+      "missing/child",
+      "newline\n",
+      "linked/escape",
+      path.join(root, "alpine.txt"),
+    ]) {
+      expect(resolveWorkspacePath(invalid, create)).toBeNull();
+    }
+    expect(fs.existsSync(path.join(root, "beta", "escape"))).toBe(false);
+    expect(fs.existsSync(path.join(parent, "missing"))).toBe(false);
+    expect(fs.readFileSync(path.join(root, "alpine.txt"), "utf8")).toBe("not a dir");
+  });
 });

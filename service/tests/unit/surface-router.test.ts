@@ -88,7 +88,102 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("a phone can end only its own current grant without dropping viewers or the connection", () => {
+  const { router, device, client, close, attach } = harness();
+  const viewer = client(true, "ai");
+  void viewer.handle({ ...target, type: "surface_watch", tier: "server" });
+  const first = grant(viewer, "ai");
+  device.endLease(info.id, first.leaseId);
+  expect(() => viewer.authorizeAi(target, first.leaseId)).toThrow();
+  const next = grant(viewer, "ai");
+  device.endLease(info.id, first.leaseId);
+  expect(viewer.authorizeAi(target, next.leaseId)).toEqual(next);
+  expect(device.viewers(info.id)).toHaveLength(1);
+  expect(close).not.toHaveBeenCalled();
+  attach();
+  expect(() => device.endLease(info.id, next.leaseId)).toThrow();
+  router.close();
+});
+
 describe("SurfaceRouter", () => {
+  it("shares the first authorized phone capture across viewers and fences stale projection replies", async () => {
+    const { client, device, router, pull } = harness();
+    const id = "android:screen";
+    const project = (projection: string) =>
+      device.receive({
+        type: "surface_register",
+        surface: { ...info, id, kind: "android", projection },
+      });
+    const watch = { ...target, surfaceId: id, type: "surface_watch", tier: "server" };
+    const request = { ...target, surfaceId: id, type: "surface_snapshot" };
+    const first = client(true);
+    const second = client(true);
+    pull.mockResolvedValue({ ...snapshot, meta: { ...snapshot.meta, surfaceId: id } });
+    project("idle");
+    void first.handle(watch);
+    project("requesting");
+    void second.handle(watch);
+    expect(pull).not.toHaveBeenCalled();
+    project("active");
+    const a = first.handle({ ...request, requestId: "a" });
+    const b = second.handle({ ...request, requestId: "b" });
+    expect(pull).toHaveBeenCalledTimes(1);
+    await expect(a).resolves.toMatchObject({ type: "surface_frame", requestId: "a" });
+    await expect(b).resolves.toMatchObject({ type: "surface_frame", requestId: "b" });
+    const old = second.handle(request);
+    project("idle");
+    project("active");
+    await expect(old).rejects.toThrow("projection ended");
+    expect(pull).toHaveBeenCalledTimes(2);
+    router.close();
+  });
+
+  it("retries a dismissed phone prompt on explicit rewatch even with other viewers", () => {
+    const { client, device, router, notify } = harness();
+    const screen = { ...info, id: "android:screen", kind: "android" };
+    const watch = { ...target, surfaceId: screen.id, type: "surface_watch", tier: "server" };
+    const first = client(true);
+    const second = client(true);
+    const project = (projection: string) =>
+      device.receive({ type: "surface_register", surface: { ...screen, projection } });
+    project("idle");
+    const controller = client(true, "ai");
+    expect(() =>
+      controller.handle({ ...request("ai"), surfaceId: screen.id, workspaceId: undefined }),
+    ).toThrow("requires a workspace");
+    void first.handle(watch);
+    project("requesting");
+    void second.handle(watch);
+    project("idle");
+    expect(notify).toHaveBeenCalledTimes(1);
+    void second.handle(watch);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenLastCalledWith(watch);
+    project("active");
+    void second.handle(watch);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(device.viewers(screen.id)).toHaveLength(2);
+    router.close();
+  });
+
+  it("publishes on-demand Android projection changes without granting control or starting a watch", () => {
+    const { client, device, router, notify } = harness();
+    const viewer = client(true);
+    const stranger = client();
+    const screen = { ...info, id: "android:screen", kind: "android" };
+    for (const projection of ["idle", "requesting", "active", "idle"]) {
+      device.receive({ type: "surface_register", surface: { ...screen, projection } });
+      const surface = { ...screen, projection, controlMode: "idle" };
+      expect(viewer.access.state).toHaveBeenLastCalledWith({ type: "surface_state", surface });
+      expect(viewer.handle({ type: "surface_list" })).toMatchObject({
+        surfaces: [expect.anything(), surface],
+      });
+    }
+    expect(stranger.access.state).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    router.close();
+  });
+
   it("acknowledges an idle revoke only to the authorized requesting connection", () => {
     const { client, notify, router } = harness();
     const requester = client(true);

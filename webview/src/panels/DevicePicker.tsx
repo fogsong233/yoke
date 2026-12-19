@@ -1,11 +1,12 @@
 import { deviceLabel } from "../core/device-label";
 import { useRef } from "react";
 import { useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
-import { DeviceSurfaces } from "../surface/DeviceSurfaces";
+import { DeviceSurfaces, useAndroidDevices } from "../surface/DeviceSurfaces";
 import "./device-picker.css";
 
 export type DeviceActions = {
   current?: string;
+  workspaceId?: string;
   chats: readonly { id: string; name: string; hostId: string; project: string }[];
   worker?: { project: string; devices: readonly { id: string }[] };
   open: (id: string) => void;
@@ -31,6 +32,7 @@ export function DevicePicker({
   onSelect: (hostId: string, shareId: string, version: string) => void;
 }) {
   const titleRef = useRef<HTMLDivElement>(null);
+  const phones = useAndroidDevices();
   useDialogKeys(titleRef, onClose);
   const overlay = useOverlayDismiss(onClose);
   return (
@@ -50,8 +52,10 @@ export function DevicePicker({
             Search across devices
           </button>
         )}
-        {hosts.length === 0 && <p className="dialog-body">No devices found.</p>}
-        <DeviceSurfaces outsideHosts={hosts} />
+        <DeviceSurfaces
+          outsideHosts={hosts}
+          empty={hosts.length === 0 && <p className="dialog-body">No devices found.</p>}
+        />
         {hosts.map((host) => {
           const name = deviceLabel(host, hosts);
           const chats = actions?.chats.filter((w) => w.hostId === host.id);
@@ -65,7 +69,10 @@ export function DevicePicker({
                 )}
                 {host.connected && <span className="device-online">Online</span>}
               </div>
-              <DeviceSurfaces hostId={host.id} />
+              <DeviceSurfaces
+                hostId={host.id}
+                workspaceId={actions?.current === host.id ? actions.workspaceId : undefined}
+              />
               {actions && host.connected && host.taskChat && (
                 <div className="device-actions">
                   <button
@@ -106,7 +113,7 @@ export function DevicePicker({
               )}
               {!host.connected ? (
                 <p className="device-note">This device is offline.</p>
-              ) : !host.shares ? (
+              ) : phones.has(host.id) && !host.shares?.length ? null : !host.shares ? (
                 <p className="device-note">Update this device to share folders.</p>
               ) : host.shares.length === 0 ? (
                 <>

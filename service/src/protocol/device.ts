@@ -89,6 +89,7 @@ export const modelOption = z.object({
 });
 export type DeviceSettings = {
   taskChat?: true;
+  codexOnly?: true;
   pdfImages?: true;
   shares?: import("./shares").ShareInfo[];
   peerPool?: 1;

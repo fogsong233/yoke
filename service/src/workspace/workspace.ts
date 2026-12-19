@@ -946,6 +946,8 @@ export class Workspace {
     const host = this.hostRegistry.get(this.hostId);
     if (!host) throw new Error(`Host not found: ${this.hostId}`);
     if (!host.connected) throw new Error(`Host not connected: ${this.hostId}`);
+    if (host.getInfo().codexOnly && backendForModel(model) !== "codex")
+      throw Error("This device requires a Codex model");
 
     const id = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const isDefault = this.agents.size === 0;
@@ -957,6 +959,7 @@ export class Workspace {
       id,
       this.task ? taskConfig(model, config) : { cwd: this.cwd, model, ...config },
       account,
+      this.id,
     );
     const handler = this.attachSession(id, session);
 
@@ -2169,6 +2172,7 @@ export class Workspace {
         agentState.id,
         ws.task ? { ...stored, config: taskConfig(agentState.model, stored.config) } : stored,
         agentState.account,
+        ws.id,
       );
       const handler = ws.attachSession(agentState.id, session);
       ws.agents.set(agentState.id, {

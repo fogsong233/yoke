@@ -109,6 +109,36 @@ class LocalMcpServerTest {
         }
     }
 
+    @Test fun remoteMcpCannotReadAScreenAfterRevocationOrInvokeToolsAcrossGrants() {
+        val leases = ControlLeases({ 1L })
+        val driver = Driver(leases)
+        val permit = leases.grant("center", LeaseHolder.AI, "workspace", 1000).permit
+        var active = true
+        val scope = ToolScope(permit) { active }
+        val documents = ScopedDocuments({ null }, { false })
+        val tools = json("tools" to jsonArray(listOf(json("name" to "current_task", "schema" to json("type" to "object")))))
+        var calls = 0
+        val grant = PanelGrant("agent", tools, false, { active }) { method, payload, valid ->
+            check(method == "tool" && valid() && payload.string("id") == "agent")
+            calls++
+            CompletableFuture.completedFuture("task")
+        }
+        LocalMcpServer(driver, documents, scope, liveLease = leases::live).use { android ->
+            LocalMcpServer(driver, documents, scope, panel = grant).use { panel ->
+                assertNotEquals(android.endpoint.token, panel.endpoint.token)
+                assertTrue(call(panel, "android_snapshot", json()).getBoolean("isError"))
+                assertTrue(call(android, "current_task", json()).getBoolean("isError"))
+                assertFalse(call(android, "android_snapshot", json()).optBoolean("isError"))
+                leases.revoke()
+                assertTrue(call(android, "android_snapshot", json()).getBoolean("isError"))
+                assertFalse(call(panel, "current_task", json()).optBoolean("isError"))
+                active = false
+                assertTrue(call(panel, "current_task", json()).getBoolean("isError"))
+                assertEquals(1, calls)
+            }
+        }
+    }
+
     @Test fun mcpHttpRequiresBearerAndRejectsBrowserOrigins() {
         val leases = ControlLeases({ 0 })
         LocalMcpServer(Driver(leases), ScopedDocuments({ null }, { false }), ToolScope(null) { true }).use { mcp ->

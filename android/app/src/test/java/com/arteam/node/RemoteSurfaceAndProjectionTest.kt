@@ -127,7 +127,7 @@ class RemoteSurfaceAndProjectionTest {
         }
     }
 
-    @Test fun leaseNotificationDelayIsDeductedFromRemainingTtlWhenConfirmed() {
+    @Test fun confirmedRemoteLeaseDeductsWaitTimeAndRejectsStaleInput() {
         val a11yController = Robolectric.buildService(ArteamAccessibilityService::class.java).create()
         val a11y = a11yController.get()
         ReflectionHelpers.callInstanceMethod<Unit>(a11y, "onServiceConnected")
@@ -197,6 +197,19 @@ class RemoteSurfaceAndProjectionTest {
             assertNull(grantError)
             val granted = requireNotNull(leases.current())
             assertEquals("Remaining TTL must deduct pre-display + user wait time", 50L, granted.deadline - elapsedMs)
+
+            val input = json(
+                "hostId" to "android-1", "surfaceId" to SCREEN_ID, "leaseId" to "lease-short",
+                "input" to json("type" to "tap", "x" to 10, "y" to 20),
+            )
+            for (epoch in listOf(0, 2, 1.5, "1", JSONObject.NULL)) {
+                input.put("geometryEpoch", epoch)
+                val rejection = assertThrows(IllegalArgumentException::class.java) {
+                    remote.handle(CenterCall("surface_human_input", input, "input"), input) { _, _ -> fail() }
+                }
+                assertEquals("Surface geometry changed", rejection.message)
+            }
+            assertEquals(granted, leases.current())
         } finally {
             capture.close()
             center.close()
@@ -399,6 +412,83 @@ class RemoteSurfaceAndProjectionTest {
             controller.destroy()
             runCatching { readEnd.close() }
             runCatching { writeEnd.close() }
+        }
+    }
+
+    @Test fun localProjectionDenialAndExpiryPublishIdleAndRejectPreviousResults() {
+        val controller = ServiceController.of(AndroidNodeService(TestPipeMonitor()), null).create()
+        val node = controller.get()
+        val endpoint = Messenger(node.onBind(Intent(node, AndroidNodeService::class.java)))
+        val tokens = mutableListOf<String>()
+        val states = mutableListOf<String>()
+        val errors = mutableListOf<JSONObject>()
+        val reply = Messenger(Handler(Looper.getMainLooper()) { message ->
+            when (message.what) {
+                NodeIpc.REQUEST_PROJECTION -> tokens += requireNotNull(message.data.getString("token"))
+                NodeIpc.PACKET -> {
+                    val packet = JSONObject(requireNotNull(message.data.getString("text")))
+                    when (packet.string("type")) {
+                        "surface_state" -> states += packet.getJSONObject("surface").getString("projection")
+                        "surface_error" -> errors += packet
+                    }
+                }
+            }
+            true
+        })
+        val (read, write) = ParcelFileDescriptor.createPipe()
+        val looper = shadowOf(Looper.getMainLooper())
+        val hostId: String = ReflectionHelpers.getField(node, "hostId")
+        fun packet(type: String) {
+            endpoint.send(Message.obtain(null, NodeIpc.PACKET).apply {
+                replyTo = reply
+                data.putString("page", "reviewer")
+                data.putString("text", json("type" to type, "hostId" to hostId,
+                    "surfaceId" to SCREEN_ID, "tier" to "direct", "holder" to "human", "ttlMs" to 60_000).toString())
+            })
+            looper.idle()
+        }
+        try {
+            node.onStartCommand(Intent(node, AndroidNodeService::class.java).setAction(NodeIpc.START), 0, 1)
+            endpoint.send(Message.obtain(null, NodeIpc.CONNECT).apply {
+                replyTo = reply
+                data.putString("page", "reviewer")
+                data.putBoolean("visible", true)
+                data.putParcelable(NodeIpc.LIFETIME, read)
+            })
+            looper.idle()
+            assertEquals("idle", states.last())
+            packet("surface_watch")
+            packet("surface_watch")
+            val first = tokens.single()
+            assertEquals("requesting", states.last())
+            packet("surface_unwatch")
+            assertEquals("idle", states.last())
+            packet("surface_watch")
+            val second = tokens.last()
+            assertNotEquals(first, second)
+            node.onStartCommand(projectionDenied(node, first), 0, 2)
+            node.onStartCommand(Intent(node, AndroidNodeService::class.java)
+                .setAction(NodeIpc.PROJECTION).putExtra("token", first).putExtra("projection", Intent("stale")), 0, 3)
+            looper.idle()
+            assertEquals("requesting", states.last())
+            assertFalse(ReflectionHelpers.getField<Boolean>(node, "authorizingProjection"))
+            assertNull(ReflectionHelpers.getField<Long?>(node, "authorizedProjection"))
+            node.onStartCommand(projectionDenied(node, second), 0, 4)
+            looper.idle()
+            assertEquals("idle", states.last())
+            packet("surface_watch")
+            looper.idleFor(PROMPT_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals("idle", states.last())
+            packet("surface_lease_grant")
+            val error = errors.single()
+            assertEquals("surface_lease_grant", error.string("operation"))
+            assertEquals(hostId, error.string("hostId"))
+            assertEquals(SCREEN_ID, error.string("surfaceId"))
+            assertFalse(error.has("error"))
+        } finally {
+            controller.destroy()
+            runCatching { read.close() }
+            write.close()
         }
     }
 

@@ -31,7 +31,7 @@ internal class KeepAliveController(
     private var foregroundTypes = -1
     private var status = "等待本地任务"
     private var active = false
-    private var control = false
+    private var control: LeaseHolder? = null
     private var center = CenterStatus()
     private val idle = Runnable { idleRuntime() }
     private val tick = object : Runnable {
@@ -50,8 +50,8 @@ internal class KeepAliveController(
             if (capturing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
         if (foregroundTypes == types) return
         val first = foregroundTypes == -1
-        if (Build.VERSION.SDK_INT >= 29) service.startForeground(NOTIFICATION_ID, notification(), types)
-        else service.startForeground(NOTIFICATION_ID, notification())
+        if (Build.VERSION.SDK_INT >= 29) service.startForeground(NOTIFICATION_ID, notification(capturing), types)
+        else service.startForeground(NOTIFICATION_ID, notification(capturing))
         foregroundTypes = types
         if (first) main.postDelayed(tick, 60_000)
     }
@@ -72,9 +72,9 @@ internal class KeepAliveController(
         publish()
     }
 
-    fun control(enabled: Boolean) {
-        if (control == enabled) return
-        control = enabled
+    fun control(holder: LeaseHolder?) {
+        if (control == holder) return
+        control = holder
         publish()
     }
 
@@ -84,10 +84,13 @@ internal class KeepAliveController(
     }
 
     private fun publish() {
-        if (foregroundTypes != -1) manager.notify(NOTIFICATION_ID, notification())
+        if (foregroundTypes != -1) {
+            val sharing = foregroundTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION != 0
+            manager.notify(NOTIFICATION_ID, notification(sharing))
+        }
     }
 
-    private fun notification(): Notification {
+    private fun notification(sharing: Boolean): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(service, 0, Intent(service, MainActivity::class.java), flags)
         val stop = PendingIntent.getService(service, 1,
@@ -96,14 +99,21 @@ internal class KeepAliveController(
             Intent(service, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
         return Notification.Builder(service, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle(if (control) "Arteam Node · AI 控制中" else "Arteam Node")
+            .setContentTitle(nodeNotificationTitle(sharing, control))
             .setContentText(if (active) status else "Center ${center.phase.label} · $status")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(0, 0, active)
-            .addAction(Notification.Action.Builder(null, "本机设置", settings).build())
             .addAction(Notification.Action.Builder(null, "急停", stop).build())
+            .apply {
+                if (sharing) {
+                    val stopSharing = PendingIntent.getService(service, 3,
+                        Intent(service, AndroidNodeService::class.java).setAction(NodeIpc.STOP_PROJECTION), flags)
+                    addAction(Notification.Action.Builder(null, "停止共享", stopSharing).build())
+                }
+            }
+            .addAction(Notification.Action.Builder(null, "本机设置", settings).build())
             .build()
     }
 
@@ -123,3 +133,13 @@ internal class KeepAliveController(
         private const val CHANNEL = "arteam-node"
     }
 }
+
+internal fun nodeNotificationTitle(sharing: Boolean, holder: LeaseHolder?): String = listOfNotNull(
+    "Arteam",
+    when (holder) {
+        LeaseHolder.AI -> "AI 控制中"
+        LeaseHolder.HUMAN -> "远程接管中"
+        null -> null
+    },
+    if (sharing) "屏幕共享中" else null,
+).joinToString(" · ")

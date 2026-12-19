@@ -20,6 +20,8 @@ export interface SurfaceInfo {
   width: number;
   height: number;
   available: boolean;
+  /** On-demand capture can be available before the user approves projection. */
+  projection?: "idle" | "requesting" | "active";
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
   leaseExpiresAt?: number;
@@ -164,6 +166,7 @@ export const surfaceRegistration = z.object({
   width: dimension,
   height: dimension,
   available: z.boolean(),
+  projection: z.enum(["idle", "requesting", "active"]).optional(),
 });
 
 export const surfaceLease = z.object({

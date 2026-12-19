@@ -1,9 +1,11 @@
 package com.arteam.node
 
 import android.app.Application
+import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -80,6 +82,38 @@ class NodeStoreTest {
             assertThrows(android.database.sqlite.SQLiteConstraintException::class.java) { store.setThreadId("b", "first") }
             assertEquals("first", store.threadId("a"))
             assertEquals("second", store.threadId("b"))
+        }
+    }
+
+    @Test fun aDeviceWithoutSharedStorageCanResolveProjectsAndStartPrivateTasks() {
+        NodeStore(app, "private-project.db").use { store ->
+            assertFalse(hasAllFilesAccess(app))
+            val node = AndroidWorkspaces(app, store)
+            val path = node.call("resolve", json("cwd" to "~/Demo", "createIfMissing" to true)) as JSONObject
+            assertEquals(File(app.filesDir, "workspaces/Demo").canonicalFile, File(path.getString("cwd")))
+            assertEquals(node.privateTaskDir("a"), node.taskCwd("a"))
+        }
+    }
+
+    @Test fun projectSettingsPatchPersistsAndDetectsAnInterveningNativeEdit() {
+        val name = "project-settings.db"
+        NodeStore(app, name).use { store ->
+            val node = AndroidWorkspaces(app, store)
+            val initial = node.call("settings", json()) as JSONObject
+            fun patch(version: String) = node.call("settings", json("body" to json(
+                "version" to version,
+                "changes" to jsonArray(listOf(json(
+                    "section" to "projects", "values" to json("model" to "gpt-6.3-astra", "effort" to "high"),
+                ))),
+            )))
+            store.setCodexSelection(CodexSelection("gpt-6.2-sol", "medium"))
+            assertThrows(IllegalArgumentException::class.java) { patch(initial.getString("version")) }
+            assertEquals("gpt-6.2-sol", store.codexSelection().model)
+            val latest = node.call("settings", json()) as JSONObject
+            patch(latest.getString("version"))
+        }
+        NodeStore(app, name).use { store ->
+            assertEquals(CodexSelection("gpt-6.3-astra", "high"), store.codexSelection())
         }
     }
 }

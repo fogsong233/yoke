@@ -90,5 +90,9 @@ class CenterChannelTest {
         assertEquals(CenterLeaseOffer("remote-lease", LeaseHolder.HUMAN, null, 27_000), CenterLeaseOffer.read(request, 13_000))
         assertThrows(IllegalArgumentException::class.java) { CenterLeaseOffer.read(request, 40_000) }
         assertThrows(IllegalArgumentException::class.java) { CenterLeaseOffer.read(request.put("holder", "ai"), 13_000) }
+        request.getJSONObject("lease").put("holder", "ai")
+        assertThrows(IllegalArgumentException::class.java) { CenterLeaseOffer.read(request, 13_000) }
+        request.getJSONObject("lease").put("workspaceId", "project")
+        assertEquals("project", CenterLeaseOffer.read(request.put("workspaceId", "project"), 13_000).workspace)
     }
 }

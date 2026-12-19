@@ -168,7 +168,7 @@ it("routes a matching native host through its bridge and pairs binary frames on 
     { type: "surface_unwatch", ...local },
   ]);
   expect(seen.mock.calls.flat()).toEqual([
-    { type: "route", tier: "direct" },
+    { type: "route", tier: "direct", local: true },
     { type: "frame", meta: header.meta, bytes },
     { type: "state", surface: state.surface },
   ]);
@@ -744,32 +744,42 @@ it.each([true, false])(
   },
 );
 
-it("releases the owner when it closes synchronously during its handoff notification", () => {
-  const central = center();
-  const transport = createSurfaceTransport({ center: central.link, localNode: null });
-  const granted = humanState();
-  const initial: SurfaceInfo = {
-    ...granted.surface,
-    kind: "android",
-    controlMode: "idle",
-    lease: undefined,
-  };
-  const owner: SurfaceWatch = transport.watch(local, vi.fn(), {
-    surface: initial,
-    onControl(control) {
-      if (control.pending === "handoff") owner.close();
-    },
-  });
-  const observer = transport.watch(local, vi.fn());
-  owner.takeOver();
-  central.receive(granted);
-  owner.handBack();
-  expect(central.packets().at(-1)).toEqual({
-    type: "surface_lease_revoke",
-    ...local,
-    leaseId: "test",
-    reason: "preview-closed",
-  });
-  expect(central.packets().filter((packet) => packet.type === "surface_unwatch")).toEqual([]);
-  observer.close();
-});
+it.each([
+  ["handoff", "workspace"],
+  ["release", undefined],
+] as const)(
+  "releases the owner when it closes synchronously during its %s notification",
+  (pending, workspaceId) => {
+    const central = center();
+    const transport = createSurfaceTransport({ center: central.link, localNode: null });
+    const granted = humanState();
+    const initial: SurfaceInfo = {
+      ...granted.surface,
+      kind: "android",
+      controlMode: "idle",
+      lease: undefined,
+    };
+    const owner: SurfaceWatch = transport.watch(local, vi.fn(), {
+      surface: initial,
+      workspaceId,
+      onControl(control) {
+        if (control.pending === pending) owner.close();
+      },
+    });
+    const observer = transport.watch(local, vi.fn());
+    owner.takeOver();
+    central.receive({
+      ...granted,
+      surface: { ...granted.surface, lease: { ...granted.surface.lease, workspaceId } },
+    });
+    owner.handBack();
+    expect(central.packets().at(-1)).toEqual({
+      type: "surface_lease_revoke",
+      ...local,
+      leaseId: "test",
+      reason: "preview-closed",
+    });
+    expect(central.packets().filter((packet) => packet.type === "surface_unwatch")).toEqual([]);
+    observer.close();
+  },
+);

@@ -28,7 +28,7 @@ internal fun displayMetrics(context: Context): DisplayMetrics = DisplayMetrics()
     context.getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(this)
 }
 
-internal class ScreenCaptureManager(
+internal open class ScreenCaptureManager(
     private val context: Context,
     private val frame: (Long, ScreenFrame) -> Unit,
     private val permissionChanged: (Long, Boolean) -> Unit,
@@ -59,7 +59,7 @@ internal class ScreenCaptureManager(
         val future: CompletableFuture<ScreenFrame?>,
     )
 
-    fun authorize(data: Intent) {
+    open fun authorize(data: Intent) {
         val generation = epoch.incrementAndGet()
         worker.post {
             if (!isCurrent(generation)) return@post
@@ -132,7 +132,7 @@ internal class ScreenCaptureManager(
         }
     }
 
-    fun snapshot(tier: SurfaceTier, allowed: () -> Boolean): CompletableFuture<ScreenFrame?> {
+    open fun snapshot(tier: SurfaceTier, allowed: () -> Boolean): CompletableFuture<ScreenFrame?> {
         val future = CompletableFuture<ScreenFrame?>()
         val generation = generation()
         val valid = { isCurrent(generation) && allowed() }

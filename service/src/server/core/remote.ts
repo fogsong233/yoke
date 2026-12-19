@@ -49,6 +49,14 @@ export class RemoteHost implements Host, RemoteDevice {
   ) {
     this.channel = new Channel(
       (method, payload) => {
+        if (method === "surface_lease_ended") {
+          const target = z
+            .object({ hostId: z.literal(this.id), surfaceId: z.string(), leaseId: z.string() })
+            .parse(payload);
+          if (!this.surfaceConnection || !this.channel.connected) throw Error("No surface");
+          this.surfaceConnection.endLease(target.surfaceId, target.leaseId);
+          return "ok";
+        }
         if (method === "node_sync_available") {
           this.sync?.available();
           return;
@@ -96,6 +104,7 @@ export class RemoteHost implements Host, RemoteDevice {
           this.settings = {
             pdfImages: data.pdfImages === true ? true : undefined,
             taskChat: data.taskChat === true ? true : undefined,
+            codexOnly: data.codexOnly === true ? true : undefined,
             peerPool: data.peerPool === 1 ? 1 : undefined,
             shares: sharedFolders.safeParse(data.shares).data,
             metrics: metrics.safeParse(data.metrics).data,
@@ -212,7 +221,7 @@ export class RemoteHost implements Host, RemoteDevice {
     if (!this.connected) return Promise.reject(new DeviceUnavailable(503));
     return this.channel.call<T>(method, payload, 15000);
   }
-  createSession(id: string, config: SessionConfig, account?: string) {
+  createSession(id: string, config: SessionConfig, account?: string, workspaceId?: string) {
     return this.restoreSession(
       id,
       {
@@ -228,10 +237,11 @@ export class RemoteHost implements Host, RemoteDevice {
         },
       },
       account,
+      workspaceId,
     );
   }
-  restoreSession(id: string, state: SessionState, account?: string) {
-    const s = new RemoteSession(this, id, state, account);
+  restoreSession(id: string, state: SessionState, account?: string, workspaceId?: string) {
+    const s = new RemoteSession(this, id, state, account, workspaceId);
     this.sessions.set(id, s);
     if (this.connected) s.restore();
     return s;
@@ -263,6 +273,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     private id: string,
     public state: SessionState,
     private account?: string,
+    private workspaceId?: string,
   ) {
     super();
     delete state.config.providerEnv;
@@ -281,6 +292,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
       id: this.id,
       state: this.state,
       account: this.account,
+      workspaceId: this.workspaceId,
     });
     if (this.tools) this.setPanelTools(this.tools);
     if (uncertain)

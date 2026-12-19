@@ -5,10 +5,9 @@ import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
 import { startLocalWorker } from "./test-worker";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { DurableObjectState } from "@cloudflare/workers-types";
+import { database } from "./test-database";
 import { setTimeout as sleep } from "node:timers/promises";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import WebSocket from "ws";
 import { ExecutionNode } from "../service/src/node/execution";
 import { FakeHost, type FakeSession } from "../service/tests/unit/fakes";
@@ -643,37 +642,22 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
   );
 });
 
-function database(t: TestContext) {
-  const db = new DatabaseSync(":memory:");
-  t.after(() => db.close());
-  const state = {
-    storage: {
-      sql: {
-        exec(sql: string, ...args: SQLInputValue[]) {
-          const statement = db.prepare(sql);
-          if (!statement.columns().length) return statement.run(...args);
-          const rows = statement.all(...args);
-          return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
-        },
-      },
-      transactionSync<T>(fn: () => T) {
-        db.exec("SAVEPOINT atomic");
-        try {
-          const result = fn();
-          db.exec("RELEASE atomic");
-          return result;
-        } catch (error) {
-          db.exec("ROLLBACK TO atomic; RELEASE atomic");
-          throw error;
-        }
-      },
-    },
-    abort(reason: string) {
-      throw Error(reason);
-    },
-  } as unknown as DurableObjectState;
-  return { db, state };
-}
+void test("only a new project requests directory creation on its device", async (t) => {
+  const { state } = database(t);
+  const host = new RemoteHost("phone", "Phone", undefined, () => {});
+  Object.defineProperty(host, "connected", { value: true });
+  const requests: unknown[] = [];
+  t.mock.method(host, "request", (method: string, data: unknown) => {
+    assert.equal(method, "resolve");
+    requests.push(data);
+    return Promise.resolve({ cwd: "/project", root: null });
+  });
+  const panel = new Panel(new Map([[host.id, host]]), new Store(state));
+  for (const type of ["create_project", "create_workspace"]) {
+    await panel.projects.handle({ type, path: "/project", hostId: host.id }, () => true);
+  }
+  assert.deepEqual(requests, [{ cwd: "/project", createIfMissing: true }, { cwd: "/project" }]);
+});
 
 void test("does not route a promoted project into another device's empty portable library", async (t) => {
   const { state } = database(t);

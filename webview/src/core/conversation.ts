@@ -18,9 +18,16 @@ export function workerDevices(
   };
 }
 
-export function taskModels(models: ModelOption[], codex: boolean) {
-  return models.filter(
-    (model) => model.backend === "claude" || (codex && model.backend === "codex"),
+export function modelsForDevice(
+  models: ModelOption[],
+  device?: Pick<HostInfo, "taskChat" | "codexOnly" | "models">,
+  task = false,
+) {
+  const base = device?.models?.length ? device.models : models;
+  if (device?.codexOnly) return base.filter((model) => model.backend === "codex");
+  if (!task) return base;
+  return base.filter(
+    (model) => model.backend === "claude" || (device?.taskChat && model.backend === "codex"),
   );
 }
 

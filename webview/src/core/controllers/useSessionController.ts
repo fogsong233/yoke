@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AUTO_RELOAD, type AgentInfo, type Message, type Workspace } from "../../state/useServer";
 import type { AgentPopoverActions } from "../../workspace/AgentPopover";
 import { isAgentActive } from "../../workspace/agents";
-import { taskModels } from "../conversation";
+import { modelsForDevice } from "../conversation";
 import { deviceLabel } from "../device-label";
 import { modelsForHost } from "../../workspace/ModelPicker";
 import { useFlag } from "../navigation";
@@ -154,12 +154,12 @@ export function useSessionController(
   const activeHostId = activeWs?.hostId;
   const { refreshModels } = server;
   const deviceModels = useMemo(
-    () => modelsForHost(server.hosts, activeHostId, server.models),
-    [server.hosts, activeHostId, server.models],
+    () => modelsForDevice(modelsForHost(server.hosts, activeHostId, server.models), device, false),
+    [server.hosts, activeHostId, server.models, device],
   );
   const conversationModels = useMemo(
-    () => taskModels(deviceModels, !!device?.taskChat),
-    [deviceModels, device?.taskChat],
+    () => modelsForDevice(deviceModels, device, !!activeWs?.task),
+    [deviceModels, device, activeWs?.task],
   );
   const refreshDeviceModels = useCallback(() => {
     if (activeHostId) refreshModels(activeHostId);
