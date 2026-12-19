@@ -195,7 +195,6 @@ internal interface RemoteRuntime : Closeable {
 }
 
 internal class CodexRuntime(
-    private val paths: RuntimePaths,
     private val proxy: LocalProxy,
     private val mcp: LocalMcpServer?,
     private val event: (RpcFrame.Notification) -> Unit,
@@ -203,21 +202,46 @@ internal class CodexRuntime(
     private val onStderr: (String) -> Unit = {},
     private val panel: LocalMcpServer? = null,
     private val restricted: Boolean = false,
-    remote: Boolean = false,
     private val refreshLogin: ((String?) -> JSONObject)? = null,
+    startProcess: () -> Process,
 ) : RemoteRuntime {
+    constructor(
+        paths: RuntimePaths,
+        proxy: LocalProxy,
+        mcp: LocalMcpServer?,
+        event: (RpcFrame.Notification) -> Unit,
+        exited: () -> Unit,
+        onStderr: (String) -> Unit = {},
+        panel: LocalMcpServer? = null,
+        restricted: Boolean = false,
+        remote: Boolean = false,
+        refreshLogin: ((String?) -> JSONObject)? = null,
+    ) : this(proxy, mcp, event, exited, onStderr, panel, restricted, refreshLogin, {
+        val command = if (remote) remoteCommand(paths, mcp?.endpoint, panel?.endpoint, restricted)
+            else runtimeCommand(paths, mcp?.endpoint)
+        paths.startCodex(proxy, mcp?.endpoint, command, panel = panel?.endpoint)
+    })
+
+    constructor(
+        proxy: LocalProxy,
+        mcp: LocalMcpServer?,
+        event: (RpcFrame.Notification) -> Unit,
+        exited: () -> Unit,
+        onStderr: (String) -> Unit = {},
+        startProcess: () -> Process,
+    ) : this(proxy, mcp, event, exited, onStderr, null, false, null, startProcess)
     private val process: Process
     private val shuttingDown = AtomicBoolean()
     private val ids = AtomicLong()
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JSONObject>>()
     private val writer: java.io.BufferedWriter
     private val stderrLines = ArrayDeque<String>()
+    private val stderrReader: Thread
+    private val rpcReader: Thread
 
     init {
         try {
-            val command = if (remote) remoteCommand(paths, mcp?.endpoint, panel?.endpoint, restricted)
-                else runtimeCommand(paths, mcp?.endpoint)
-            process = paths.startCodex(proxy, mcp?.endpoint, command, panel = panel?.endpoint)
+            process = startProcess()
             writer = process.outputStream.bufferedWriter(Charsets.UTF_8)
         } catch (error: Exception) {
             panel?.close()
@@ -225,7 +249,7 @@ internal class CodexRuntime(
             proxy.close()
             throw error
         }
-        thread(name = "codex-stderr", isDaemon = true) {
+        stderrReader = thread(name = "codex-stderr", isDaemon = true) {
             runCatching {
                 process.errorStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     while (true) {
@@ -242,7 +266,7 @@ internal class CodexRuntime(
                 }
             }
         }
-        thread(name = "codex-json-rpc", isDaemon = true) {
+        rpcReader = thread(name = "codex-json-rpc", isDaemon = true) {
             try {
                 process.inputStream.buffered().use { stream ->
                     while (true) {
@@ -327,13 +351,15 @@ internal class CodexRuntime(
             process.destroyForcibly()
             check(process.waitFor(2, TimeUnit.SECONDS)) { "Previous Codex runtime is still stopping" }
         }
+        rpcReader.join(500)
+        stderrReader.join(500)
     }
 
     override fun close() {
         if (!shuttingDown.compareAndSet(false, true)) return
-        panel?.close()
-        mcp?.close()
-        proxy.close()
+        runCatching { panel?.close() }
+        runCatching { mcp?.close() }
+        runCatching { proxy.close() }
         pending.values.forEach { it.completeExceptionally(IOException("Codex runtime closed")) }
         // A blocked pipe write can also block close(). Keep the deadline independent.
         thread(name = "codex-stdin-close", isDaemon = true) { runCatching { process.outputStream.close() } }

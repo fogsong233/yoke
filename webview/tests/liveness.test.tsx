@@ -797,3 +797,121 @@ describe("history pages", () => {
     expect(w.messages).toEqual([]);
   });
 });
+
+describe("android WebView background visibility", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    Object.defineProperty(window, "arteamNative", { value: {}, configurable: true });
+  });
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).arteamNative;
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  const capInit = (browserVisibility?: boolean) => ({
+    ...init,
+    config: {
+      ...init.config,
+      ...(browserVisibility === undefined ? {} : { capabilities: { browserVisibility } }),
+    },
+  });
+
+  it("reports visibility changes and pauses heartbeat pings and reconnects while hidden", () => {
+    renderHook(() => useServer());
+    const ws = FakeSocket.instances[0];
+    act(() => {
+      ws.open();
+      ws.receive(capInit(true));
+    });
+
+    act(() => setVisibility("hidden"));
+    expect(ws.frames().at(-1)).toEqual({ type: "browser_visibility", visible: false });
+
+    // No periodic heartbeat pings while hidden.
+    act(() => {
+      vi.advanceTimersByTime(HEARTBEAT_MS * 3);
+    });
+    expect(ws.frames().filter((f) => f.type === "ping")).toHaveLength(0);
+
+    // A disconnect while hidden must not schedule background reconnect storms.
+    act(() => {
+      ws.onclose?.({ code: 1006 });
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Returning to foreground reconnects immediately and resumes heartbeat probing.
+    act(() => setVisibility("visible"));
+    expect(FakeSocket.instances).toHaveLength(2);
+    const next = FakeSocket.instances[1];
+    act(() => {
+      next.open();
+      next.receive(capInit(true));
+    });
+    act(() => {
+      vi.advanceTimersByTime(HEARTBEAT_MS);
+    });
+    expect(next.frames().filter((f) => f.type === "ping")).toHaveLength(1);
+  });
+
+  it("sends hidden immediately on init if connected in the background", () => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    renderHook(() => useServer());
+    const ws = FakeSocket.instances[0];
+    act(() => {
+      ws.open();
+      ws.receive(capInit(true));
+    });
+    expect(ws.frames().at(-1)).toEqual({ type: "browser_visibility", visible: false });
+  });
+
+  it("does not send browser_visibility to Cloudflare Center or from desktop browsers", () => {
+    renderHook(() => useServer());
+    const androidToCf = FakeSocket.instances[0];
+    act(() => {
+      androidToCf.open();
+      androidToCf.receive(capInit(undefined));
+      setVisibility("hidden");
+    });
+    expect(androidToCf.frames().some((f) => f.type === "browser_visibility")).toBe(false);
+
+    delete (window as unknown as Record<string, unknown>).arteamNative;
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    renderHook(() => useServer());
+    const desktop = FakeSocket.instances[1];
+    act(() => {
+      desktop.open();
+      desktop.receive(capInit(true));
+      setVisibility("hidden");
+    });
+    expect(desktop.frames().some((f) => f.type === "browser_visibility")).toBe(false);
+  });
+
+  it("still redirects to /login on managed session revocation while hidden", () => {
+    vi.stubEnv("MODE", "cloudflare");
+    const replace = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      value: { ...originalLocation, replace },
+      configurable: true,
+    });
+    try {
+      renderHook(() => useServer());
+      const ws = FakeSocket.instances[0];
+      act(() => {
+        ws.open();
+        ws.receive(capInit(undefined));
+        setVisibility("hidden");
+        ws.onclose?.({ code: 1008 });
+      });
+      expect(replace).toHaveBeenCalledWith("/login");
+    } finally {
+      Object.defineProperty(window, "location", { value: originalLocation, configurable: true });
+    }
+  });
+});

@@ -21,8 +21,6 @@ import java.net.URLDecoder
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 internal object WebViewFileHelper {
     private val EXTENSION_MIME = mapOf(
@@ -186,7 +184,7 @@ internal class WebViewDownloadManager(
         var bytes: Long = 0,
     )
 
-    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val worker = idleThreadPool(1)
     private val active = ConcurrentHashMap<String, PendingBlob>()
 
     fun handleDownload(

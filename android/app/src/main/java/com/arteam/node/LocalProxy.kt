@@ -15,7 +15,6 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
 internal fun loopbackSecret(): String =
@@ -34,7 +33,7 @@ internal class LocalProxy(
     private val hosts = domains.map(::dnsName).toSet()
     private val password = loopbackSecret()
     private val credentials = "Basic " + Base64.getEncoder().encodeToString("codex:$password".toByteArray())
-    private val relays = Executors.newFixedThreadPool(CONNECTIONS)
+    private val relays = idleThreadPool(CONNECTIONS)
     private val upstreams = ConcurrentHashMap.newKeySet<Socket>()
     private val closed = java.util.concurrent.atomic.AtomicBoolean()
     private val listener = LoopbackListener(CONNECTIONS, ::handle)
@@ -85,10 +84,10 @@ internal class LocalProxy(
             return
         }
         upstreams.add(upstream)
-        audit("$event connected")
         try {
             upstream.use {
                 if (closed.get()) return
+                audit("$event connected")
                 client.soTimeout = 300_000
                 upstream.soTimeout = 300_000
                 if (request.method == "CONNECT") {

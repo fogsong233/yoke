@@ -5,6 +5,7 @@ import android.os.Looper
 import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -214,14 +215,192 @@ class CenterConnectionTest {
         }
     }
 
-    @Test fun heartbeatUsesWebSocketControlFramesAndTokensNeverFollowRedirects() {
+    @Test fun heartbeatNegotiatesSilentChannelAckAndTokensNeverFollowRedirects() {
         val client = centerHttpClient()
-        assertEquals(30_000, client.pingIntervalMillis)
+        assertEquals(0, client.pingIntervalMillis)
         assertFalse(client.followRedirects)
         assertFalse(client.followSslRedirects)
-        assertEquals("wss://center.example/api/node", config("https://center.example/workbench").address!!.nodeUrl)
+        val cfg = config("https://center.example/workbench")
+        assertEquals("wss://center.example/api/node", cfg.address!!.nodeUrl)
+        assertEquals("channel-ack", cfg.request().header("X-Agent-Node-Keepalive"))
         assertThrows(IllegalArgumentException::class.java) {
             CenterConfig.parse(config("https://other.example").wire(), config("https://center.example"))
+        }
+    }
+
+    @Test fun powerProfilesAdjustHeartbeatAndBackoffWithoutDroppingOnlineLink() {
+        assertEquals(30_000L, CenterPowerProfile.ACTIVE.heartbeatMs)
+        assertEquals(90_000L, CenterPowerProfile.BACKGROUND.heartbeatMs)
+        assertEquals(120_000L, CenterPowerProfile.QUIET.heartbeatMs)
+        assertEquals(500L, CenterPowerProfile.ACTIVE.retryDelay(1, 1.0))
+        assertEquals(15_000L, CenterPowerProfile.ACTIVE.retryDelay(20, 1.0))
+        assertEquals(4_000L, CenterPowerProfile.BACKGROUND.retryDelay(1, 1.0))
+        assertEquals(60_000L, CenterPowerProfile.BACKGROUND.retryDelay(20, 0.0))
+        assertEquals(300_000L, CenterPowerProfile.QUIET.retryDelay(20, 1.0))
+
+        val looper = shadowOf(Looper.getMainLooper())
+        val main = Handler(Looper.getMainLooper())
+        val sent = LinkedBlockingQueue<JSONObject>()
+        var listener: WebSocketListener? = null
+        val cancelled = AtomicInteger()
+        val fakeWs = object : WebSocket {
+            override fun request() = config("https://center.example").request()
+            override fun queueSize() = 0L
+            override fun send(text: String): Boolean {
+                sent.put(JSONObject(text))
+                return true
+            }
+            override fun send(bytes: okio.ByteString) = false
+            override fun close(code: Int, reason: String?) = true
+            override fun cancel() { cancelled.incrementAndGet() }
+        }
+        val phases = mutableListOf<CenterPhase>()
+        val client = CenterConnection(
+            main,
+            { centerCapabilities(CodexSelection()) },
+            { phases.add(it.phase) },
+            { _, _ -> },
+            newSocket = { _, _, wsListener ->
+                listener = wsListener
+                fakeWs
+            },
+        )
+        client.use {
+            client.setPowerProfile(CenterPowerProfile.QUIET)
+            client.configure(config("https://center.example"))
+            looper.idle()
+            listener!!.onOpen(fakeWs, okhttp3.Response.Builder()
+                .request(fakeWs.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(101).message("OK").build())
+            looper.idle()
+            assertNotNull(sent.poll(2, TimeUnit.SECONDS))
+            val epoch = UUID.randomUUID().toString()
+            listener!!.onMessage(fakeWs, json("epoch" to epoch, "received" to 0).toString())
+            looper.idle()
+            val settings = requireNotNull(sent.poll(2, TimeUnit.SECONDS))
+            assertEquals("settings", settings.string("method"))
+            val settingsSeq = settings.getLong("seq")
+            listener!!.onMessage(fakeWs, json("ack" to settingsSeq).toString())
+            looper.idle()
+            assertEquals(CenterPhase.ONLINE, phases.last())
+
+            // Switching profiles must never disconnect an online link.
+            client.setPowerProfile(CenterPowerProfile.BACKGROUND)
+            client.setPowerProfile(CenterPowerProfile.ACTIVE)
+            assertEquals(0, cancelled.get())
+            assertTrue(client.isLinkAlive)
+
+            // No probe before ACTIVE 30s heartbeat elapses.
+            sent.clear()
+            looper.idleFor(29_000, TimeUnit.MILLISECONDS)
+            assertNull(sent.poll(50, TimeUnit.MILLISECONDS))
+
+            // At 30s idle, sends a silent Channel placeholder probe.
+            looper.idleFor(1_000, TimeUnit.MILLISECONDS)
+            val probe = requireNotNull(sent.poll(2, TimeUnit.SECONDS))
+            assertTrue(probe.isNull("payload"))
+            assertFalse(probe.has("method"))
+            val probeSeq = probe.getLong("seq")
+
+            // Acknowledge probe: stays online with no cancel.
+            listener!!.onMessage(fakeWs, json("ack" to probeSeq).toString())
+            looper.idle()
+            looper.idleFor(12_000, TimeUnit.MILLISECONDS)
+            assertEquals(0, cancelled.get())
+
+            // Next idle probe left unacknowledged triggers reconnect after 12s deadline.
+            looper.idleFor(18_000, TimeUnit.MILLISECONDS)
+            val secondProbe = requireNotNull(sent.poll(2, TimeUnit.SECONDS))
+            assertTrue(secondProbe.isNull("payload"))
+            looper.idleFor(12_000, TimeUnit.MILLISECONDS)
+            assertEquals(1, cancelled.get())
+            assertEquals(CenterPhase.ERROR, phases.last())
+        }
+    }
+
+    @Test fun networkUnavailableStopsRetriesAndHandoffProbesActiveConnection() {
+        val looper = shadowOf(Looper.getMainLooper())
+        val main = Handler(Looper.getMainLooper())
+        val sent = LinkedBlockingQueue<JSONObject>()
+        var connects = 0
+        var listener: WebSocketListener? = null
+        val fakeWs = object : WebSocket {
+            override fun request() = config("https://center.example").request()
+            override fun queueSize() = 0L
+            override fun send(text: String): Boolean {
+                sent.put(JSONObject(text))
+                return true
+            }
+            override fun send(bytes: okio.ByteString) = false
+            override fun close(code: Int, reason: String?) = true
+            override fun cancel() {}
+        }
+        val statuses = mutableListOf<CenterStatus>()
+        val client = CenterConnection(
+            main,
+            { centerCapabilities(CodexSelection()) },
+            { statuses.add(it) },
+            { _, _ -> },
+            newSocket = { _, _, wsListener ->
+                connects++
+                listener = wsListener
+                fakeWs
+            },
+        )
+        client.use {
+            client.networkChanged(available = false)
+            client.configure(config("https://center.example"))
+            looper.idleFor(60_000, TimeUnit.MILLISECONDS)
+            assertEquals(0, connects)
+            assertEquals(CenterPhase.ERROR, statuses.last().phase)
+
+            // Network returns -> connects immediately.
+            client.networkChanged(available = true)
+            looper.idle()
+            assertEquals(1, connects)
+            listener!!.onOpen(fakeWs, okhttp3.Response.Builder()
+                .request(fakeWs.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(101).message("OK").build())
+            looper.idle()
+            assertNotNull(sent.poll(2, TimeUnit.SECONDS))
+            listener!!.onMessage(fakeWs, json("epoch" to UUID.randomUUID().toString(), "received" to 0).toString())
+            looper.idle()
+            val settings = requireNotNull(sent.poll(2, TimeUnit.SECONDS))
+            assertEquals("settings", settings.string("method"))
+            val seq = settings.getLong("seq")
+            listener!!.onMessage(fakeWs, json("ack" to seq).toString())
+            looper.idle()
+            sent.clear()
+
+            // Handoff probes the active socket immediately without waiting for heartbeat.
+            client.networkChanged(available = true, handoff = true)
+            val probe = requireNotNull(sent.poll(2, TimeUnit.SECONDS))
+            assertTrue(probe.isNull("payload"))
+            assertNull(sent.poll(50, TimeUnit.MILLISECONDS))
+        }
+    }
+
+    @Test fun synchronousSocketCreationFailureRecoversWithoutStuckActiveSocket() {
+        val looper = shadowOf(Looper.getMainLooper())
+        val main = Handler(Looper.getMainLooper())
+        var attempts = 0
+        val phases = mutableListOf<CenterPhase>()
+        val client = CenterConnection(
+            main,
+            { centerCapabilities(CodexSelection()) },
+            { phases.add(it.phase) },
+            { _, _ -> },
+            newSocket = { _, _, _ ->
+                attempts++
+                throw IllegalStateException("boom")
+            },
+        )
+        client.use {
+            client.setPowerProfile(CenterPowerProfile.ACTIVE)
+            client.configure(config("https://center.example"))
+            looper.idle()
+            assertEquals(1, attempts)
+            assertEquals(CenterPhase.ERROR, phases.last())
+            looper.idleFor(500, TimeUnit.MILLISECONDS)
+            assertEquals(2, attempts)
         }
     }
 

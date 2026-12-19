@@ -21,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import kotlin.math.roundToInt
 
@@ -34,13 +35,116 @@ internal open class ScreenCaptureManager(
     private val frame: (Long, ScreenFrame) -> Unit,
     private val permissionChanged: (Long, Boolean) -> Unit,
 ) : AutoCloseable {
+    // Main-looper demand survives a projection ending. The capture thread and all of its
+    // display resources belong to a single, user-authorized MediaProjection generation.
+    private val epoch = AtomicLong()
+    private val captureSeq = AtomicLong()
+    private val active = AtomicReference<ProjectionCapture?>()
+    private val watchers = mutableMapOf<String, SurfaceTier>()
+    private var geometryEpoch = 1L
+    private var humanControlSince: Long? = null
+    private var videoSurface: Surface? = null
+    private var videoProfile: PeerVideoProfile? = null
+    private var onVideoSize: ((Int, Int) -> Unit)? = null
+    private var onProjectionCallback: ((MediaProjection?) -> Unit)? = null
+    private var closed = false
+
+    open fun authorize(data: Intent) {
+        check(!closed)
+        val generation = epoch.incrementAndGet()
+        active.getAndSet(null)?.close()
+        val session = ProjectionCapture(context, generation, geometryEpoch, ::isCurrent, captureSeq::incrementAndGet, frame) { stopped ->
+            val next = generation + 1
+            if (epoch.compareAndSet(generation, next)) {
+                active.compareAndSet(stopped, null)
+                permissionChanged(next, false)
+            }
+        }
+        active.set(session)
+        session.authorize(
+            data, watchers.toMap(), humanControlSince,
+            videoSurface, videoProfile, onVideoSize, onProjectionCallback,
+        ) { permissionChanged(generation, true) }
+    }
+
+    open fun setProjectionListener(listener: ((MediaProjection?) -> Unit)?) {
+        onProjectionCallback = listener
+        val current = active.get()
+        if (current != null) current.setProjectionListener(listener)
+        else listener?.invoke(null)
+    }
+
+    open fun setVideoOutput(
+        surface: Surface?,
+        profile: PeerVideoProfile?,
+        onSize: ((Int, Int) -> Unit)? = null,
+    ) {
+        videoSurface = surface
+        videoProfile = profile
+        onVideoSize = onSize
+        active.get()?.setVideoOutput(surface, profile, onSize)
+    }
+
+    fun screenChanged(epoch: Long) {
+        geometryEpoch = epoch
+        active.get()?.screenChanged(epoch)
+    }
+
+    fun watch(owner: String, tier: SurfaceTier, refresh: Boolean = false) {
+        watchers[owner] = tier
+        active.get()?.watch(owner, tier, refresh)
+    }
+
+    fun unwatch(owner: String) {
+        if (watchers.remove(owner) != null) active.get()?.unwatch(owner)
+    }
+
+    fun humanControl(enabled: Boolean) {
+        if ((humanControlSince != null) == enabled) return
+        humanControlSince = SystemClock.elapsedRealtime().takeIf { enabled }
+        active.get()?.humanControl(humanControlSince)
+    }
+
+    fun humanInput() {
+        if (humanControlSince == null) return
+        val now = SystemClock.elapsedRealtime()
+        humanControlSince = now
+        active.get()?.humanInput(now)
+    }
+
+    open fun snapshot(tier: SurfaceTier, allowed: () -> Boolean): CompletableFuture<ScreenFrame?> =
+        active.get()?.snapshot(tier, allowed) ?: CompletableFuture.completedFuture(null)
+
+    fun stop() {
+        epoch.incrementAndGet()
+        active.getAndSet(null)?.close()
+    }
+
+    fun generation() = epoch.get()
+
+    fun isCurrent(generation: Long) = generation == epoch.get()
+
+    override fun close() {
+        closed = true
+        stop()
+        watchers.clear()
+        humanControlSince = null
+    }
+}
+
+internal class ProjectionCapture(
+    private val context: Context,
+    private val generation: Long,
+    private var geometryEpoch: Long,
+    private val isCurrent: (Long) -> Boolean,
+    private val nextCaptureSeq: () -> Long,
+    private val frame: (Long, ScreenFrame) -> Unit,
+    private val stopped: (ProjectionCapture) -> Unit,
+) : AutoCloseable {
     private val thread = HandlerThread("android-surface-capture").apply { start() }
     private val worker = Handler(thread.looper)
     private val pacer = FramePacer()
-    private val epoch = AtomicLong()
-    private var activeGeneration = 0L
     private var captureSeq = 0L
-    private var geometryEpoch = 1L
     private var sourceWidth = 0
     private var sourceHeight = 0
     private val pending = mutableListOf<SnapshotRequest>()
@@ -65,14 +169,28 @@ internal open class ScreenCaptureManager(
         val tier: SurfaceTier,
         val allowed: () -> Boolean,
         val future: CompletableFuture<ScreenFrame?>,
-    )
+    ) {
+        lateinit var timeout: Runnable
+    }
 
-    open fun authorize(data: Intent) {
-        val generation = epoch.incrementAndGet()
+    fun authorize(
+        data: Intent,
+        watchers: Map<String, SurfaceTier>,
+        humanControlSince: Long?,
+        initialVideoSurface: Surface?,
+        initialVideoProfile: PeerVideoProfile?,
+        initialOnVideoSize: ((Int, Int) -> Unit)?,
+        initialOnProjection: ((MediaProjection?) -> Unit)?,
+        ready: () -> Unit,
+    ) {
         worker.post {
             if (!isCurrent(generation)) return@post
-            clearProjection()
-            activeGeneration = generation
+            videoSurface = initialVideoSurface
+            videoProfile = initialVideoProfile
+            onVideoSize = initialOnVideoSize
+            onProjectionCallback = initialOnProjection
+            watchers.forEach { (owner, tier) -> pacer.watch(owner, tier) }
+            setHumanControl(humanControlSince)
             try {
                 val manager = context.getSystemService(MediaProjectionManager::class.java)
                 val next = requireNotNull(manager.getMediaProjection(Activity.RESULT_OK, data))
@@ -90,7 +208,7 @@ internal open class ScreenCaptureManager(
                 next.registerCallback(listener, worker)
                 pacer.refresh()
                 onProjectionCallback?.invoke(next)
-                permissionChanged(generation, true)
+                if (isCurrent(generation)) ready()
                 updateDemand()
             } catch (_: Exception) {
                 invalidateProjection()
@@ -150,63 +268,65 @@ internal open class ScreenCaptureManager(
         }
     }
 
-    fun humanControl(enabled: Boolean) {
+    fun humanControl(since: Long?) {
         worker.post {
-            pacer.humanControl(enabled, SystemClock.elapsedRealtime())
-            worker.removeCallbacks(endBurst)
-            if (enabled) worker.postDelayed(endBurst, 2_000)
+            setHumanControl(since)
             updateDemand()
         }
     }
 
-    fun humanInput() {
+    private fun setHumanControl(since: Long?) {
+        pacer.humanControl(since != null, since ?: SystemClock.elapsedRealtime())
+        worker.removeCallbacks(endBurst)
+        if (since != null) scheduleBurstEnd(since)
+    }
+
+    fun humanInput(now: Long) {
         worker.post {
-            pacer.humanInput(SystemClock.elapsedRealtime())
+            pacer.humanInput(now)
             worker.removeCallbacks(endBurst)
-            worker.postDelayed(endBurst, 2_000)
+            scheduleBurstEnd(now)
             updateDemand()
         }
     }
 
-    open fun snapshot(tier: SurfaceTier, allowed: () -> Boolean): CompletableFuture<ScreenFrame?> {
+    private fun scheduleBurstEnd(since: Long) {
+        val remaining = since + 2_000 - SystemClock.elapsedRealtime()
+        if (remaining > 0 && isCurrent(generation)) worker.postDelayed(endBurst, remaining)
+    }
+
+    fun snapshot(tier: SurfaceTier, allowed: () -> Boolean): CompletableFuture<ScreenFrame?> {
         val future = CompletableFuture<ScreenFrame?>()
-        val generation = generation()
         val valid = { isCurrent(generation) && allowed() }
         val posted = worker.post {
-            if (projection == null || activeGeneration != generation || pending.size >= 8 || !valid()) {
+            if (projection == null || pending.size >= 8 || !valid()) {
                 future.complete(null)
             } else {
                 val request = SnapshotRequest(tier, valid, future)
+                request.timeout = Runnable {
+                    completeSnapshot(request, null)
+                    updateDemand()
+                }
                 pending.add(request)
+                worker.postDelayed(request.timeout, 2_500)
                 updateDemand()
-                worker.postDelayed({
-                    if (pending.remove(request)) {
-                        future.complete(null)
-                        updateDemand()
-                    }
-                }, 2_500)
             }
         }
         if (!posted) future.complete(null)
         return future
     }
 
-    fun stop() {
-        val generation = epoch.incrementAndGet()
-        worker.post { if (isCurrent(generation)) clearProjection() }
+    private fun completeSnapshot(request: SnapshotRequest, frame: ScreenFrame?) {
+        if (!pending.remove(request)) return
+        worker.removeCallbacks(request.timeout)
+        request.future.complete(frame)
     }
-
-    fun generation() = epoch.get()
-
-    fun isCurrent(generation: Long) = generation == epoch.get()
 
     private fun updateDemand() {
         worker.removeCallbacks(flushFrame)
         val active = projection ?: return
-        if (!isCurrent(activeGeneration)) return
-        pending.removeAll { request ->
-            (!request.allowed() || request.future.isCancelled).also { if (it) request.future.complete(null) }
-        }
+        if (!isCurrent(generation)) return
+        pending.filter { !it.allowed() || it.future.isCancelled }.forEach { completeSnapshot(it, null) }
         val now = SystemClock.elapsedRealtime()
         val metrics = displayMetrics(context)
         val width = metrics.widthPixels.coerceAtLeast(1)
@@ -254,6 +374,7 @@ internal open class ScreenCaptureManager(
                 runCatching { display?.surface = null }
                 displayOnVideo = false
             }
+            if (scratch.capacity() > 0) scratch = ByteBuffer.allocate(0)
             return
         }
         val scale = minOf(1.0, 1280.0 / width, 2160.0 / height)
@@ -290,11 +411,11 @@ internal open class ScreenCaptureManager(
     }
 
     private fun onImage(source: ImageReader) {
-        if (source !== reader || !isCurrent(activeGeneration)) return
+        if (source !== reader || !isCurrent(generation)) return
         val image = source.acquireLatestImage() ?: return
         latestImage?.close()
         latestImage = image
-        captureSeq++
+        captureSeq = nextCaptureSeq()
         latestTimestamp = System.currentTimeMillis()
         pacer.offerFrame(SystemClock.elapsedRealtime())
         flushAvailableFrame(newImage = true)
@@ -302,7 +423,7 @@ internal open class ScreenCaptureManager(
 
     private fun flushAvailableFrame(newImage: Boolean = false) {
         val image = latestImage ?: return
-        if (!isCurrent(activeGeneration)) return
+        if (!isCurrent(generation)) return
         try {
             val now = SystemClock.elapsedRealtime()
             val due = pacer.due(now)
@@ -319,10 +440,9 @@ internal open class ScreenCaptureManager(
                         val changed = tier in due && pacer.sampled(tier, now, fingerprint(sized))
                         if (changed || current.isNotEmpty()) {
                             val result = encode(sized, tier)
-                            if (changed && isCurrent(activeGeneration)) frame(activeGeneration, result)
+                            if (changed && isCurrent(generation)) frame(generation, result)
                             current.forEach {
-                                pending.remove(it)
-                                it.future.complete(result.takeIf { _ -> it.allowed() })
+                                completeSnapshot(it, result.takeIf { _ -> it.allowed() })
                             }
                         }
                     } finally {
@@ -334,8 +454,7 @@ internal open class ScreenCaptureManager(
             }
         } catch (_: RuntimeException) {
             discardFrame()
-            pending.toList().forEach { it.future.complete(null) }
-            pending.clear()
+            pending.toList().forEach { completeSnapshot(it, null) }
         } finally {
             updateDemand()
         }
@@ -417,40 +536,42 @@ internal open class ScreenCaptureManager(
         discardFrame()
         val previous = reader ?: return
         reader = null
+        runCatching { previous.setOnImageAvailableListener(null, null) }
         runCatching { display?.surface = null }
         previous.close()
     }
 
     private fun invalidateProjection() {
-        val next = activeGeneration + 1
-        val current = epoch.compareAndSet(activeGeneration, next)
-        if (current) permissionChanged(next, false)
-        clearProjection()
+        try {
+            stopped(this)
+        } finally {
+            release()
+        }
     }
 
-    private fun clearProjection() {
-        detachReader()
-        displayOnVideo = false
-        activeVideoWidth = 0
-        activeVideoHeight = 0
-        display?.release()
-        display = null
-        val old = projection
-        projection = null
-        onProjectionCallback?.invoke(null)
-        callback?.let { old?.unregisterCallback(it) }
-        callback = null
-        old?.stop()
-        pending.forEach { it.future.complete(null) }
-        pending.clear()
-        scratch = ByteBuffer.allocate(0)
+    private fun release() {
+        worker.removeCallbacks(endBurst)
+        try {
+            runCatching { detachReader() }
+            displayOnVideo = false
+            activeVideoWidth = 0
+            activeVideoHeight = 0
+            runCatching { display?.release() }
+            display = null
+            val old = projection
+            projection = null
+            runCatching { onProjectionCallback?.invoke(null) }
+            runCatching { callback?.let { old?.unregisterCallback(it) } }
+            callback = null
+            runCatching { old?.stop() }
+            pending.toList().forEach { completeSnapshot(it, null) }
+            scratch = ByteBuffer.allocate(0)
+        } finally {
+            thread.quitSafely()
+        }
     }
 
     override fun close() {
-        epoch.incrementAndGet()
-        worker.post {
-            clearProjection()
-            thread.quit()
-        }
+        worker.post(::release)
     }
 }

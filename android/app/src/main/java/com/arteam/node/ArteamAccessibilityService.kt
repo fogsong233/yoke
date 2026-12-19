@@ -18,22 +18,33 @@ internal class ArteamAccessibilityService : AccessibilityService() {
     private data class CachedNode(val node: AccessibilityNodeInfo, val signature: List<Any?>)
 
     private val nodes = mutableMapOf<String, CachedNode>()
-    private var foregroundPackage: String? = null
+    private var observingControl = false
     private var gesture: CompletableFuture<Boolean>? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        updateSubscriptions()
         instance = this
         changed?.invoke(true)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            foregroundPackage = event.packageName?.toString()
+        if (observingControl && (event.eventType and CONTROL_EVENTS) != 0) clearTree()
+    }
+
+    fun observeControl(enabled: Boolean) {
+        if (observingControl == enabled) return
+        observingControl = enabled
+        clearTree()
+        updateSubscriptions()
+    }
+
+    private fun updateSubscriptions() {
+        serviceInfo?.let { info ->
+            applyControlSubscription(info, observingControl)
+            serviceInfo = info
         }
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        ) clearTree()
+        if (Build.VERSION.SDK_INT >= 33) setCacheEnabled(observingControl)
     }
 
     override fun onInterrupt() {
@@ -53,23 +64,32 @@ internal class ArteamAccessibilityService : AccessibilityService() {
 
     fun snapshot(): AccessibleTree {
         clearTree()
-        val root = rootInActiveWindow ?: return AccessibleTree(emptyList(), false)
-        val nonce = UUID.randomUUID().toString()
-        return compactTree(root, { node, path ->
-            val id = "$nonce:$path"
-            if (node.isVisibleToUser) nodes[id] = CachedNode(AccessibilityNodeInfo.obtain(node), signature(node))
-            AccessibleNode(id, node.text?.toString(), node.contentDescription?.toString(), node.className?.toString(),
-                node.isClickable, node.isEditable, node.isEnabled, node.isVisibleToUser, node.isPassword, bounds(node))
-        }, { node, limit ->
-            (0 until node.childCount).asSequence().mapNotNull { index ->
-                node.getChild(index)?.let { index to it }
-            }.take(limit).toList()
-        }, { it.recycle() })
+        val temporaryCache = Build.VERSION.SDK_INT >= 33 && !observingControl
+        if (temporaryCache) setCacheEnabled(true)
+        try {
+            val root = rootInActiveWindow ?: return AccessibleTree(emptyList(), false)
+            val nonce = UUID.randomUUID().toString()
+            return compactTree(root, { node, path ->
+                val id = "$nonce:$path"
+                if (observingControl && node.isVisibleToUser) {
+                    nodes[id] = CachedNode(AccessibilityNodeInfo.obtain(node), signature(node))
+                }
+                AccessibleNode(id, node.text?.toString(), node.contentDescription?.toString(), node.className?.toString(),
+                    node.isClickable, node.isEditable, node.isEnabled, node.isVisibleToUser, node.isPassword, bounds(node))
+            }, { node, limit ->
+                (0 until node.childCount).asSequence().mapNotNull { index ->
+                    node.getChild(index)?.let { index to it }
+                }.take(limit).toList()
+            }, { it.recycle() })
+        } finally {
+            // The framework delivers cache-maintenance events even when eventTypes is zero.
+            if (temporaryCache) setCacheEnabled(false)
+        }
     }
 
     fun controlWindowAllowed(): Boolean {
         val activeRoot = rootInActiveWindow
-        val activePackage = activeRoot?.packageName?.toString() ?: foregroundPackage
+        val activePackage = activeRoot?.packageName?.toString()
         activeRoot?.recycle()
         if (activePackage == null || activePackage == packageName || activePackage in PROTECTED_PACKAGES) return false
         val windows = windows
@@ -228,6 +248,7 @@ internal class ArteamAccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
+        observingControl = false
         clearTree()
         gesture?.complete(false)
         if (instance === this) {
@@ -246,6 +267,14 @@ internal class ArteamAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        internal const val CONTROL_EVENTS =
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+
+        internal fun applyControlSubscription(info: android.accessibilityservice.AccessibilityServiceInfo, observing: Boolean) {
+            info.eventTypes = if (observing) CONTROL_EVENTS else 0
+            info.notificationTimeout = if (observing) 50 else 0
+        }
+
         private val PROTECTED_PACKAGES = setOf(
             "android", "com.android.systemui", "com.android.settings", "com.android.packageinstaller",
             "com.google.android.packageinstaller", "com.android.permissioncontroller",

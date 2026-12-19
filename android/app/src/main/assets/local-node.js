@@ -216,7 +216,7 @@
   }
 
   function syncSystemBars(force) {
-    if (closed) return;
+    if (closed || document.hidden) return;
     const isLight = detectLightTheme();
     if (isLight === null) return;
     if (!force && isLight === lastReportedLight) return;
@@ -227,6 +227,7 @@
   }
 
   function scheduleSystemBarsSync(force) {
+    if (document.hidden) return;
     if (force) lastReportedLight = null;
     if (themeSyncScheduled) return;
     themeSyncScheduled = true;
@@ -320,6 +321,7 @@
     startThemeObserver();
   }
   window.addEventListener("load", () => scheduleSystemBarsSync(false));
+  document.addEventListener("visibilitychange", () => scheduleSystemBarsSync(true));
   window.addEventListener("pageshow", () => {
     if (closed || !ready) {
       closed = false;

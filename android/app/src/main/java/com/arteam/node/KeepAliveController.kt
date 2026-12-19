@@ -7,39 +7,20 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.wifi.WifiManager
 import android.os.Build
-import android.os.Handler
 import android.os.PowerManager
 
 internal class KeepAliveController(
     private val service: Service,
-    private val main: Handler,
-    private val idleRuntime: () -> Unit,
-    private val heartbeat: () -> Unit,
 ) : AutoCloseable {
     private val manager = service.getSystemService(NotificationManager::class.java)
     private val power = service.getSystemService(PowerManager::class.java)
-    private val wifi = service.applicationContext.getSystemService(WifiManager::class.java)
-    private val wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "arteam:codex").apply {
-        setReferenceCounted(false)
-    }
-    @Suppress("DEPRECATION")
-    private val wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "arteam:codex").apply {
-        setReferenceCounted(false)
-    }
+    private var wake: PowerManager.WakeLock? = null
     private var foregroundTypes = -1
     private var status = "等待本地任务"
     private var active = false
     private var control: LeaseHolder? = null
-    private var center = CenterStatus()
-    private val idle = Runnable { idleRuntime() }
-    private val tick = object : Runnable {
-        override fun run() {
-            heartbeat()
-            if (foregroundTypes != -1) main.postDelayed(this, 60_000)
-        }
-    }
+    private var center = CenterPhase.UNCONFIGURED
 
     init {
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Arteam Node", NotificationManager.IMPORTANCE_LOW))
@@ -49,24 +30,23 @@ internal class KeepAliveController(
         val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
             if (capturing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
         if (foregroundTypes == types) return
-        val first = foregroundTypes == -1
         if (Build.VERSION.SDK_INT >= 29) service.startForeground(NOTIFICATION_ID, notification(capturing), types)
         else service.startForeground(NOTIFICATION_ID, notification(capturing))
         foregroundTypes = types
-        if (first) main.postDelayed(tick, 60_000)
     }
 
     fun task(running: Boolean, progress: String) {
+        if (running == active && progress == status) return
         status = progress
         if (running != active) {
             active = running
-            main.removeCallbacks(idle)
             if (running) {
-                if (!wake.isHeld) wake.acquire(30 * 60_000L)
-                if (wifi.isWifiEnabled && !wifiLock.isHeld) runCatching { wifiLock.acquire() }
+                wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "arteam:codex").apply {
+                    setReferenceCounted(false)
+                    acquire(30 * 60_000L)
+                }
             } else {
-                releaseLocks()
-                main.postDelayed(idle, 60_000)
+                releaseWakeLock()
             }
         }
         publish()
@@ -78,8 +58,9 @@ internal class KeepAliveController(
         publish()
     }
 
-    fun connection(status: CenterStatus) {
-        center = status
+    fun connection(phase: CenterPhase) {
+        if (phase == center) return
+        center = phase
         if (!active) publish()
     }
 
@@ -100,7 +81,7 @@ internal class KeepAliveController(
         return Notification.Builder(service, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle(nodeNotificationTitle(sharing, control))
-            .setContentText(if (active) status else "Center ${center.phase.label} · $status")
+            .setContentText(if (active) status else "Center ${center.label} · $status")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -117,16 +98,12 @@ internal class KeepAliveController(
             .build()
     }
 
-    private fun releaseLocks() {
-        if (wake.isHeld) wake.release()
-        if (wifiLock.isHeld) wifiLock.release()
+    private fun releaseWakeLock() {
+        wake?.let { if (it.isHeld) it.release() }
+        wake = null
     }
 
-    override fun close() {
-        main.removeCallbacks(idle)
-        main.removeCallbacks(tick)
-        releaseLocks()
-    }
+    override fun close() = releaseWakeLock()
 
     companion object {
         private const val NOTIFICATION_ID = 81
