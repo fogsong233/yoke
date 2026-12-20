@@ -234,9 +234,7 @@ internal fun FilesScreen(
     LaunchedEffect(selectedDiffFile, diffAgainst) { if (selectedDiffFile != null) viewModel.loadSelectedDiff() }
 
     val changeTree = remember(diffFiles) { ChangesTreeEngine.buildTree(diffFiles) }
-    val closedSet = remember(closedFolders.size, closedFolders.keys.toList()) {
-        closedFolders.filterValues { it }.keys
-    }
+    val closedSet = closedFolders.entries.asSequence().filter { it.value }.map { it.key }.toSet()
     val visibleChangeRows = remember(changeTree, closedSet) {
         ChangesTreeEngine.flattenVisible(changeTree, closedSet)
     }
@@ -641,7 +639,10 @@ internal fun FilesScreen(
                                         label = "chg_caret",
                                     )
                                     Surface(
-                                        onClick = { closedFolders[row.dir.path] = !isClosed },
+                                        onClick = {
+                                            if (isClosed) closedFolders.remove(row.dir.path)
+                                            else closedFolders[row.dir.path] = true
+                                        },
                                         interactionSource = interaction,
                                         shape = shape,
                                         color = bloom.pane,

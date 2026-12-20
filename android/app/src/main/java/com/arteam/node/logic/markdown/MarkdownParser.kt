@@ -236,7 +236,9 @@ internal object MarkdownParser {
                 while (i < lines.size && depth > 0) {
                     val cur = lines[i]
                     if (DETAILS_OPEN.matches(cur)) {
-                        depth++
+                        if (!cur.trimEnd().endsWith("</details>", ignoreCase = true)) {
+                            depth++
+                        }
                         inner.add(cur)
                         i++
                         continue

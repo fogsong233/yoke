@@ -241,9 +241,10 @@ internal class MainActivity : ComponentActivity() {
                         else -> {
                             var showLookSheet by remember { mutableStateOf(false) }
                             var highlightMessageId by remember { mutableStateOf<String?>(null) }
+                            var sentOverlayOpen by remember { mutableStateOf(false) }
                             ModalNavigationDrawer(
                                 drawerState = drawerState,
-                                gesturesEnabled = route == MainRoute.Chat,
+                                gesturesEnabled = route == MainRoute.Chat && !sentOverlayOpen,
                                 drawerContent = {
                                     WorkspaceDrawerSheet(
                                         state = centerState,
@@ -373,6 +374,7 @@ internal class MainActivity : ComponentActivity() {
                                                     },
                                                     onSetReporting = centerClient::setReporting,
                                                     onPromoteTask = centerClient::promoteTask,
+                                                    onSentOverlayChange = { sentOverlayOpen = it },
                                                     onDownloadUrl = { url, name ->
                                                         runCatching {
                                                             downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())

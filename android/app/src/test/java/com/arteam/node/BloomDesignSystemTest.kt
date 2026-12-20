@@ -335,11 +335,14 @@ class BloomDesignSystemTest {
         assertTrue("Bloom light function color must match styles.css #194DA8", SyntaxHighlighter.LightPalette.title == Color(0xFF194DA8))
         assertTrue("Bloom light string color must match styles.css #00695B", SyntaxHighlighter.LightPalette.string == Color(0xFF00695B))
 
-        val md = MarkdownParser.parse("<details>\n<summary>Trace</summary>\nLine A<br/>Line B\n</details>")
-        assertEquals(1, md.size)
+        val md = MarkdownParser.parse(
+            "<details>\n<summary>Trace</summary>\nLine A<br/>Line B\n<details><summary>Sub</summary>inline</details>\n</details>\n\nAfter paragraph",
+        )
+        assertEquals(2, md.size)
         val det = md[0] as MdBlock.Details
         assertEquals("Trace", det.summary)
         val para = det.blocks[0] as MdBlock.Paragraph
         assertTrue(para.inlines.any { it === MdInline.HardBreak })
+        assertTrue("outer details must not swallow trailing content", md[1] is MdBlock.Paragraph)
     }
 }

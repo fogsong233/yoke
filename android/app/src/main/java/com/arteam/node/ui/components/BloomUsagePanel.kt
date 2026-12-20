@@ -160,15 +160,16 @@ internal fun BloomUnrollingUsageGauge(
 
             val leftCx = startX + inset
             val rightCx = startX + w - inset
-            val leftRect = Rect(leftCx - r, cy - r, leftCx + r, cy + r)
-            val rightRect = Rect(rightCx - r, cy - r, rightCx + r, cy + r)
+            val arcCy = cy + r - rise
+            val leftRect = Rect(leftCx - r, arcCy - r, leftCx + r, arcCy + r)
+            val rightRect = Rect(rightCx - r, arcCy - r, rightCx + r, arcCy + r)
 
             if (p <= 0.02f) {
                 // Full closed circle starting from bottom (-270 -> 90)
-                trackPath.addArc(leftRect, 90f, 359.5f)
+                trackPath.addArc(Rect(leftCx - r, cy - r, leftCx + r, cy + r), 90f, 359.5f)
             } else {
                 trackPath.moveTo(leftCx - reach, cy + rise)
-                trackPath.arcTo(leftRect, 90f + (180f - sweepDeg), sweepDeg, forceMoveTo = false)
+                trackPath.arcTo(leftRect, 270f - sweepDeg, sweepDeg, forceMoveTo = false)
                 trackPath.lineTo(rightCx, cy - rise)
                 trackPath.arcTo(rightRect, 270f, sweepDeg, forceMoveTo = false)
             }

@@ -116,6 +116,7 @@ internal fun MarkdownView(
     onOpenFile: ((String) -> Unit)? = null,
     onDownloadUrl: ((String, String?) -> Unit)? = null,
     onHoldCopy: ((String) -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
     selectable: Boolean = true,
     inToolCall: Boolean = false,
 ) {
@@ -132,6 +133,7 @@ internal fun MarkdownView(
                     onOpenFile = onOpenFile,
                     onDownloadUrl = onDownloadUrl,
                     onHoldCopy = onHoldCopy,
+                    onDoubleClick = onDoubleClick,
                     inToolCall = inToolCall,
                 )
             }
@@ -147,6 +149,7 @@ private fun MarkdownBlockView(
     onOpenFile: ((String) -> Unit)?,
     onDownloadUrl: ((String, String?) -> Unit)?,
     onHoldCopy: ((String) -> Unit)?,
+    onDoubleClick: (() -> Unit)?,
     inToolCall: Boolean,
 ) {
     val context = LocalContext.current
@@ -186,12 +189,12 @@ private fun MarkdownBlockView(
                 )
             }
         }
-        is MdBlock.CodeBlock -> BloomCodeBlockCard(block, inToolCall = inToolCall, onHoldCopy = onHoldCopy)
+        is MdBlock.CodeBlock -> BloomCodeBlockCard(block, inToolCall = inToolCall, onHoldCopy = onHoldCopy, onDoubleClick = onDoubleClick)
         is MdBlock.MathBlock -> MathBlockCard(block.latex, onHoldCopy = onHoldCopy)
-        is MdBlock.BlockQuote -> BlockQuoteCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
-        is MdBlock.ListBlock -> ListBlockView(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
+        is MdBlock.BlockQuote -> BlockQuoteCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
+        is MdBlock.ListBlock -> ListBlockView(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
         is MdBlock.Table -> TableCard(block, onOpenFile)
-        is MdBlock.Details -> DetailsBlockCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
+        is MdBlock.Details -> DetailsBlockCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
         is MdBlock.StandaloneImage -> MarkdownImageCard(block.alt, block.url, imageLoader, onDownloadUrl)
         MdBlock.ThematicBreak -> HorizontalDivider(
             modifier = Modifier.padding(vertical = 4.dp),
@@ -333,6 +336,7 @@ internal fun BloomCodeBlockCard(
     block: MdBlock.CodeBlock,
     inToolCall: Boolean = false,
     onHoldCopy: ((String) -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val bloom = LocalBloomColors.current
@@ -379,6 +383,7 @@ internal fun BloomCodeBlockCard(
                 interactionSource = interaction,
                 indication = null,
                 onClick = {},
+                onDoubleClick = onDoubleClick,
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     copyAction()
@@ -523,6 +528,7 @@ private fun BlockQuoteCard(
     onOpenFile: ((String) -> Unit)?,
     onDownloadUrl: ((String, String?) -> Unit)?,
     onHoldCopy: ((String) -> Unit)?,
+    onDoubleClick: (() -> Unit)?,
     inToolCall: Boolean,
 ) {
     val bloom = LocalBloomColors.current
@@ -566,7 +572,7 @@ private fun BlockQuoteCard(
                     }
                 }
                 block.blocks.forEach { inner ->
-                    MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
+                    MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
                 }
             }
         }
@@ -613,6 +619,7 @@ private fun ListBlockView(
     onOpenFile: ((String) -> Unit)?,
     onDownloadUrl: ((String, String?) -> Unit)?,
     onHoldCopy: ((String) -> Unit)?,
+    onDoubleClick: (() -> Unit)?,
     inToolCall: Boolean,
 ) {
     val bloom = LocalBloomColors.current
@@ -653,7 +660,7 @@ private fun ListBlockView(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     item.children.forEach { child ->
-                        MarkdownBlockView(child, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
+                        MarkdownBlockView(child, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
                     }
                 }
             }
@@ -668,6 +675,7 @@ private fun DetailsBlockCard(
     onOpenFile: ((String) -> Unit)?,
     onDownloadUrl: ((String, String?) -> Unit)?,
     onHoldCopy: ((String) -> Unit)?,
+    onDoubleClick: (() -> Unit)?,
     inToolCall: Boolean,
 ) {
     val bloom = LocalBloomColors.current
@@ -710,7 +718,7 @@ private fun DetailsBlockCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     block.blocks.forEach { inner ->
-                        MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
+                        MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
                     }
                 }
             }

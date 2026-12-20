@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -54,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -140,6 +142,7 @@ internal fun ChatScreen(
     onToggleArchive: (WorkspaceInfo) -> Unit,
     onSetReporting: (String, Boolean) -> Unit = { _, _ -> },
     onPromoteTask: (String, String) -> Unit = { _, _ -> },
+    onSentOverlayChange: (Boolean) -> Unit = {},
     onDownloadUrl: (String, String?) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
@@ -198,6 +201,13 @@ internal fun ChatScreen(
             chatViewModel.addAttachments(next)
             composerExpanded = true
         }
+    }
+
+    LaunchedEffect(showSentView) {
+        onSentOverlayChange(showSentView)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSentOverlayChange(false) }
     }
 
     val allMessages = workspace?.messages.orEmpty()
@@ -385,51 +395,57 @@ internal fun ChatScreen(
                                 var lastTime = down.uptimeMillis
                                 var speed = 0f
                                 var tipY = chatBounds.top + down.position.y
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) {
-                                        if (lockedLeft) {
-                                            val dist = swipeLeftDistancePx
-                                            if (SentPortalMath.committed(dist, stageWidthPx, speed, minFlickPx)) {
-                                                portalSnapshot = SentPortalSnapshot(
-                                                    fingerY = tipY,
-                                                    startPhase = SentPortalMath.pullPhase(dist, stageWidthPx),
-                                                    originRects = visibleUserRects.toMap(),
-                                                    chatBounds = chatBounds,
-                                                )
-                                                chatViewModel.setShowSentOverlay(true)
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            if (lockedLeft) {
+                                                val dist = swipeLeftDistancePx
+                                                if (SentPortalMath.committed(dist, stageWidthPx, speed, minFlickPx)) {
+                                                    val visibleRects = visibleUserRects.filterValues { r ->
+                                                        r.height > 0f && (chatBounds.height <= 0f || r.overlaps(chatBounds))
+                                                    }
+                                                    portalSnapshot = SentPortalSnapshot(
+                                                        fingerY = tipY,
+                                                        startPhase = SentPortalMath.pullPhase(dist, stageWidthPx),
+                                                        originRects = visibleRects,
+                                                        chatBounds = chatBounds,
+                                                    )
+                                                    chatViewModel.setShowSentOverlay(true)
+                                                }
+                                                swipeLeftDistancePx = 0f
                                             }
-                                            swipeLeftDistancePx = 0f
+                                            break
                                         }
-                                        break
-                                    }
-                                    val delta = change.positionChange()
-                                    if (!lockedLeft) {
-                                        if (change.isConsumed) break
-                                        totalDx += delta.x
-                                        totalDy += delta.y
-                                        if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
-                                        if (totalDx > slop) break // Right swipe belongs to ModalNavigationDrawer!
-                                        if (totalDx < -slop && abs(totalDx) > abs(totalDy) * 1.45f) {
-                                            lockedLeft = true
+                                        val delta = change.positionChange()
+                                        if (!lockedLeft) {
+                                            if (change.isConsumed) break
+                                            totalDx += delta.x
+                                            totalDy += delta.y
+                                            if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                                            if (totalDx > slop) break // Right swipe belongs to ModalNavigationDrawer!
+                                            if (totalDx < -slop && abs(totalDx) > abs(totalDy) * 1.45f) {
+                                                lockedLeft = true
+                                                change.consume()
+                                                swipeLeftDistancePx = (-totalDx - slop).coerceAtLeast(0f)
+                                                lastX = change.position.x
+                                                lastTime = change.uptimeMillis
+                                                tipY = chatBounds.top + change.position.y
+                                            }
+                                        } else {
                                             change.consume()
-                                            swipeLeftDistancePx = (-totalDx - slop).coerceAtLeast(0f)
+                                            val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
+                                            speed = (lastX - change.position.x) / dt
                                             lastX = change.position.x
                                             lastTime = change.uptimeMillis
                                             tipY = chatBounds.top + change.position.y
+                                            swipeLeftDistancePx = (swipeLeftDistancePx - delta.x).coerceAtLeast(0f)
                                         }
-                                    } else {
-                                        change.consume()
-                                        val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
-                                        speed = (lastX - change.position.x) / dt
-                                        lastX = change.position.x
-                                        lastTime = change.uptimeMillis
-                                        tipY = chatBounds.top + change.position.y
-                                        swipeLeftDistancePx = (swipeLeftDistancePx - delta.x).coerceAtLeast(0f)
                                     }
+                                } finally {
+                                    swipeLeftDistancePx = 0f
                                 }
-                                swipeLeftDistancePx = 0f
                             }
                         },
                 ) {
@@ -530,6 +546,9 @@ internal fun ChatScreen(
                                     itemsIndexed(messages, key = { _, it -> it.id }) { idx, msg ->
                                         when (msg.kind) {
                                             "user" -> {
+                                                DisposableEffect(msg.id) {
+                                                    onDispose { visibleUserRects.remove(msg.id) }
+                                                }
                                                 val morphCorner = lerp(7.dp, 24.dp, pullPhase)
                                                 UserMessageBubble(
                                                     message = msg,
@@ -707,9 +726,8 @@ internal fun ChatScreen(
                     if (idx >= 0) {
                         val targetItem = idx + if (workspace.hasMore) 1 else 0
                         val desiredTopInChat = (anchorScreenY - chatBounds.top).coerceAtLeast(0f)
-                        scope.launch {
-                            listState.scrollToItem(targetItem, scrollOffset = (-desiredTopInChat).toInt())
-                        }
+                        listState.scrollToItem(targetItem, scrollOffset = (-desiredTopInChat).toInt())
+                        withFrameNanos {}
                     }
                 },
                 onDismiss = {

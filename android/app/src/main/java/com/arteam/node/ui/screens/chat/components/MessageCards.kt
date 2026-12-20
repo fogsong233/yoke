@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -991,9 +992,11 @@ private fun BloomStepBox(
         TimelineEngine.stepSummary(counted)
     }
     val canDoubleTapCollapse = open && events.any { it.kind == "tool_use" || it.kind == "tool_result" }
-    val collapseAction = {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        toggled = false
+    val collapseAction = remember(haptic) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            toggled = false
+        }
     }
 
     val groupRadius by animateDpAsState(
@@ -1184,6 +1187,7 @@ private fun EventItemRow(
         bloom.mix(bloom.accent, bloom.pane, 0.03f)
     }
 
+    val latestDoubleTap by rememberUpdatedState(onDoubleTapCollapse)
     Surface(
         shape = shape,
         color = rowBg,
@@ -1191,8 +1195,8 @@ private fun EventItemRow(
             .fillMaxWidth()
             .then(
                 if (onDoubleTapCollapse != null) {
-                    Modifier.pointerInput(onDoubleTapCollapse) {
-                        detectTapGestures(onDoubleTap = { onDoubleTapCollapse() })
+                    Modifier.pointerInput(true) {
+                        detectTapGestures(onDoubleTap = { latestDoubleTap?.invoke() })
                     }
                 } else {
                     Modifier
@@ -1338,6 +1342,7 @@ private fun EventItemRow(
                         isMarkdown = ev.isMarkdown,
                         onOpenFile = onOpenFile,
                         onCopied = onCopied,
+                        onDoubleTapCollapse = onDoubleTapCollapse,
                     )
                 }
             } else {
@@ -1356,6 +1361,7 @@ private fun EventItemRow(
                             markdown = bodyText,
                             onOpenFile = onOpenFile,
                             onHoldCopy = onCopied,
+                            onDoubleClick = onDoubleTapCollapse,
                             selectable = false,
                             inToolCall = isToolUse,
                         )
@@ -1376,6 +1382,7 @@ private fun EventItemRow(
                             block = MdBlock.CodeBlock("diff", synthDiff),
                             inToolCall = true,
                             onHoldCopy = onCopied,
+                            onDoubleClick = onDoubleTapCollapse,
                         )
                     }
                 }
@@ -1391,6 +1398,7 @@ private fun EventItemRow(
                         isMarkdown = ev.toolResultIsMarkdown,
                         onOpenFile = onOpenFile,
                         onCopied = onCopied,
+                        onDoubleTapCollapse = onDoubleTapCollapse,
                     )
                 }
             }
@@ -1437,6 +1445,7 @@ private fun EventResultBody(
     isMarkdown: Boolean,
     onOpenFile: (String) -> Unit,
     onCopied: (String) -> Unit,
+    onDoubleTapCollapse: (() -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
     val clipped = if (text.length > 12_000) text.take(12_000) + "\n… (${text.length} chars)" else text
@@ -1446,6 +1455,7 @@ private fun EventResultBody(
                 markdown = clipped,
                 onOpenFile = onOpenFile,
                 onHoldCopy = onCopied,
+                onDoubleClick = onDoubleTapCollapse,
                 selectable = false,
                 inToolCall = true,
             )
@@ -1455,6 +1465,7 @@ private fun EventResultBody(
             block = MdBlock.CodeBlock("", clipped),
             inToolCall = true,
             onHoldCopy = onCopied,
+            onDoubleClick = onDoubleTapCollapse,
         )
     }
 }

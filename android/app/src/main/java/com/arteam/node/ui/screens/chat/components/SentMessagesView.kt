@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,7 +164,7 @@ internal fun SentMessagesView(
     liveChatUserRects: Map<String, Rect>,
     onLoadEarlier: () -> Unit,
     onRefresh: () -> Unit,
-    onAlignChatForJump: (msgId: String, anchorScreenY: Float) -> Unit,
+    onAlignChatForJump: suspend (msgId: String, anchorScreenY: Float) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -218,12 +219,14 @@ internal fun SentMessagesView(
 
     // Initial same-position scroll alignment + FLIP entrance choreography
     LaunchedEffect(Unit) {
+        val itemOffset = if (hasMore) 1 else 0
         if (portal != null && anchorId != null) {
             val idx = sentMessages.indexOfFirst { it.id == anchorId }
             val origin = portal.originRects[anchorId]
             if (idx >= 0 && origin != null) {
-                val estimatedHeaderPx = with(density) { 74.dp.toPx() }
-                val desiredTopInListPx = (origin.top - max(listBounds.top, estimatedHeaderPx)).coerceAtLeast(0f)
+                if (listBounds.top <= 0f) withFrameNanos {}
+                val listTopPx = if (listBounds.top > 0f) listBounds.top else portal.chatBounds.top
+                val desiredTopInListPx = (origin.top - listTopPx).coerceAtLeast(0f)
                 if (idx == 0 && desiredTopInListPx > 0f) {
                     landingTopDp = with(density) { desiredTopInListPx.toDp() } + 4.dp
                 }
@@ -231,10 +234,10 @@ internal fun SentMessagesView(
                     val remainingBelowPx = (portal.chatBounds.bottom - origin.bottom).coerceAtLeast(0f)
                     landingBottomDp = with(density) { remainingBelowPx.toDp() }.coerceAtLeast(96.dp)
                 }
-                listState.scrollToItem(idx, scrollOffset = (-desiredTopInListPx).toInt())
+                listState.scrollToItem(idx + itemOffset, scrollOffset = (-desiredTopInListPx).toInt())
             }
         } else if (sentMessages.isNotEmpty()) {
-            listState.scrollToItem(sentMessages.lastIndex)
+            listState.scrollToItem(sentMessages.lastIndex + itemOffset)
         }
         launch { bgAlpha.animateTo(1f, tween(250)) }
         launch { headerProgress.animateTo(1f, tween(340, easing = SentFlipOpenEase)) }
@@ -261,15 +264,17 @@ internal fun SentMessagesView(
         if (returningId != null || dismissingRight) return
         val origin = cardRects[msgId]
         if (origin == null) {
-            onAlignChatForJump(msgId, listBounds.top + 80f)
-            onDismiss()
+            scope.launch {
+                onAlignChatForJump(msgId, (if (listBounds.top > 0f) listBounds.top else (portal?.chatBounds?.top ?: 0f)) + 80f)
+                onDismiss()
+            }
             return
         }
         returningId = msgId
         returningOriginRect = origin
-        // Step A: Immediately align underlying Chat LazyColumn so msgId's bubble lands at origin.top!
-        onAlignChatForJump(msgId, origin.top)
         scope.launch {
+            // Step A: Align underlying Chat LazyColumn & wait one frame so fresh bubble rect is measured before FLIP!
+            onAlignChatForJump(msgId, origin.top)
             returnProgress.animateTo(1f, tween(310, easing = SentFlipReturnEase))
             onDismiss()
         }
@@ -331,44 +336,47 @@ internal fun SentMessagesView(
                     var lastX = down.position.x
                     var lastTime = down.uptimeMillis
                     var speed = 0f
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            if (lockedRight) {
-                                val dist = dragDistancePx
-                                if (SentPortalMath.committed(dist, viewWidthPx, speed, minFlickPx)) {
-                                    triggerCloseRight()
-                                } else {
-                                    dragDistancePx = 0f
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (lockedRight) {
+                                    val dist = dragDistancePx
+                                    if (SentPortalMath.committed(dist, viewWidthPx, speed, minFlickPx)) {
+                                        triggerCloseRight()
+                                    } else {
+                                        dragDistancePx = 0f
+                                    }
                                 }
+                                break
                             }
-                            break
-                        }
-                        val delta = change.positionChange()
-                        if (!lockedRight) {
-                            if (change.isConsumed) break
-                            totalDx += delta.x
-                            totalDy += delta.y
-                            if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
-                            if (totalDx < -slop) break
-                            if (totalDx > slop && abs(totalDx) > abs(totalDy) * 1.45f) {
-                                lockedRight = true
+                            val delta = change.positionChange()
+                            if (!lockedRight) {
+                                if (change.isConsumed) break
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                                if (totalDx < -slop) break
+                                if (totalDx > slop && abs(totalDx) > abs(totalDy) * 1.45f) {
+                                    lockedRight = true
+                                    change.consume()
+                                    dragDistancePx = (totalDx - slop).coerceAtLeast(0f)
+                                    lastX = change.position.x
+                                    lastTime = change.uptimeMillis
+                                }
+                            } else {
                                 change.consume()
-                                dragDistancePx = (totalDx - slop).coerceAtLeast(0f)
+                                val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
+                                speed = (change.position.x - lastX) / dt
                                 lastX = change.position.x
                                 lastTime = change.uptimeMillis
+                                dragDistancePx = (dragDistancePx + delta.x).coerceAtLeast(0f)
                             }
-                        } else {
-                            change.consume()
-                            val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
-                            speed = (change.position.x - lastX) / dt
-                            lastX = change.position.x
-                            lastTime = change.uptimeMillis
-                            dragDistancePx = (dragDistancePx + delta.x).coerceAtLeast(0f)
                         }
+                    } finally {
+                        if (!dismissingRight) dragDistancePx = 0f
                     }
-                    if (!dismissingRight) dragDistancePx = 0f
                 }
             },
     ) {

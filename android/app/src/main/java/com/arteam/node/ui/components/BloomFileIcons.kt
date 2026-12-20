@@ -145,7 +145,7 @@ internal fun BloomFileIcon(
             val s = this.size.minDimension / 24f
             // Crisp document page with dog-ear fold
             val page = Path().apply {
-                moveTo(4.5f * s, 2.5f * s)
+                moveTo(6.5f * s, 2.5f * s)
                 lineTo(14.5f * s, 2.5f * s)
                 lineTo(19.8f * s, 7.8f * s)
                 lineTo(19.8f * s, 19.5f * s)
