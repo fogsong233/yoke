@@ -234,6 +234,8 @@ export function useComposerController(
   const filteredCmds = (missingDevice ? [] : (device?.commands ?? server.commands)).filter((cmd) =>
     command ? cmd.name.toLowerCase().startsWith(command.query.toLowerCase()) : false,
   );
+  const mentionIdx = Math.min(mention?.index ?? 0, Math.max(0, mentionAgents.length - 1));
+  const cmdIdx = Math.min(command?.index ?? 0, Math.max(0, filteredCmds.length - 1));
   const applyCommand = useCallback(
     (name: string) => {
       setText(`/${name} `);
@@ -374,10 +376,16 @@ export function useComposerController(
     if (isImeKeyEvent(event, composing.current, compositionEndedAt.current)) return;
     if (
       command &&
-      complete(event, command, filteredCmds, setCommand, ({ name }) => applyCommand(name))
+      complete(event, { ...command, index: cmdIdx }, filteredCmds, setCommand, ({ name }) =>
+        applyCommand(name),
+      )
     )
       return;
-    if (mention && complete(event, mention, mentionAgents, setMention, applyMention)) return;
+    if (
+      mention &&
+      complete(event, { ...mention, index: mentionIdx }, mentionAgents, setMention, applyMention)
+    )
+      return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submit();
@@ -408,12 +416,12 @@ export function useComposerController(
     askAbout,
     askLead,
     mentionQuery: mention?.query ?? null,
-    mentionIdx: mention?.index ?? 0,
+    mentionIdx,
     mentionAgents,
     applyMention,
     mentionTarget,
     cmdQuery: command?.query ?? null,
-    cmdIdx: command?.index ?? 0,
+    cmdIdx,
     filteredCmds,
     applyCommand,
     messageAgent,

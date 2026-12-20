@@ -475,6 +475,25 @@ it("attaches pasted images and preserves queue, per-agent stop and stop-all acti
   ]);
 });
 
+it("completes a mention at the caret and clamps command selection after choices disappear", async () => {
+  const { receive, frames } = await boot([workspace({ agents: [architect, builder] })]);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  fireEvent.change(input, {
+    target: { value: "Ask @Bui about tests", selectionStart: 8, selectionEnd: 8 },
+  });
+  fireEvent.keyDown(input, { key: "Tab" });
+  expect(input.value).toBe("Ask @Builder about tests");
+  fireEvent.change(input, { target: { value: "/c" } });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  receive({
+    type: "commands_update",
+    commands: [{ name: "clear", description: "", argumentHint: "" }],
+  });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input.value).toBe("/clear ");
+  expect(frames("send_message")).toHaveLength(0);
+});
+
 it("opens and switches Board, Agents and Tasks, and dispatches live member and project operations", async () => {
   const { frames } = await boot(
     [
