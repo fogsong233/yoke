@@ -22,6 +22,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AlignmentReviewTest {
+    private val originalLocale = java.util.Locale.getDefault()
+
+    @org.junit.Before fun useEnglishLabels() = java.util.Locale.setDefault(java.util.Locale.US)
+    @org.junit.After fun restoreLocale() = java.util.Locale.setDefault(originalLocale)
+
     private val ws = WorkspaceInfo("w", "Work", "p", "h", messagesLoaded = true)
     private val first = AgentInfo("a", "First", "model", "", "", busy = true)
     private val second = first.copy(id = "b", name = "Second")

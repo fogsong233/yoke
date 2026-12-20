@@ -1,5 +1,6 @@
 package com.arteam.node.ui.components
 
+import com.arteam.node.UiText
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
@@ -105,7 +106,7 @@ internal fun PdfViewerPane(
                 runCatching { file.delete() }
             }
         }.onFailure {
-            error = it.message ?: "无法解析 PDF 文件"
+            error = it.message ?: UiText.cannot_open_pdf
         }
     }
 
@@ -160,7 +161,7 @@ internal fun PdfViewerPane(
                 ) {
                     Image(
                         bitmap = pageBitmap!!.asImageBitmap(),
-                        contentDescription = "PDF 第 ${pageIndex + 1} 页",
+                        contentDescription = UiText.pdf_page(pageIndex + 1),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
@@ -189,7 +190,7 @@ internal fun PdfViewerPane(
                             onClick = { pageIndex-- },
                             modifier = Modifier.size(38.dp),
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.NavigateBefore, contentDescription = "上一页")
+                            Icon(Icons.AutoMirrored.Rounded.NavigateBefore, contentDescription = UiText.previous_page)
                         }
                         Spacer(Modifier.width(16.dp))
                         Text(
@@ -203,7 +204,7 @@ internal fun PdfViewerPane(
                             onClick = { pageIndex++ },
                             modifier = Modifier.size(38.dp),
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.NavigateNext, contentDescription = "下一页")
+                            Icon(Icons.AutoMirrored.Rounded.NavigateNext, contentDescription = UiText.next_page)
                         }
                     }
                 }

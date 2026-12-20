@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.UiText
 import com.arteam.node.ui.screens.chat.stopActions
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -109,6 +110,7 @@ internal fun ChatComposer(
     onQueue: () -> Unit = onSend,
     onStop: (String?) -> Unit,
     modifier: Modifier = Modifier,
+    inputTransition: Modifier = Modifier,
 ) {
     val bloom = LocalBloomColors.current
     val haptic = LocalHapticFeedback.current
@@ -140,6 +142,7 @@ internal fun ChatComposer(
         contentAlignment = Alignment.BottomEnd,
     ) {
         AnimatedContent(
+            modifier = inputTransition,
             targetState = forceExpanded,
             transitionSpec = {
                 if (targetState) {
@@ -401,9 +404,9 @@ internal fun ChatComposer(
                                 ) {
                                     if (draft.isEmpty()) {
                                         val hint = when {
-                                            memberAgent != null -> "Message"
-                                            targetAgent != null -> "${if (busy) "To" else "Message"} ${targetAgent.name}"
-                                            else -> "Message, or / for commands"
+                                            memberAgent != null -> UiText.message
+                                            targetAgent != null -> if (busy) UiText.to_agent(targetAgent.name) else UiText.message_agent(targetAgent.name)
+                                            else -> UiText.message_or_for_commands
                                         }
                                         Text(hint, maxLines = 1, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp), color = bloom.mute)
                                     }
@@ -422,12 +425,12 @@ internal fun ChatComposer(
 
                                 val canSend = hasContent && !sending
                                 if (busy) {
-                                    ComposerAction("queue", "Queue · 等当前回复结束再发送",
+                                    ComposerAction("queue", UiText.queue_send_after_the_current_response,
                                         if (canSend) bloom.ink.copy(alpha = .08f) else Color.Transparent,
                                         if (canSend) bloom.ink else bloom.mute, canSend, 36,
                                         Modifier.padding(end = 4.dp, bottom = 4.dp), onQueue)
                                 }
-                                ComposerAction("send", if (busy) "Steer · 立即补充到当前任务" else "Send · 立即发送",
+                                ComposerAction("send", if (busy) UiText.steer_add_to_the_current_task_now else UiText.send_send_immediately,
                                     if (canSend) bloom.accent else Color.Transparent,
                                     if (canSend) bloom.on else bloom.mute, canSend, 44) {
                                     if (busy) onSteer() else onSend()

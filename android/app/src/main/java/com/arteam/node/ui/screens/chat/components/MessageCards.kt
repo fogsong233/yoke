@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.UiText
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -10,6 +11,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -134,7 +137,7 @@ internal fun StartEmptyStage(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = if (connected) "选择已有会话，或直接开启一个新任务" else "正在连接 Center…",
+            text = if (connected) UiText.select_a_session_or_start_a_task else UiText.connecting_to_center,
             style = MaterialTheme.typography.bodyMedium,
             color = bloom.dim,
         )
@@ -146,15 +149,15 @@ internal fun StartEmptyStage(
             BloomStartEntryCard(
                 shape = BloomShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 7.dp, bottomEnd = 7.dp),
                 iconName = "conversation",
-                title = "New conversation",
-                subtitle = "快速提问或让任意在线设备执行任务",
+                title = UiText.new_conversation,
+                subtitle = UiText.ask_a_question_or_run_a_task,
                 onClick = onNewChat,
             )
             BloomStartEntryCard(
                 shape = BloomShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
                 iconName = "project",
-                title = "New project",
-                subtitle = "绑定代码仓库、任务看板与多 Agent 协作",
+                title = UiText.new_project,
+                subtitle = UiText.connect_a_repository_shared_board_and_agents,
                 onClick = onNewProject,
             )
         }
@@ -165,7 +168,7 @@ internal fun StartEmptyStage(
             color = bloom.soft,
         ) {
             Text(
-                text = "Workspaces",
+                text = UiText.workspaces,
                 style = MaterialTheme.typography.labelLarge,
                 color = bloom.dim,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -320,7 +323,7 @@ internal fun UserMessageBubble(
                     }
                     if (message.timestamp > 0L) {
                         Spacer(Modifier.width(8.dp))
-                        Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = "Message actions", onClick = onMessageActions), style = MaterialTheme.typography.labelSmall, color = bloom.mute)
+                        Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = UiText.message_actions, onClick = onMessageActions), style = MaterialTheme.typography.labelSmall, color = bloom.mute)
                     }
                 }
                 message.forwardRef?.let { ForwardQuoteBar(it, onSelSurface = false) }
@@ -393,7 +396,7 @@ internal fun UserMessageBubble(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BloomArtIcon("alarm", size = 13.dp, tint = bloom.selink)
                         Text(
-                            text = if (message.steering) "steering" else "queued",
+                            text = UiText.state(if (message.steering) "steering" else "queued"),
                             style = MaterialTheme.typography.labelSmall,
                             color = bloom.selink.copy(alpha = 0.85f),
                         )
@@ -425,8 +428,8 @@ internal fun UserMessageBubble(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("You", fontSize = 11.sp, color = bloom.dim)
-                Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = "Message actions", onClick = onMessageActions), fontSize = 11.sp, color = bloom.dim)
+                Text(UiText.you, fontSize = 11.sp, color = bloom.dim)
+                Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = UiText.message_actions, onClick = onMessageActions), fontSize = 11.sp, color = bloom.dim)
             }
         }
     }
@@ -588,7 +591,7 @@ internal fun AgentMessageCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     BloomSprite(
-                        agentName = agent?.name ?: "Agent",
+                        agentName = agent?.name ?: UiText.agent,
                         avatar = agent?.avatar,
                         phase = spritePhase,
                         size = 40.dp,
@@ -600,7 +603,7 @@ internal fun AgentMessageCard(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Text(
-                            text = agent?.name ?: "Agent",
+                            text = agent?.name ?: UiText.agent,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.2).sp,
@@ -609,7 +612,7 @@ internal fun AgentMessageCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (message.timestamp > 0L) {
-                            Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = "Message actions", onClick = onMessageActions), fontSize = 11.5.sp, color = bloom.mute)
+                            Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = UiText.message_actions, onClick = onMessageActions), fontSize = 11.5.sp, color = bloom.mute)
                         }
                     }
                     HeaderMetaRow(
@@ -643,7 +646,7 @@ internal fun AgentMessageCard(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 if (message.timestamp > 0L) {
-                    Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = "Message actions", onClick = onMessageActions), fontSize = 11.5.sp, color = bloom.mute)
+                    Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = UiText.message_actions, onClick = onMessageActions), fontSize = 11.5.sp, color = bloom.mute)
                 }
                 Box(Modifier.weight(1f)) {
                     HeaderMetaRow(
@@ -688,70 +691,76 @@ internal fun AgentMessageCard(
 
         // Interleaved text + TimelineBlocks by `contentOffset`!
         if (segments.isNotEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                segments.forEachIndexed { segIdx, seg ->
-                    if (seg.text.isNotEmpty()) {
-                        val isErrorBody = message.status == MessageStatus.ERROR && segIdx == segments.lastIndex
-                        if (isErrorBody) {
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(BloomShape(20.dp)),
-                                shape = BloomShape(20.dp),
-                                color = bloom.mix(bloom.error, bloom.pane, 0.12f),
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                                    MarkdownView(
-                                        markdown = seg.text,
-                                        imageLoader = imageLoader,
-                                        onOpenFile = onOpenFile,
-                                        onDownloadUrl = onDownloadUrl,
-                                        onHoldCopy = onCopied,
-                                    )
+            SelectionContainer {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    segments.forEachIndexed { segIdx, seg ->
+                        if (seg.text.isNotEmpty()) {
+                            val isErrorBody = message.status == MessageStatus.ERROR && segIdx == segments.lastIndex
+                            if (isErrorBody) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(BloomShape(20.dp)),
+                                    shape = BloomShape(20.dp),
+                                    color = bloom.mix(bloom.error, bloom.pane, 0.12f),
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                        MarkdownView(
+                                            markdown = seg.text,
+                                            selectable = false,
+                                            imageLoader = imageLoader,
+                                            onOpenFile = onOpenFile,
+                                            onDownloadUrl = onDownloadUrl,
+                                            onHoldCopy = onCopied,
+                                        )
+                                    }
                                 }
-                            }
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 2.dp),
-                            ) {
-                                CompositionLocalProvider(LocalContentColor provides bloom.ink) {
-                                    MarkdownView(
-                                        markdown = seg.text,
-                                        imageLoader = imageLoader,
-                                        onOpenFile = onOpenFile,
-                                        onDownloadUrl = onDownloadUrl,
-                                        onHoldCopy = onCopied,
-                                    )
-                                }
-                                if (streaming && segIdx == segments.lastIndex && !thinkingLive) {
-                                    Spacer(Modifier.height(4.dp))
-                                    StreamingCursor()
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 2.dp),
+                                ) {
+                                    CompositionLocalProvider(LocalContentColor provides bloom.ink) {
+                                        MarkdownView(
+                                            markdown = seg.text,
+                                            selectable = false,
+                                            imageLoader = imageLoader,
+                                            onOpenFile = onOpenFile,
+                                            onDownloadUrl = onDownloadUrl,
+                                            onHoldCopy = onCopied,
+                                        )
+                                    }
+                                    if (streaming && segIdx == segments.lastIndex && !thinkingLive) {
+                                        Spacer(Modifier.height(4.dp))
+                                        StreamingCursor()
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    val hasLiveHere = segIdx == liveAt && thinkingLive
-                    if (seg.events.isNotEmpty() || hasLiveHere) {
-                        TimelineBlockList(
-                            events = seg.events,
-                            liveText = if (hasLiveHere) message.liveThinking else null,
-                            liveSince = if (hasLiveHere) message.liveThinkingSince else null,
-                            turnRunning = streaming,
-                            summarized = message.isSummary,
-                            workspaceNameOf = workspaceNameOf,
-                            onOpenFile = onOpenFile,
-                            onOpenWorkspace = onOpenWorkspace,
-                            onLoadDetails = onLoadDetails,
-                            onLoadSubagent = onLoadSubagent,
-                            onCancelSubagent = onCancelSubagent,
-                            onCopied = onCopied,
-                        )
+                        val hasLiveHere = segIdx == liveAt && thinkingLive
+                        if (seg.events.isNotEmpty() || hasLiveHere) {
+                            DisableSelection {
+                                TimelineBlockList(
+                                    events = seg.events,
+                                    liveText = if (hasLiveHere) message.liveThinking else null,
+                                    liveSince = if (hasLiveHere) message.liveThinkingSince else null,
+                                    turnRunning = streaming,
+                                    summarized = message.isSummary,
+                                    workspaceNameOf = workspaceNameOf,
+                                    onOpenFile = onOpenFile,
+                                    onOpenWorkspace = onOpenWorkspace,
+                                    onLoadDetails = onLoadDetails,
+                                    onLoadSubagent = onLoadSubagent,
+                                    onCancelSubagent = onCancelSubagent,
+                                    onCopied = onCopied,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -767,7 +776,7 @@ internal fun AgentMessageCard(
         }
 
         if (!streaming && message.status == MessageStatus.ERROR) {
-            StatusPill("Error", bloom.mix(bloom.error, bloom.pane, 0.15f), bloom.error)
+            StatusPill(UiText.error, bloom.mix(bloom.error, bloom.pane, 0.15f), bloom.error)
         }
     }
 }
@@ -789,7 +798,7 @@ private fun HeaderMetaRow(
     ) {
         if (!effort.isNullOrBlank()) {
             Text(
-                text = effort,
+                text = UiText.state(effort),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = bloom.strong,
@@ -993,7 +1002,7 @@ private fun BloomStepBox(
                         ) {
                             BloomActivityGlyph(phase = BloomPhase.THINKING, size = 15.dp, tint = bloom.accent)
                             Text(
-                                text = "Thinking · ${liveSecs}s",
+                                text = UiText.thinking_s(liveSecs),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = bloom.strong,
@@ -1099,14 +1108,14 @@ private fun EventItemRow(
     val chipText = when {
         toolName != null -> TimelineEngine.chipLabelFor(toolName)
         ev.kind == "thinking" -> buildString {
-            append(if (ev.durationMs != null) "Thought for ${TimelineEngine.formatRunTime(ev.durationMs)}" else "Thinking")
+            append(if (ev.durationMs != null) UiText.thought_for(TimelineEngine.formatRunTime(ev.durationMs)) else UiText.thinking)
             ev.tokens?.takeIf { it > 0L }?.let { tok ->
                 val s = if (tok < 1000L) "$tok" else String.format(Locale.US, "%.1fk", tok / 1000.0)
-                append(" · $s tokens")
+                append(UiText.tokens(s))
             }
         }
-        ev.kind == "tool_result" -> "Result"
-        ev.kind == "error" -> "Error"
+        ev.kind == "tool_result" -> UiText.result
+        ev.kind == "error" -> UiText.error
         else -> ev.kind
     }
 
@@ -1203,7 +1212,7 @@ private fun EventItemRow(
 
                 if (hasHiddenBody) {
                     EventInlinePill(
-                        label = if (bodyOpen) "Hide" else "Details",
+                        label = if (bodyOpen) UiText.hide_label else UiText.details,
                         active = bodyOpen,
                         onClick = {
                             if (summarized) onLoadDetails()
@@ -1214,7 +1223,7 @@ private fun EventItemRow(
 
                 if (isResult || hasResult) {
                     EventInlinePill(
-                        label = (if (resultOpen) "Hide result" else "Result") + " · ${TimelineEngine.formatCharCount(resultLen)}",
+                        label = (if (resultOpen) UiText.hide_result else UiText.result) + " · ${TimelineEngine.formatCharCount(resultLen)}",
                         active = resultOpen,
                         isError = isError,
                         onClick = {
@@ -1241,8 +1250,8 @@ private fun EventItemRow(
                             onDoubleClick = onDoubleTapCollapse,
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                copyToClipboard(context, "Command", summary)
-                                onCopied("Copied")
+                                copyToClipboard(context, UiText.command, summary)
+                                onCopied(UiText.copied_label)
                             },
                         )
                         .padding(vertical = 2.dp),
@@ -1273,7 +1282,7 @@ private fun EventItemRow(
                     color = bloom.soft,
                 ) {
                     Text(
-                        text = "${TimelineEngine.formatCharCount(missingLen)} · tap to load",
+                        text = UiText.tap_to_load(TimelineEngine.formatCharCount(missingLen)),
                         fontSize = 12.sp,
                         color = bloom.dim,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1399,7 +1408,7 @@ private fun EventResultBody(
     onDoubleTapCollapse: (() -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
-    val clipped = if (text.length > 12_000) text.take(12_000) + "\n… (${text.length} chars)" else text
+    val clipped = if (text.length > 12_000) text.take(12_000) + UiText.n_chars(text.length) else text
     if (isMarkdown) {
         CompositionLocalProvider(LocalContentColor provides bloom.ink) {
             MarkdownView(
@@ -1439,7 +1448,7 @@ private fun LiveThinkingRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 BloomActivityGlyph(phase = BloomPhase.THINKING, size = 16.dp, tint = bloom.accent)
                 Text(
-                    text = "Thinking · ${secs}s",
+                    text = UiText.thinking_s(secs),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = bloom.strong,
@@ -1499,20 +1508,20 @@ private fun SubAgentItem(
             val textN = allInner.count { it.kind == "text" }
             val nestedN = TimelineEngine.foldSubagents(allInner).size
             listOfNotNull(
-                if (thinkN > 0) "$thinkN thinking" else null,
-                if (toolN > 0) "$toolN tool(s)" else null,
-                if (textN > 0) "$textN text" else null,
-                if (nestedN > 0) "$nestedN subagent(s)" else null,
+                if (thinkN > 0) UiText.thinking_label(thinkN) else null,
+                if (toolN > 0) UiText.tool_s(toolN) else null,
+                if (textN > 0) UiText.text(textN) else null,
+                if (nestedN > 0) UiText.subagent_s(nestedN) else null,
             ).joinToString(" · ")
         } else if (totalCount > 0) {
-            "$totalCount event(s)"
+            UiText.event_s(totalCount)
         } else {
             ""
         }
     }
     val ranMs = sa.durationMs ?: if (isRunning) null else sa.usage?.durationMs
-    val usageStr = sa.usage?.let { "${Math.round(it.totalTokens / 1000.0)}k tokens · ${it.toolUses} tools" }
-    val subtitle = sa.description.ifBlank { if (isRunning && !sa.lastTool.isNullOrBlank()) "using ${sa.lastTool}" else "" }
+    val usageStr = sa.usage?.let { UiText.k_tokens_tools(Math.round(it.totalTokens / 1000.0), it.toolUses) }
+    val subtitle = sa.description.ifBlank { if (isRunning && !sa.lastTool.isNullOrBlank()) UiText.using(sa.lastTool) else "" }
 
     val cardRadius by animateDpAsState(
         targetValue = if (open) 24.dp else 18.dp,
@@ -1562,7 +1571,7 @@ private fun SubAgentItem(
                         }
                     }
                     Text(
-                        text = sa.agentType?.ifBlank { "Agent" } ?: "Agent",
+                        text = sa.agentType?.ifBlank { UiText.agent } ?: UiText.agent,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = bloom.ink,
@@ -1580,7 +1589,7 @@ private fun SubAgentItem(
                             color = bloom.pane,
                         ) {
                             Text(
-                                text = "Cancel",
+                                text = UiText.cancel,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = bloom.error,
@@ -1624,7 +1633,7 @@ private fun SubAgentItem(
                     }
                     if (needsLoad || (sa.prompt == null && sa.hasPrompt) || (sa.summary == null && sa.summaryLength != null)) {
                         Text(
-                            text = "Loading…",
+                            text = UiText.loading_label,
                             fontSize = 12.sp,
                             color = bloom.mute,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1771,7 +1780,7 @@ internal fun BannerItem(
                     color = bloom.pane,
                 ) {
                     Text(
-                        text = if (open) "Less" else "More",
+                        text = if (open) UiText.less else UiText.more,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = bloom.strong,
@@ -1901,7 +1910,7 @@ private fun PanelActionItem(
                     color = bloom.pane,
                 ) {
                     Text(
-                        text = if (open) "Less" else "More",
+                        text = if (open) UiText.less else UiText.more,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = bloom.strong,
@@ -1935,7 +1944,7 @@ private fun WaitingIndicator(progressKey: String, immediate: Boolean) {
     ) {
         BloomActivityGlyph(phase = BloomPhase.WAITING, size = 16.dp, tint = bloom.dim)
         Text(
-            text = "Waiting for the model · ${waitedMs / 1000L}s",
+            text = UiText.waiting_for_the_model_s(waitedMs / 1000L),
             fontSize = 12.5.sp,
             color = bloom.dim,
         )
@@ -1972,9 +1981,9 @@ internal fun formatRelativeTime(tsMs: Long, nowMs: Long = System.currentTimeMill
     val diffSec = ((nowMs - tsMs) / 1000L).coerceAtLeast(0L)
     return when {
         diffSec < 60L -> "now"
-        diffSec < 3600L -> "${diffSec / 60}m"
-        diffSec < 86400L -> "${diffSec / 3600}h"
-        diffSec < 86400L * 30L -> "${diffSec / 86400}d"
+        diffSec < 3600L -> UiText.m(diffSec / 60)
+        diffSec < 86400L -> UiText.h(diffSec / 3600)
+        diffSec < 86400L * 30L -> UiText.d(diffSec / 86400)
         else -> SimpleDateFormat("M/d", Locale.getDefault()).format(Date(tsMs))
     }
 }
@@ -1983,7 +1992,7 @@ internal fun formatDuration(ms: Long): String {
     val sec = ms / 1000L
     return when {
         sec < 60L -> "${sec}s"
-        sec < 3600L -> "${sec / 60}m${sec % 60}s"
-        else -> "${sec / 3600}h${(sec % 3600) / 60}m"
+        sec < 3600L -> UiText.m_s(sec / 60, sec % 60)
+        else -> UiText.h_m(sec / 3600, (sec % 3600) / 60)
     }
 }

@@ -44,7 +44,7 @@ internal class DeviceSetupGuide(private val activity: Activity) {
 
     val developerHint: String?
         get() = if (Build.VERSION.SDK_INT >= 34) {
-            "若系统反复终止 Codex，可在开发者选项中查找「停用子进程限制」。菜单由设备厂商提供。"
+            UiText.if_android_keeps_stopping_codex_check_disable
         } else null
 
     private fun open(vararg intents: Intent) {
@@ -56,6 +56,6 @@ internal class DeviceSetupGuide(private val activity: Activity) {
                 continue
             }
         }
-        Toast.makeText(activity, "此设备没有对应的设置入口", Toast.LENGTH_SHORT).show()
+        Toast.makeText(activity, UiText.this_setting_is_unavailable_on_this_device, Toast.LENGTH_SHORT).show()
     }
 }

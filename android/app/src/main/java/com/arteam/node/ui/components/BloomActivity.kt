@@ -33,7 +33,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -256,7 +256,8 @@ internal fun BloomModelMeter(
         if (shortModel != null) {
             Text(
                 text = shortModel,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
                 color = bloom.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -265,14 +266,14 @@ internal fun BloomModelMeter(
         if (ratio != null) {
             val pct = (ratio * 100f).roundToInt()
             val fillColor = when {
-                ratio >= 0.90f -> bloom.error.copy(alpha = 0.28f)
-                ratio >= 0.72f -> bloom.warning.copy(alpha = 0.28f)
-                else -> bloom.sel
+                pct >= 90 -> bloom.mix(bloom.error, bloom.pane, .24f)
+                pct >= 70 -> bloom.mix(bloom.warning, bloom.pane, .22f)
+                else -> bloom.mix(bloom.sel, bloom.soft, .78f)
             }
             val textColor = when {
-                ratio >= 0.90f -> bloom.error
-                ratio >= 0.72f -> bloom.warning
-                else -> bloom.selink
+                pct >= 90 -> bloom.error
+                pct >= 70 -> bloom.warning
+                else -> bloom.strong
             }
             Box(
                 modifier = Modifier
@@ -281,16 +282,17 @@ internal fun BloomModelMeter(
                     .drawBehind {
                         drawRect(
                             color = fillColor,
-                            size = Size(size.width * ratio, size.height),
+                            size = Size(size.width * pct / 100f, size.height),
                         )
                     }
-                    .padding(horizontal = 7.dp, vertical = 1.5.dp),
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
             ) {
                 Text(
                     text = "$pct%",
-                    fontSize = 10.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum", fontSize = 11.5.sp, lineHeight = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
                     color = textColor,
                 )
             }

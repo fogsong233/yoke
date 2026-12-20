@@ -1,5 +1,6 @@
 package com.arteam.node.data.auth
 
+import com.arteam.node.UiText
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,14 +18,16 @@ internal enum class BloomTone(val index: Int, val label: String, val swatchHex: 
     }
 }
 
-internal enum class ThemeMode(val wire: String, val label: String) {
-    SYSTEM("system", "跟随系统"),
-    LIGHT("light", "浅色"),
-    DARK("dark", "深色");
+internal enum class ThemeMode(val wire: String, private val display: () -> String) {
+    SYSTEM("system", { UiText.system }),
+    LIGHT("light", { UiText.light }),
+    DARK("dark", { UiText.dark });
 
     companion object {
         fun parse(value: String?) = entries.firstOrNull { it.wire == value } ?: DARK
     }
+
+    val label get() = display()
 }
 
 internal data class AppearancePrefs(

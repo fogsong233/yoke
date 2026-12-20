@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsPresentationTest {
+    private val previousLocale = java.util.Locale.getDefault()
+
+    @org.junit.Before fun chineseLabels() = java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
+    @org.junit.After fun restoreLocale() = java.util.Locale.setDefault(previousLocale)
+
+    @Test fun switchingLanguageUpdatesMenusAndCachedEnums() {
+        assertEquals(listOf("复制", "引用", "全选", "复制全部"),
+            listOf(UiText.copy, UiText.quote, UiText.select_all, UiText.copy_all))
+        assertEquals("已在线", CenterPhase.ONLINE.label)
+        java.util.Locale.setDefault(java.util.Locale.US)
+        assertEquals(listOf("Copy", "Quote", "Select all", "Copy all"),
+            listOf(UiText.copy, UiText.quote, UiText.select_all, UiText.copy_all))
+        assertEquals("Online", CenterPhase.ONLINE.label)
+        assertEquals("Auto · 用户模型", UiText.auto("用户模型"))
+    }
+
     private val catalog = CodexCatalog(
         CodexAccount("chatgpt", "test@example.org", "plus"),
         listOf(

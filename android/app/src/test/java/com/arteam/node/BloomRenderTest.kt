@@ -15,6 +15,8 @@ import com.arteam.node.ui.screens.chat.ChatScreen
 import com.arteam.node.ui.screens.surface.deviceRoots
 import com.arteam.node.ui.screens.chat.presenceAgents
 import com.arteam.node.ui.screens.chat.presenceLabels
+import com.arteam.node.ui.screens.chat.additionalAgents
+import com.arteam.node.ui.screens.files.*
 import com.arteam.node.ui.screens.chat.components.SentMessagesView
 import com.arteam.node.ui.screens.chat.components.SentPortalSnapshot
 import androidx.compose.ui.geometry.Rect
@@ -300,13 +302,32 @@ class BloomRenderTest {
         val waiting = agent.copy(id = "idle", state = RunState.WAITING)
         val thread = ws.copy(agents = listOf(waiting, active))
         assertEquals(listOf(active), thread.presenceAgents())
-        assertEquals(listOf("Working", "Waiting"), thread.presenceLabels(null, true))
+        assertEquals(listOf("Working", "Waiting", agent.model), thread.presenceLabels(null, true))
         assertEquals(listOf(agent.model), ws.presenceLabels(null, true))
         val host = state.copy(workspaces = listOf(ws.copy(cwd = "/repo"), ws.copy(id = "folder", cwd = "/folder"),
             ws.copy(id = "other", hostId = "other"), ws.copy(id = "task", task = true)))
-        assertEquals(setOf("folder", "p"), host.deviceRoots("pc").map { it.id }.toSet())
+        assertEquals(setOf("folder", "p"), host.deviceRoots("pc").filterNot { it.device }.map { it.id }.toSet())
         assertTrue(host.deviceRoots("other").isEmpty())
         assertTrue(host.copy(connected = false).deviceRoots("pc").isEmpty())
+    }
+
+    @Test fun devicePathsKeepTheirRoots() {
+        assertEquals(listOf("/", "/tmp", "/tmp/a"), pathTrail("/tmp/a"))
+        assertEquals(listOf("D:/", "D:/src"), pathTrail(devicePath("D:\\src\\")))
+        assertEquals(listOf("~", "~/子目录"), pathTrail("~/子目录"))
+        assertEquals("D:/folder", childPath("D:/", "folder"))
+        assertEquals("/file", childPath("/", "file"))
+        val host = state.copy(workspaces = listOf(ws.copy(cwd = "D:/repo")))
+        assertEquals(listOf("~", "D:/"), host.deviceRoots("pc").filter { it.device }.map { it.path })
+        assertTrue(host.copy(workspaces = emptyList()).deviceRoots("pc").none { it.device })
+    }
+
+    @Test fun headerCountsExtraAgentsAndKeepsModel() {
+        val thread = ws.copy(agents = List(5) { agent.copy(id = it.toString(), busy = true) })
+        assertEquals(2, thread.additionalAgents())
+        assertEquals(3, thread.presenceAgents().size)
+        assertEquals(listOf("5 working", agent.model), thread.presenceLabels(null, true))
+        assertEquals(listOf("Offline", agent.model), thread.presenceLabels(null, false))
     }
 
     @Test fun boardNarrowTabs() = draw("board") {
@@ -353,6 +374,38 @@ class BloomRenderTest {
             onRefresh = {}, onAlignChatForJump = { _, _ -> }, onDismiss = {})
     }
 
+    @Test fun localizedMenusAndMeters() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            for (locale in listOf(java.util.Locale.US, java.util.Locale.SIMPLIFIED_CHINESE)) {
+                java.util.Locale.setDefault(locale)
+                draw("selection-" + locale.language) {
+                    val bloom = LocalBloomColors.current
+                    Column(Modifier.fillMaxSize().background(bloom.pane).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            listOf(UiText.copy, UiText.quote, UiText.select_all, UiText.copy_all).forEach {
+                                androidx.compose.material3.Text(it, color = bloom.ink)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf("Kisara", "Isla", "Alice").forEach {
+                                com.arteam.node.ui.components.BloomSprite(it, size = 18.dp)
+                            }
+                            androidx.compose.material3.Text(UiText.working, color = bloom.ink)
+                        }
+                        for (pct in listOf(0L, 41L, 70L, 90L, 100L)) {
+                            com.arteam.node.ui.components.BloomModelMeter("gemini 4 neon", pct, 100L)
+                        }
+                        androidx.compose.material3.Text(UiText.open_a_device_folder_to_enter_an, color = bloom.ink)
+                    }
+                }
+            }
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
+
     @Test fun compactDrawer() = draw("drawer") {
         BloomDrawer(androidx.compose.runtime.remember { BloomDrawerState().apply { drag(1f) } }, true, {
             WorkspaceDrawerSheet(state, "w", emptyList(), onSelectWorkspace = {}, onNewChat = {},
@@ -389,7 +442,7 @@ class BloomRenderTest {
                         """{"top":"/repo/agent-team","base":"origin/main","branch":"feat/qoder-cn-sdk","against":"abc123",
                         "files":[{"path":".agent/skills/add-model/SKILL.md","status":"untracked","added":86},
                         {"path":".agent/skills/check-app/SKILL.md","status":"modified","added":44,"removed":6}]}"""
-                    else """{"kind":"dir","entries":[]}""")
+                    else """{"kind":"dir","entries":[{"name":"agent-team","dir":true},{"name":"assets","dir":true},{"name":"README.md","size":4096}]}""")
             }
             server.start()
             client.setForeground(false)
@@ -407,6 +460,19 @@ class BloomRenderTest {
                         ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { client.httpClient }, { null })
                     }
                     FilesScreen("w", ws.name, false, null, null, 1, client, loader, { _, _ -> }, {})
+                }
+                server.takeRequest()
+                draw("files", after = { view ->
+                    settleLayout(view)
+                    val req = server.takeRequest(2, TimeUnit.SECONDS)!!.requestUrl!!
+                    assertEquals("w", req.queryParameter("ws"))
+                    assertEquals("D:/", req.queryParameter("path"))
+                    settleLayout(view)
+                }) {
+                    val loader = androidx.compose.runtime.remember {
+                        ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { client.httpClient }, { null })
+                    }
+                    FilesScreen("w", "Device", false, null, "D:/", 0, client, loader, { _, _ -> }, {}, deviceBrowser = true)
                 }
             } finally {
                 client.close()

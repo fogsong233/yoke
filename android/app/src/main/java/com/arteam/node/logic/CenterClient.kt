@@ -1,5 +1,6 @@
 package com.arteam.node.logic
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.SharedFile
 import com.arteam.node.data.model.FileDiff
 import com.arteam.node.data.model.TaskSearch
@@ -184,14 +185,14 @@ internal class CenterClient(
     }
 
     private fun rotateAfterLookupTimeout() {
-        val old = socket ?: return cancelLookups("Request timed out. Try again.")
+        val old = socket ?: return cancelLookups(UiText.timeout)
         // Run on the same looper as all WS callbacks. Invalidate the old socket
         // before closing it so even messages already posted cannot match a retry.
         onSocketClosed(old, 1001, lookupTimeout = true)
     }
 
     private fun disconnectSocket() {
-        cancelLookups("Disconnected")
+        cancelLookups(UiText.disconnected)
         main.removeCallbacks(reconnectTask)
         main.removeCallbacks(probeTask)
         main.removeCallbacks(flushTask)
@@ -249,7 +250,7 @@ internal class CenterClient(
                     main.post {
                         if (socket !== webSocket) return@post
                         if (code == 401 || code == 403) {
-                            cancelLookups("Disconnected")
+                            cancelLookups(UiText.disconnected)
                             socket = null
                             probeInFlight = false
                             main.removeCallbacks(probeTask)
@@ -258,7 +259,7 @@ internal class CenterClient(
                                 it.copy(
                                     connected = false,
                                     authRequired = true,
-                                    authError = if (code == 403) "Center 拒绝访问，请重新登录" else null,
+                                    authError = if (code == 403) UiText.access_denied_sign_in_again else null,
                                 )
                             }
                         } else {
@@ -274,7 +275,7 @@ internal class CenterClient(
     private fun onSocketClosed(closedSocket: WebSocket, code: Int, lookupTimeout: Boolean = false) {
         if (socket !== closedSocket) return
         socket = null
-        cancelLookups(if (lookupTimeout) "Request timed out. Try again." else "Disconnected")
+        cancelLookups(if (lookupTimeout) UiText.timeout else UiText.disconnected)
         if (lookupTimeout) closedSocket.close(1001, "lookup timeout")
         probeInFlight = false
         main.removeCallbacks(probeTask)
@@ -286,7 +287,7 @@ internal class CenterClient(
                 taskSearch = null,
                 refreshingModels = emptySet(),
                 hosts = cur.hosts.map { if (it.metrics != null) it.copy(metrics = null) else it },
-                lastError = if (hadPendingSends && code != 1000 && code != 1008) "连接已断开，请确认消息是否送达" else cur.lastError,
+                lastError = if (hadPendingSends && code != 1000 && code != 1008) UiText.disconnected_check_whether_your_message_arrived else cur.lastError,
             )
         }
         if (code == 1008) {
@@ -323,7 +324,7 @@ internal class CenterClient(
                 main.post {
                     main.removeCallbacks(reconnectTask)
                     socket?.close(1000, "auth required")
-                    cancelLookups("Disconnected")
+                    cancelLookups(UiText.disconnected)
                     socket = null
                     mutableState.update { it.copy(connected = false, authRequired = true) }
                 }
@@ -341,7 +342,7 @@ internal class CenterClient(
     }
 
     suspend fun login(password: String, username: String? = null): LoginResult = withContext(Dispatchers.IO) {
-        val target = address ?: return@withContext LoginResult.Failure("未配置 Center 地址")
+        val target = address ?: return@withContext LoginResult.Failure(UiText.center_address_not_configured)
         mutableState.update { it.copy(authChecking = true, authError = null) }
         try {
             // Clear any stale session cookies for this origin so an HTTP 200 failure cannot masquerade as success.
@@ -361,10 +362,10 @@ internal class CenterClient(
                     (resp.code == 200 && resp.headers("Set-Cookie").isNotEmpty() && cookieJar.hasSessionCookie(target.origin))
                 when {
                     ok -> LoginResult.Success
-                    resp.code == 401 -> LoginResult.Failure("密码或账号错误，请重试")
-                    resp.code == 403 -> LoginResult.Failure("Center 拒绝登录请求（Origin 校验失败）")
-                    resp.code == 503 -> LoginResult.Failure("Center 服务暂时不可用，请稍后重试")
-                    else -> LoginResult.Failure("登录失败（HTTP ${resp.code}）")
+                    resp.code == 401 -> LoginResult.Failure(UiText.incorrect_account_or_password)
+                    resp.code == 403 -> LoginResult.Failure(UiText.center_rejected_sign_in_origin_check_failed)
+                    resp.code == 503 -> LoginResult.Failure(UiText.center_is_unavailable_try_again_later)
+                    else -> LoginResult.Failure(UiText.sign_in_failed_http(resp.code))
                 }
             }
             main.post {
@@ -383,7 +384,7 @@ internal class CenterClient(
             }
             result
         } catch (e: IOException) {
-            val msg = "无法连接 Center：${e.message ?: "网络异常"}"
+            val msg = UiText.cannot_connect(e.message ?: UiText.network_error)
             main.post { mutableState.update { it.copy(authChecking = false, authError = msg) } }
             LoginResult.Failure(msg)
         }
@@ -872,12 +873,12 @@ internal class CenterClient(
                 val search = cur.taskSearch ?: return@update cur
                 if (search.requestId != msg.optLong("requestId")) return@update cur
                 val err = if (msg.optString("state") == "failed") {
-                    msg.optStringOrNull("error") ?: "File operation failed"
+                    msg.optStringOrNull("error") ?: UiText.fileFailure
                 } else null
                 cur.copy(taskSearch = search.update(msg), lastError = err ?: cur.lastError)
             }
             "error" -> {
-                val err = msg.optStringOrNull("message") ?: msg.optStringOrNull("error") ?: "Server error"
+                val err = msg.optStringOrNull("message") ?: msg.optStringOrNull("error") ?: UiText.serverFailure
                 // Generic Center errors do not identify their originating command.
                 mutableState.update { it.copy(lastError = err) }
             }
@@ -887,7 +888,7 @@ internal class CenterClient(
                 if (clientId != null) pendingSends.remove(clientId)
                 val ok = !msg.has("ok") || msg.optBoolean("ok", true)
                 if (!ok) {
-                    val err = msg.optStringOrNull("error")?.takeIf { it.isNotBlank() } ?: "消息发送失败"
+                    val err = msg.optStringOrNull("error")?.takeIf { it.isNotBlank() } ?: UiText.could_not_send_message
                     mutableState.update { it.copy(lastError = err) }
                 }
             }
@@ -937,7 +938,7 @@ internal class CenterClient(
 
     fun sendJson(payload: JSONObject): Boolean {
         val sent = socket?.send(payload.toString()) == true
-        if (!sent) mutableState.update { it.copy(lastError = "Disconnected. Request was not sent.") }
+        if (!sent) mutableState.update { it.copy(lastError = UiText.notSent) }
         return sent
     }
 
@@ -1008,7 +1009,7 @@ internal class CenterClient(
         val ok = sendJson(payload)
         if (!ok) {
             if (clientId != null) pendingSends.remove(clientId)
-            mutableState.update { it.copy(lastError = "未连接，消息未发送") }
+            mutableState.update { it.copy(lastError = UiText.offline_message_not_sent) }
         }
         return ok
     }
@@ -1155,7 +1156,7 @@ internal class CenterClient(
         val old = cur.taskSearch ?: return
         if (!cur.connected || targets.isEmpty() || old.pdf in listOf("sending", "extracting")) return
         if (!old.acceptsRetry(targets, cur.hosts)) {
-            mutableState.update { it.copy(lastError = "A folder changed or is offline. Check the search permissions.") }
+            mutableState.update { it.copy(lastError = UiText.searchFailure) }
             return
         }
         val next = old.retry(++nextSearch, targets)

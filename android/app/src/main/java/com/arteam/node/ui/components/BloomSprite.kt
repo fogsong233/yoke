@@ -124,6 +124,13 @@ internal object BloomSpriteEngine {
         return abs(hash) % forms.size
     }
 
+    // Match the visible outer span of the three idle silhouettes inside the compact stack.
+    fun chipScale(index: Int): Float = when (forms[index].shape) {
+        SpriteShape.STAR -> .82f
+        SpriteShape.FLOWER -> .96f
+        else -> 1f
+    }
+
     fun spriteColor(formIndex: Int, dark: Boolean): Color = when (formIndex % forms.size) {
         0 -> if (dark) Color(0xFFC8C7FF) else Color(0xFF5050D9) // Kisara
         1 -> if (dark) Color(0xFF34E5C0) else Color(0xFF007B68) // Isla
@@ -721,10 +728,11 @@ internal fun BloomSprite(
     val fgPath = remember { Path() }
     val bgPath = remember { Path() }
 
+    val compact = size <= 18.dp
     Canvas(modifier = modifier.size(size)) {
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
-        val scale = this.size.minDimension / 50f
+        val scale = this.size.minDimension / 50f * if (compact) BloomSpriteEngine.chipScale(formIndex) else 1f
         val frame = currentFrame
         val pieces = BloomSpriteEngine.contours(frame)
 

@@ -31,7 +31,7 @@ internal class ProjectionPromptNotification(private val context: Context) {
 
     init {
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Arteam 屏幕共享请求", NotificationManager.IMPORTANCE_HIGH),
+            NotificationChannel(CHANNEL, UiText.arteam_screen_sharing_request, NotificationManager.IMPORTANCE_HIGH),
         )
         dismiss()
     }
@@ -58,14 +58,14 @@ internal class ProjectionPromptNotification(private val context: Context) {
         val notice = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle(prompt.title)
-            .setContentText(prompt.origin.ifBlank { "Arteam · 本机" })
+            .setContentText(prompt.origin.ifBlank { UiText.arteam_local })
             .setContentIntent(review)
             .setDeleteIntent(deny)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setTimeoutAfter(PROMPT_TIMEOUT_MS)
-            .addAction(Notification.Action.Builder(null, "拒绝", deny).build())
-            .addAction(Notification.Action.Builder(null, "查看请求", review).build())
+            .addAction(Notification.Action.Builder(null, UiText.decline, deny).build())
+            .addAction(Notification.Action.Builder(null, UiText.review_request, review).build())
             .build()
         return runCatching { manager.notify(ID, notice) }.isSuccess
     }

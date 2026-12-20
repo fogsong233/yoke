@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.UiText
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -48,15 +49,15 @@ internal fun TaskSearchSheet(
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("File search", style = MaterialTheme.typography.titleLarge, color = bloom.ink)
+            Text(UiText.file_search, style = MaterialTheme.typography.titleLarge, color = bloom.ink)
             if (search == null) {
-                Text("Allow one search next turn, valid for up to 5 minutes. The agent receives relative paths, sizes and modification times. Choose one folder per device, up to four devices.", color = bloom.dim)
+                Text(UiText.searchScope, color = bloom.dim)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     workspace.agents.forEach { a ->
                         BloomSelectPill(a.name, agent == a.id) { agent = a.id }
                     }
                 }
-                if (hosts.none { it.shares.isNotEmpty() }) Text("No shared folders online.", color = bloom.dim)
+                if (hosts.none { it.shares.isNotEmpty() }) Text(UiText.no_shared_folders_online, color = bloom.dim)
                 hosts.filter { it.shares.isNotEmpty() }.forEach { h ->
                     Text(h.label, color = bloom.ink)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -71,20 +72,20 @@ internal fun TaskSearchSheet(
                 }
                 val stale = picks.filter { (id, folder) -> hosts.none { it.id == id && folder in it.shares } }
                 stale.forEach { (id, folder) ->
-                    BloomSelectPill("Remove unavailable folder · ${folder.label}", true) { picks.remove(id) }
+                    BloomSelectPill(UiText.remove_unavailable_folder(folder.label), true) { picks.remove(id) }
                 }
                 Button(
                     enabled = state.connected && picks.isNotEmpty() && stale.isEmpty() && workspace.agents.any { it.id == agent },
                     onClick = { agent?.let { id -> onGrant(workspace.id, id, picks.map { SearchTarget(it.key, it.value) }) } },
-                ) { Text("Allow once") }
+                ) { Text(UiText.allow_once) }
             } else {
                 Text(when (search.state) {
-                    "ready" -> "One search allowed next turn"
-                    "searching" -> "Searching…"
-                    "done" -> "Search complete"
-                    else -> "Requesting permission…"
+                    "ready" -> UiText.one_search_allowed_next_turn
+                    "searching" -> UiText.searching
+                    "done" -> UiText.search_complete
+                    else -> UiText.requesting_permission
                 }, color = bloom.ink)
-                BloomSelectPill(if (search.state == "done") "Dismiss results" else "Revoke permission", false) {
+                BloomSelectPill(if (search.state == "done") UiText.dismiss_results else UiText.revoke_permission, false) {
                     onCancel()
                     onDismiss()
                 }
@@ -97,24 +98,24 @@ internal fun TaskSearchSheet(
                     }
                     val enabled = state.connected && search.pdf !in listOf("sending", "extracting") &&
                         workspace.agents.any { it.id == search.agentId }
-                    Text("Retry missing devices · Allow one search next turn", color = bloom.dim)
+                    Text(UiText.retry_missing_devices_allow_one_search_next, color = bloom.dim)
                     search.retryTargets.forEach { original ->
                         val host = state.hosts.find { it.id == original.device }
                         val live = state.connected && host?.connected == true
                         val folders = if (live) host?.shares.orEmpty() else emptyList()
                         val current = folders.find { it.id == original.folder.id }
                         val status = when {
-                            !live -> "Offline"
-                            current == null -> "Folder unavailable"
-                            current.version != original.folder.version -> "Version changed"
-                            else -> "Online"
+                            !live -> UiText.offline
+                            current == null -> UiText.folder_unavailable
+                            current.version != original.folder.version -> UiText.version_changed
+                            else -> UiText.online_label
                         }
                         Text("${host?.label ?: original.device} · ${original.folder.label} · $status",
                             color = if (original in available) bloom.dim else bloom.error)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val picked = chosen[original.device]
                             if (picked != null && picked !in folders) {
-                                BloomSelectPill("Remove ${picked.label} · ${picked.version}", true) {
+                                BloomSelectPill(UiText.remove_label(picked.label, picked.version), true) {
                                     chosen.remove(original.device)
                                 }
                             }
@@ -128,16 +129,16 @@ internal fun TaskSearchSheet(
                     }
                     val selection = chosen.map { SearchTarget(it.key, it.value) }
                     Button(onClick = { onRetry(selection) },
-                        enabled = enabled && search.acceptsRetry(selection, hosts)) { Text("Allow selected once") }
+                        enabled = enabled && search.acceptsRetry(selection, hosts)) { Text(UiText.allow_selected_once) }
                     if (available.isNotEmpty() && enabled) {
-                        BloomSelectPill("Retry all available · ${available.size}", false) { onRetry(available) }
+                        BloomSelectPill(UiText.retry_all_available(available.size), false) { onRetry(available) }
                     }
                 }
                 search.pdf?.let {
                     val label = when {
-                        search.partial -> "Partial extraction"
-                        it == "done" && search.images.isEmpty() -> "No embedded images"
-                        it == "done" -> "Images ready"
+                        search.partial -> UiText.partial_extraction
+                        it == "done" && search.images.isEmpty() -> UiText.no_embedded_images
+                        it == "done" -> UiText.images_ready
                         else -> it
                     }
                     Text("PDF · $label", color = bloom.dim)
@@ -154,23 +155,23 @@ internal fun TaskSearchSheet(
                     var destination by remember(selection) { mutableStateOf<String?>(null) }
                     var read by remember(selection) { mutableStateOf(false) }
                     var extract by remember(selection) { mutableStateOf(false) }
-                    Text("$device · ${file.path} · ${file.size} bytes", color = bloom.ink)
+                    Text(UiText.bytes(device, file.path, file.size), color = bloom.ink)
                     destinations.forEach { h ->
                         BloomSelectPill(h.label, h.id == destination) { destination = h.id }
                     }
-                    BloomSelectPill("Allow reading and sending this PDF", read) { read = !read }
-                    BloomSelectPill("Allow image extraction on the selected device", extract) { extract = !extract }
+                    BloomSelectPill(UiText.allow_reading_and_sending_this_pdf, read) { read = !read }
+                    BloomSelectPill(UiText.allow_image_extraction_on_the_selected_device, extract) { extract = !extract }
                     Button(
                         enabled = state.connected && read && extract && destinations.any { it.id == destination },
                         onClick = {
                             destination?.let { onExtract(device, file.revision, it) }
                             selected = null
                         },
-                    ) { Text("Extract images") }
-                    BloomSelectPill("Cancel", false) { selected = null }
+                    ) { Text(UiText.extract_images) }
+                    BloomSelectPill(UiText.cancel, false) { selected = null }
                 } else search.runs.forEach { run ->
                     val source = hosts.find { it.id == run.device }
-                    Text("${source?.label ?: run.device} · ${run.status}" + if (run.partial) " · partial" else "", color = bloom.ink)
+                    Text("${source?.label ?: run.device} · ${UiText.state(run.status)}" + if (run.partial) UiText.partial else "", color = bloom.ink)
                     run.files.forEach { file ->
                         val target = search.targets.find { it.device == run.device }
                         val live = target != null && source != null && target.folder in source.shares && state.connected
@@ -181,14 +182,14 @@ internal fun TaskSearchSheet(
                         ) {
                             Column(Modifier.padding(12.dp)) {
                                 Text(file.path, color = if (live) bloom.accent else bloom.mute)
-                                Text("${file.size} bytes · " + java.text.DateFormat.getDateTimeInstance()
+                                Text(UiText.bytes_label(file.size) + java.text.DateFormat.getDateTimeInstance()
                                     .format(java.util.Date(file.modified)), color = bloom.dim)
                             }
                         }
                         if (live && source?.type == "remote" && search.canExtract(run.device, file.revision) &&
                             hosts.any { it.id != source.id && it.pdfImages && it.type == "remote" }
                         ) {
-                            BloomSelectPill("Extract images…", false) { selected = run.device to file }
+                            BloomSelectPill(UiText.extract_images_label, false) { selected = run.device to file }
                         }
                     }
                 }
@@ -221,9 +222,9 @@ private fun ExtractedImage(data: String, number: Int) {
     }
     val image = bitmap
     if (image == null) {
-        Text(if (loaded) "Cannot preview image $number" else "Loading…", color = bloom.dim)
+        Text(if (loaded) UiText.cannot_preview_image(number) else UiText.loading_label, color = bloom.dim)
     } else {
-        Image(image.asImageBitmap(), "Image $number", Modifier.size(152.dp).clickable { enlarged = true })
-        if (enlarged) ImageLightboxDialog(image, "Image $number", null) { enlarged = false }
+        Image(image.asImageBitmap(), UiText.image_label(number), Modifier.size(152.dp).clickable { enlarged = true })
+        if (enlarged) ImageLightboxDialog(image, UiText.image_label(number), null) { enlarged = false }
     }
 }

@@ -61,7 +61,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-internal const val PAIRING_HINT = "在网页 Settings → Devices 中生成配对信息。"
+internal val PAIRING_HINT get() = UiText.generate_pairing_details_under_settings_devices_on
 private val ArteamSuccess = Color(0xFF88DEB6)
 private val ArteamSuccessContainer = Color(0xFF163B34)
 private val ArteamInfo = Color(0xFFA6CBFF)
@@ -245,7 +245,7 @@ internal fun SecretField(label: String, value: String, onChange: (String) -> Uni
             IconButton(onClick = { revealed = !revealed }) {
                 Icon(
                     if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = if (revealed) "隐藏 $label" else "显示 $label",
+                    contentDescription = if (revealed) UiText.hide(label) else UiText.show(label),
                 )
             }
         },
@@ -268,14 +268,14 @@ internal fun CenterFormFields(
         OutlinedTextField(
             value = url,
             onValueChange = onUrlChange,
-            label = { Text("Center URL") },
+            label = { Text(UiText.center_address) },
             placeholder = { Text(RECOMMENDED_CENTER) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
             trailingIcon = if (url.trim() != RECOMMENDED_CENTER) {
                 {
                     IconButton(onClick = { onUrlChange(RECOMMENDED_CENTER) }) {
-                        Icon(Icons.Rounded.Link, contentDescription = "填入默认 Center 地址")
+                        Icon(Icons.Rounded.Link, contentDescription = UiText.use_the_default_center_address)
                     }
                 }
             } else null,
@@ -284,7 +284,7 @@ internal fun CenterFormFields(
         OutlinedTextField(
             value = deviceId,
             onValueChange = onDeviceIdChange,
-            label = { Text("设备 ID") },
+            label = { Text(UiText.device_id) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth(),
@@ -292,12 +292,12 @@ internal fun CenterFormFields(
         OutlinedTextField(
             value = deviceName,
             onValueChange = onDeviceNameChange,
-            label = { Text("设备名") },
+            label = { Text(UiText.device_name) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth(),
         )
-        SecretField("节点 Token", token, onTokenChange)
+        SecretField(UiText.node_token, token, onTokenChange)
     }
 }
 
@@ -354,7 +354,7 @@ internal fun <T> SelectionBottomSheet(
                             { Text(sub, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         },
                         trailingContent = if (isSelected) {
-                            { Icon(Icons.Rounded.Check, contentDescription = "已选择", tint = MaterialTheme.colorScheme.primary) }
+                            { Icon(Icons.Rounded.Check, contentDescription = UiText.selected, tint = MaterialTheme.colorScheme.primary) }
                         } else null,
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {

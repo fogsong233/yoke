@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.SharedFile
 import com.arteam.node.data.model.SearchTarget
 import com.arteam.node.ui.screens.chat.components.TaskSearchSheet
@@ -265,7 +266,7 @@ internal fun ChatScreen(
             return@LaunchedEffect
         }
         fun unavailable() {
-            holdFeedback = "Message unavailable in this session"
+            holdFeedback = UiText.message_unavailable_in_this_session
             onClearHighlight()
         }
         when (val landing = workspace?.searchLanding(target, lastRequested)) {
@@ -310,8 +311,8 @@ internal fun ChatScreen(
 
     fun copyMessage(text: String) {
         if (text.isBlank()) return
-        copyToClipboard(context, "Message", text)
-        holdFeedback = "已复制 Markdown"
+        copyToClipboard(context, UiText.message, text)
+        holdFeedback = UiText.markdown_copied
     }
 
     fun dispatchSend(deliveryMode: String?) {
@@ -326,7 +327,7 @@ internal fun ChatScreen(
             JSONObject()
                 .put("messageId", it.id)
                 .put("agentId", it.agentId ?: JSONObject.NULL)
-                .put("content", it.content.take(1200))
+                .put("content", it.content)
         }
         sending = true
         scope.launch {
@@ -361,6 +362,15 @@ internal fun ChatScreen(
                 },
             )
         }
+        @Composable
+        fun inputTransition(destination: Boolean): Modifier =
+            Modifier.sharedElementWithCallerManagedVisibility(
+                rememberSharedContentState("composer" to workspace?.id),
+                visible = destination == (portalActive && returning == null),
+                boundsTransform = BoundsTransform { _, _ ->
+                    tween(if (returning == null) 460 else 310, easing = BloomUnrollEase)
+                },
+            )
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -402,7 +412,7 @@ internal fun ChatScreen(
                         ) {
                             BloomArtIcon("archive", size = 16.dp, tint = bloom.dim)
                             Text(
-                                text = "此会话已归档，发送消息即可恢复。",
+                                text = UiText.this_session_is_archived_send_a_message,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = bloom.dim,
                                 modifier = Modifier.weight(1f),
@@ -413,7 +423,7 @@ internal fun ChatScreen(
                                 color = bloom.sel,
                             ) {
                                 Text(
-                                    "恢复",
+                                    UiText.restore,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = bloom.selink,
@@ -523,7 +533,7 @@ internal fun ChatScreen(
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         CircularProgressIndicator(strokeWidth = 2.5.dp, color = bloom.accent)
                                         Spacer(Modifier.height(10.dp))
-                                        Text("正在同步会话消息…", style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+                                        Text(UiText.syncing_messages, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
                                     }
                                 }
                             } else {
@@ -575,11 +585,11 @@ internal fun ChatScreen(
                                                             color = bloom.ink,
                                                         )
                                                         if (workspace.agents.isEmpty() && !workspace.task && !workspace.isArchived) {
-                                                            com.arteam.node.ui.components.BloomSelectPill("Add an agent to get started", true) {
+                                                            com.arteam.node.ui.components.BloomSelectPill(UiText.add_an_agent_to_get_started, true) {
                                                                 chatViewModel.setShowAgentsSheet(true)
                                                             }
                                                         } else Text(
-                                                            text = "Send a message to start working.",
+                                                            text = UiText.send_a_message_to_start_working,
                                                             style = MaterialTheme.typography.bodySmall,
                                                             color = bloom.dim,
                                                         )
@@ -733,6 +743,7 @@ internal fun ChatScreen(
                             ChatComposer(
                                 workspace = workspace,
                                 state = state,
+                                inputTransition = inputTransition(false),
                                 draft = draftText,
                                 attachments = attachments,
                                 quotedMessage = quotedMessage,
@@ -742,7 +753,7 @@ internal fun ChatScreen(
                                 onExpandedChange = { composerExpanded = it },
                                 onRefreshFab = {
                                     onRefreshMessages(workspace.id)
-                                    holdFeedback = "正在刷新会话…"
+                                    holdFeedback = UiText.refreshing_session
                                 },
                                 onDraftChange = onDraftChange,
                                 onClearQuote = { chatViewModel.setQuotedMessage(null) },
@@ -773,7 +784,9 @@ internal fun ChatScreen(
                     connected = state.connected,
                     portal = portalSnapshot,
                     onReady = { portalActive = true },
+                    onLanded = { if (returning == null) sharedId = null },
                     transition = { bubbleTransition(it, true) },
+                    inputTransition = inputTransition(true),
                     imageLoader = imageLoader,
                     agents = workspace.agents,
                     onLoadEarlier = {
@@ -781,7 +794,7 @@ internal fun ChatScreen(
                     },
                     onRefresh = {
                         onRefreshMessages(workspace.id)
-                        holdFeedback = "正在刷新消息…"
+                        holdFeedback = UiText.refreshing_messages
                     },
                     onAlignChatForJump = { msgId, anchorScreenY ->
                         val idx = messages.indexOfFirst { it.id == msgId }
@@ -827,7 +840,7 @@ internal fun ChatScreen(
             onForward = { targetAgentId ->
                 workspace?.let { ws ->
                     onForwardMessage(ws.id, target.id, targetAgentId)
-                    holdFeedback = "已转发给 Agent"
+                    holdFeedback = UiText.forwarded_to_agent
                 }
             },
             onDismiss = { chatViewModel.setActionTarget(null) },
@@ -866,7 +879,7 @@ internal fun ChatScreen(
             currentName = workspace.name,
             onUpgrade = { name ->
                 onPromoteTask(workspace.id, name)
-                holdFeedback = "已提交升级为项目"
+                holdFeedback = UiText.project_upgrade_requested
             },
             onDismiss = { showUpgradeSheet = false },
         )
@@ -1002,7 +1015,7 @@ private fun BloomChatHeader(
                     interactionSource = agentsInteraction,
                     shape = BloomShape(16.dp),
                     color = bloom.pane,
-                    modifier = Modifier.widthIn(min = 42.dp, max = if (workspace.git != null) 124.dp else 145.dp).height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
+                    modifier = Modifier.widthIn(min = 42.dp, max = if (workspace.additionalAgents() > 0) 157.dp else if (workspace.git != null) 132.dp else 145.dp).height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp),
@@ -1019,6 +1032,10 @@ private fun BloomChatHeader(
                                 }
                             }
                         }
+                        if (workspace.additionalAgents() > 0) {
+                            Text("+" + workspace.additionalAgents(), fontSize = 11.sp, color = bloom.dim,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
                         val labels = workspace.presenceLabels(member, state.connected)
                         var page by remember(labels) { mutableStateOf(0) }
                         LaunchedEffect(labels) {
@@ -1027,7 +1044,7 @@ private fun BloomChatHeader(
                                 page = (page + 1) % labels.size
                             }
                         }
-                        AnimatedContent(labels[page], transitionSpec = {
+                        AnimatedContent(labels[page], modifier = Modifier.weight(1f, fill = false), transitionSpec = {
                             (slideInVertically(tween(310, easing = BloomUnrollEase)) { it } + fadeIn()) togetherWith
                                 (slideOutVertically(tween(310, easing = BloomUnrollEase)) { -it } + fadeOut())
                         }, label = "agent_status") { label ->
@@ -1052,7 +1069,7 @@ private fun BloomChatHeader(
                         ) {
                             BloomArtIcon("devices", size = 15.dp, tint = if (hostConnected) bloom.dim else bloom.error)
                             Text(
-                                text = (hostLabel ?: workspace.hostId) + if (!hostConnected) " · offline" else "",
+                                text = (hostLabel ?: workspace.hostId) + if (!hostConnected) UiText.offline_label else "",
                                 fontSize = 11.5.sp,
                                 color = if (hostConnected) bloom.dim else bloom.error,
                                 maxLines = 1,
@@ -1123,7 +1140,7 @@ private fun BloomChatHeader(
                         modifier = Modifier.height(28.dp),
                     ) {
                         Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-                            Text("Upgrade", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = bloom.dim)
+                            Text(UiText.upgrade, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = bloom.dim)
                         }
                     }
                 }

@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.board
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.FileViewResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -131,7 +132,7 @@ internal fun BoardScreen(
             }
             Column(Modifier.weight(1f)) {
                 Text(project.name, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Project board", fontSize = 12.sp, color = bloom.dim)
+                Text(UiText.project_board, fontSize = 12.sp, color = bloom.dim)
             }
         }
 
@@ -142,9 +143,9 @@ internal fun BoardScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
             Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                BloomSegmentTab("Objectives (${activeObjectives.size})", tab == 0, Modifier.weight(1.34f)) { tab = 0 }
-                BloomSegmentTab("Issues ($openIssueCount)", tab == 1, Modifier.weight(1f)) { tab = 1 }
-                BloomSegmentTab("Notes", tab == 2, Modifier.weight(.76f)) { tab = 2 }
+                BloomSegmentTab(UiText.objectives(activeObjectives.size), tab == 0, Modifier.weight(1.34f)) { tab = 0 }
+                BloomSegmentTab(UiText.issues(openIssueCount), tab == 1, Modifier.weight(1f)) { tab = 1 }
+                BloomSegmentTab(UiText.notes, tab == 2, Modifier.weight(.76f)) { tab = 2 }
             }
         }
 
@@ -168,7 +169,7 @@ internal fun BoardScreen(
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            if (tab == 0) "Filter objectives or tasks…" else "Filter issues…",
+                            if (tab == 0) UiText.filter_objectives_or_tasks else UiText.filter_issues,
                             fontSize = 14.sp,
                             color = bloom.dim,
                             maxLines = 1,
@@ -197,18 +198,18 @@ internal fun BoardScreen(
         if (tab == 0) {
             FlowRow(modifier = Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 project.objectives.filterNot { it.archived }.map { it.status }.distinct().forEach { status ->
-                    com.arteam.node.ui.components.BloomSelectPill(status, !archive && status in statuses) {
+                    com.arteam.node.ui.components.BloomSelectPill(UiText.state(status), !archive && status in statuses) {
                         statuses = if (archive || status !in statuses) statuses + status else statuses - status
                         archive = false
                     }
                 }
                 if (project.objectives.any { it.archived }) {
-                    com.arteam.node.ui.components.BloomSelectPill("Archived", archive) { archive = !archive }
+                    com.arteam.node.ui.components.BloomSelectPill(UiText.archived, archive) { archive = !archive }
                 }
             }
             if (activeObjectives.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(if (needle.isEmpty()) "No active objectives" else "No matching objectives", color = bloom.dim)
+                    Text(if (needle.isEmpty()) UiText.no_active_objectives else UiText.no_matching_objectives, color = bloom.dim)
                 }
             } else {
                 LazyColumn(
@@ -228,7 +229,7 @@ internal fun BoardScreen(
         } else {
             if (filteredModules.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(if (needle.isEmpty()) "暂无问题模块" else "没有匹配的问题", color = bloom.dim)
+                    Text(if (needle.isEmpty()) UiText.no_issue_modules else UiText.no_matching_issues, color = bloom.dim)
                 }
             } else {
                 LazyColumn(
@@ -298,7 +299,7 @@ private fun ObjectiveCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                StatusPill(obj.priority, pBg, pFg)
+                StatusPill(UiText.state(obj.priority), pBg, pFg)
             }
             if (obj.error != null) {
                 Text(obj.error, style = MaterialTheme.typography.bodySmall, color = bloom.error)
@@ -315,20 +316,20 @@ private fun ObjectiveCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = obj.status,
+                    text = UiText.state(obj.status),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (obj.status == "active") bloom.ok else bloom.dim,
                 )
                 if (obj.tasks.isNotEmpty()) {
                     Text(
-                        text = "任务 $doneCount/${obj.tasks.size}",
+                        text = UiText.tasks(doneCount, obj.tasks.size),
                         style = MaterialTheme.typography.labelSmall,
                         color = bloom.dim,
                     )
                 }
                 val openDecisions = obj.decisions.count { it.outcome.isNullOrBlank() }
                 if (openDecisions > 0) {
-                    StatusPill("$openDecisions 待决定", semantic.warningBg, semantic.warningAccent)
+                    StatusPill(UiText.pending(openDecisions), semantic.warningBg, semantic.warningAccent)
                 }
                 val chevronDeg by animateFloatAsState(
                     targetValue = if (expanded) 180f else 0f,
@@ -360,7 +361,7 @@ private fun ObjectiveCard(
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (obj.dependsOn.isNotEmpty()) {
-                        Text("Depends on " + obj.dependsOn.joinToString(), color = bloom.dim,
+                        Text(UiText.depends_on + obj.dependsOn.joinToString(), color = bloom.dim,
                             style = MaterialTheme.typography.bodySmall)
                     }
                     obj.reason?.takeIf { it.isNotBlank() }?.let {
@@ -416,7 +417,7 @@ private fun ObjectiveCard(
                                 Column {
                                     Text(d.question, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = bloom.ink)
                                     d.outcome?.takeIf { it.isNotBlank() }?.let {
-                                        Text("结论：$it", style = MaterialTheme.typography.bodySmall, color = bloom.ok)
+                                        Text(UiText.decision(it), style = MaterialTheme.typography.bodySmall, color = bloom.ok)
                                     }
                                 }
                             }
@@ -472,7 +473,7 @@ private fun IssueRow(issue: IssueInfo, onOpenFile: (String) -> Unit) {
                     "accepted" -> bloom.pale to bloom.dim
                     else -> bloom.mix(bloom.error, bloom.pane, 0.16f) to bloom.error
                 }
-                StatusPill(issue.state, bg, fg)
+                StatusPill(UiText.state(issue.state), bg, fg)
                 issue.evidence?.let {
                     StatusPill(it, bloom.sel, bloom.selink)
                 }

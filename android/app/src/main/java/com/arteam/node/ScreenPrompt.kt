@@ -51,17 +51,17 @@ internal data class ScreenPrompt(
     val aiCapture: Boolean = false,
 ) {
     val title get() = when (controller) {
-        LeaseHolder.AI -> "允许 AI 控制手机？"
-        LeaseHolder.HUMAN -> "允许远程用户接管？"
-        null -> if (aiCapture) "允许 AI 查看屏幕？" else "共享手机屏幕？"
+        LeaseHolder.AI -> UiText.allow_ai_to_control_this_phone
+        LeaseHolder.HUMAN -> UiText.allow_a_remote_user_to_take_control
+        null -> if (aiCapture) UiText.allow_ai_to_view_the_screen else UiText.share_your_phone_screen
     }
 
     val description get() = when (controller) {
-        null -> "系统确认后将共享整个屏幕，可能包含敏感内容。可从本机设置随时停止。"
+        null -> UiText.after_confirmation_your_entire_screen_will_be
         else -> {
             val seconds = (ttlMs + 999) / 1_000
-            val stop = if (controller == LeaseHolder.AI) "悬浮条或通知栏" else "通知栏"
-            "允许读取界面、点按和输入，最长 ${seconds} 秒。可从${stop}急停。"
+            val stop = if (controller == LeaseHolder.AI) UiText.floating_bar_or_notification else UiText.notification
+            UiText.allow_reading_the_interface_tapping_and_typing(seconds, stop)
         }
     }
 
@@ -150,15 +150,15 @@ internal fun ScreenPromptCard(prompt: ScreenPrompt, waiting: Boolean, decide: (B
                         modifier = Modifier.size(28.dp),
                     )
                     Spacer(Modifier.weight(1f))
-                    Text("${remaining} 秒后失效", style = MaterialTheme.typography.labelMedium,
+                    Text(UiText.expires_in_seconds(remaining), style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(prompt.title, style = MaterialTheme.typography.headlineSmall)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(prompt.origin.ifBlank { "Arteam · 本机" }, style = MaterialTheme.typography.titleSmall,
+                    Text(prompt.origin.ifBlank { UiText.arteam_local }, style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary)
                     prompt.workspace?.let {
-                        Text("工作区  $it", style = MaterialTheme.typography.bodySmall,
+                        Text(UiText.workspace(it), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -168,12 +168,12 @@ internal fun ScreenPromptCard(prompt: ScreenPrompt, waiting: Boolean, decide: (B
                     horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = { decide(false) }) { Text("拒绝") }
+                    TextButton(onClick = { decide(false) }) { Text(UiText.decline) }
                     Button(onClick = { decide(true) }, enabled = remaining > 0 && !waiting) {
                         Text(when {
-                            waiting -> "等待系统确认"
-                            prompt.controller == null -> "继续共享"
-                            else -> "允许此次控制"
+                            waiting -> UiText.waiting_for_system_confirmation
+                            prompt.controller == null -> UiText.continue_sharing
+                            else -> UiText.allow_this_session
                         })
                     }
                 }

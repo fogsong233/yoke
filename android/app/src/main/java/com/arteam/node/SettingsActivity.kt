@@ -201,7 +201,7 @@ internal class SettingsActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (service != null) send(NodeIpc.SETTINGS_SET_SHARE_AUDIO) { putBoolean("enabled", granted) }
-        if (!granted) toast("未授予音频权限，已保持纯视频模式")
+        if (!granted) toast(UiText.audio_permission_denied_sharing_video_only)
     }
 
     override fun onCreate(state: Bundle?) {
@@ -265,7 +265,7 @@ internal class SettingsActivity : ComponentActivity() {
                     onDeveloperOptions = guide::developerOptions,
                     onClearImageCache = {
                         imageLoader.clearCache()
-                        toast("图片缓存已清理")
+                        toast(UiText.image_cache_cleared)
                     },
                 )
             }
@@ -350,7 +350,7 @@ internal class SettingsActivity : ComponentActivity() {
         } catch (_: RemoteException) {
             binding?.let(::dropBinding)
         }
-        toast("本机节点正在连接，请稍后重试")
+        toast(UiText.connecting_to_local_node_try_again_shortly)
         return false
     }
 
@@ -403,7 +403,7 @@ internal class SettingsActivity : ComponentActivity() {
 
     private fun openBrowser(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }
-            .onFailure { toast("无法打开系统浏览器") }
+            .onFailure { toast(UiText.could_not_open_the_browser) }
     }
 
     private fun copySensitive(label: String, value: String) {
@@ -413,14 +413,14 @@ internal class SettingsActivity : ComponentActivity() {
                 description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
             },
         )
-        toast("${label}已复制")
+        toast(UiText.copied(label))
     }
 
     private fun copyDiagnostics(lines: List<String>) {
         if (lines.isEmpty()) return
         val clipboard = getSystemService(ClipboardManager::class.java)
-        clipboard.setPrimaryClip(ClipData.newPlainText("Arteam 诊断日志", lines.joinToString("\n")))
-        toast("诊断日志已复制")
+        clipboard.setPrimaryClip(ClipData.newPlainText(UiText.arteam_diagnostics, lines.joinToString("\n")))
+        toast(UiText.diagnostics_copied)
     }
 
     private fun requestNotifications() {
@@ -445,7 +445,7 @@ internal class SettingsActivity : ComponentActivity() {
             return
         }
         if (Build.VERSION.SDK_INT < 29) {
-            toast("系统音频共享需要 Android 10 或更高版本")
+            toast(UiText.system_audio_sharing_requires_android_10_or)
             return
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -457,7 +457,7 @@ internal class SettingsActivity : ComponentActivity() {
 
     private fun startNode(action: String) {
         val intent = Intent(this, AndroidNodeService::class.java).setAction(action)
-        runCatching { startForegroundService(intent) }.onFailure { toast("无法启动本机节点") }
+        runCatching { startForegroundService(intent) }.onFailure { toast(UiText.could_not_start_the_local_node) }
     }
 
     private fun toast(text: String) {

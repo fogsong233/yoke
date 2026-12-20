@@ -82,9 +82,9 @@ internal class NodeSessions(
             }
             return
         }
-        check(accounts.status.login == null) { "请先完成或取消 Codex 登录" }
+        check(accounts.status.login == null) { UiText.finish_or_cancel_codex_sign_in_first }
         val options = accounts.status.catalog.resolve(selection)
-        val work = begin(permit, connected, "正在启动 Codex", input)
+        val work = begin(permit, connected, UiText.starting_codex, input)
         worker.execute {
             try {
                 val (stored, fresh) = store.beginTurn(workspaceId, requestId, prompt)
@@ -114,7 +114,7 @@ internal class NodeSessions(
                     options.effort?.let { put("effort", it) }
                 }).optJSONObject("turn")
                 work.turnId = requireNotNull(turn?.string("id")) { "Codex returned no turn ID" }
-                main.post { if (running === work) progress(true, "Codex 正在处理任务") }
+                main.post { if (running === work) progress(true, UiText.codex_is_working) }
             } catch (error: Exception) {
                 work.accepted.completeExceptionally(error)
                 val reason = reason(error, work)
@@ -221,7 +221,7 @@ internal class NodeSessions(
                 main.post {
                     if (running === work) {
                         running = null
-                        progress(false, if (error == null) "等待本地任务" else "上一个 Codex 任务已结束")
+                        progress(false, if (error == null) UiText.waiting_for_local_tasks else UiText.the_previous_codex_task_finished)
                     }
                 }
             }

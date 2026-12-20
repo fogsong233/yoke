@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.UiText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -55,9 +56,9 @@ internal fun HistoryPager(
     val bloom = LocalBloomColors.current
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Text(when {
-            !connected -> "Offline"
-            retry -> "Retry earlier messages"
-            else -> "Loading earlier messages…"
+            !connected -> UiText.offline
+            retry -> UiText.retry_earlier_messages
+            else -> UiText.loading_earlier_messages
         }, color = bloom.dim, fontSize = 12.sp, modifier = Modifier.clip(BloomShape(16.dp))
             .background(bloom.soft).clickable(enabled = retry && connected) {
                 attempts++

@@ -1,5 +1,6 @@
 package com.arteam.node.ui.components
 
+import com.arteam.node.UiText
 import androidx.compose.foundation.layout.*
 import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material3.*
@@ -20,9 +21,9 @@ internal class PendingRemoval(val title: String, val message: String, action: ()
 
     companion object {
         fun archive(id: String?, name: String?, purge: (String?) -> Unit): PendingRemoval {
-            val scope = if (id == null) "outside projects" else "in “$name”"
-            return PendingRemoval("Delete archived sessions?",
-                "All archived sessions $scope and their messages will be permanently deleted. This cannot be undone.") {
+            val scope = if (id == null) UiText.outside_projects else UiText.label_in(name)
+            return PendingRemoval(UiText.delete_archived_sessions,
+                UiText.all_archived_sessions_and_their_messages_will(scope)) {
                 purge(id)
             }
         }
@@ -46,9 +47,9 @@ internal fun RemovalConfirmation(removal: PendingRemoval, dismiss: () -> Unit) {
             Text(removal.title, style = MaterialTheme.typography.titleLarge, color = colors.ink)
             Text(removal.message, color = colors.dim)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { finish(false) }) { Text("Cancel", color = colors.ink) }
+                TextButton(onClick = { finish(false) }) { Text(UiText.cancel, color = colors.ink) }
                 Button(onClick = { finish(true) }, colors = ButtonDefaults.buttonColors(containerColor = colors.error)) {
-                    Text("Delete")
+                    Text(UiText.delete)
                 }
             }
         }

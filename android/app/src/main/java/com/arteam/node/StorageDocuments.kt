@@ -57,7 +57,7 @@ private fun guessMimeType(file: File): String {
 // A narrower scope (one workspace) cannot follow links into its siblings.
 internal class DocumentScope(val root: File, private val hasAccess: () -> Boolean) {
     fun checkAccess() {
-        check(hasAccess()) { "请在「本机设置」中开启所有文件访问权限" }
+        check(hasAccess()) { UiText.enable_all_files_access_in_local_settings }
         require(root.isDirectory && root.toPath().toRealPath().toFile() == root) { "Invalid storage root" }
     }
 
@@ -133,7 +133,7 @@ internal class ScopedDocuments private constructor(private val currentScope: () 
     constructor(scope: DocumentScope) : this({ scope })
 
     constructor(rootDir: () -> File?, hasAccess: () -> Boolean) : this({
-        check(hasAccess()) { "请在「本机设置」中开启所有文件访问权限" }
+        check(hasAccess()) { UiText.enable_all_files_access_in_local_settings }
         val root = requireNotNull(rootDir()?.takeIf { it.isDirectory }) { "External shared storage is unavailable" }
         DocumentScope(root.toPath().toRealPath().toFile(), hasAccess)
     })

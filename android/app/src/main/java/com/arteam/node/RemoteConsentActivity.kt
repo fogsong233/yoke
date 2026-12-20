@@ -14,7 +14,7 @@ internal class RemoteControlNotification(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Arteam 控制请求", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, UiText.arteam_control_request, NotificationManager.IMPORTANCE_HIGH))
         dismiss()
     }
 
@@ -41,8 +41,8 @@ internal class RemoteControlNotification(private val context: Context) {
             .setAutoCancel(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setTimeoutAfter(duration)
-            .addAction(Notification.Action.Builder(null, "拒绝", deny).build())
-            .addAction(Notification.Action.Builder(null, "查看请求", review).build())
+            .addAction(Notification.Action.Builder(null, UiText.decline, deny).build())
+            .addAction(Notification.Action.Builder(null, UiText.review_request, review).build())
             .build()
         controlPrompt.show(prompt)
         return runCatching { manager.notify(ID, notice) }.onFailure { dismiss() }.isSuccess

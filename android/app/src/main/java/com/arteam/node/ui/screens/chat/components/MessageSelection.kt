@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.UiText
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -87,10 +88,10 @@ private class MessageToolbar(
     }
 
     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-        menu.add(0, android.R.id.copy, 0, android.R.string.copy)
-        menu.add(0, 1, 1, "引用")
-        menu.add(0, android.R.id.selectAll, 2, android.R.string.selectAll)
-        menu.add(0, 2, 3, "复制全部")
+        menu.add(0, android.R.id.copy, 0, UiText.copy)
+        menu.add(0, 1, 1, UiText.quote)
+        menu.add(0, android.R.id.selectAll, 2, UiText.select_all)
+        menu.add(0, 2, 3, UiText.copy_all)
         onPrepareActionMode(mode, menu)
         return true
     }

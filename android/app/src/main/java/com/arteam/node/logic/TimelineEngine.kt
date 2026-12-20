@@ -1,5 +1,6 @@
 package com.arteam.node.logic
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.ChatMessage
 import com.arteam.node.data.model.MessageOrigin
 import com.arteam.node.data.model.MessageStatus
@@ -82,8 +83,8 @@ internal object TimelineEngine {
         return name.takeIf { it in PANEL_ACTIONS }
     }
 
-    fun actionLabel(action: String): String = ACTION_LABELS[action] ?: action
-    fun bannerLabel(level: String): String? = BANNER_LABELS[level]
+    fun actionLabel(action: String): String = ACTION_LABELS[action]?.let(UiText::state) ?: action
+    fun bannerLabel(level: String): String? = BANNER_LABELS[level]?.let(UiText::state)
 
     fun bannerLevelOf(ev: StreamEvent): String = when (ev.kind) {
         "compact" -> "compact"

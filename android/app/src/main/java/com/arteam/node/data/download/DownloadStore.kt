@@ -1,5 +1,6 @@
 package com.arteam.node.data.download
 
+import com.arteam.node.UiText
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -27,17 +28,19 @@ import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-internal enum class DownloadStatus(val wire: String, val label: String) {
-    QUEUED("queued", "等待中"),
-    DOWNLOADING("downloading", "下载中"),
-    PAUSED("paused", "已暂停"),
-    COMPLETED("completed", "已完成"),
-    FAILED("failed", "失败"),
-    CANCELLED("cancelled", "已取消");
+internal enum class DownloadStatus(val wire: String, private val display: () -> String) {
+    QUEUED("queued", { UiText.waiting }),
+    DOWNLOADING("downloading", { UiText.downloading }),
+    PAUSED("paused", { UiText.paused }),
+    COMPLETED("completed", { UiText.completed }),
+    FAILED("failed", { UiText.failed }),
+    CANCELLED("cancelled", { UiText.cancelled });
 
     companion object {
         fun parse(value: String?) = entries.firstOrNull { it.wire == value } ?: FAILED
     }
+
+    val label get() = display()
 }
 
 internal data class DownloadEntry(
@@ -211,7 +214,7 @@ internal class DownloadStore(
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("status", DownloadStatus.PAUSED.wire)
-            put("error", "应用重启，下载已暂停，可点击继续")
+            put("error", UiText.paused_when_the_app_restarted_tap_to)
             put("updated_at", now)
         }
         db.writableDatabase.update(
@@ -299,7 +302,7 @@ internal class DownloadStore(
     ): DownloadEntry {
         val allowedOrigin = centerOrigin()
         require(DownloadFileHelper.isSameOriginOrHttps(url, allowedOrigin)) {
-            "仅支持 HTTPS 或当前 Center 同源下载"
+            UiText.use_https_or_download_from_the_current
         }
         val safeName = DownloadFileHelper.sanitizeFileName(
             suggestedName ?: url.substringBefore('?').substringAfterLast('/'),
@@ -489,7 +492,7 @@ internal class DownloadStore(
                 if (!response.isSuccessful && response.code != 206) {
                     throw IOException("HTTP ${response.code}")
                 }
-                val body = response.body ?: throw IOException("空响应体")
+                val body = response.body ?: throw IOException(UiText.empty_response)
                 val bodyLen = body.contentLength()
                 val totalBytes = when {
                     append && bodyLen > 0L -> existingBytes + bodyLen
@@ -582,7 +585,7 @@ internal class DownloadStore(
                             last.copy(
                                 status = DownloadStatus.FAILED,
                                 downloadedBytes = curLen,
-                                error = "下载失败，请检查网络或登录后重试",
+                                error = UiText.download_failed_check_the_network_and_sign,
                                 updatedAt = now,
                             ),
                         )

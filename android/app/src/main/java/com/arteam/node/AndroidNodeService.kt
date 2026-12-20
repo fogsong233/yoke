@@ -276,14 +276,14 @@ internal class AndroidNodeService(
             File(filesDir, "home"), File(filesDir, "codex"), File(cacheDir, "codex"), File(cacheDir, "codex-roots.pem"))
         sessions = NodeSessions(main, store, paths, driver, documents, { _, status ->
             if (!destroyed) {
-                keepAlive.task(busy, if (execution.busy) "Codex 正在处理 Center 任务" else status)
+                keepAlive.task(busy, if (execution.busy) UiText.codex_is_handling_a_center_task else status)
                 syncBusyState()
             }
         }, ::publishMessage) { account ->
             if (!destroyed) {
                 if (!busy) {
                     val active = account.login != null
-                    keepAlive.task(active, if (active) "等待 Codex 登录" else "等待本地任务")
+                    keepAlive.task(active, if (active) UiText.waiting_for_codex_sign_in else UiText.waiting_for_local_tasks)
                 }
                 if (::center.isInitialized) center.publishCapabilities()
                 updateCenterPower()
@@ -319,7 +319,7 @@ internal class AndroidNodeService(
             openRemote ?: codex::open, center::event, center::call, { center.isLinkAlive && !destroyed }, remote::permitForTurn,
             ::defaultSelection, {
                 if (!destroyed) {
-                    keepAlive.task(busy, if (busy) "Codex 正在处理任务" else "等待任务")
+                    keepAlive.task(busy, if (busy) UiText.codex_is_working else UiText.waiting_for_tasks)
                     syncBusyState()
                 }
             }, { quota = it; center.publishCapabilities() })
@@ -562,12 +562,12 @@ internal class AndroidNodeService(
                     updateDisplayTracking()
                 }
                 NodeIpc.LOGIN -> {
-                    check(!busy) { "请等待当前 Codex 任务结束" }
+                    check(!busy) { UiText.wait_for_the_current_codex_task_to }
                     val mode = requireNotNull(LoginMode.parse(data.getString("mode")))
                     val id = requireNotNull(data.getString("id")?.takeIf { it.length in 1..64 })
                     val key = if (mode == LoginMode.API_KEY) requireNotNull(
                         data.getString("key")?.trim()?.takeIf { it.isNotBlank() && it.length <= 1_024 },
-                    ) { "请输入有效的 API Key" } else null
+                    ) { UiText.enter_a_valid_api_key } else null
                     sessions.accounts.start(id, mode, key)
                 }
                 NodeIpc.SETTINGS_SUBSCRIBE -> {
@@ -672,9 +672,9 @@ internal class AndroidNodeService(
 
     private fun saveModel(next: CodexSelection) {
         val catalog = sessions.accounts.status.catalog
-        require(next.model == null || catalog.models.any { it.name == next.baseModel }) { "此模型当前不可用" }
+        require(next.model == null || catalog.models.any { it.name == next.baseModel }) { UiText.this_model_is_unavailable }
         require(next.effort == null || catalog.selectedModel(next)?.efforts?.contains(next.effort) == true) {
-            "此模型不支持所选推理档位"
+            UiText.this_model_does_not_support_the_selected
         }
         store.setCodexSelection(next)
         selection = next

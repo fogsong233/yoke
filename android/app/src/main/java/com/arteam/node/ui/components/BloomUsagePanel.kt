@@ -1,5 +1,6 @@
 package com.arteam.node.ui.components
 
+import com.arteam.node.UiText
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -103,7 +104,7 @@ internal fun orderedQuotaLimits(quota: List<QuotaEntry>): List<OrderedQuotaLimit
                 OrderedQuotaLimit(
                     "$key-credits",
                     account,
-                    "Credits",
+                    UiText.credits,
                     util,
                     c.resetsAt,
                     c.remaining.roundToInt(),
@@ -241,7 +242,7 @@ internal fun BloomUsagePanel(
             val stats = buildList {
                 if (hasMetrics) {
                     add(GaugeStat("CPU", cpuUsage.roundToInt()))
-                    add(GaugeStat("Mem", memPct, formatGiB(memUsed) + " / " + formatGiB(memTotal)))
+                    add(GaugeStat(UiText.mem, memPct, formatGiB(memUsed) + " / " + formatGiB(memTotal)))
                 }
                 if (peak != null) add(GaugeStat(peak.account, (peak.utilization * 100).roundToInt(),
                     listOfNotNull(peak.period, formatQuotaDetail(peak)).joinToString(" · ")))
@@ -250,7 +251,7 @@ internal fun BloomUsagePanel(
                 .padding(horizontal = 8.dp).height(lerp(52.dp, (stats.size.coerceAtLeast(1) * 46 + 8).dp, unroll))) {
                 val plotWidth = maxWidth - 22.dp
                 val slot = plotWidth / stats.size.coerceAtLeast(1)
-                if (stats.isEmpty()) Text("Accounts", color = bloom.ink, modifier = Modifier.align(Alignment.CenterStart))
+                if (stats.isEmpty()) Text(UiText.accounts, color = bloom.ink, modifier = Modifier.align(Alignment.CenterStart))
                 stats.forEachIndexed { index, stat ->
                     val x = slot * index
                     val y = (6 + 46 * index).dp
@@ -326,7 +327,7 @@ internal fun BloomUsagePanel(
 
                     if (accounts.isNotEmpty()) {
                         Spacer(Modifier.height(2.dp))
-                        Text("Default account", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = bloom.accent)
+                        Text(UiText.default_account, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = bloom.accent)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val opts = listOf<String?>(null) + accounts
                             opts.forEach { acc ->
@@ -371,9 +372,9 @@ private fun formatQuotaDetail(lim: OrderedQuotaLimit): String? {
         if (diffMin > 0L) {
             parts.add(
                 when {
-                    diffMin < 60L -> "${diffMin}m后重置"
-                    diffMin < 1440L -> "${diffMin / 60}h${diffMin % 60}m后重置"
-                    else -> "${diffMin / 1440}d后重置"
+                    diffMin < 60L -> UiText.resets_in_m(diffMin)
+                    diffMin < 1440L -> UiText.resets_in_h_m(diffMin / 60, diffMin % 60)
+                    else -> UiText.resets_in_d(diffMin / 1440)
                 },
             )
         }
