@@ -479,7 +479,7 @@ describe("temporary conversations", () => {
     });
   });
 
-  it("ignores pasted images in a temporary conversation", () => {
+  it("accepts pasted images in a temporary conversation", () => {
     boot([task("t1")], [], "t1");
     const dt = {
       items: [
@@ -493,7 +493,7 @@ describe("temporary conversations", () => {
     fireEvent.paste(document.querySelector("textarea.chat-input")!, {
       clipboardData: dt as unknown as DataTransfer,
     });
-    expect(document.querySelector(".image-preview-strip")).toBeNull();
+    expect(document.querySelector(".image-preview-strip")).not.toBeNull();
   });
 
   it("starts one from the start page and lists it under Temporary", () => {
