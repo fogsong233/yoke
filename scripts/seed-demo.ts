@@ -325,7 +325,7 @@ function seed(): void {
         "1. **mobile panels** — `webview/src/panels/SidePanel.tsx` 的 sheet 头部按钮只有 26px，" +
           "`webview/src/styles.css:3588` 的 body 内边距在手机上也偏小。worktree 在 `ui/mobile-panels`。",
         "2. **wake-up time** — CLI 把唤醒时间向上取整到整分钟，结果面板比实际早 30–90 秒。" +
-          "见 `service/src/node/session/claude.ts:1591` 的 `noteSchedule`。",
+          "见 `yoke/src/drivers/claude.ts:1618` 的 `noteSchedule`。",
         "",
         "看板上记为 `ui/mobile-panels` 和 `session/wake-time`。",
       ].join("\n"),
@@ -334,7 +334,7 @@ function seed(): void {
         read("webview/src/panels/SidePanel.tsx", "export function SidePanel({ … }) {\n  …\n}", 2),
         ...explore(
           "Find where the wake-up time is computed",
-          "service/src/node/session/claude.ts:1591 noteSchedule: at = now + delaySeconds; the CLI's result says the real delay.",
+          "yoke/src/drivers/claude.ts:1618 noteSchedule: at = now + delaySeconds; the CLI's result says the real delay.",
         ),
         {
           kind: "tool_use",
@@ -362,7 +362,7 @@ function seed(): void {
       [
         "Finished:",
         "",
-        "唤醒时间修好了：`service/src/node/session/claude.ts:1605-1611` 改成读 CLI 的 tool result（`in 93s`），" +
+        "唤醒时间修好了：`yoke/src/drivers/claude.ts:1618` 改成读 CLI 的 tool result（`in 93s`），" +
           "被拒绝的调用不再算作已安排。",
         "",
         "测试：`service/tests/unit/claude-session.test.ts`，snap `service/tests/snap/claude/wakeup-interrupt.snap.md` 两行时间变了，" +
@@ -374,7 +374,7 @@ function seed(): void {
       leadAgent,
       39,
       "收到。`session/wake-time` 做完了，已从看板删掉。改动在 worktree `fix/wake-time`，可以直接看 " +
-        "[claude.ts](service/src/node/session/claude.ts:1591) 的 diff。",
+        "[claude.ts](yoke/src/drivers/claude.ts:1618) 的 diff。",
       [panelTool("delete_objective", { id: "session/wake-time" }, "Deleted session/wake-time.", 1)],
       52_900,
     ),
@@ -460,11 +460,11 @@ function seed(): void {
     reply(
       wakeAgent,
       41,
-      "改好了，`noteSchedule` 现在读 tool result 里的 `(in 93s)`，读不到再退回 delaySeconds。见 `service/src/node/session/claude.ts:1591`。",
+      "改好了，`noteSchedule` 现在读 tool result 里的 `(in 93s)`，读不到再退回 delaySeconds。见 `yoke/src/drivers/claude.ts:1618`。",
       [
-        read("service/src/node/session/claude.ts", "…", 1),
+        read("yoke/src/drivers/claude.ts", "…", 1),
         edit(
-          "service/src/node/session/claude.ts",
+          "yoke/src/drivers/claude.ts",
           "const delay = Number(input.delaySeconds ?? 0);",
           "const delay = Number(/\\(in (\\d+)s\\)/.exec(result)?.[1] ?? input.delaySeconds ?? 0);",
           2,

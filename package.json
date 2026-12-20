@@ -10,7 +10,7 @@
     "yoke"
   ],
   "scripts": {
-    "build": "npm run build:frontend && npm run build -w service",
+    "build": "npm run build -w yoke && npm run build:frontend && npm run build -w service",
     "start": "node dist/server.js",
     "build:node": "npm run build -w service -- --node && npm install --prefix dist/node --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
     "start:node": "node dist/node/node.js",

@@ -1,5 +1,5 @@
 // Prove a Cursor model works through the server's own session
-// (service/src/node/session/cursor.ts), panel tools included: one message, and
+// (yoke/src/drivers/cursor.ts), panel tools included: one message, and
 // the events it maps to. The key: CURSOR_API_KEY, else ~/.cursor/api_key.txt.
 // Usage: npm run smoke:cursor -- <cursor/model> [effort]
 import fs from "node:fs";

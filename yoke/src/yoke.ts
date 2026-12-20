@@ -1,18 +1,20 @@
-import type { Driver, Session } from "./session";
-import { NoopUpdater, type HarnessUpdater } from "./updater";
+import type { Driver, DriverLaunchOptions, Session } from "./session";
+import { BackgroundUpdater, NoopUpdater, type HarnessUpdater } from "./updater";
 import type { DriverId, DriverProbe, SessionSnapshot, SessionSpec } from "./types";
+import { ManagedSession } from "./managed-session";
+import { selectProxy, type ProxyOptions } from "./proxy";
 
 export interface Yoke {
   drivers(): readonly DriverId[];
   driver(id: DriverId): Driver;
   probe(id?: DriverId): Promise<readonly DriverProbe[]>;
-  open(spec: SessionSpec): Session;
-  resume(snapshot: SessionSnapshot): Session;
+  open(spec: SessionSpec, launch?: DriverLaunchOptions): Session;
+  resume(snapshot: SessionSnapshot, launch?: DriverLaunchOptions): Session;
   readonly updater: HarnessUpdater;
   dispose(): Promise<void>;
 }
 
-export interface YokeOptions {
+export interface YokeOptions extends ProxyOptions {
   readonly drivers: readonly Driver[];
   readonly updater?: HarnessUpdater;
 }
@@ -65,8 +67,30 @@ export function createYoke(options: YokeOptions): Yoke {
       state: () => session.state(),
       snapshot: () => session.snapshot(),
       on: (listener) => session.on(listener),
+      ...(session.ready && { ready: () => session.ready!() }),
     };
     return wrapped;
+  };
+
+  const create = (
+    spec: SessionSpec,
+    optionsForLaunch?: DriverLaunchOptions,
+    snapshot?: SessionSnapshot,
+  ) => {
+    const driver = getDriver(spec.driver);
+    const launch = {
+      ...optionsForLaunch,
+      proxy: optionsForLaunch?.proxy ?? selectProxy(options, spec.driver),
+    };
+    const inner =
+      updater instanceof BackgroundUpdater &&
+      updater.manages(spec.driver) &&
+      driver.capabilities.autoUpdate
+        ? new ManagedSession(driver, updater, spec, launch, snapshot)
+        : snapshot
+          ? driver.resume(snapshot, launch)
+          : driver.open(spec, launch);
+    return track(inner);
   };
 
   return {
@@ -76,8 +100,8 @@ export function createYoke(options: YokeOptions): Yoke {
       const targets = id ? [getDriver(id)] : [...registry.values()];
       return Promise.all(targets.map((drv) => drv.probe()));
     },
-    open: (spec: SessionSpec) => track(getDriver(spec.driver).open(spec)),
-    resume: (snapshot: SessionSnapshot) => track(getDriver(snapshot.driver).resume(snapshot)),
+    open: (spec, launch) => create(spec, launch),
+    resume: (snapshot, launch) => create(snapshot.spec, launch, snapshot),
     updater,
     dispose: async () => {
       const sessions = [...active];

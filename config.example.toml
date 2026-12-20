@@ -53,6 +53,14 @@ enabled = true
 label = "Local"
 type = "local"
 
+# Optional HTTP(S) proxy for harness sessions on this device.
+# A named harness overrides the default. Use false to connect directly.
+# [harness_proxy]
+# default = "http://127.0.0.1:7897"
+# cursor = "http://127.0.0.1:7898"
+# agy = false
+# no_proxy = ["internal.example.com"]
+
 # Additional Claude accounts (optional)
 # Generate a long-lived token on the other account with `claude setup-token`,
 # then pick the account per agent in the Add Agent dialog. The locally

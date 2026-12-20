@@ -7,20 +7,21 @@ import type { Host, HostInfo, HostSessionHandle } from "../../protocol/host";
 import type { ModelOption } from "../../config/presets";
 import { ClaudeSession } from "./claude";
 import type { SessionConfig, SessionState } from "../../protocol/session";
+import { selectProxy, type ProxyOptions } from "yoke/src/proxy";
 import { CodexSession } from "./codex";
 import { CursorSession } from "./cursor";
 import { AgySession } from "./agy";
 
 import { QoderSession } from "./qoder";
+
+type LocalSession = ClaudeSession | CodexSession | CursorSession | AgySession | QoderSession;
+
 export class LocalHost implements Host {
   readonly id: string;
   readonly label: string;
   readonly type = "local" as const;
   readonly connected = true;
-  private sessions = new Map<
-    string,
-    ClaudeSession | CodexSession | CursorSession | AgySession | QoderSession
-  >();
+  private sessions = new Map<string, LocalSession>();
 
   constructor(
     id: string,
@@ -28,6 +29,7 @@ export class LocalHost implements Host {
     private readonly shares?: () => HostInfo["shares"],
     private readonly base?: string,
     private readonly models?: () => readonly ModelOption[],
+    private readonly proxyOptions?: () => ProxyOptions | undefined,
   ) {
     this.id = id;
     this.label = label;
@@ -57,7 +59,14 @@ export class LocalHost implements Host {
             : config.backend === "qoder"
               ? new QoderSession(config)
               : new ClaudeSession(config);
-    this.sessions.set(agentId, session);
+    return this.attach(agentId, session, config);
+  }
+
+  private attach(id: string, session: LocalSession, config: SessionConfig): LocalSession {
+    const options = this.proxyOptions?.();
+    const proxy = options && selectProxy(options, config.backend ?? "claude");
+    if (proxy !== undefined) session.setLaunch({ proxy });
+    this.sessions.set(id, session);
     return session;
   }
 
@@ -98,7 +107,6 @@ export class LocalHost implements Host {
             : state.config.backend === "qoder"
               ? QoderSession.fromState(state)
               : ClaudeSession.fromState(state);
-    this.sessions.set(agentId, session);
-    return session;
+    return this.attach(agentId, session, state.config);
   }
 }

@@ -155,6 +155,8 @@ export interface SubAgentUpdate {
   readonly lastTool?: string;
   readonly durationMs?: number;
   readonly summary?: string;
+  readonly prompt?: string;
+  readonly innerEvent?: YokeEvent;
   readonly usage?: {
     readonly totalTokens: number;
     readonly toolUses: number;

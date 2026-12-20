@@ -1,19 +1,45 @@
 # yoke
 
-`yoke`（车轭）是独立的多 Harness 驱动库，将 Claude、Codex、Cursor、agy、Qoder 以及通用 ACP CLI 统一为一套零宿主耦合的会话、事件、多 MCP 注入与后台静默自更新接口。
+`yoke` 是 Node.js 26+ 的多 Harness 驱动库。驱动可以独立于 `service/` 使用。运行 `npm run build -w yoke` 生成 CommonJS 入口和 TypeScript 声明。
 
-## 设计原则
+## 会话与代理
 
-1. **零宿主业务耦合**：不感知 `Workspace`、`Project`、`Board` 或面板权限模型；宿主仅注入通用 `McpServerSpec` 与 `ExecutionPolicy`，驱动私有续传状态收口在 `SessionSnapshot.opaque`。
-2. **显式能力声明（`DriverCapabilities`）**：上层按能力矩阵分支，不再散落后端特判或探测可选方法。
-3. **双消费形态 + 自动 MCP 桥接**：单次 `send()` 返回 `TurnHandle`（同时支持 `for await` 与 `await turn.result`），`Session.on()` 提供长驻事件流；`in_process` / `stdio` / `http` MCP 由各驱动按自身协议自动桥接。
-4. **安全静默自更新（`HarnessUpdater`）**：桌面/Linux 仅在校验与烟雾握手通过后切槽位（保留 `N-1` 回滚）并按会话粒度 Drain & Swap，绝不重启宿主或外部独立业务进程。
+```ts
+import { createBuiltinDrivers, createYoke } from "yoke";
 
-## 目录结构
+const yoke = createYoke({
+  drivers: createBuiltinDrivers(),
+  proxy: { url: "http://127.0.0.1:7897" },
+  harnessProxies: {
+    cursor: { url: "http://127.0.0.1:7898", noProxy: ["internal.example.com"] },
+    agy: false,
+  },
+});
 
-- `src/types.ts` — 能力矩阵、权限策略、多 MCP 契约、事件流与快照类型
-- `src/session.ts` — `Driver`、`Session`、`TurnHandle` 与 `BaseTurnHandle`
-- `src/updater.ts` — `HarnessUpdater` 契约与 `NoopUpdater`
-- `src/yoke.ts` — `createYoke` 顶层入口与注册表
-- `src/index.ts` — 对外公开导出
-- `tests/` — Vitest 单元测试
+const session = yoke.open({ driver: "codex", cwd: process.cwd() });
+const turn = session.send({ text: "阅读这个仓库并概述其结构。" });
+for await (const event of turn) {
+  if (event.kind === "text_delta") process.stdout.write(event.content);
+}
+const result = await turn.result;
+const snapshot = session.snapshot();
+await yoke.dispose();
+```
+
+每次启动可用 `open(spec, { proxy })` 或 `resume(snapshot, { proxy })` 覆盖配置。优先级为会话、按 Harness 配置、统一配置、进程环境。设为 `false` 使用直连。指定代理时，Cursor SDK 在独立 Worker 内配置网络。其他驱动通过各自的子进程环境或 SDK 进程选项传递代理。面板执行节点可以在 `config.toml` 的 `[harness_proxy]` 设置默认值和单个驱动的代理。
+
+`Session.on()` 订阅整个会话，其中包括驱动在用户 Turn 之外发出的事件。快照通过 `SessionSnapshot.opaque` 持久化驱动的续传状态。恢复时重新注入 MCP 服务，代理配置也通过启动选项提供。
+
+## ACP 与 MCP
+
+`createAcpDriver(spec)` 接收命令、参数和能力声明，运行 ACP v1 初始化、创建或恢复会话、流式输出以及取消。agy 与通用驱动复用同一个 JSON-RPC 进程传输和 ACP 握手。 [ACP 会话协议](https://agentclientprotocol.com/protocol/v1/session-setup)
+
+`SessionSpec.mcpServers` 是按名称索引的服务表。每个服务可以是 `in_process` 回调、`stdio` 程序或 Streamable HTTP 地址。驱动按能力选择传输。比如 Codex 和 agy 通过 stdio 接入，Claude、Cursor、Qoder 也可使用 HTTP。桥接为各 MCP 服务生成独立凭据。网络入口绑定 IPv4 loopback，校验 Host，拒绝携带 Origin 的请求。stdio 桥接在 Linux 使用私有 Unix socket，在 Windows 使用具名管道。调用超时、取消和连接关闭会通知本地工具或向上游传播中断。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+## 静默更新
+
+向 `createHarnessUpdater` 提供 `SlotStore`、各 Harness 的 `ReleaseSource`，再把更新器传给 `createYoke`。发布源提供目标版本、工件地址、SHA-256 和安装入口，并可注入下载、额外校验、安装和握手函数。默认下载使用 HTTPS，默认安装处理单个可执行文件。ACP 命令可使用 `createAcpSmokeProbe`。
+
+更新器定期检查发布源，也支持主动调用 `check` 和 `apply`。通过摘要校验和隔离目录握手后才提交版本槽位。空闲会话随即重新连接，运行中的会话等待当前 Turn 结束，超时后停止该 Harness 的当前 Turn。新槽位的启动失败累计达到阈值后恢复 N-1，并发出 `rolled_back`。会话切换按驱动持有的进程句柄管理。
+
+独立 CLI 的自动更新需要可信发布源和可安装工件。Cursor SDK 随应用依赖更新。Android 可以使用 `NoopUpdater`。宿主关闭时先调用 `yoke.dispose()`，再对自行创建的后台更新器调用 `stop()`。

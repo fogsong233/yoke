@@ -93,7 +93,15 @@ export class ExecutionNode {
       },
     });
     this.host =
-      host ?? new LocalHost("local", "Local", undefined, base, () => this.modelDiscovery.models);
+      host ??
+      new LocalHost(
+        "local",
+        "Local",
+        undefined,
+        base,
+        () => this.modelDiscovery.models,
+        () => this.config.harnessProxy,
+      );
     this.browser = new BrowserController(base, {
       skipGlobalSideEffects: Boolean(process.env.VITEST),
     });
@@ -112,7 +120,14 @@ export class ExecutionNode {
         base,
         (frame) => this.publishFrame(frame),
         this.host instanceof LocalHost
-          ? new LocalHost("local", "Local", undefined, base, () => this.modelDiscovery.models)
+          ? new LocalHost(
+              "local",
+              "Local",
+              undefined,
+              base,
+              () => this.modelDiscovery.models,
+              () => this.config.harnessProxy,
+            )
           : this.host,
         false,
         (limits) => this.quota.noteCodex(limits),

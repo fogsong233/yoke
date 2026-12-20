@@ -16,6 +16,7 @@ import type {
   TurnResult,
   YokeEvent,
 } from "./types";
+import type { ProxySetting } from "./proxy";
 
 export interface TurnHandle extends AsyncIterable<YokeEvent> {
   readonly id: string;
@@ -38,6 +39,13 @@ export interface Session {
   state(): SessionRuntimeState;
   snapshot(): SessionSnapshot;
   on(listener: (event: YokeEvent) => void): () => void;
+  ready?(): Promise<void>;
+}
+
+export interface DriverLaunchOptions {
+  readonly executable?: string;
+  readonly mcpServers?: Readonly<Record<string, McpServerSpec>>;
+  readonly proxy?: ProxySetting;
 }
 
 export interface Driver {
@@ -47,16 +55,8 @@ export interface Driver {
   models(): Promise<readonly ModelDescriptor[]>;
   quota(): Promise<readonly QuotaSnapshot[]>;
   commands(cwd: string): Promise<readonly CommandDescriptor[]>;
-  open(spec: SessionSpec): Session;
-  resume(snapshot: SessionSnapshot): Session;
-}
-
-export interface AcpDriverSpec {
-  readonly id: DriverId;
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly capabilities: DriverCapabilities;
-  readonly env?: Readonly<Record<string, string>>;
+  open(spec: SessionSpec, launch?: DriverLaunchOptions): Session;
+  resume(snapshot: SessionSnapshot, launch?: DriverLaunchOptions): Session;
 }
 
 export class BaseTurnHandle implements TurnHandle {

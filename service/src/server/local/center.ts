@@ -124,6 +124,7 @@ export class LocalCenter extends LocalWorkspaces {
             () => shares.list(),
             baseDir,
             this.modelDiscovery ? () => this.modelDiscovery!.models : undefined,
+            () => this.config.harnessProxy,
           ),
         );
       this.quota = new execution.QuotaMonitor(

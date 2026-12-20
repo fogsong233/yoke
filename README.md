@@ -107,7 +107,7 @@ them.
 - For Cursor models, a Cursor API key (`[cursor]` below); the SDK is an npm
   dependency, nothing to install on `PATH`
 
-Codex defaults to the version of `@openai/codex` pinned in `service/package.json`.
+Codex defaults to the version of `@openai/codex` pinned in `yoke/package.json`.
 To use an existing installation, set `AGENT_TEAM_CODEX_BIN` to the absolute
 path of its native executable (`codex.exe` on Windows) before running Pixi.
 The app-server protocol can change between versions.
