@@ -1,3 +1,8 @@
+import com.android.ide.common.vectordrawable.Svg2Vector
+import com.android.ide.common.vectordrawable.VdPreview
+import javax.imageio.ImageIO
+import java.io.ByteArrayOutputStream
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -34,7 +39,56 @@ val resolvedVersionCode = providers.gradleProperty("versionCode").orNull
     ?.toIntOrNull()
     ?: 300
 
+// Use the same index and SVG sources as webview/src/panels/Icon.tsx.
+val iconResources = layout.buildDirectory.dir("generated/bloomIcons/res")
+val generateBloomIcons = tasks.register("generateBloomIcons") {
+    val table = rootProject.file("../webview/src/panels/vscode-icons.json")
+    val icons = rootProject.file("../webview/public/file-icons")
+    inputs.file(table)
+    inputs.dir(icons)
+    outputs.dir(iconResources)
+    doLast {
+        val res = iconResources.get().asFile
+        val raw = res.resolve("raw").apply { mkdirs() }
+        table.copyTo(raw.resolve("vscode_icons.json"), overwrite = true)
+        icons.listFiles()!!.single { it.extension == "txt" }
+            .copyTo(raw.resolve("vscode_icons_license.txt"), overwrite = true)
+        val drawables = res.resolve("drawable").apply { mkdirs() }
+        val values = res.resolve("values").apply { mkdirs() }
+        val names = (JsonSlurper().parse(table) as Map<*, *>)["icons"] as List<*>
+        val refs = names.mapIndexed { index, name ->
+            val svg = icons.resolve("$name.svg")
+            val output = ByteArrayOutputStream()
+            val errors = Svg2Vector.parseSvgToXml(svg.toPath(), output)
+            val xml = output.toString("UTF-8")
+            if ("android:pathData" in xml) {
+                // AAPT replaces path strings over 64 KiB with STRING_TOO_LARGE.
+                val vector = drawables.resolve("vscode_$index.xml")
+                val bitmap = drawables.resolve("vscode_$index.png")
+                if (xml.length > 65000) {
+                    vector.delete()
+                    val image = VdPreview.getPreviewFromVectorXml(
+                        VdPreview.TargetSize.createFromMaxDimension(96), xml, StringBuilder()
+                    )
+                    ImageIO.write(checkNotNull(image) { "Cannot render $name" }, "png", bitmap)
+                } else {
+                    bitmap.delete()
+                    vector.writeText(xml)
+                }
+                "<item>@drawable/vscode_$index</item>"
+            } else {
+                logger.warn("Cannot convert $name: $errors")
+                "<item>@null</item>"
+            }
+        }
+        values.resolve("vscode.xml").writeText(
+            """<resources><array name="vscode_icons">${refs.joinToString("")}</array></resources>"""
+        )
+    }
+}
+
 android {
+    sourceSets.getByName("main").res.srcDir(iconResources)
     namespace = "com.arteam.node"
     compileSdk = 34
     buildToolsVersion = "34.0.0"
@@ -148,3 +202,5 @@ tasks.configureEach {
         dependsOn(checkReleaseSigning)
     }
 }
+
+tasks.named("preBuild").configure { dependsOn(generateBloomIcons) }

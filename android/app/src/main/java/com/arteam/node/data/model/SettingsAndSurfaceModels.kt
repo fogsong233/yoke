@@ -1,6 +1,5 @@
 package com.arteam.node.data.model
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class RegisteredNode(
@@ -145,8 +144,8 @@ internal data class SurfaceOverlayItem(
     }
 }
 
-
 internal data class CenterUiState(
+    val taskSearch: TaskSearch? = null,
     val connected: Boolean = false,
     val initialized: Boolean = false,
     val initCount: Int = 0,

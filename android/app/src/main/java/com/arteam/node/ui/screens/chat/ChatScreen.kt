@@ -1,5 +1,13 @@
 package com.arteam.node.ui.screens.chat
 
+import com.arteam.node.data.model.SearchTarget
+import com.arteam.node.ui.screens.chat.components.TaskSearchSheet
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalUriHandler
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -116,13 +124,10 @@ internal fun ChatScreen(
     onClearHighlight: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onOpenDrawer: () -> Unit,
-    onOpenSearch: () -> Unit,
     onOpenBoard: (String) -> Unit,
     onOpenFiles: (String, String?, Int) -> Unit,
     onOpenWorkspace: (String) -> Unit = {},
     onOpenSurfaces: () -> Unit = {},
-    onOpenDownloads: () -> Unit,
-    onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
     onNewProject: () -> Unit,
     onLoadOlder: (String, Long) -> Unit,
@@ -135,6 +140,11 @@ internal fun ChatScreen(
     onAddAgent: (wsId: String, name: String, model: String, avatar: String, color: String, effort: String?) -> Unit,
     onRemoveAgent: (wsId: String, agentId: String) -> Unit,
     onClearContext: (wsId: String, agentId: String) -> Unit,
+    onGrantSearch: (String, String, List<SearchTarget>) -> Unit,
+    onCancelSearch: () -> Unit,
+    onExtractImages: (String, String, String) -> Unit,
+    onAgentCommand: (String, String, String) -> Unit,
+    onRefreshModels: (String) -> Unit,
     onCancelWakeup: (wsId: String, agentId: String) -> Unit,
     onInterrupt: (String, String?) -> Unit,
     onAbort: (String, String?) -> Unit,
@@ -160,6 +170,10 @@ internal fun ChatScreen(
 
     var composerExpanded by remember(workspace?.id) { mutableStateOf(draftText.isNotEmpty()) }
     var filteredAgentId by remember(workspace?.id) { mutableStateOf<String?>(null) }
+    var showSearchSheet by remember(workspace?.id) { mutableStateOf(false) }
+    if (showSearchSheet && workspace != null && workspace.task) {
+        TaskSearchSheet(workspace, state, onGrantSearch, onCancelSearch, onExtractImages) { showSearchSheet = false }
+    }
     var showUpgradeSheet by remember(workspace?.id) { mutableStateOf(false) }
     var refreshing by remember(workspace?.id) { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
@@ -302,6 +316,7 @@ internal fun ChatScreen(
                 onOpenFiles = { wsId -> onOpenFiles(wsId, null, 0) },
                 onOpenChanges = { wsId -> onOpenFiles(wsId, null, 1) },
                 onOpenDevices = onOpenSurfaces,
+                onTaskSearch = { showSearchSheet = true },
                 onToggleReporting = { reports -> workspace?.let { onSetReporting(it.id, reports) } },
                 onUpgrade = { showUpgradeSheet = true },
                 onArchive = { workspace?.let(onToggleArchive) },
@@ -436,7 +451,7 @@ internal fun ChatScreen(
                                         } else {
                                             change.consume()
                                             val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
-                                            speed = (lastX - change.position.x) / dt
+                                            speed = (lastX - change.position.x) / dt / density.density
                                             lastX = change.position.x
                                             lastTime = change.uptimeMillis
                                             tipY = chatBounds.top + change.position.y
@@ -483,12 +498,12 @@ internal fun ChatScreen(
                                     state = listState,
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(
-                                        start = 16.dp,
-                                        end = 16.dp,
-                                        top = 14.dp,
+                                        start = 17.dp,
+                                        end = 17.dp,
+                                        top = 13.dp,
                                         bottom = navBottom + if (composerExpanded || draftText.isNotEmpty()) 112.dp else 94.dp,
                                     ),
-                                    verticalArrangement = Arrangement.spacedBy(if (prefs.compactMode) 12.dp else 18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (prefs.compactMode) 12.dp else 13.dp),
                                 ) {
                                     if (workspace.hasMore) {
                                         item(key = "load_more") {
@@ -528,12 +543,16 @@ internal fun ChatScreen(
                                                         size = 54.dp,
                                                     )
                                                     Text(
-                                                        text = defaultAgent?.name ?: "开始新对话",
+                                                        text = defaultAgent?.name ?: workspace.name,
                                                         fontSize = 18.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = bloom.ink,
                                                     )
-                                                    Text(
+                                                    if (workspace.agents.isEmpty() && !workspace.task && !workspace.isArchived) {
+                                                        com.arteam.node.ui.components.BloomSelectPill("Add an agent to get started", true) {
+                                                            chatViewModel.setShowAgentsSheet(true)
+                                                        }
+                                                    } else Text(
                                                         text = "Send a message to start working.",
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = bloom.dim,
@@ -544,6 +563,8 @@ internal fun ChatScreen(
                                     }
 
                                     itemsIndexed(messages, key = { _, it -> it.id }) { idx, msg ->
+                                        val isCompact = msg.continuesTurn(messages.getOrNull(idx - 1))
+                                        if (idx > 0 && !isCompact && !prefs.compactMode) Spacer(Modifier.height(13.dp))
                                         when (msg.kind) {
                                             "user" -> {
                                                 DisposableEffect(msg.id) {
@@ -578,14 +599,6 @@ internal fun ChatScreen(
                                                 )
                                             }
                                             else -> {
-                                                val prev = messages.getOrNull(idx - 1)
-                                                val isCompact = prefs.compactMode || (
-                                                    prev != null &&
-                                                        prev.kind == msg.kind &&
-                                                        prev.agentId != null &&
-                                                        prev.agentId == msg.agentId &&
-                                                        (msg.timestamp - prev.timestamp) in 0L..300_000L
-                                                    )
                                                 Box(
                                                     modifier = Modifier.graphicsLayer {
                                                         translationX = -pullX
@@ -607,7 +620,7 @@ internal fun ChatScreen(
                                                         onDownloadUrl = onDownloadUrl,
                                                         onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
                                                         onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
-                                                        onCancelSubagent = { taskId -> onCancelSubagent(workspace.id, msg.id, taskId) },
+                                                        onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
                                                         onCopied = { label -> holdFeedback = label },
                                                         onQuote = {
                                                             chatViewModel.setQuotedMessage(msg)
@@ -777,6 +790,10 @@ internal fun ChatScreen(
             },
             onRemoveAgent = { agentId -> onRemoveAgent(workspace.id, agentId) },
             onClearContext = { agentId -> onClearContext(workspace.id, agentId) },
+            onCommand = { agentId, command -> onAgentCommand(workspace.id, agentId, command) },
+            onRefresh = { onRefreshModels(workspace.hostId) },
+            onCancelTask = { agentId, taskId -> onCancelSubagent(workspace.id, agentId, taskId) },
+            onStopAll = { onAbort(workspace.id, null) },
             onCancelWakeup = { agentId -> onCancelWakeup(workspace.id, agentId) },
             onDismiss = { chatViewModel.setShowAgentsSheet(false) },
         )
@@ -811,6 +828,7 @@ private fun BloomChatHeader(
     onOpenFiles: (String) -> Unit,
     onOpenChanges: (String) -> Unit,
     onOpenDevices: () -> Unit,
+    onTaskSearch: () -> Unit,
     onToggleReporting: (Boolean) -> Unit,
     onUpgrade: () -> Unit,
     onArchive: () -> Unit,
@@ -872,7 +890,9 @@ private fun BloomChatHeader(
             if (workspace != null) {
                 val hasBoard = workspace.projectLink?.projectId != null
                 val hasRepoPanels = !workspace.task
-                if (hasBoard || hasRepoPanels) {
+                val searchable = workspace.task && !workspace.isArchived && workspace.agents.isNotEmpty() &&
+                    (hostConnected || state.taskSearch != null)
+                if (hasBoard || hasRepoPanels || searchable) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = bloom.pane,
@@ -882,6 +902,12 @@ private fun BloomChatHeader(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 3.dp),
                         ) {
+                            if (searchable) {
+                                IconButton(onClick = onTaskSearch, modifier = Modifier.size(34.dp)) {
+                                    BloomArtIcon("search", size = 19.dp,
+                                        tint = if (state.taskSearch != null) bloom.accent else bloom.dim)
+                                }
+                            }
                             workspace.projectLink?.projectId?.let { pid ->
                                 IconButton(
                                     onClick = { onOpenBoard(pid) },
@@ -924,7 +950,7 @@ private fun BloomChatHeader(
                     interactionSource = agentsInteraction,
                     shape = RoundedCornerShape(16.dp),
                     color = bloom.pane,
-                    modifier = Modifier.height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
+                    modifier = Modifier.widthIn(max = 142.dp).height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 9.dp),
@@ -980,9 +1006,22 @@ private fun BloomChatHeader(
                     }
                 } else {
                     workspace.git?.branch?.let { branch ->
+                        Canvas(Modifier.size(14.dp)) {
+                            val unit = size.minDimension / 16f
+                            val stroke = Stroke(1.6f * unit)
+                            listOf(Offset(4f, 3f), Offset(4f, 13f), Offset(12f, 4f)).forEach {
+                                drawCircle(bloom.dim, 2 * unit, it * unit, style = stroke)
+                            }
+                            withTransform({
+                                scale(unit, unit, Offset.Zero)
+                            }) {
+                                drawPath(com.arteam.node.ui.components.BloomArtPaths.path("M4 5v6M12 6c0 4-8 1-8 5"),
+                                    bloom.dim, style = Stroke(1.6f))
+                            }
+                        }
                         val g = workspace.git
                         val stats = buildList {
-                            if (g.dirty > 0) add("*${g.dirty}")
+                            if (g.dirty > 0) add("●${g.dirty}")
                             if (g.ahead > 0) add("↑${g.ahead}")
                             if (g.behind > 0) add("↓${g.behind}")
                         }.joinToString(" ")
@@ -997,6 +1036,18 @@ private fun BloomChatHeader(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                    }
+                    workspace.pr?.let { pr ->
+                        val handler = LocalUriHandler.current
+                        val status = if (pr.draft && pr.state == "open") "draft" else pr.state
+                        Surface(
+                            onClick = { handler.openUri(pr.url) },
+                            enabled = pr.url.startsWith("https://") || pr.url.startsWith("http://"),
+                            shape = CircleShape, color = bloom.pane,
+                        ) {
+                            Text("#${pr.number} $status", fontSize = 11.sp, color = bloom.dim,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                        }
                     }
                 }
 

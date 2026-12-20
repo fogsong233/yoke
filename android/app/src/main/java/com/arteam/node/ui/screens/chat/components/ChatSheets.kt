@@ -1,5 +1,9 @@
 package com.arteam.node.ui.screens.chat.components
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.arteam.node.ui.components.BloomSelectPill
+import com.arteam.node.data.model.taskModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,14 +23,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -177,13 +178,22 @@ internal fun ManageAgentsSheet(
     onAddAgent: (name: String, model: String, avatar: String, color: String, effort: String?) -> Unit,
     onRemoveAgent: (String) -> Unit,
     onClearContext: (String) -> Unit,
+    onCommand: (String, String) -> Unit,
+    onRefresh: () -> Unit,
+    onCancelTask: (String, String) -> Unit,
+    onStopAll: () -> Unit,
     onCancelWakeup: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     val host = state.hostById(workspace.hostId)
-    val models = remember(host, state.models) { host?.availableModels(state.models) ?: state.models }
-    var adding by remember { mutableStateOf(false) }
+    val models = remember(host, state.models, workspace.task) {
+        if (workspace.task) host?.taskModels(state.models).orEmpty()
+        else host?.availableModels(state.models) ?: state.models
+    }
+    val editable = state.connected && !workspace.isArchived
+    var configuring by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf(workspace.agents.isEmpty() && editable && !workspace.task) }
     var name by remember { mutableStateOf(state.presets.firstOrNull()?.name ?: "Helper") }
     var modelId by remember(models) { mutableStateOf(models.firstOrNull()?.id.orEmpty()) }
     var effort by remember(modelId) { mutableStateOf(models.firstOrNull { it.id == modelId }?.defaultEffort) }
@@ -195,7 +205,7 @@ internal fun ManageAgentsSheet(
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -206,7 +216,7 @@ internal fun ManageAgentsSheet(
                     color = bloom.ink,
                     modifier = Modifier.weight(1f),
                 )
-                if (!workspace.task) {
+                if (editable && !workspace.task) {
                     Surface(
                         onClick = { adding = !adding },
                         shape = CircleShape,
@@ -225,6 +235,17 @@ internal fun ManageAgentsSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (editable) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val refreshing = workspace.hostId in state.refreshingModels
+                        BloomSelectPill(if (refreshing) "Refreshing…" else "Refresh models", false) {
+                            if (!refreshing) onRefresh()
+                        }
+                        if (workspace.agents.any { it.busy || it.backgroundTasks.isNotEmpty() || it.wake != null }) {
+                            BloomSelectPill("Stop all", false, onStopAll)
+                        }
+                    }
+                }
                 workspace.agents.forEachIndexed { idx, ag ->
                     val shape = bloomSplicedShape(idx, workspace.agents.size, outer = 22.dp, inner = 5.dp)
                     val isFiltered = filteredAgentId == ag.id
@@ -256,14 +277,46 @@ internal fun ManageAgentsSheet(
                                         contextWindow = ag.context?.window,
                                     )
                                 }
-                                if (!ag.isDefault && workspace.agents.size > 1) {
+                                if (editable && !ag.isDefault && workspace.agents.size > 1) {
                                     IconButton(onClick = { onRemoveAgent(ag.id) }, modifier = Modifier.size(32.dp)) {
                                         BloomArtIcon("delete", size = 18.dp, tint = bloom.error)
                                     }
                                 }
                             }
 
-                            // Per-agent Bloom action pills: Filter, Message @agent, Clear context, Cancel wakeup
+                            ag.backgroundTasks.forEach { task ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(task.description.ifBlank { task.type }, color = bloom.dim,
+                                        modifier = Modifier.weight(1f), fontSize = 13.sp)
+                                    if (editable) BloomSelectPill("Stop", false) { onCancelTask(ag.id, task.id) }
+                                }
+                            }
+                            if (editable) {
+                                val open = configuring == ag.id
+                                BloomSelectPill(if (ag.fast) "Model · ⚡ fast" else "Model", open) {
+                                    configuring = if (open) null else ag.id
+                                }
+                                if (open) {
+                                    val backend = models.find { it.id == ag.model }?.backend
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        models.filter { it.backend == backend }.forEach { model ->
+                                            BloomSelectPill(model.label, model.id == ag.model) {
+                                                if (model.id != ag.model) onCommand(ag.id, "/model ${model.id}")
+                                            }
+                                        }
+                                    }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        ag.effortLevels.forEach { level ->
+                                            BloomSelectPill(level, level == ag.effort) {
+                                                if (level != ag.effort) onCommand(ag.id, "/effort $level")
+                                            }
+                                        }
+                                        BloomSelectPill("⚡ Fast", ag.fast) {
+                                            onCommand(ag.id, if (ag.fast) "/fast off" else "/fast on")
+                                        }
+                                    }
+                                }
+                            }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (workspace.agents.size > 1) {
                                     Surface(
@@ -301,6 +354,7 @@ internal fun ManageAgentsSheet(
                                 }
                                 Surface(
                                     onClick = { onClearContext(ag.id) },
+                                    enabled = editable,
                                     shape = CircleShape,
                                     color = bloom.soft,
                                 ) {
@@ -314,6 +368,7 @@ internal fun ManageAgentsSheet(
                                 ag.wake?.let {
                                     Surface(
                                         onClick = { onCancelWakeup(ag.id) },
+                                        enabled = editable,
                                         shape = CircleShape,
                                         color = bloom.soft,
                                     ) {
@@ -343,12 +398,18 @@ internal fun ManageAgentsSheet(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            models.take(10).forEach { m ->
-                                FilterChip(selected = modelId == m.id, onClick = { modelId = m.id }, label = { Text(m.label) })
+                            models.forEach { m ->
+                                BloomSelectPill(m.label, modelId == m.id) { modelId = m.id }
+                            }
+                        }
+                        val levels = models.find { it.id == modelId }?.effortLevels.orEmpty()
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            levels.forEach { level ->
+                                BloomSelectPill(level, effort == level) { effort = level }
                             }
                         }
                         Button(
-                            enabled = name.isNotBlank() && modelId.isNotBlank(),
+                            enabled = editable && name.isNotBlank() && models.any { it.id == modelId },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                             onClick = {

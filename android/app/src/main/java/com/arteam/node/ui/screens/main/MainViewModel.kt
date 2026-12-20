@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.main
 
+import com.arteam.node.data.model.FolderStart
 import androidx.lifecycle.ViewModel
 import com.arteam.node.app.MainRoute
 import com.arteam.node.data.auth.AppearancePrefs
@@ -18,8 +19,8 @@ internal data class MainUiState(
     val route: MainRoute = MainRoute.Chat,
     val showNewChat: Boolean = false,
     val newChatProjectId: String? = null,
+    val folderStart: FolderStart? = null,
     val showNewProject: Boolean = false,
-    val showSearch: Boolean = false,
 )
 
 /**
@@ -70,7 +71,10 @@ internal class MainViewModel(
 
     fun popRoute(): Boolean {
         if (mutableUi.value.route == MainRoute.Chat) return false
-        mutableUi.update { it.copy(route = MainRoute.Chat) }
+        mutableUi.update {
+            val files = it.route as? MainRoute.Files
+            it.copy(route = if (files?.isProject == true) MainRoute.Board(files.workspaceId) else MainRoute.Chat)
+        }
         return true
     }
 
@@ -89,19 +93,16 @@ internal class MainViewModel(
         mutableUi.update { it.copy(showNewChat = false) }
     }
 
+    fun openFolder(start: FolderStart) {
+        mutableUi.update { it.copy(showNewProject = true, folderStart = start) }
+    }
+
     fun openNewProject() {
-        mutableUi.update { it.copy(showNewProject = true) }
+        mutableUi.update { it.copy(showNewProject = true, folderStart = null) }
     }
 
     fun dismissNewProject() {
         mutableUi.update { it.copy(showNewProject = false) }
     }
 
-    fun openSearch() {
-        mutableUi.update { it.copy(showSearch = true) }
-    }
-
-    fun dismissSearch() {
-        mutableUi.update { it.copy(showSearch = false) }
-    }
 }

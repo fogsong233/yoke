@@ -19,6 +19,7 @@ internal data class FilesUiState(
     val diffFiles: List<GitChangedFile> = emptyList(),
     val diffAgainst: String = "",
     val selectedDiffFile: GitChangedFile? = null,
+    val diffError: String? = null,
     val diffContent: String? = null,
     val loadingDiff: Boolean = false,
     val reloadTick: Int = 0,
@@ -34,8 +35,9 @@ internal class FilesViewModel(
     initialPath: String?,
     private val client: CenterClient,
     initialTab: Int = 0,
+    private val isProject: Boolean = false,
 ) : ViewModel() {
-    private val normalizedInitial = initialPath?.substringBefore(':')?.trim().orEmpty().ifEmpty { "." }
+    private val normalizedInitial = initialPath?.replace(Regex("""(?::\d+(?:-\d+)?(?::\d+)?|#L?\d+(?:-L?\d+)?)$"""), "")?.trim().orEmpty().ifEmpty { "." }
     private val mutableState = MutableStateFlow(FilesUiState(tab = initialTab, currentPath = normalizedInitial))
     val state: StateFlow<FilesUiState> = mutableState.asStateFlow()
 
@@ -79,7 +81,7 @@ internal class FilesViewModel(
         val cur = mutableState.value
         if (cur.isPdfPath) {
             mutableState.update { it.copy(loadingFile = true, pdfError = null) }
-            val url = client.rawFileUrl(workspaceId, cur.currentPath)
+            val url = client.rawFileUrl(workspaceId, cur.currentPath, isProject)
             if (url != null) {
                 client.fetchRawBytes(url)
                     .onSuccess { bytes -> mutableState.update { it.copy(pdfBytes = bytes, loadingFile = false) } }
@@ -89,15 +91,17 @@ internal class FilesViewModel(
             }
         } else {
             mutableState.update { it.copy(loadingFile = true) }
-            val result = client.fetchFile(workspaceId, cur.currentPath, isProject = false)
+            val result = client.fetchFile(workspaceId, cur.currentPath, isProject = isProject)
             mutableState.update { it.copy(fileResult = result, loadingFile = false) }
         }
     }
 
     suspend fun loadDiffList() {
-        mutableState.update { it.copy(loadingDiff = true) }
+        mutableState.update { it.copy(loadingDiff = true, diffError = null) }
         client.fetchDiffList(workspaceId).onSuccess { res ->
             mutableState.update { it.copy(diffAgainst = res.against, diffFiles = res.files) }
+        }.onFailure { err ->
+            mutableState.update { it.copy(diffError = err.message ?: "Cannot load changes") }
         }
         mutableState.update { it.copy(loadingDiff = false) }
     }
@@ -105,8 +109,12 @@ internal class FilesViewModel(
     suspend fun loadSelectedDiff() {
         val cur = mutableState.value
         val file = cur.selectedDiffFile ?: return
-        mutableState.update { it.copy(loadingDiff = true) }
-        val diff = client.fetchFileDiff(workspaceId, file, cur.diffAgainst).getOrNull()
-        mutableState.update { it.copy(diffContent = diff, loadingDiff = false) }
+        mutableState.update { it.copy(loadingDiff = true, diffError = null) }
+        val diff = client.fetchFileDiff(workspaceId, file, cur.diffAgainst)
+        mutableState.update {
+            if (it.selectedDiffFile != file) it
+            else it.copy(diffContent = diff.getOrNull(), loadingDiff = false,
+                diffError = diff.exceptionOrNull()?.let { err -> err.message ?: "Cannot load diff" })
+        }
     }
 }

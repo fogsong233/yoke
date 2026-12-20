@@ -57,7 +57,6 @@ import com.arteam.node.data.download.DownloadFileHelper
 import com.arteam.node.data.media.ImageLoader
 import com.arteam.node.data.model.DirEntryItem
 import com.arteam.node.data.model.GitChangedFile
-import com.arteam.node.data.model.WorkspaceInfo
 import com.arteam.node.logic.CenterClient
 import com.arteam.node.logic.markdown.SyntaxHighlighter
 import com.arteam.node.ui.components.BloomArtIcon
@@ -197,7 +196,9 @@ internal object ChangesTreeEngine {
 
 @Composable
 internal fun FilesScreen(
-    workspace: WorkspaceInfo,
+    rootId: String,
+    rootName: String,
+    isProject: Boolean,
     initialPath: String?,
     initialTab: Int = 0,
     client: CenterClient,
@@ -208,8 +209,8 @@ internal fun FilesScreen(
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     val context = LocalContext.current
-    val viewModel = remember(workspace.id, initialPath, initialTab) {
-        FilesViewModel(workspace.id, initialPath, client, initialTab)
+    val viewModel = remember(rootId, isProject, initialPath, initialTab) {
+        FilesViewModel(rootId, initialPath, client, initialTab, isProject)
     }
     val ui by viewModel.state.collectAsState()
     val tab = ui.tab
@@ -226,12 +227,12 @@ internal fun FilesScreen(
     val pdfError = ui.pdfError
     val isPdfPath = ui.isPdfPath
 
-    val closedFolders = remember(workspace.id) { mutableStateMapOf<String, Boolean>() }
+    val closedFolders = remember(rootId) { mutableStateMapOf<String, Boolean>() }
     var markdownSourceMode by remember(currentPath) { mutableStateOf(false) }
 
-    LaunchedEffect(workspace.id, currentPath, reloadTick) { viewModel.loadCurrentPath() }
-    LaunchedEffect(tab, workspace.id, reloadTick) { if (tab == 1) viewModel.loadDiffList() }
-    LaunchedEffect(selectedDiffFile, diffAgainst) { if (selectedDiffFile != null) viewModel.loadSelectedDiff() }
+    LaunchedEffect(viewModel, currentPath, reloadTick) { viewModel.loadCurrentPath() }
+    LaunchedEffect(tab, rootId, reloadTick, selectedDiffFile) { if (tab == 1 && selectedDiffFile == null) viewModel.loadDiffList() }
+    LaunchedEffect(selectedDiffFile, diffAgainst, reloadTick, tab) { if (tab == 1 && selectedDiffFile != null) viewModel.loadSelectedDiff() }
 
     val changeTree = remember(diffFiles) { ChangesTreeEngine.buildTree(diffFiles) }
     val closedSet = closedFolders.entries.asSequence().filter { it.value }.map { it.key }.toSet()
@@ -267,7 +268,7 @@ internal fun FilesScreen(
                     color = bloom.ink,
                 )
                 Text(
-                    text = workspace.name,
+                    text = rootName,
                     fontSize = 12.sp,
                     color = bloom.dim,
                     maxLines = 1,
@@ -287,7 +288,7 @@ internal fun FilesScreen(
         }
 
         // Bloom Pill Mode Switcher (`--soft` track, `--accent` active pill)
-        Surface(
+        if (!isProject) Surface(
             shape = CircleShape,
             color = bloom.soft,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -371,7 +372,7 @@ internal fun FilesScreen(
                         }
                     }
                     if (isFileLoaded) {
-                        client.rawFileUrl(workspace.id, currentPath)?.let { rawUrl ->
+                        client.rawFileUrl(rootId, currentPath, isProject)?.let { rawUrl ->
                             Surface(
                                 onClick = {
                                     onDownloadUrl(rawUrl, currentPath.substringAfterLast('/'))
@@ -461,7 +462,7 @@ internal fun FilesScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        BloomFileIcon(name = entry.name, isDir = entry.isDir, size = 24.dp)
+                                        BloomFileIcon(name = entry.name, isDir = entry.isDir)
                                         Text(
                                             text = if (entry.isDir) "${entry.name}/" else entry.name,
                                             style = MaterialTheme.typography.bodyMedium,
@@ -481,7 +482,7 @@ internal fun FilesScreen(
                     }
                 }
                 res?.isImage == true -> {
-                    val rawUrl = client.rawFileUrl(workspace.id, currentPath)
+                    val rawUrl = client.rawFileUrl(rootId, currentPath, isProject)
                     if (rawUrl != null) {
                         Box(Modifier.fillMaxSize().padding(16.dp)) {
                             MarkdownImageCard(currentPath.substringAfterLast('/'), rawUrl, imageLoader, onDownloadUrl)
@@ -521,6 +522,7 @@ internal fun FilesScreen(
         } else {
             // --- EXACT WEB BLOOM `ChangesView.tsx`: Compact Nested Folder Tree + Unified Line-Numbered DiffView ---
             when {
+                ui.diffError != null -> Text(ui.diffError.orEmpty(), color = bloom.error, modifier = Modifier.padding(16.dp))
                 loadingDiff -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = bloom.accent) }
                 selectedDiffFile != null -> {
                     // Exact `.fp-bar` for open Diff: Back + file path + `+added -removed` + "Open file"
@@ -657,7 +659,7 @@ internal fun FilesScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             BloomArtIcon("drawer_arrow", size = 14.dp, tint = bloom.strong, modifier = Modifier.rotate(caretRot))
-                                            BloomFileIcon(name = row.dir.name, isDir = true, isOpen = !isClosed, size = 24.dp)
+                                            BloomFileIcon(name = row.dir.name, isDir = true)
                                             Text(
                                                 text = row.dir.name,
                                                 style = MaterialTheme.typography.bodyMedium,
@@ -708,7 +710,7 @@ internal fun FilesScreen(
                                                     color = statusColor,
                                                 )
                                             }
-                                            BloomFileIcon(name = row.displayName, isDir = f.path.endsWith("/"), size = 24.dp)
+                                            BloomFileIcon(name = row.displayName, isDir = f.path.endsWith("/"))
                                             Text(
                                                 text = row.displayName,
                                                 style = MaterialTheme.typography.bodyMedium,

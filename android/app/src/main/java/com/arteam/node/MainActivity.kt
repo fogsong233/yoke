@@ -24,7 +24,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -76,11 +75,9 @@ import com.arteam.node.ui.screens.drawer.WorkspaceDrawerSheet
 import com.arteam.node.ui.screens.board.BoardScreen
 import com.arteam.node.ui.components.BloomLookSheet
 import com.arteam.node.ui.components.CenterLoginScreen
-import com.arteam.node.ui.screens.downloads.DownloadsScreen
 import com.arteam.node.ui.screens.files.FilesScreen
 import com.arteam.node.ui.components.NewChatDialog
 import com.arteam.node.ui.components.NewProjectDialog
-import com.arteam.node.ui.components.SearchMessagesSheet
 import com.arteam.node.ui.screens.surface.SurfaceScreen
 import com.arteam.node.ui.theme.BloomExpressiveTheme
 import java.util.UUID
@@ -263,15 +260,15 @@ internal class MainActivity : ComponentActivity() {
                                             viewModel.openNewChat(projectId)
                                             scope.launch { drawerState.close() }
                                         },
+                                        onNewFolder = { start ->
+                                            viewModel.openFolder(start)
+                                            scope.launch { drawerState.close() }
+                                        },
                                         onNewProject = {
                                             viewModel.openNewProject()
                                             scope.launch { drawerState.close() }
                                         },
                                         onSearchServer = centerClient::searchServer,
-                                        onOpenSearch = {
-                                            viewModel.openSearch()
-                                            scope.launch { drawerState.close() }
-                                        },
                                         onOpenAppearance = {
                                             showLookSheet = true
                                         },
@@ -281,10 +278,6 @@ internal class MainActivity : ComponentActivity() {
                                         onOpenSurfaces = {
                                             viewModel.navigate(MainRoute.Surfaces)
                                             scope.launch { drawerState.close() }
-                                        },
-                                        onOpenDownloads = {
-                                            scope.launch { drawerState.close() }
-                                            openSettings("downloads")
                                         },
                                         onOpenSettings = {
                                             scope.launch { drawerState.close() }
@@ -331,13 +324,10 @@ internal class MainActivity : ComponentActivity() {
                                                         viewModel.saveDraft(activeWorkspaceId, next)
                                                     },
                                                     onOpenDrawer = { scope.launch { drawerState.open() } },
-                                                    onOpenSearch = viewModel::openSearch,
                                                     onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
                                                     onOpenFiles = { wsId, path, tab -> viewModel.navigate(MainRoute.Files(wsId, path, tab)) },
                                                     onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
                                                     onOpenSurfaces = { viewModel.navigate(MainRoute.Surfaces) },
-                                                    onOpenDownloads = { openSettings("downloads") },
-                                                    onOpenSettings = { openSettings() },
                                                     onNewChat = { viewModel.openNewChat(null) },
                                                     onNewProject = viewModel::openNewProject,
                                                     onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
@@ -365,6 +355,13 @@ internal class MainActivity : ComponentActivity() {
                                                     onRemoveAgent = centerClient::removeAgent,
                                                     onClearContext = centerClient::clearContext,
                                                     onCancelWakeup = centerClient::cancelWakeup,
+                                                    onGrantSearch = centerClient::grantTaskSearch,
+                                                    onCancelSearch = centerClient::cancelTaskSearch,
+                                                    onExtractImages = centerClient::extractImages,
+                                                    onAgentCommand = { ws, agent, command ->
+                                                        centerClient.sendMessage(ws, command, agent)
+                                                    },
+                                                    onRefreshModels = centerClient::refreshModels,
                                                     onInterrupt = centerClient::interrupt,
                                                     onAbort = centerClient::abort,
                                                     onCancelQueued = centerClient::cancelQueued,
@@ -388,6 +385,9 @@ internal class MainActivity : ComponentActivity() {
                                                         BoardScreen(
                                                             project = project,
                                                             issueModules = centerState.issues[project.id].orEmpty(),
+                                                            onOpenFile = { path ->
+                                                                viewModel.navigate(MainRoute.Files(project.id, path, isProject = true))
+                                                            },
                                                             onBack = { viewModel.navigate(MainRoute.Chat) },
                                                             onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
                                                         )
@@ -396,25 +396,27 @@ internal class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                                 is MainRoute.Files -> {
-                                                    val ws = centerState.workspaceById(current.workspaceId)
-                                                    if (ws != null) {
+                                                    val label = if (current.isProject) centerState.projectById(current.workspaceId)?.name
+                                                        else centerState.workspaceById(current.workspaceId)?.name
+                                                    if (label != null) {
                                                         FilesScreen(
-                                                            workspace = ws,
+                                                            rootId = current.workspaceId,
+                                                            rootName = label,
+                                                            isProject = current.isProject,
                                                             initialPath = current.initialPath,
                                                             initialTab = current.initialTab,
                                                             client = centerClient,
                                                             imageLoader = imageLoader,
                                                             onDownloadUrl = { url, name ->
-                                                                runCatching { downloadStore.enqueue(url, name, sourceLabel = ws.name) }
+                                                                runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
                                                                     .onFailure { toast(it.message ?: "无法下载该文件") }
                                                             },
-                                                            onBack = { viewModel.navigate(MainRoute.Chat) },
+                                                            onBack = { viewModel.navigate(if (current.isProject) MainRoute.Board(current.workspaceId) else MainRoute.Chat) },
                                                         )
                                                     } else {
                                                         viewModel.navigate(MainRoute.Chat)
                                                     }
                                                 }
-                                                MainRoute.Downloads -> DownloadsScreen(store = downloadStore, onBack = { viewModel.navigate(MainRoute.Chat) })
                                                 MainRoute.Surfaces -> SurfaceScreen(state = centerState, client = centerClient, onBack = { viewModel.navigate(MainRoute.Chat) })
                                             }
                                         }
@@ -456,6 +458,7 @@ internal class MainActivity : ComponentActivity() {
                     NewChatDialog(
                         state = centerState,
                         defaultProjectId = uiState.newChatProjectId,
+                        onRefresh = centerClient::refreshModels,
                         onCreate = { name, hId, model, pId, effort ->
                             centerClient.createTask(name, hId, model, pId, effort)
                         },
@@ -465,17 +468,13 @@ internal class MainActivity : ComponentActivity() {
                 if (uiState.showNewProject) {
                     NewProjectDialog(
                         state = centerState,
+                        folder = uiState.folderStart,
                         onListDirs = { prefix, hId -> centerClient.listDirs(prefix, hId) },
-                        onCreate = { name, path, hId -> centerClient.createProject(name, path, hId) },
+                        onCreate = { name, path, hId, projectName ->
+                            if (uiState.folderStart == null) centerClient.createProject(name, path, hId)
+                            else centerClient.createWorkspace(name, path, hId, projectName)
+                        },
                         onDismiss = viewModel::dismissNewProject,
-                    )
-                }
-                if (uiState.showSearch) {
-                    SearchMessagesSheet(
-                        state = centerState,
-                        onSearch = centerClient::searchServer,
-                        onSelectHit = { hit -> viewModel.selectWorkspace(hit.workspaceId) },
-                        onDismiss = viewModel::dismissSearch,
                     )
                 }
             }

@@ -191,7 +191,10 @@ internal class CenterApiClient(
             val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
             httpClient().newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                if (!resp.isSuccessful) {
+                    val reason = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                    error(reason?.takeIf { it.isNotBlank() } ?: "HTTP ${resp.code}")
+                }
                 val json = JSONObject(body)
                 GitChangesResult(
                     against = json.optString("against"),

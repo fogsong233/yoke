@@ -1,6 +1,16 @@
 # Arteam Android
 
+## 创建会话与工作区
+
+侧栏项目的加号根据项目类型分流。目录项目预填设备和根目录，提交 `create_workspace`，由 Center 解析路径并确定所属项目。新目录可能同时生成新项目。没有 Agent 的工作区可从空白页打开添加面板，选择名称、模型和推理强度。目录创建协议不携带这些参数。
+
+任务型项目的加号和独立对话都提交 `create_task`，仅任务型 Worker 带 `projectId`。设备必须在线并支持 `taskChat`。在 Agent 面板切换模型、推理强度和快速模式时，客户端向选中的 Agent 定向发送 `/model`、`/effort`、`/fast`。目录补全和全局消息搜索分别使用 WebSocket 的 `list_dirs` 和 `search`。
+
+临时对话的文件搜索需单次授权。选择 Agent 和共享文件夹后，下一轮可搜索一次，授权最长五分钟。切换会话会撤销授权。跨设备提取 PDF 图片还需要确认读取和提取两项权限。
+
 ## 命令行构建
+
+构建使用仓库内的 `webview/src/panels/vscode-icons.json` 与 `webview/public/file-icons/`。Gradle 将 SVG 转换为 Android 资源，保留授权说明，并将超出 AAPT 字符串长度限制的图标渲染为位图。生成物位于应用的构建目录。
 
 使用 JDK 22、Android SDK Platform 34、Build Tools 34.0.0 和 platform-tools。将 `ANDROID_HOME` 指向 SDK。Windows PowerShell 在仓库根目录执行以下命令。
 

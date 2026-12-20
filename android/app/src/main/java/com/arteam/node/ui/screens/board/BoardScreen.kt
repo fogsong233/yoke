@@ -66,23 +66,31 @@ import com.arteam.node.ui.theme.LocalSemanticColors
 import com.arteam.node.ui.theme.StatusPill
 import com.arteam.node.ui.theme.bloomSplicedShape
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BoardScreen(
     project: ProjectInfo,
     issueModules: List<IssueModuleInfo>,
     onBack: () -> Unit,
     onOpenWorkspace: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     var tab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     val needle = searchQuery.trim().lowercase()
-    val activeObjectives = remember(project.objectives, needle) {
+    var archive by remember { mutableStateOf(false) }
+    var statuses by remember { mutableStateOf(setOf("active", "later")) }
+    val activeObjectives = remember(project.objectives, needle, archive, statuses) {
         project.objectives.filter { obj ->
-            !obj.archived && (needle.isEmpty() ||
+            obj.archived == archive && (archive || obj.status in statuses) && (needle.isEmpty() ||
                 obj.title.lowercase().contains(needle) ||
                 obj.id.lowercase().contains(needle) ||
                 obj.goal.lowercase().contains(needle) ||
+                listOfNotNull(obj.status, obj.priority, obj.area, obj.context, obj.notes, obj.reason)
+                    .any { it.contains(needle, ignoreCase = true) } ||
+                obj.dependsOn.any { it.contains(needle, ignoreCase = true) } ||
+                obj.decisions.any { it.question.contains(needle, true) || it.outcome.orEmpty().contains(needle, true) } ||
                 obj.tasks.any { it.text.lowercase().contains(needle) })
         }
     }
@@ -121,7 +129,7 @@ internal fun BoardScreen(
             }
             Column(Modifier.weight(1f)) {
                 Text(project.name, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("项目看板", fontSize = 12.sp, color = bloom.dim)
+                Text("Project board", fontSize = 12.sp, color = bloom.dim)
             }
         }
 
@@ -132,8 +140,9 @@ internal fun BoardScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
             Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                BloomSegmentTab("目标 (${activeObjectives.size})", tab == 0, Modifier.weight(1f)) { tab = 0 }
-                BloomSegmentTab("问题 ($openIssueCount)", tab == 1, Modifier.weight(1f)) { tab = 1 }
+                BloomSegmentTab("Objectives (${activeObjectives.size})", tab == 0, Modifier.weight(1f)) { tab = 0 }
+                BloomSegmentTab("Issues ($openIssueCount)", tab == 1, Modifier.weight(1f)) { tab = 1 }
+                BloomSegmentTab("Notes", false, Modifier.weight(1f)) { onOpenFile("notes") }
             }
         }
 
@@ -152,7 +161,7 @@ internal fun BoardScreen(
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            if (tab == 0) "筛选目标或任务…" else "筛选问题模块…",
+                            if (tab == 0) "Filter objectives or tasks…" else "Filter issues…",
                             fontSize = 14.sp,
                             color = bloom.dim,
                             maxLines = 1,
@@ -179,9 +188,20 @@ internal fun BoardScreen(
         }
 
         if (tab == 0) {
+            FlowRow(modifier = Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                project.objectives.filterNot { it.archived }.map { it.status }.distinct().forEach { status ->
+                    com.arteam.node.ui.components.BloomSelectPill(status, !archive && status in statuses) {
+                        statuses = if (archive || status !in statuses) statuses + status else statuses - status
+                        archive = false
+                    }
+                }
+                if (project.objectives.any { it.archived }) {
+                    com.arteam.node.ui.components.BloomSelectPill("Archived", archive) { archive = !archive }
+                }
+            }
             if (activeObjectives.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(if (needle.isEmpty()) "暂无活跃目标" else "没有匹配的目标", color = bloom.dim)
+                    Text(if (needle.isEmpty()) "No active objectives" else "No matching objectives", color = bloom.dim)
                 }
             } else {
                 LazyColumn(
@@ -193,6 +213,7 @@ internal fun BoardScreen(
                             obj = obj,
                             shape = bloomSplicedShape(idx, activeObjectives.size, outer = 22.dp, inner = 5.dp),
                             onOpenWorkspace = onOpenWorkspace,
+                            onOpenFile = onOpenFile,
                         )
                     }
                 }
@@ -208,7 +229,7 @@ internal fun BoardScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     itemsIndexed(filteredModules, key = { _, it -> it.id }) { _, mod ->
-                        IssueModuleCard(mod)
+                        IssueModuleCard(mod, onOpenFile)
                     }
                 }
             }
@@ -248,6 +269,7 @@ private fun ObjectiveCard(
     obj: ObjectiveInfo,
     shape: RoundedCornerShape,
     onOpenWorkspace: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
@@ -336,13 +358,23 @@ private fun ObjectiveCard(
             }
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (obj.dependsOn.isNotEmpty()) {
+                        Text("Depends on " + obj.dependsOn.joinToString(), color = bloom.dim,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    obj.reason?.takeIf { it.isNotBlank() }?.let {
+                        MarkdownView(it, selectable = false, onOpenFile = onOpenFile)
+                    }
+                    obj.notes?.takeIf { it.isNotBlank() }?.let {
+                        MarkdownView(it, selectable = false, onOpenFile = onOpenFile)
+                    }
                     obj.context?.takeIf { it.isNotBlank() }?.let { ctx ->
                         Surface(shape = RoundedCornerShape(16.dp), color = bloom.soft) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 obj.contextCommit?.let {
                                     Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = bloom.accent)
                                 }
-                                MarkdownView(ctx, selectable = false)
+                                MarkdownView(ctx, selectable = false, onOpenFile = onOpenFile)
                             }
                         }
                     }
@@ -369,7 +401,7 @@ private fun ObjectiveCard(
                                 modifier = Modifier.padding(top = 2.dp).size(15.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(task.text, style = MaterialTheme.typography.bodySmall, color = bloom.ink, modifier = Modifier.weight(1f))
+                            MarkdownView(task.text, Modifier.weight(1f), selectable = false, onOpenFile = onOpenFile)
                         }
                     }
                     obj.decisions.forEach { d ->
@@ -396,7 +428,7 @@ private fun ObjectiveCard(
 }
 
 @Composable
-private fun IssueModuleCard(mod: IssueModuleInfo) {
+private fun IssueModuleCard(mod: IssueModuleInfo, onOpenFile: (String) -> Unit) {
     val bloom = LocalBloomColors.current
     Surface(
         shape = RoundedCornerShape(24.dp),
@@ -412,10 +444,10 @@ private fun IssueModuleCard(mod: IssueModuleInfo) {
                 Text(mod.error, style = MaterialTheme.typography.bodySmall, color = bloom.error)
                 return@Column
             }
-            mod.issues.forEach { IssueRow(it) }
+            mod.issues.forEach { IssueRow(it, onOpenFile) }
             mod.groups.forEach { g ->
                 Text(g.title, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
-                g.issues.forEach { IssueRow(it) }
+                g.issues.forEach { IssueRow(it, onOpenFile) }
             }
         }
     }
@@ -423,7 +455,7 @@ private fun IssueModuleCard(mod: IssueModuleInfo) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IssueRow(issue: IssueInfo) {
+private fun IssueRow(issue: IssueInfo, onOpenFile: (String) -> Unit) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     Surface(
@@ -444,7 +476,10 @@ private fun IssueRow(issue: IssueInfo) {
                     StatusPill(it, bloom.sel, bloom.selink)
                 }
             }
-            Text(issue.text, style = MaterialTheme.typography.bodySmall, color = bloom.ink)
+            if (issue.tags.isNotEmpty()) {
+                Text(issue.tags.joinToString(" · "), color = bloom.dim, style = MaterialTheme.typography.labelSmall)
+            }
+            MarkdownView(issue.text, selectable = false, onOpenFile = onOpenFile)
         }
     }
 }

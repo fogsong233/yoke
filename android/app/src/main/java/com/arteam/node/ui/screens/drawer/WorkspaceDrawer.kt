@@ -1,5 +1,8 @@
 package com.arteam.node.ui.screens.drawer
 
+import com.arteam.node.data.model.drawerProjects
+import com.arteam.node.data.model.workerFolder
+import com.arteam.node.data.model.FolderStart
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,7 +22,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -103,12 +105,11 @@ internal fun WorkspaceDrawerSheet(
     onJumpToMessage: (String, String) -> Unit = { wsId, _ -> onSelectWorkspace(wsId) },
     onNewChat: (String?) -> Unit,
     onNewProject: () -> Unit,
+    onNewFolder: (FolderStart) -> Unit,
     onSearchServer: (String) -> Unit = {},
-    onOpenSearch: () -> Unit,
     onOpenAppearance: () -> Unit = {},
     onCloseDrawer: () -> Unit = {},
     onOpenSurfaces: () -> Unit,
-    onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenBoard: (String) -> Unit,
     onPurgeArchived: (String?) -> Unit,
@@ -133,8 +134,8 @@ internal fun WorkspaceDrawerSheet(
         }
     }
 
-    val activeProjects = remember(state.projects) { state.projects.filter { !it.isArchived && !it.taskProject } }
-    val shelvedProjects = remember(state.projects) { state.projects.filter { it.isArchived && !it.taskProject } }
+    val activeProjects = remember(state.projects, state.workspaces) { state.drawerProjects(false) }
+    val shelvedProjects = remember(state.projects, state.workspaces) { state.drawerProjects(true) }
     val activeWorkspaces = remember(state.workspaces) { state.workspaces.filter { !it.isArchived } }
     val archivedWorkspaces = remember(state.workspaces) { state.workspaces.filter { it.isArchived } }
 
@@ -322,14 +323,21 @@ internal fun WorkspaceDrawerSheet(
                         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
                         iconName = "conversation",
                         title = "New conversation",
-                        subtitle = "任意在线设备快速开聊",
+                        subtitle = "Chat without a folder",
                         onClick = { showStartMenu = false; onNewChat(null) },
+                    )
+                    BloomStartEntryCard(
+                        shape = RoundedCornerShape(6.dp),
+                        iconName = "folder_open",
+                        title = "New workspace",
+                        subtitle = "Work in a folder on a device",
+                        onClick = { showStartMenu = false; onNewFolder(FolderStart()) },
                     )
                     BloomStartEntryCard(
                         shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
                         iconName = "project",
                         title = "New project",
-                        subtitle = "目录、看板与多会话协作",
+                        subtitle = "Share a board and notes across sessions",
                         onClick = { showStartMenu = false; onNewProject() },
                     )
                 }
@@ -337,7 +345,7 @@ internal fun WorkspaceDrawerSheet(
 
             // 3. Inline Search Results OR Workspace Tree
             if (searchQuery.trim().isNotEmpty()) {
-                val hits = state.searchResults
+                val hits = state.searchResults.takeIf { state.searchQuery == searchQuery.trim() }.orEmpty()
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -489,7 +497,10 @@ internal fun WorkspaceDrawerSheet(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     workspaceMenuTarget = ws
                                 },
-                                onNewTask = { onNewChat(project.id) },
+                                onNewTask = {
+                                    val folder = project.workerFolder(state.workspaces)
+                                    if (folder != null) onNewFolder(folder) else onNewChat(project.id)
+                                },
                             )
                         }
                     }
@@ -528,7 +539,7 @@ internal fun WorkspaceDrawerSheet(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     workspaceMenuTarget = ws
                                 },
-                                onNewTask = { onNewChat(null) },
+                                onNewTask = { onNewFolder(FolderStart(first.cwd, first.hostId)) },
                             )
                         }
                     }
@@ -576,7 +587,7 @@ internal fun WorkspaceDrawerSheet(
                                     },
                                     onSelectWorkspace = onSelectWorkspace,
                                     onLongClickWorkspace = { ws -> workspaceMenuTarget = ws },
-                                    onNewTask = { onNewChat(proj.id) },
+                                    onNewTask = null,
                                 )
                             }
                         }
@@ -807,7 +818,7 @@ private fun BloomDrawerGroupCard(
     onLongClickHeader: () -> Unit,
     onSelectWorkspace: (String) -> Unit,
     onLongClickWorkspace: (WorkspaceInfo) -> Unit,
-    onNewTask: () -> Unit,
+    onNewTask: (() -> Unit)?,
 ) {
     val bloom = LocalBloomColors.current
     val hasContent = members.isNotEmpty() || archivedMembers.isNotEmpty()
@@ -866,7 +877,7 @@ private fun BloomDrawerGroupCard(
                 if (busyAgent != null && !expanded) {
                     BloomActivityGlyph(phase = classifyActivityPhase(busyAgent), size = 18.dp, tint = bloom.accent)
                 }
-                IconButton(onClick = onNewTask, modifier = Modifier.size(32.dp)) {
+                if (onNewTask != null) IconButton(onClick = onNewTask, modifier = Modifier.size(32.dp)) {
                     BloomArtIcon("add", size = 19.dp, tint = bloom.accent)
                 }
             }

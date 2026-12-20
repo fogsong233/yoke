@@ -1,5 +1,9 @@
 package com.arteam.node.ui.components
 
+import com.arteam.node.data.model.taskModels
+import com.arteam.node.data.model.taskHosts
+import com.arteam.node.data.model.parentFolder
+import com.arteam.node.data.model.FolderStart
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,9 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,7 +71,6 @@ import com.arteam.node.data.auth.BloomTone
 import com.arteam.node.data.auth.ThemeMode
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.data.model.HostInfo
-import com.arteam.node.data.model.SearchHit
 import com.arteam.node.ui.screens.chat.components.BloomSheetDragHandle
 import com.arteam.node.ui.theme.BloomEase
 import com.arteam.node.ui.theme.LocalBloomColors
@@ -187,7 +187,7 @@ internal fun CenterLoginScreen(
 }
 
 @Composable
-private fun BloomSelectPill(
+internal fun BloomSelectPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -215,20 +215,38 @@ private fun BloomSelectPill(
 internal fun NewChatDialog(
     state: CenterUiState,
     defaultProjectId: String?,
-    onCreate: (name: String, hostId: String, model: String, projectId: String?, effort: String?) -> Unit,
+    onCreate: (name: String, hostId: String, model: String, projectId: String?, effort: String?) -> Boolean,
+    onRefresh: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    val onlineHosts = remember(state.hosts) { state.hosts.filter { it.connected } }
+    val onlineHosts = state.taskHosts(defaultProjectId)
+    val project = state.projects.find { it.id == defaultProjectId }
+    val preferred = project?.hostId ?: state.workspaces.find { it.id == project?.leadWorkspaceId }?.hostId
     var name by remember { mutableStateOf("") }
-    var selectedHostId by remember(onlineHosts) { mutableStateOf(onlineHosts.firstOrNull()?.id ?: "") }
+    var selectedHostId by remember { mutableStateOf(preferred ?: onlineHosts.singleOrNull()?.id.orEmpty()) }
+    LaunchedEffect(onlineHosts.map { it.id }) {
+        if (selectedHostId.isEmpty()) selectedHostId = onlineHosts.singleOrNull()?.id.orEmpty()
+    }
     val selectedHost: HostInfo? = onlineHosts.firstOrNull { it.id == selectedHostId }
     val models = remember(selectedHost, state.models) {
-        selectedHost?.availableModels(state.models) ?: state.models
+        selectedHost?.taskModels(state.models).orEmpty()
     }
-    var selectedModelId by remember(models) { mutableStateOf(models.firstOrNull()?.id ?: "") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("conversation-model", 0) }
+    val drafts = remember { mutableMapOf<String, Pair<String, String?>>() }
+    val key = "${state.centerOrigin}/$selectedHostId"
+    val choice = remember(key) {
+        drafts[key] ?: if (defaultProjectId == null) {
+            prefs.getString("$key/model", "").orEmpty() to prefs.getString("$key/effort", null)
+        } else "" to null
+    }
+    var selectedModelId by remember(key) { mutableStateOf(choice.first) }
     val selectedModel = models.firstOrNull { it.id == selectedModelId }
-    var selectedEffort by remember(selectedModel) { mutableStateOf(selectedModel?.defaultEffort ?: selectedModel?.effort) }
+    var selectedEffort by remember(key, selectedModelId) {
+        mutableStateOf(choice.second?.takeIf { choice.first == selectedModelId })
+    }
+    androidx.compose.runtime.SideEffect { drafts[key] = selectedModelId to selectedEffort }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -245,14 +263,14 @@ internal fun NewChatDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = if (defaultProjectId != null) "新建项目对话" else "新建独立对话",
+                text = if (defaultProjectId != null) "New worker" else "New conversation",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = bloom.ink,
             )
             Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    if (name.isEmpty()) Text("对话标题（可选）", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                    if (name.isEmpty()) Text("Title (optional)", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -264,25 +282,38 @@ internal fun NewChatDialog(
                 }
             }
             if (onlineHosts.isNotEmpty()) {
-                Text("执行设备", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                Text("Device", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     onlineHosts.forEach { h ->
                         BloomSelectPill(label = h.label, selected = h.id == selectedHostId, onClick = { selectedHostId = h.id })
                     }
                 }
             }
+            when {
+                !state.connected -> Text("Disconnected", color = bloom.error)
+                onlineHosts.isEmpty() -> Text("No online device supports temporary conversations.", color = bloom.error)
+                selectedHost == null -> Text("Select a device", color = bloom.dim)
+                else -> {
+                    val refreshing = selectedHostId in state.refreshingModels
+                    BloomSelectPill(if (refreshing) "Refreshing…" else "Refresh models", false) {
+                        if (!refreshing) onRefresh(selectedHostId)
+                    }
+                    if (models.isEmpty()) Text("No compatible model available.", color = bloom.error)
+                }
+            }
             if (models.isNotEmpty()) {
-                Text("模型", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                Text("Model", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    models.take(14).forEach { m ->
+                    models.forEach { m ->
                         BloomSelectPill(label = m.label, selected = m.id == selectedModelId, onClick = { selectedModelId = m.id })
                     }
                 }
             }
             val efforts = selectedModel?.effortLevels.orEmpty()
             if (efforts.isNotEmpty()) {
-                Text("推理强度", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                Text("Reasoning effort", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BloomSelectPill("Model default", selectedEffort == null) { selectedEffort = null }
                     efforts.forEach { eff ->
                         BloomSelectPill(label = eff, selected = eff == selectedEffort, onClick = { selectedEffort = eff })
                     }
@@ -299,25 +330,30 @@ internal fun NewChatDialog(
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text("取消", style = MaterialTheme.typography.labelLarge, color = bloom.dim)
+                        Text("Cancel", style = MaterialTheme.typography.labelLarge, color = bloom.dim)
                     }
                 }
                 Button(
-                    enabled = selectedHostId.isNotBlank() && selectedModelId.isNotBlank(),
+                    enabled = state.connected && selectedHost != null && selectedModel != null,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                     onClick = {
-                        onCreate(
-                            name.trim().ifEmpty { "新对话" },
+                        if (onCreate(
+                            name.trim().ifEmpty { if (project == null) "Temporary conversation" else "Worker" },
                             selectedHostId,
                             selectedModelId,
                             defaultProjectId,
-                            selectedEffort,
-                        )
-                        onDismiss()
+                            selectedEffort?.takeIf { it in efforts },
+                        )) {
+                            if (defaultProjectId == null) {
+                                prefs.edit().putString("$key/model", selectedModelId)
+                                    .putString("$key/effort", selectedEffort?.takeIf { it in efforts }).apply()
+                            }
+                            onDismiss()
+                        }
                     },
                     modifier = Modifier.weight(1.4f).height(48.dp),
-                ) { Text("创建对话", fontWeight = FontWeight.SemiBold) }
+                ) { Text("Start", fontWeight = FontWeight.SemiBold) }
             }
         }
     }
@@ -327,18 +363,24 @@ internal fun NewChatDialog(
 @Composable
 internal fun NewProjectDialog(
     state: CenterUiState,
+    folder: FolderStart?,
     onListDirs: (prefix: String, hostId: String) -> Unit,
-    onCreate: (name: String, path: String, hostId: String) -> Unit,
+    onCreate: (name: String, path: String, hostId: String, projectName: String?) -> Boolean,
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     val onlineHosts = remember(state.hosts) { state.hosts.filter { it.connected } }
     var name by remember { mutableStateOf("") }
-    var path by remember { mutableStateOf("") }
-    var hostId by remember(onlineHosts) { mutableStateOf(onlineHosts.firstOrNull()?.id ?: "") }
+    var path by remember { mutableStateOf(folder?.path ?: "~/") }
+    var projectName by remember { mutableStateOf("") }
+    var hostId by remember { mutableStateOf(folder?.hostId ?: onlineHosts.firstOrNull()?.id.orEmpty()) }
 
-    LaunchedEffect(path, hostId) {
-        if (hostId.isNotBlank()) onListDirs(path, hostId)
+    val online = state.connected && onlineHosts.any { it.id == hostId }
+    LaunchedEffect(path, hostId, online) {
+        if (online) {
+            kotlinx.coroutines.delay(120)
+            onListDirs(path, hostId)
+        }
     }
 
     ModalBottomSheet(
@@ -355,10 +397,10 @@ internal fun NewProjectDialog(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("新建项目", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
+            Text(if (folder == null) "New project" else "New workspace", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
             Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    if (name.isEmpty()) Text("项目名称", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                    if (name.isEmpty()) Text(if (folder == null) "Project name" else "Workspace name (optional)", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -370,16 +412,16 @@ internal fun NewProjectDialog(
                 }
             }
             if (onlineHosts.isNotEmpty()) {
-                Text("执行设备", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                Text("Device", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     onlineHosts.forEach { h ->
-                        BloomSelectPill(label = h.label, selected = h.id == hostId, onClick = { hostId = h.id })
+                        BloomSelectPill(label = h.label, selected = h.id == hostId, onClick = { if (hostId != h.id) path = "~/"; hostId = h.id })
                     }
                 }
             }
             Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    if (path.isEmpty()) Text("目录路径（末级不存在可自动创建）", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                    if (path.isEmpty()) Text("Folder path", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
                         value = path,
                         onValueChange = { path = it },
@@ -390,17 +432,39 @@ internal fun NewProjectDialog(
                     )
                 }
             }
-            if (state.dirHostId == hostId && state.dirSuggestions.isNotEmpty()) {
+            if (!online) Text("Select an online device", color = bloom.error)
+            val parent = parentFolder(path)
+            if (parent != path) BloomSelectPill("↑ $parent", false) { path = parent }
+            val normalized = path.trim().replace('\\', '/').trimEnd('/')
+            fun contains(host: String, path: String): Boolean {
+                val root = path.replace('\\', '/').trimEnd('/')
+                return root.isNotEmpty() && host == hostId && (normalized == root || normalized.startsWith("$root/"))
+            }
+            val newProject = folder != null && normalized !in listOf("", "~") &&
+                state.projects.none { contains(it.hostId ?: "local", it.root) } &&
+                state.workspaces.none { it.projectLink != null && contains(it.hostId, it.cwd) }
+            if (newProject) {
+                Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane) {
+                    Box(Modifier.fillMaxWidth().padding(14.dp)) {
+                        if (projectName.isEmpty()) Text("New project name (optional)", color = bloom.mute)
+                        BasicTextField(projectName, { projectName = it }, singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink),
+                            modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+            if (online && (state.dirHostId == null || state.dirHostId == hostId) &&
+                state.dirPrefix == path && state.dirSuggestions.isNotEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    val dirs = state.dirSuggestions.take(10)
+                    val dirs = state.dirSuggestions
                     dirs.forEachIndexed { idx, dir ->
                         Surface(
                             onClick = {
                                 path = dir
-                                if (name.isBlank()) name = dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+
                             },
                             shape = bloomSplicedShape(idx, dirs.size, outer = 18.dp, inner = 5.dp),
                             color = bloom.pane,
@@ -429,131 +493,24 @@ internal fun NewProjectDialog(
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text("取消", style = MaterialTheme.typography.labelLarge, color = bloom.dim)
+                        Text("Cancel", style = MaterialTheme.typography.labelLarge, color = bloom.dim)
                     }
                 }
                 Button(
-                    enabled = name.isNotBlank() && path.isNotBlank() && hostId.isNotBlank(),
+                    enabled = online && (folder != null || name.isNotBlank()) && path.isNotBlank(),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                     onClick = {
-                        onCreate(name.trim(), path.trim(), hostId)
-                        onDismiss()
+                        val title = name.trim().ifBlank { normalized.substringAfterLast('/').ifBlank { "workspace" } }
+                        if (onCreate(title, path.trim(), hostId, projectName.trim().takeIf { newProject })) onDismiss()
                     },
                     modifier = Modifier.weight(1.4f).height(48.dp),
-                ) { Text("创建项目", fontWeight = FontWeight.SemiBold) }
+                ) { Text(if (folder == null) "Create project" else "Create workspace", fontWeight = FontWeight.SemiBold) }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun SearchMessagesSheet(
-    state: CenterUiState,
-    onSearch: (String) -> Unit,
-    onSelectHit: (SearchHit) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val bloom = LocalBloomColors.current
-    var query by remember { mutableStateOf(state.searchQuery) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = bloom.soft,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { BloomSheetDragHandle() },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("搜索消息", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = bloom.pane,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Rounded.Search, contentDescription = null, tint = bloom.dim, modifier = Modifier.size(19.dp))
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (query.isEmpty()) Text("输入关键词…", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink),
-                                cursorBrush = SolidColor(bloom.accent),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-                Button(
-                    enabled = query.isNotBlank(),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
-                    onClick = { onSearch(query.trim()) },
-                    modifier = Modifier.height(48.dp),
-                ) { Text("搜索") }
-            }
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                if (state.searchResults.isEmpty() && state.searchQuery.isNotBlank()) {
-                    item {
-                        Text(
-                            "没有找到匹配「${state.searchQuery}」的消息",
-                            color = bloom.dim,
-                            modifier = Modifier.padding(vertical = 20.dp, horizontal = 6.dp),
-                        )
-                    }
-                }
-                itemsIndexed(state.searchResults, key = { _, it -> "${it.workspaceId}_${it.messageId}" }) { idx, hit ->
-                    val shape = bloomSplicedShape(idx, state.searchResults.size, outer = 22.dp, inner = 5.dp)
-                    Surface(
-                        onClick = { onSelectHit(hit); onDismiss() },
-                        shape = shape,
-                        color = bloom.pane,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier.size(36.dp).clip(CircleShape).background(bloom.sel),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                BloomArtIcon("conversation", size = 18.dp, tint = bloom.selink)
-                            }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(hit.workspaceName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(hit.snippet, style = MaterialTheme.typography.bodySmall, color = bloom.dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Exact Web Bloom `LookSheet` + `Controls.tsx` (`BloomOptions`):
- * Opened directly from the Drawer's Clover brand mark — 4 scalloped tone badges + reset,
- * Light / Dark / System mode buttons with `Art.tsx#light_mode` & `Art.tsx#dark_mode` + reset,
- * plus shortcut into unified native Settings!
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BloomLookSheet(

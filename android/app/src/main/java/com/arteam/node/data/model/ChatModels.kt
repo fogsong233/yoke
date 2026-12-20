@@ -1,6 +1,5 @@
 package com.arteam.node.data.model
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class ContextUsage(val tokens: Long, val window: Long) {
@@ -236,6 +235,9 @@ internal data class ChatMessage(
     val liveThinking: String? = null,
     val liveThinkingSince: Long? = null,
 ) {
+    fun continuesTurn(previous: ChatMessage?): Boolean =
+        kind == "agent" && previous?.kind == "agent" && !turnId.isNullOrEmpty() && previous.turnId == turnId
+
     val isSummary: Boolean get() = detail == "summary"
 
     companion object {

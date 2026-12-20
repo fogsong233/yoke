@@ -1,6 +1,5 @@
 package com.arteam.node.data.model
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class AgentInfo(
@@ -509,6 +508,7 @@ internal data class HostInfo(
     val taskChat: Boolean = false,
     val codexOnly: Boolean = false,
     val pdfImages: Boolean = false,
+    val shares: List<SharedFolder> = emptyList(),
 ) {
     fun availableModels(globalModels: List<ModelOption>): List<ModelOption> {
         val base = models.ifEmpty { globalModels }
@@ -533,6 +533,12 @@ internal data class HostInfo(
                 taskChat = obj.optBoolean("taskChat", false),
                 codexOnly = obj.optBoolean("codexOnly", false),
                 pdfImages = obj.optBoolean("pdfImages", false),
+                shares = obj.optJSONArray("shares")?.toObjects { share ->
+                    share ?: return@toObjects null
+                    val key = share.optStringOrNull("id") ?: return@toObjects null
+                    val version = share.optStringOrNull("version") ?: return@toObjects null
+                    SharedFolder(key, version, share.optString("label", key))
+                }.orEmpty(),
             )
         }
     }
@@ -559,7 +565,6 @@ internal data class SearchHit(
         }
     }
 }
-
 
 internal data class DirEntryItem(
     val name: String,

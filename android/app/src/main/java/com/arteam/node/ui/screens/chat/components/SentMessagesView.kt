@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -368,7 +369,7 @@ internal fun SentMessagesView(
                             } else {
                                 change.consume()
                                 val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
-                                speed = (change.position.x - lastX) / dt
+                                speed = (change.position.x - lastX) / dt / density.density
                                 lastX = change.position.x
                                 lastTime = change.uptimeMillis
                                 dragDistancePx = (dragDistancePx + delta.x).coerceAtLeast(0f)
@@ -503,6 +504,9 @@ internal fun SentMessagesView(
                     }
 
                     itemsIndexed(filtered, key = { _, it -> it.id }) { idx, msg ->
+                        DisposableEffect(msg.id) {
+                            onDispose { cardRects.remove(msg.id) }
+                        }
                         val openP = openProgress.value
                         val origin = portal?.originRects?.get(msg.id)
                         val currentRect = cardRects[msg.id]
@@ -525,7 +529,7 @@ internal fun SentMessagesView(
                             // Morph tapped Sent card smoothly from its own rect into its Chat bubble rect!
                             val src = returningOriginRect!!
                             val dst = liveChatUserRects[msg.id]
-                            if (dst != null && src.width > 0f && src.height > 0f) {
+                            if (dst != null && dst.width > 0f && dst.height > 0f && src.width > 0f && src.height > 0f) {
                                 tx = (dst.left - src.left) * retP
                                 ty = (dst.top - src.top) * retP
                                 sx = 1f + (dst.width / src.width - 1f) * retP

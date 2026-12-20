@@ -208,8 +208,14 @@ internal fun ChatComposer(
                 }
             } else {
                 // Expanded Bloom Composer: `.ui-interrupts` ABOVE `.input-row`, NO artificial down-arrow button!
-                val showSlash = draft.startsWith("/") && ' ' !in draft && state.commands.isNotEmpty()
-                val showMention = draft.endsWith("@") && workspace.agents.size > 1
+                val commands = state.hostById(workspace.hostId)?.commands.orEmpty().ifEmpty { state.commands }
+                val showSlash = draft.startsWith("/") && draft.none { it.isWhitespace() } && commands.isNotEmpty()
+                val mention = draft.substringAfterLast('@', "")
+                val at = draft.lastIndexOf('@')
+                val matchesMention = if (at >= 0 && (at == 0 || draft[at - 1].isWhitespace()) && mention.none { it.isWhitespace() }) {
+                    workspace.agents.filter { it.name.startsWith(mention, ignoreCase = true) }
+                } else emptyList()
+                val showMention = matchesMention.isNotEmpty() && workspace.agents.size > 1
 
                 Column(
                     modifier = Modifier
@@ -256,8 +262,8 @@ internal fun ChatComposer(
                         exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
                     ) {
                         val query = draft.removePrefix("/").lowercase()
-                        val matches = remember(query, state.commands) {
-                            state.commands.filter { it.name.lowercase().startsWith(query) }.take(6)
+                        val matches = remember(query, commands) {
+                            commands.filter { it.name.lowercase().startsWith(query) }.distinctBy { it.name }
                         }
                         if (matches.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -283,9 +289,9 @@ internal fun ChatComposer(
                     // @mention popup
                     AnimatedVisibility(visible = showMention) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            workspace.agents.forEach { agent ->
+                            matchesMention.forEach { agent ->
                                 Surface(
-                                    onClick = { onDraftChange(draft + agent.name + " ") },
+                                    onClick = { onDraftChange(draft.take(at + 1) + agent.name + " ") },
                                     shape = RoundedCornerShape(18.dp),
                                     color = bloom.sel,
                                 ) {

@@ -1,5 +1,7 @@
 package com.arteam.node
 
+import androidx.compose.ui.graphics.asAndroidPath
+import com.arteam.node.ui.components.BloomArtPaths
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.os.Handler
@@ -156,6 +158,115 @@ class AuditRegressionTest {
             shadowOf(Looper.getMainLooper()).idle()
             server.shutdown()
         }
+    }
+
+    @Test
+    fun workspaceCommandsAndAgentActionsMatchWebSocketProtocol() {
+        val server = MockWebServer()
+        val received = CopyOnWriteArrayList<JSONObject>()
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(baseInitJson())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                received.add(JSONObject(text))
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }))
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        try {
+            assertFalse(client.createWorkspace("Worker", "/repo", "h"))
+            assertTrue(!client.state.value.lastError.isNullOrBlank())
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.initialized }
+            client.createWorkspace("Worker", "/repo", "h")
+            client.createTask("Task", "h", "model", "project", "high")
+            client.createTask("Conversation", "h", "model")
+            client.createProject("Project", "/repo", "h")
+            client.listDirs("/repo/", "h")
+            val commands = listOf("/model model", "/effort high", "/fast on", "/fast off")
+            commands.forEach { client.sendMessage("w1", it, "agent") }
+            client.cancelSubagent("w1", "agent", "job")
+            client.renameProject("project", "new")
+            client.archiveProject("project", true)
+            client.archiveProject("project", false)
+            client.deleteProject("project")
+            client.archiveWorkspace("w1")
+            client.unarchiveWorkspace("w1")
+            client.deleteWorkspace("w1")
+            client.promoteTask("w1", "Project")
+            client.setReporting("w1", true)
+            client.addAgent("w1", "Alice", "model", "a", "color", "high")
+            client.removeAgent("w1", "agent")
+            client.clearContext("w1", "agent")
+            client.cancelWakeup("w1", "agent")
+            client.interrupt("w1", "agent")
+            client.abort("w1")
+            client.cancelQueued("w1", "msg")
+            client.forwardMessage("w1", "msg", "agent")
+            client.loadMessages("w1")
+            client.loadMessageDetails("w1", "msg")
+            client.loadSubagentEvents("w1", "msg", "job")
+            client.setDefaultAccount(null, "h")
+            client.searchServer("needle")
+            client.refreshModels("h")
+            awaitCondition { received.any { it.optString("type") == "refresh_models" } }
+            val frames = received.dropWhile { it.optString("type") != "create_workspace" }
+            assertEquals(listOf(
+                "create_workspace", "create_task", "create_task", "create_project", "list_dirs",
+                "send_message", "send_message", "send_message", "send_message", "cancel_subagent",
+                "rename_project", "archive_project", "archive_project", "delete_project",
+                "archive_workspace", "unarchive_workspace", "delete_workspace", "promote_task",
+                "set_reporting", "add_agent", "remove_agent", "clear_context", "cancel_wakeup",
+                "interrupt", "abort", "cancel_queued", "forward_message", "load_messages",
+                "load_message_details", "load_subagent_events", "set_default_account", "search", "refresh_models",
+            ), frames.map { it.getString("type") })
+            assertEquals("/repo", frames[0].getString("path"))
+            assertEquals("h", frames[0].getString("hostId"))
+            assertFalse(frames[0].has("projectId"))
+            assertEquals("project", frames[1].getString("projectId"))
+            assertEquals("high", frames[1].getString("effort"))
+            assertFalse(frames[2].has("projectId"))
+            assertEquals("/repo/", frames[4].getString("prefix"))
+            assertEquals(commands, frames.subList(5, 9).map {
+                assertEquals("agent", it.getString("target"))
+                it.getString("content")
+            })
+            assertEquals("agent", frames[9].getString("agentId"))
+            assertFalse(frames[12].getBoolean("archived"))
+            assertEquals(25, frames[27].getInt("limit"))
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun bloomIconContoursStayInTheirRenderedViewBoxes() {
+        fun checkPath(name: String, data: String, size: Float) {
+            val samples = BloomArtPaths.path(data).asAndroidPath().approximate(0.1f)
+            assertTrue(name, samples.size >= 6)
+            for (i in samples.indices step 3) {
+                val x = samples[i + 1]
+                val rawY = samples[i + 2]
+                val y = when {
+                    size == 24f -> rawY
+                    name == "changes" -> size + rawY
+                    else -> size - rawY
+                }
+                assertTrue("$name ($x, $y)", x in -0.1f..(size + 0.1f) && y in -0.1f..(size + 0.1f))
+            }
+        }
+        BloomArtPaths.symbols.forEach { (name, path) -> checkPath(name, path, 960f) }
+        val custom = BloomArtPaths::class.java.declaredFields.filter { it.type == String::class.java }
+        assertTrue(custom.size > 20)
+        custom.forEach { checkPath(it.name, it.get(null) as String, 24f) }
     }
 
     // 2. Exact Content-Type: application/json (no "; charset=utf-8")

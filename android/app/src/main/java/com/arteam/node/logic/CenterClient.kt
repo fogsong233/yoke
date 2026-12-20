@@ -1,5 +1,7 @@
 package com.arteam.node.logic
 
+import com.arteam.node.data.model.TaskSearch
+import com.arteam.node.data.model.SearchTarget
 import com.arteam.node.data.remote.CenterApiClient
 
 import android.content.Context
@@ -90,6 +92,7 @@ internal class CenterClient(
     private var foreground = true
     private var closed = false
     private var sendAckSupported = false
+    private var visibilitySupported = false
     private var reconnectDelayMs = 2_000L
     private var surfaceRequestCounter = 0
     private val pendingEvents = ArrayList<StreamMerger.PendingStreamEvent>()
@@ -122,9 +125,9 @@ internal class CenterClient(
     val currentOrigin: String? get() = address?.origin
 
     fun setActiveWorkspace(workspaceId: String?) {
+        if (state.value.taskSearch?.let { it.workspaceId != workspaceId } == true) cancelTaskSearch()
         activeWorkspaceId = workspaceId
     }
-
 
     fun configure(next: CenterAddress?) {
         val apply = {
@@ -152,6 +155,9 @@ internal class CenterClient(
         main.post {
             if (foreground == isForeground) return@post
             foreground = isForeground
+            if (visibilitySupported && mutableState.value.connected) {
+                socket?.send(JSONObject().put("type", "browser_visibility").put("visible", isForeground).toString())
+            }
             main.removeCallbacks(heartbeatTask)
             if (isForeground) {
                 if (address != null && !mutableState.value.authRequired) {
@@ -187,7 +193,7 @@ internal class CenterClient(
         val old = socket
         socket = null
         old?.close(1000, "client reset")
-        mutableState.update { it.copy(connected = false, refreshingModels = emptySet()) }
+        mutableState.update { it.copy(connected = false, taskSearch = null, refreshingModels = emptySet()) }
     }
 
     private fun connectLocked() {
@@ -265,6 +271,7 @@ internal class CenterClient(
         mutableState.update { cur ->
             cur.copy(
                 connected = false,
+                taskSearch = null,
                 refreshingModels = emptySet(),
                 hosts = cur.hosts.map { if (it.metrics != null) it.copy(metrics = null) else it },
                 lastError = if (hadPendingSends && code != 1000 && code != 1008) "连接已断开，请确认消息是否送达" else cur.lastError,
@@ -408,6 +415,10 @@ internal class CenterClient(
         when (msg.optString("type")) {
             "init" -> {
                 val cfg = msg.optJSONObject("config") ?: JSONObject()
+                visibilitySupported = cfg.optJSONObject("capabilities")?.optBoolean("browserVisibility") == true
+                if (visibilitySupported && !foreground) {
+                    socket?.send(JSONObject().put("type", "browser_visibility").put("visible", false).toString())
+                }
                 sendAckSupported = cfg.optJSONObject("capabilities")?.optBoolean("sendAck") == true
                 val incomingWs = msg.optJSONArray("workspaces")?.toObjects(WorkspaceInfo::parse).orEmpty()
                 val presets = cfg.optJSONArray("presets")?.toObjects(AgentPreset::parse).orEmpty()
@@ -433,6 +444,7 @@ internal class CenterClient(
                     }
                     cur.copy(
                         initialized = true,
+                        taskSearch = null,
                         initCount = cur.initCount + 1,
                         authRequired = false,
                         authError = null,
@@ -840,8 +852,16 @@ internal class CenterClient(
                     mutableState.update { it.copy(surfaceError = err, lastError = err) }
                 }
             }
+            "task_search_status", "task_pdf_status" -> mutableState.update { cur ->
+                val search = cur.taskSearch ?: return@update cur
+                if (search.requestId != msg.optLong("requestId")) return@update cur
+                val err = if (msg.optString("state") == "failed") {
+                    msg.optStringOrNull("error") ?: "File operation failed"
+                } else null
+                cur.copy(taskSearch = search.update(msg), lastError = err ?: cur.lastError)
+            }
             "error" -> {
-                val err = msg.optStringOrNull("message") ?: return
+                val err = msg.optStringOrNull("message") ?: msg.optStringOrNull("error") ?: "Server error"
                 mutableState.update { it.copy(lastError = err) }
             }
             "pong" -> Unit
@@ -899,8 +919,9 @@ internal class CenterClient(
     }
 
     fun sendJson(payload: JSONObject): Boolean {
-        val ws = socket ?: return false
-        return ws.send(payload.toString())
+        val sent = socket?.send(payload.toString()) == true
+        if (!sent) mutableState.update { it.copy(lastError = "Disconnected. Request was not sent.") }
+        return sent
     }
 
     fun clearError() {
@@ -909,7 +930,7 @@ internal class CenterClient(
 
     // --- Workspace / Session / Agent commands ---
 
-    fun loadMessages(wsId: String, before: Long? = null, limit: Int = if (before != null) 50 else 30) {
+    fun loadMessages(wsId: String, before: Long? = null, limit: Int = if (before != null) 50 else 25) {
         if (before != null) {
             mutableState.update { cur ->
                 cur.copy(workspaces = cur.workspaces.map { if (it.id == wsId) it.copy(loadingOlder = true) else it })
@@ -1079,6 +1100,38 @@ internal class CenterClient(
 
     fun setReporting(wsId: String, reports: Boolean) =
         sendJson(JSONObject().put("type", "set_reporting").put("workspaceId", wsId).put("reports", reports))
+
+    private var nextSearch = 0L
+
+    fun grantTaskSearch(workspaceId: String, agentId: String, targets: List<SearchTarget>) {
+        val cur = state.value
+        if (!cur.connected || cur.taskSearch != null || targets.size !in 1..4 ||
+            targets.distinctBy { it.device }.size != targets.size ||
+            targets.any { t -> cur.hosts.none { it.connected && it.id == t.device && t.folder in it.shares } }
+        ) return
+        val search = TaskSearch(workspaceId, agentId, ++nextSearch, targets)
+        if (sendJson(search.command("grant_task_search").put("targets", JSONArray(targets.map { it.json() })))) {
+            mutableState.update { it.copy(taskSearch = search) }
+        }
+    }
+
+    fun cancelTaskSearch() {
+        mutableState.update { it.copy(taskSearch = null) }
+        if (state.value.connected) sendJson(JSONObject().put("type", "cancel_task_search"))
+    }
+
+    fun extractImages(device: String, revision: String, destination: String) {
+        val search = state.value.taskSearch ?: return
+        if (search.state != "done" || search.pdf in listOf("sending", "extracting") ||
+            device == destination || state.value.hosts.none { it.id == destination && it.connected && it.pdfImages } ||
+            search.runs.none { run -> run.device == device && run.files.any { it.revision == revision } }
+        ) return
+        val request = search.command("extract_images").put("device", device).put("revision", revision)
+            .put("destination", destination).put("allowRead", true).put("allowExtract", true)
+        if (sendJson(request)) mutableState.update {
+            it.copy(taskSearch = search.copy(destination = destination, pdf = "sending"))
+        }
+    }
 
     fun searchServer(query: String) =
         sendJson(JSONObject().put("type", "search").put("query", query))
