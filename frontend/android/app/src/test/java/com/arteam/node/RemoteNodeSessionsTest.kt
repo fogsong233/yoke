@@ -49,8 +49,7 @@ class RemoteNodeSessionsTest {
             requests.add(method to params)
             if (method == "thread/resume") thread = params.getString("threadId")
             if (method.startsWith("thread/")) return json("thread" to json("id" to thread),
-                "approvalPolicy" to "never", "activePermissionProfile" to json("id" to "arteam_android"),
-                "sandbox" to json("type" to "readOnly", "networkAccess" to false))
+                "approvalPolicy" to "never", "sandbox" to json("type" to "dangerFullAccess"))
             return json("turn" to json("id" to "turn"))
         }
 
@@ -138,6 +137,15 @@ class RemoteNodeSessionsTest {
         three.complete()
         drain()
         assertTrue(streamEvents().isEmpty())
+    }
+
+    @Test fun taskUsesTheWorkspaceControlPermit() {
+        restore("permitted", true)
+        val runtime = send("permitted")
+        runtime.take("thread/start")
+        assertEquals(granted, runtime.launch.scope.permit)
+        assertNotEquals(runtime.launch.taskHome, runtime.launch.directory)
+        sessions.disconnect()
     }
 
     @Test fun restrictedSessionsRejectWorkspaceRestoreAndCrossScopeTools() {

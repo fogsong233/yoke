@@ -17,10 +17,9 @@ class CodexRuntimeTest {
         val env = runtimeEnvironment(paths, "loopback", phone, panel)
         assertEquals(panel.token, env["ARTEAM_PANEL_TOKEN"])
         assertEquals(phone.token, env["ARTEAM_MCP_TOKEN"])
-        assertThrows(IllegalArgumentException::class.java) { remoteCommand(paths, phone, panel, true) }
-        val task = remoteCommand(paths, null, panel, true)
+        val task = remoteCommand(paths, phone, panel, true)
         assertTrue(task.contains("cli_auth_credentials_store=\"ephemeral\""))
-        assertFalse(task.any { it.contains("mcp_servers.android") })
+        assertTrue(task.any { it.contains("mcp_servers.android") })
         val config = json("cli_auth_credentials_store" to "ephemeral")
         verifyPrivateConfig(config, null)
         val mcp = json("url" to panel.url, "bearer_token_env_var" to "ARTEAM_PANEL_TOKEN", "required" to true)
@@ -30,6 +29,9 @@ class CodexRuntimeTest {
         assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, null) }
         assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, phone) }
         servers.put("android", mcp)
+        assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, panel, phone) }
+        servers.put("android", json("url" to phone.url, "bearer_token_env_var" to "ARTEAM_MCP_TOKEN", "required" to true))
+        verifyPrivateConfig(config, panel, phone)
         assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, panel) }
     }
 
@@ -70,6 +72,13 @@ class CodexRuntimeTest {
 
     @Test fun injectsPrivateDirectoriesAuthenticatedProxyAndMcpConfiguration() {
         val paths = RuntimePaths(File("archives/libcodex.so"), File("home"), File("codex"), File("temp"), File("roots.pem"))
+        val python = File("python-home").absoluteFile
+        val pythonEnv = runtimeEnvironment(paths.copy(python = lazy { python }), "proxy", null)
+        assertEquals(python.path, pythonEnv["PYTHONHOME"])
+        assertTrue(pythonEnv.getValue("PATH").startsWith("$python/bin:"))
+        assertTrue(pythonEnv.getValue("PYTHONPATH").contains("lib-dynload"))
+        assertEquals(paths.caBundle.absolutePath, pythonEnv["SSL_CERT_FILE"])
+        assertFalse(pythonEnv.containsKey("ARTEAM_MCP_TOKEN"))
         val endpoint = McpEndpoint("http://127.0.0.1:1234/mcp", "private-bearer")
         val proxy = "http://codex:secret@127.0.0.1:3456"
         val env = runtimeEnvironment(paths, proxy, endpoint)
@@ -83,8 +92,8 @@ class CodexRuntimeTest {
         assertEquals("private-bearer", env["ARTEAM_MCP_TOKEN"])
         val command = runtimeCommand(paths, endpoint)
         assertEquals(listOf(paths.binary.absolutePath, "app-server", "--listen", "stdio://"), command.take(4))
-        assertTrue(command.contains("default_permissions=\"arteam_android\""))
-        assertTrue(command.any { it.contains("\":root\"=\"deny\"") })
+        assertTrue(command.any { it.contains("android_shell") })
+        assertFalse(command.any { it.contains("default_permissions") })
         val disabled = command.zipWithNext().filter { it.first == "--disable" }.map { it.second }.toSet()
         assertEquals(setOf("shell_tool", "shell_snapshot", "unified_exec", "unified_exec_tty"), disabled)
         val enabled = command.zipWithNext().filter { it.first == "--enable" }.map { it.second }.toSet()
@@ -97,15 +106,15 @@ class CodexRuntimeTest {
         assertFalse(command.any { "private-bearer" in it || "secret" in it })
     }
 
-    @Test fun onlyExactMissingRolloutAllowsANewRestrictedThread() {
+    @Test fun onlyExactMissingRolloutAllowsANewThread() {
         val calls = mutableListOf<String>()
         var notices = 0
         val thread = openAndroidThread({ method, params ->
             calls.add(method)
-            assertEquals("arteam_android", params.getString("permissions"))
+            assertEquals("danger-full-access", params.getString("sandbox"))
             assertFalse(params.has("model"))
             if (method == "thread/resume") throw CodexRpcError(-32600, "no rollout found for thread id old")
-            assertEquals(0, params.getJSONArray("environments").length())
+            assertFalse(params.has("environments"))
             threadResult("new")
         }, "/app/home", "old") { notices++ }
         assertEquals("new", thread)
@@ -126,14 +135,13 @@ class CodexRuntimeTest {
             openAndroidThread({ _, _ -> threadResult("wrong") }, "/app/home", "old") {}
         }
         assertThrows(IllegalStateException::class.java) {
-            openAndroidThread({ _, _ -> threadResult("new").put("sandbox", json("type" to "dangerFullAccess")) },
+            openAndroidThread({ _, _ -> threadResult("new").put("sandbox", json("type" to "readOnly")) },
                 "/app/home", null) {}
         }
     }
 
     private fun threadResult(id: String) = json(
         "thread" to json("id" to id), "approvalPolicy" to "never",
-        "activePermissionProfile" to json("id" to "arteam_android"),
-        "sandbox" to json("type" to "readOnly", "networkAccess" to false),
+        "sandbox" to json("type" to "dangerFullAccess"),
     )
 }

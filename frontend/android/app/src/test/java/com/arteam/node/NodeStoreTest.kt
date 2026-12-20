@@ -91,7 +91,7 @@ class NodeStoreTest {
             val node = AndroidWorkspaces(app, store)
             val path = node.call("resolve", json("cwd" to "~/Demo", "createIfMissing" to true)) as JSONObject
             assertEquals(File(app.filesDir, "workspaces/Demo").canonicalFile, File(path.getString("cwd")))
-            assertEquals(node.privateTaskDir("a"), node.taskCwd("a"))
+            assertEquals(File(node.privateTaskDir("a"), "workspace"), node.taskCwd("a"))
         }
     }
 

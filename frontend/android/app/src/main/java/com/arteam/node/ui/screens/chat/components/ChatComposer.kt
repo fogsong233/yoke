@@ -370,12 +370,8 @@ internal fun ChatComposer(
                                     .padding(6.dp),
                                 verticalAlignment = Alignment.Bottom,
                             ) {
-                                if (!workspace.task) {
-                                    IconButton(onClick = onPickImages, modifier = Modifier.size(44.dp)) {
-                                        BloomArtIcon("attach", size = 24.dp, tint = bloom.dim)
-                                    }
-                                } else {
-                                    Spacer(Modifier.width(10.dp))
+                                IconButton(onClick = onPickImages, modifier = Modifier.size(44.dp)) {
+                                    BloomArtIcon("attach", size = 24.dp, tint = bloom.dim)
                                 }
 
                                 if (memberAgent != null) {

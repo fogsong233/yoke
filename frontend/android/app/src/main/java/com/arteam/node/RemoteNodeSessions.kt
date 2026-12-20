@@ -140,7 +140,7 @@ internal class RemoteNodeSessions(
         private val requestTools = entry.tools
         private val cwd = entry.config.string("cwd").orEmpty()
         private val saved = entry.state.string("sessionId")
-        private val lease = if (entry.task) null else entry.workspace?.let(permit)
+        private val lease = entry.workspace?.let(permit)
         private val fast = entry.config.optBoolean("fast")
         private val fallback = defaults()
         val selection = CodexSelection(entry.config.string("model") ?: fallback.model,
@@ -186,7 +186,7 @@ internal class RemoteNodeSessions(
                     check(valid())
                     if (interrupt) return@execute
                     val thread = openAndroidThread(server::request, directory.absolutePath, saved,
-                        selection.model, entry.task, fast) {
+                        selection.model, fast) {
                         schedule {
                             entry.context = null
                             entry.publish("event", stream("notice", "Codex history unavailable. Starting a fresh thread.").put("level", "warning"))
@@ -202,7 +202,7 @@ internal class RemoteNodeSessions(
                     if (text.trim() == "/compact") {
                         server.request("thread/compact/start", json("threadId" to thread))
                     } else {
-                        val params = json("threadId" to thread, "input" to input, "environments" to JSONArray(),
+                        val params = json("threadId" to thread, "input" to input,
                             "summary" to "detailed", "serviceTier" to if (fast) "priority" else "default")
                         selection.model?.let { params.put("model", it.removeSuffix("[1m]")) }
                         selection.effort?.let { params.put("effort", it) }
@@ -225,7 +225,6 @@ internal class RemoteNodeSessions(
         }
 
         private fun input(text: String, files: JSONObject?): JSONArray {
-            require(!entry.task || files == null || files.length() == 0) { "Attachments are disabled in temporary conversations" }
             val prompt = uploads.prompt(text, files)
             val input = JSONArray().put(json("type" to "text", "text" to prompt, "text_elements" to JSONArray()))
             for (file in uploads.files.values) {

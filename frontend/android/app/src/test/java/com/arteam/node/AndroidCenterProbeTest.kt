@@ -65,8 +65,7 @@ class AndroidCenterProbeTest {
                                 }
                                 if (launch.taskHome == null) File(params.getString("cwd"), "probe.txt").writeText("from phone")
                                 return json("thread" to json("id" to thread), "approvalPolicy" to "never",
-                                    "activePermissionProfile" to json("id" to "arteam_android"),
-                                    "sandbox" to json("type" to "readOnly", "networkAccess" to false))
+                                    "sandbox" to json("type" to "dangerFullAccess"))
                             }
                             "turn/start" -> {
                                 val text = params.getJSONArray("input").getJSONObject(0).getString("text")

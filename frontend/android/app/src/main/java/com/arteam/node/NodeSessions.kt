@@ -2,6 +2,8 @@ package com.arteam.node
 
 import android.os.Handler
 import android.util.Log
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -96,9 +98,13 @@ internal class NodeSessions(
                 }
                 work.prompt = stored
                 changed(stored)
-                val current = open(work)
+                val hash = MessageDigest.getInstance("SHA-256").digest(workspaceId.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+                val cwd = File(paths.home, "workspaces/$hash")
+                check(cwd.isDirectory || cwd.mkdirs()) { "Cannot create Android workspace" }
+                val current = open(work, cwd)
                 val savedThreadId = store.threadId(workspaceId)
-                val threadId = openAndroidThread(current::request, paths.home.absolutePath, savedThreadId, options.model) {
+                val threadId = openAndroidThread(current::request, cwd.absolutePath, savedThreadId, options.model) {
                     changed(store.reportMissingRollout(stored))
                 }
                 store.setThreadId(workspaceId, threadId)
@@ -107,7 +113,6 @@ internal class NodeSessions(
                 val turn = current.request("turn/start", json(
                     "threadId" to threadId,
                     "clientUserMessageId" to stored.msgId,
-                    "environments" to jsonArray(emptyList()),
                     "input" to jsonArray(listOf(json("type" to "text", "text" to prompt, "text_elements" to jsonArray(emptyList())))),
                 ).apply {
                     options.baseModel?.let { put("model", it) }
@@ -149,10 +154,10 @@ internal class NodeSessions(
         return LocalProxy(LocalProxy.OPENAI_DOMAINS, { event ->
             Log.i("ArteamNode", event)
             onAudit(event)
-        })
+        }, publicWeb = true)
     }
 
-    private fun open(work: Work): CodexRuntime {
+    private fun open(work: Work, cwd: File): CodexRuntime {
         stopRuntime()
         check(work.active.get() && !closed.get()) { "Task was stopped" }
         val scope = ToolScope(work.permit) { work.active.get() && work.connected() && !closed.get() }
@@ -161,7 +166,7 @@ internal class NodeSessions(
         val current = startRuntime?.invoke(scope, notification, exited) ?: run {
             val proxy = newProxy()
             val mcp = try {
-                LocalMcpServer(driver, documents, scope)
+                LocalMcpServer(driver, documents, scope, shell = AndroidShell(cwd, paths, proxy))
             } catch (error: Exception) {
                 proxy.close()
                 throw error

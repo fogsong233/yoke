@@ -273,7 +273,8 @@ internal class AndroidNodeService(
         rotation = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation
         keepAlive = KeepAliveController(this)
         val paths = RuntimePaths(File(applicationInfo.nativeLibraryDir, "libcodex.so"),
-            File(filesDir, "home"), File(filesDir, "codex"), File(cacheDir, "codex"), File(cacheDir, "codex-roots.pem"))
+            File(filesDir, "home"), File(filesDir, "codex"), File(cacheDir, "codex"), File(cacheDir, "codex-roots.pem"),
+            lazy { installPython(applicationContext) })
         sessions = NodeSessions(main, store, paths, driver, documents, { _, status ->
             if (!destroyed) {
                 keepAlive.task(busy, if (execution.busy) UiText.codex_is_handling_a_center_task else status)

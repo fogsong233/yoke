@@ -18,7 +18,7 @@ internal fun CenterUiState.taskHosts(projectId: String?): List<HostInfo> {
 }
 
 internal fun HostInfo.taskModels(global: List<ModelOption>) =
-    availableModels(global).filter { it.backend == "claude" || (taskChat && it.backend == "codex") }
+    if (taskChat) availableModels(global) else emptyList()
 
 internal fun parentFolder(path: String): String {
     val trimmed = path.trimEnd('/', '\\')

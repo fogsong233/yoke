@@ -113,7 +113,7 @@ class AndroidWorkspacesTest {
         val home = node.privateTaskDir(id)
         assertEquals(File(files, "tasks"), home.parentFile)
         assertTrue(home.name.matches(Regex("[a-f0-9]{64}")))
-        assertEquals(home, node.taskCwd(id))
+        assertEquals(File(home, "workspace"), node.taskCwd(id))
         assertNotEquals(home, node.taskCwd("another"))
         assertThrows(IllegalArgumentException::class.java) { file(home, ".") }
         granted = true
@@ -124,7 +124,7 @@ class AndroidWorkspacesTest {
         assertEquals(home, node.privateTaskDir(id))
         assertThrows(IllegalArgumentException::class.java) { node.cwd(home.absolutePath) }
         granted = false
-        assertEquals(home, node.taskCwd(id))
+        assertEquals(File(home, "workspace"), node.taskCwd(id))
         assertThrows(IllegalArgumentException::class.java) { node.cwd(task.absolutePath) }
     }
 

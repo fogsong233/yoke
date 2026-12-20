@@ -16,9 +16,9 @@ import org.json.JSONObject
 
 internal class McpEndpoint(val url: String, val token: String)
 
-internal data class RuntimePaths(val binary: File, val home: File, val codexHome: File, val temp: File, val caBundle: File)
+internal data class RuntimePaths(val binary: File, val home: File, val codexHome: File, val temp: File, val caBundle: File,
+    val python: Lazy<File?> = lazy { null })
 
-private const val ANDROID_PERMISSION_PROFILE = "arteam_android"
 private const val FILE_CREDENTIALS = "cli_auth_credentials_store=\"file\""
 
 internal fun writeAndroidCaBundle(file: File) {
@@ -49,7 +49,7 @@ internal fun runtimeEnvironment(paths: RuntimePaths, proxyUrl: String, endpoint:
         "NO_PROXY" to "127.0.0.1,localhost",
         "CODEX_CA_CERTIFICATE" to paths.caBundle.absolutePath,
         "SSL_CERT_FILE" to paths.caBundle.absolutePath,
-    ) + (endpoint?.let { mapOf("ARTEAM_MCP_TOKEN" to it.token) } ?: emptyMap()) +
+    ) + pythonEnvironment(paths) + (endpoint?.let { mapOf("ARTEAM_MCP_TOKEN" to it.token) } ?: emptyMap()) +
         (panel?.let { mapOf("ARTEAM_PANEL_TOKEN" to it.token) } ?: emptyMap())
 
 internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint?, task: Boolean = false): List<String> =
@@ -57,13 +57,12 @@ internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint?, task: B
         listOf("shell_tool", "shell_snapshot", "unified_exec", "unified_exec_tty")
             .flatMap { listOf("--disable", it) } +
         listOf(
-            if (task) "--disable" else "--enable", "memories",
-            if (task) "--disable" else "--enable", "multi_agent_v2",
-            "-c", "permissions={$ANDROID_PERMISSION_PROFILE={filesystem={\":root\"=\"deny\"},network={enabled=false}}}",
-            "-c", "default_permissions=\"$ANDROID_PERMISSION_PROFILE\"",
+            "--enable", "memories",
+            "--enable", "multi_agent_v2",
+            "-c", "sandbox_mode=\"danger-full-access\"",
             "-c", "approval_policy=\"never\"",
             "-c", if (task) "cli_auth_credentials_store=\"ephemeral\"" else FILE_CREDENTIALS,
-            "-c", if (task) "web_search=\"disabled\"" else "web_search=\"live\"",
+            "-c", "web_search=\"live\"",
             "-c", "project_doc_max_bytes=0",
             "-c", "features.skip_host_skill_discovery=true",
             "-c", "features.code_mode=false",
@@ -71,21 +70,13 @@ internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint?, task: B
             "-c", "mcp_servers.android.url=\"${endpoint.url}\"",
             "-c", "mcp_servers.android.bearer_token_env_var=\"ARTEAM_MCP_TOKEN\"",
             "-c", "mcp_servers.android.required=true",
+            "-c", "mcp_servers.android.tool_timeout_sec=60",
             "-c", "mcp_servers.android.default_tools_approval_mode=\"approve\"",
-            "-c", "mcp_servers.android.enabled_tools=[\"android_snapshot\",\"android_act\",\"android_files_list\",\"android_files_read\"]",
+            "-c", "mcp_servers.android.enabled_tools=[\"android_snapshot\",\"android_act\",\"android_files_list\",\"android_files_read\",\"android_files_write\",\"android_shell\"]",
         )
 
 internal fun remoteCommand(paths: RuntimePaths, android: McpEndpoint?, panel: McpEndpoint?, task: Boolean): List<String> {
-    require(!task || android == null)
     val command = runtimeCommand(paths, android, task).toMutableList()
-    // Only this process may exercise the turn's tool grant. Do not pass it to child agents.
-    command.addAll(listOf("-c", "agents.max_depth=0", "-c", "agents.max_threads=1"))
-    if (task) {
-        for (name in listOf("view_image", "hooks", "plugins", "remote_plugin", "apps", "image_generation",
-            "goals", "skill_mcp_dependency_install", "multi_agent")) {
-            command.addAll(listOf("-c", "features.$name=false"))
-        }
-    }
     if (panel != null) command.addAll(listOf(
         "-c", "mcp_servers.panel.url=\"${panel.url}\"",
         "-c", "mcp_servers.panel.bearer_token_env_var=\"ARTEAM_PANEL_TOKEN\"",
@@ -119,28 +110,22 @@ internal fun openAndroidThread(
     cwd: String,
     savedThread: String?,
     model: String? = null,
-    task: Boolean = false,
     fast: Boolean = false,
     missingRollout: () -> Unit,
 ): String {
     fun params() = json(
-        "cwd" to cwd, "approvalPolicy" to "never", "permissions" to ANDROID_PERMISSION_PROFILE,
-        "developerInstructions" to if (task)
-            "Work in this conversation only. No terminal, filesystem or subagents. Use only authorized panel tools."
-        else "Use the Android MCP tools for authorized Android access. Request an Android snapshot before referencing node IDs.",
+        "cwd" to cwd, "approvalPolicy" to "never", "sandbox" to "danger-full-access",
+        "developerInstructions" to "Use android_shell for commands, Python 3 and file edits in the current workspace. Use android_snapshot and android_act for phone control. Request a snapshot before referencing node IDs.",
         "serviceTier" to if (fast) "priority" else "default",
     ).apply {
         model?.let { put("model", it.removeSuffix("[1m]")) }
         if (model?.endsWith("[1m]") == true) put("config", json("model_context_window" to 872000))
-        if (task) put("runtimeWorkspaceRoots", jsonArray(emptyList()))
     }
     fun verify(reply: JSONObject): String {
         val sandbox = reply.optJSONObject("sandbox")
         check(reply.string("approvalPolicy") == "never" &&
-            reply.optJSONObject("activePermissionProfile")?.string("id") == ANDROID_PERMISSION_PROFILE &&
-            reply.getJSONObject("activePermissionProfile").isNull("extends") &&
-            sandbox?.string("type") == "readOnly" && sandbox.opt("networkAccess") == false
-        ) { "Codex did not confirm the Android permissions profile" }
+            sandbox?.string("type") == "dangerFullAccess"
+        ) { "Codex did not confirm Android execution access" }
         return requireNotNull(reply.optJSONObject("thread")?.string("id")) { "Codex returned no thread ID" }
     }
     // A fast reconnect can beat the previous process releasing its rollout lock.
@@ -168,7 +153,7 @@ internal fun openAndroidThread(
             return savedThread
         }
     }
-    return verify(rpc("thread/start", params().put("environments", jsonArray(emptyList()))))
+    return verify(rpc("thread/start", params()))
 }
 
 internal sealed interface RpcFrame {
@@ -201,7 +186,7 @@ internal class CodexRuntime(
     private val exited: () -> Unit,
     private val onStderr: (String) -> Unit = {},
     private val panel: LocalMcpServer? = null,
-    private val restricted: Boolean = false,
+    private val ephemeralLogin: Boolean = false,
     private val refreshLogin: ((String?) -> JSONObject)? = null,
     startProcess: () -> Process,
 ) : RemoteRuntime {
@@ -213,11 +198,11 @@ internal class CodexRuntime(
         exited: () -> Unit,
         onStderr: (String) -> Unit = {},
         panel: LocalMcpServer? = null,
-        restricted: Boolean = false,
+        ephemeralLogin: Boolean = false,
         remote: Boolean = false,
         refreshLogin: ((String?) -> JSONObject)? = null,
-    ) : this(proxy, mcp, event, exited, onStderr, panel, restricted, refreshLogin, {
-        val command = if (remote) remoteCommand(paths, mcp?.endpoint, panel?.endpoint, restricted)
+    ) : this(proxy, mcp, event, exited, onStderr, panel, ephemeralLogin, refreshLogin, {
+        val command = if (remote) remoteCommand(paths, mcp?.endpoint, panel?.endpoint, ephemeralLogin)
             else runtimeCommand(paths, mcp?.endpoint)
         paths.startCodex(proxy, mcp?.endpoint, command, panel = panel?.endpoint)
     })
@@ -293,7 +278,7 @@ internal class CodexRuntime(
             is RpcFrame.Notification -> event(frame)
             is RpcFrame.Request -> {
                 val refresh = refreshLogin
-                if (restricted && refresh != null && frame.method == "account/chatgptAuthTokens/refresh") {
+                if (ephemeralLogin && refresh != null && frame.method == "account/chatgptAuthTokens/refresh") {
                     val response = runCatching { refresh(frame.params.string("previousAccountId")) }
                     write(json("id" to frame.id).apply {
                         response.onSuccess { put("result", it) }.onFailure {

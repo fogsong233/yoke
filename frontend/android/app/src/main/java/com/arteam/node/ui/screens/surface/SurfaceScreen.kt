@@ -110,6 +110,7 @@ internal fun CenterUiState.deviceRoots(host: String): List<DeviceRoot> {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SurfaceScreen(
+    activeWorkspaceId: String?,
     state: CenterUiState,
     client: CenterClient,
     imageLoader: com.arteam.node.data.media.ImageLoader,
@@ -237,6 +238,7 @@ internal fun SurfaceScreen(
             }
         } else if (activeSurface != null) {
             LiveViewportPane(
+                activeWorkspaceId = activeWorkspaceId,
                 surface = activeSurface,
                 state = state,
                 client = client,
@@ -370,6 +372,7 @@ private fun SurfaceDeviceList(
 
 @Composable
 private fun LiveViewportPane(
+    activeWorkspaceId: String?,
     surface: RemoteSurfaceInfo,
     state: CenterUiState,
     client: CenterClient,
@@ -394,6 +397,17 @@ private fun LiveViewportPane(
         modifier = modifier.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        state.workspaceById(activeWorkspaceId)?.takeIf {
+            it.hostId == surface.hostId && !it.isArchived && it.agents.isNotEmpty()
+        }?.let { workspace ->
+            if (surface.leaseId.isNullOrBlank()) {
+                FilledTonalButton(onClick = {
+                    client.grantSurfaceLease(surface.hostId, surface.id, "ai", workspaceId = workspace.id)
+                }) {
+                    Text(UiText.aiControlFor(workspace.name))
+                }
+            }
+        }
         // Control bar
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -423,7 +437,7 @@ private fun LiveViewportPane(
                 },
             )
             Spacer(Modifier.weight(1f))
-            if (!holdingHuman) {
+            if (!holdingHuman && surface.leaseHolder != "ai") {
                 FilledTonalButton(onClick = { client.grantSurfaceLease(surface.hostId, surface.id, "human") }) {
                     Icon(Icons.Rounded.PanTool, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
