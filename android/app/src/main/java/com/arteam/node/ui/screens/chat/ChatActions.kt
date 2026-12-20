@@ -5,6 +5,10 @@ import com.arteam.node.data.model.MessageStatus
 import com.arteam.node.data.model.RunState
 import com.arteam.node.data.model.WorkspaceInfo
 
+internal data class HighlightTarget(val workspaceId: String, val messageId: String) {
+    fun messageFor(activeId: String?): String? = messageId.takeIf { workspaceId == activeId }
+}
+
 internal data class StopTurn(val agentId: String?, val label: String)
 
 internal fun WorkspaceInfo.stopActions(target: AgentInfo?): List<StopTurn> {

@@ -27,6 +27,23 @@ internal fun noteChild(parent: String, entry: DirEntryItem): String? {
 internal fun expandNoteFolder(path: String): Boolean =
     path.startsWith("notes/") && path.count { it == '/' } == 1 && path != "notes/_archive"
 
+internal fun resolveNoteLink(current: String, link: String): String? {
+    val path = link.substringBefore('#').substringBefore('?').replace('\\', '/')
+    if (!current.startsWith("notes/") || path.isBlank() || path.startsWith('/') ||
+        path.startsWith("~/") || ':' in path || path.any { it.isISOControl() }) return null
+    val parts = mutableListOf("notes")
+    val relative = if (path.startsWith("notes/")) path.removePrefix("notes/")
+        else current.removePrefix("notes/").substringBeforeLast('/', "").plus("/") + path
+    for (part in relative.split('/')) {
+        when (part) {
+            "", "." -> continue
+            ".." -> if (parts.size > 1) parts.removeAt(parts.lastIndex) else return null
+            else -> parts.add(part)
+        }
+    }
+    return parts.takeIf { it.size > 1 }?.joinToString("/")
+}
+
 @Composable
 internal fun ProjectNotes(
     projectId: String,
@@ -92,7 +109,7 @@ private fun NoteBranch(
             }
         }
         view.content != null -> MarkdownView(view.content, onOpenFile = {
-            if (it.startsWith("notes/")) select(it) else openFile(it)
+            resolveNoteLink(path, it)?.let(select)
         })
         else -> BloomSelectPill("Open file", false) { openFile(path) }
     }

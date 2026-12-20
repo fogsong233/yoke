@@ -71,6 +71,7 @@ import com.arteam.node.app.singleViewModelFactory
 import com.arteam.node.data.model.MessageImage
 import com.arteam.node.ui.screens.main.MainViewModel
 import com.arteam.node.ui.screens.chat.ChatScreen
+import com.arteam.node.ui.screens.chat.HighlightTarget
 import com.arteam.node.ui.screens.drawer.WorkspaceDrawerSheet
 import com.arteam.node.ui.screens.board.BoardScreen
 import com.arteam.node.ui.components.BloomLookSheet
@@ -237,7 +238,10 @@ internal class MainActivity : ComponentActivity() {
                         }
                         else -> {
                             var showLookSheet by remember { mutableStateOf(false) }
-                            var highlightMessageId by remember { mutableStateOf<String?>(null) }
+                            var highlight by remember { mutableStateOf<HighlightTarget?>(null) }
+                            LaunchedEffect(activeWorkspaceId) {
+                                if (highlight?.messageFor(activeWorkspaceId) == null) highlight = null
+                            }
                             var sentOverlayOpen by remember { mutableStateOf(false) }
                             ModalNavigationDrawer(
                                 drawerState = drawerState,
@@ -253,7 +257,7 @@ internal class MainActivity : ComponentActivity() {
                                         },
                                         onJumpToMessage = { wsId, msgId ->
                                             viewModel.selectWorkspace(wsId)
-                                            highlightMessageId = msgId
+                                            highlight = HighlightTarget(wsId, msgId)
                                             scope.launch { drawerState.close() }
                                         },
                                         onNewChat = { projectId ->
@@ -317,8 +321,8 @@ internal class MainActivity : ComponentActivity() {
                                                     prefs = prefs,
                                                     imageLoader = imageLoader,
                                                     draftText = draftText,
-                                                    highlightMessageId = highlightMessageId,
-                                                    onClearHighlight = { highlightMessageId = null },
+                                                    highlightTarget = highlight,
+                                                    onClearHighlight = { highlight = null },
                                                     onDraftChange = { next ->
                                                         draftText = next
                                                         viewModel.saveDraft(activeWorkspaceId, next)

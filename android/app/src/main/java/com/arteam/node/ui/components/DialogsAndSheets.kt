@@ -453,6 +453,13 @@ internal fun NewProjectDialog(
                     }
                 }
             }
+            if (online && state.dirHostId == hostId && state.dirPrefix == path) {
+                if (state.dirLoading) Text("Loading folders…", color = bloom.dim)
+                state.dirError?.let { error ->
+                    Text(error, color = bloom.error)
+                    BloomSelectPill("Retry", false) { onListDirs(path, hostId) }
+                }
+            }
             if (online && (state.dirHostId == null || state.dirHostId == hostId) &&
                 state.dirPrefix == path && state.dirSuggestions.isNotEmpty()) {
                 Column(

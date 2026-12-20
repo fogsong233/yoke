@@ -325,6 +325,87 @@ class AuditRegressionTest {
     }
 
     @Test
+    fun repeatedLookupsSerializePerKeyAndRecoverOnErrorTimeoutAndReconnect() {
+        val server = MockWebServer()
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        val frames = CopyOnWriteArrayList<JSONObject>()
+        repeat(2) {
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    sockets.add(webSocket)
+                    webSocket.send(baseInitJson())
+                }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val frame = JSONObject(text)
+                    if (frame.optString("type") in listOf("list_dirs", "search")) frames.add(frame)
+                }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, reason)
+                }
+            }))
+        }
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        val looper = shadowOf(Looper.getMainLooper())
+        fun drawerQuery() = runBlocking {
+            com.arteam.node.ui.screens.drawer.submitDrawerSearch(" A ", client.state.value.connected) {
+                client.searchServer(it)
+            }
+        }
+        try {
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.initialized }
+            val peer = sockets.single()
+            listOf("A", "B", "A").forEach { client.searchServer(it) }
+            repeat(2) { client.listDirs("x", "h") }
+            awaitCondition { frames.size == 3 }
+            peer.send("""{"type":"search_results","query":"B","hits":[]}""")
+            peer.send("""{"type":"search_results","query":"A","hits":[]}""")
+            peer.send("""{"type":"dirs","hostId":"h","prefix":"x","dirs":["stale"]}""")
+            awaitCondition { frames.size == 5 }
+            assertTrue(client.state.value.searchLoading && client.state.value.dirLoading)
+            assertTrue(client.state.value.dirSuggestions.isEmpty())
+            val hit = """{"type":"search_results","query":"A","hits":[{"workspaceId":"w","messageId":"ok"}]}"""
+            peer.send(hit)
+            peer.send("""{"type":"dirs","hostId":"h","prefix":"x","dirs":["right"]}""")
+            awaitCondition { !client.state.value.searchLoading && !client.state.value.dirLoading }
+            assertEquals("ok", client.state.value.searchResults.single().messageId)
+            assertEquals(listOf("right"), client.state.value.dirSuggestions)
+            client.searchServer("error")
+            client.listDirs("error", "h")
+            awaitCondition { frames.size == 7 }
+            peer.send("""{"type":"error","message":"denied"}""")
+            awaitCondition { client.state.value.searchError == "denied" }
+            assertEquals("denied", client.state.value.dirError)
+            assertFalse(client.state.value.searchLoading || client.state.value.dirLoading)
+            client.listDirs("slow", "h")
+            client.searchServer("slow")
+            awaitCondition { frames.size == 9 }
+            looper.idleFor(16, TimeUnit.SECONDS)
+            assertFalse(client.state.value.searchLoading || client.state.value.dirLoading)
+            assertTrue(client.state.value.searchError!!.contains("timed out"))
+            drawerQuery()
+            awaitCondition { frames.size == 10 }
+            peer.close(1000, "retry")
+            awaitCondition { !client.state.value.connected }
+            assertFalse(client.state.value.searchLoading)
+            drawerQuery()
+            looper.idleFor(3, TimeUnit.SECONDS)
+            awaitCondition { sockets.size == 2 && client.state.value.connected }
+            drawerQuery()
+            awaitCondition { frames.size == 11 }
+            assertEquals("A", frames.last().getString("query"))
+            sockets.last().send(hit)
+            awaitCondition { client.state.value.searchResults.isNotEmpty() }
+            assertNull(client.state.value.searchError)
+        } finally {
+            client.close()
+            looper.idle()
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun pdfStatusRetainsImagesForPreviewAndIgnoresOtherDestinations() {
         val data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         val pending = com.arteam.node.data.model.TaskSearch("w", "a", 7L, emptyList(),

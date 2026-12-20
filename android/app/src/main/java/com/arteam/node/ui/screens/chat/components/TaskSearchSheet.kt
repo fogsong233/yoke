@@ -31,7 +31,7 @@ internal fun TaskSearchSheet(
     onGrant: (String, String, List<SearchTarget>) -> Unit,
     onCancel: () -> Unit,
     onExtract: (String, String, String) -> Unit,
-    onRetry: () -> Unit,
+    onRetry: (List<SearchTarget>) -> Unit,
     onOpen: (SharedFile) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -89,14 +89,49 @@ internal fun TaskSearchSheet(
                     onDismiss()
                 }
                 if (search.retryTargets.isNotEmpty()) {
-                    val ready = search.retryTargets.all { t ->
-                        hosts.any { it.id == t.device && t.folder in it.shares }
+                    val available = search.availableRetries(hosts)
+                    val chosen = remember(search.requestId) {
+                        mutableStateMapOf<String, SharedFolder>().apply {
+                            search.retryTargets.forEach { put(it.device, it.folder) }
+                        }
                     }
-                    Text("Retry grants one search next turn on " +
-                        search.retryTargets.joinToString { it.folder.label }, color = bloom.dim)
-                    Button(onClick = onRetry, enabled = ready && state.connected &&
-                        search.pdf !in listOf("sending", "extracting")) { Text("Retry failed devices") }
-                    if (!ready) Text("Reconnect the devices or grant access again.", color = bloom.error)
+                    val enabled = state.connected && search.pdf !in listOf("sending", "extracting") &&
+                        workspace.agents.any { it.id == search.agentId }
+                    Text("Retry missing devices · Allow one search next turn", color = bloom.dim)
+                    search.retryTargets.forEach { original ->
+                        val host = state.hosts.find { it.id == original.device }
+                        val live = state.connected && host?.connected == true
+                        val folders = if (live) host?.shares.orEmpty() else emptyList()
+                        val current = folders.find { it.id == original.folder.id }
+                        val status = when {
+                            !live -> "Offline"
+                            current == null -> "Folder unavailable"
+                            current.version != original.folder.version -> "Version changed"
+                            else -> "Online"
+                        }
+                        Text("${host?.label ?: original.device} · ${original.folder.label} · $status",
+                            color = if (original in available) bloom.dim else bloom.error)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val picked = chosen[original.device]
+                            if (picked != null && picked !in folders) {
+                                BloomSelectPill("Remove ${picked.label} · ${picked.version}", true) {
+                                    chosen.remove(original.device)
+                                }
+                            }
+                            folders.forEach { folder ->
+                                BloomSelectPill("${folder.label} · ${folder.version}", picked == folder) {
+                                    if (picked == folder) chosen.remove(original.device)
+                                    else chosen[original.device] = folder
+                                }
+                            }
+                        }
+                    }
+                    val selection = chosen.map { SearchTarget(it.key, it.value) }
+                    Button(onClick = { onRetry(selection) },
+                        enabled = enabled && search.acceptsRetry(selection, hosts)) { Text("Allow selected once") }
+                    if (available.isNotEmpty() && enabled) {
+                        BloomSelectPill("Retry all available · ${available.size}", false) { onRetry(available) }
+                    }
                 }
                 search.pdf?.let {
                     val label = when {

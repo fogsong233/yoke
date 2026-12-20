@@ -128,12 +128,8 @@ internal fun WorkspaceDrawerSheet(
     val haptic = LocalHapticFeedback.current
 
     var searchQuery by remember { mutableStateOf("") }
-    LaunchedEffect(searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isNotEmpty()) {
-            delay(220L)
-            onSearchServer(q)
-        }
+    LaunchedEffect(searchQuery, state.connected) {
+        submitDrawerSearch(searchQuery, state.connected, onSearchServer)
     }
 
     val activeProjects = remember(state.projects, state.workspaces) { state.drawerProjects(false) }
@@ -358,7 +354,11 @@ internal fun WorkspaceDrawerSheet(
                     if (hits.isEmpty()) {
                         item {
                             Text(
-                                text = if (state.searchQuery.equals(searchQuery.trim(), ignoreCase = true)) "No results" else "Searching…",
+                                text = when {
+                                    !state.connected -> "Disconnected"
+                                    state.searchQuery != searchQuery.trim() || state.searchLoading -> "Searching…"
+                                    else -> state.searchError ?: "No results"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = bloom.dim,
                                 modifier = Modifier.padding(16.dp),
@@ -1264,4 +1264,11 @@ private fun DrawerProjectActionSheet(
             }
         }
     }
+}
+
+internal suspend fun submitDrawerSearch(query: String, connected: Boolean, send: (String) -> Unit) {
+    val trimmed = query.trim()
+    if (!connected || trimmed.isEmpty()) return
+    delay(220L)
+    send(trimmed)
 }

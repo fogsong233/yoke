@@ -8,6 +8,7 @@ import com.arteam.node.ui.components.PendingRemoval
 import com.arteam.node.ui.components.iconResource
 import com.arteam.node.ui.screens.board.expandNoteFolder
 import com.arteam.node.ui.screens.board.noteChild
+import com.arteam.node.ui.screens.board.resolveNoteLink
 import com.arteam.node.ui.screens.chat.*
 import com.arteam.node.ui.screens.chat.components.modelChoices
 import com.arteam.node.ui.screens.chat.components.SentPortalMath
@@ -145,5 +146,46 @@ class AlignmentReviewTest {
         val detail = list.copy(selectedDiffFile = GitChangedFile("a", "M"))
         assertNull(detail.truncationNotice)
         assertTrue(detail.copy(diffTruncated = true).truncationNotice!!.contains("diff"))
+    }
+
+    @Test fun highlightsCannotPageAnotherWorkspace() {
+        val target = HighlightTarget("w", "old")
+        val other = ws.copy(id = "other", hasMore = true, messages = listOf(ChatMessage("new", "user", timestamp = 30)))
+        assertNull(target.messageFor(null))
+        assertNull(target.messageFor(other.id)?.let { other.searchLanding(it, null) })
+        assertEquals("old", target.messageFor(ws.id))
+    }
+
+    @Test fun noteLinksResolveWithinNotesOnly() {
+        val source = "notes/topic/a.md"
+        assertEquals("notes/topic/sibling.md", resolveNoteLink(source, "./sibling.md"))
+        assertEquals("notes/root.md", resolveNoteLink(source, "../root.md"))
+        assertEquals("notes/else/b.md", resolveNoteLink(source, "notes/else/b.md#L2"))
+        listOf("../../../etc/passwd", "../../file", "notes/../secret", "/tmp/evil", "C:/evil",
+            "..\\..\\bad").forEach { assertNull(it, resolveNoteLink(source, it)) }
+    }
+
+    @Test fun retryCanExcludeOfflineTargetsAndExplicitlyReplaceChangedShares() {
+        val old = SharedFolder("docs", "1", "Docs")
+        val fresh = old.copy(version = "2")
+        val alternate = SharedFolder("other", "1", "Other")
+        val devices = listOf("offline", "changed", "live", "done")
+        val targets = devices.map { SearchTarget(it, old) }
+        val hosts = devices.map { HostInfo(it, it, "remote", it != "offline",
+            shares = if (it == "changed") listOf(fresh, alternate) else listOf(old)) }
+        val search = TaskSearch("w", "ag", 1, targets, "done",
+            devices.map { SearchRun(it, if (it == "done") "done" else "failed", false, emptyList()) })
+        assertEquals(listOf(targets[2]), search.availableRetries(hosts))
+        targets.filter { it.device != "live" }.forEach { assertFalse(search.acceptsRetry(listOf(it), hosts)) }
+        val changed = SearchTarget("changed", fresh)
+        val other = SearchTarget("changed", alternate)
+        assertFalse(search.acceptsRetry(listOf(changed, other), hosts))
+        assertTrue(search.acceptsRetry(listOf(other), hosts))
+        val chosen = listOf(changed, targets[2])
+        assertTrue(search.acceptsRetry(chosen, hosts))
+        val next = search.retry(2, chosen)
+        assertEquals(changed, next.targets[1])
+        assertEquals("done", next.runs.single().device)
+        assertFalse(search.acceptsRetry(chosen, hosts.map { it.copy(connected = false) }))
     }
 }

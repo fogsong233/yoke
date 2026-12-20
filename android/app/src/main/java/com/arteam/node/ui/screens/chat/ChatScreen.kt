@@ -121,7 +121,7 @@ internal fun ChatScreen(
     prefs: AppearancePrefs,
     imageLoader: ImageLoader,
     draftText: String,
-    highlightMessageId: String? = null,
+    highlightTarget: HighlightTarget? = null,
     onClearHighlight: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onOpenDrawer: () -> Unit,
@@ -143,7 +143,7 @@ internal fun ChatScreen(
     onClearContext: (wsId: String, agentId: String) -> Unit,
     onGrantSearch: (String, String, List<SearchTarget>) -> Unit,
     onCancelSearch: () -> Unit,
-    onRetrySearch: () -> Unit,
+    onRetrySearch: (List<SearchTarget>) -> Unit,
     onOpenShared: (String, SharedFile) -> Unit,
     onExtractImages: (String, String, String) -> Unit,
     onAgentCommand: (String, String, String) -> Unit,
@@ -241,6 +241,7 @@ internal fun ChatScreen(
     val host = state.hostById(workspace?.hostId)
     val sentMessages = remember(messages) { messages.filter { it.kind == "user" && it.from == null } }
 
+    val highlightMessageId = highlightTarget?.messageFor(workspace?.id)
     var lastRequested by remember(workspace?.id, highlightMessageId) { mutableStateOf<Long?>(null) }
     LaunchedEffect(workspace?.id, highlightMessageId, workspace?.messagesLoaded, workspace?.loadingOlder,
         workspace?.hasMore, allMessages.firstOrNull()?.id, filteredAgentId, state.connected) {

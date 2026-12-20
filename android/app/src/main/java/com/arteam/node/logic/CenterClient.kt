@@ -185,8 +185,7 @@ internal class CenterClient(
     }
 
     private fun disconnectSocket() {
-        latestQuery = null
-        latestDirectory = null
+        cancelLookups("Disconnected")
         main.removeCallbacks(reconnectTask)
         main.removeCallbacks(probeTask)
         main.removeCallbacks(flushTask)
@@ -244,6 +243,7 @@ internal class CenterClient(
                     main.post {
                         if (socket !== webSocket) return@post
                         if (code == 401 || code == 403) {
+                            cancelLookups("Disconnected")
                             socket = null
                             probeInFlight = false
                             main.removeCallbacks(probeTask)
@@ -267,6 +267,7 @@ internal class CenterClient(
 
     private fun onSocketClosed(closedSocket: WebSocket?, code: Int) {
         if (socket !== closedSocket && closedSocket != null) return
+        cancelLookups("Disconnected")
         socket = null
         probeInFlight = false
         main.removeCallbacks(probeTask)
@@ -314,6 +315,7 @@ internal class CenterClient(
                 main.post {
                     main.removeCallbacks(reconnectTask)
                     socket?.close(1000, "auth required")
+                    cancelLookups("Disconnected")
                     socket = null
                     mutableState.update { it.copy(connected = false, authRequired = true) }
                 }
@@ -792,17 +794,16 @@ internal class CenterClient(
             }
             "search_results" -> {
                 val query = msg.optStringOrNull("query") ?: return
-                if (query != latestQuery) return
+                if (!searches.consume { it == query }) return
                 val hits = msg.optJSONArray("hits")?.toObjects(SearchHit::parse).orEmpty()
-                mutableState.update { it.copy(searchQuery = query, searchResults = hits) }
+                mutableState.update { it.copy(searchQuery = query, searchResults = hits, searchLoading = false) }
             }
             "dirs" -> {
                 val hostId = msg.optStringOrNull("hostId")
                 val prefix = msg.optString("prefix")
-                val latest = latestDirectory ?: return
-                if (prefix != latest.second || (latest.first != null && hostId != latest.first)) return
+                if (!directories.consume { (host, path) -> prefix == path && (host == null || hostId == host) }) return
                 val dirs = msg.optJSONArray("dirs")?.toStrings().orEmpty()
-                mutableState.update { it.copy(dirHostId = hostId, dirPrefix = prefix, dirSuggestions = dirs) }
+                mutableState.update { it.copy(dirHostId = hostId, dirPrefix = prefix, dirSuggestions = dirs, dirLoading = false) }
             }
             "system_status" -> {
                 SystemStatus.parse(msg)?.let { status ->
@@ -869,6 +870,8 @@ internal class CenterClient(
             }
             "error" -> {
                 val err = msg.optStringOrNull("message") ?: msg.optStringOrNull("error") ?: "Server error"
+                // Generic Center errors do not identify their originating command.
+                cancelLookups(err)
                 mutableState.update { it.copy(lastError = err) }
             }
             "pong" -> Unit
@@ -1111,9 +1114,21 @@ internal class CenterClient(
     fun setReporting(wsId: String, reports: Boolean) =
         sendJson(JSONObject().put("type", "set_reporting").put("workspaceId", wsId).put("reports", reports))
 
-    // The protocol echoes the query or (device, prefix), not a request ID.
-    private var latestQuery: String? = null
-    private var latestDirectory: Pair<String?, String>? = null
+    private val searches = LookupQueue<String>(main, { query ->
+        sendJson(JSONObject().put("type", "search").put("query", query))
+    }) { reason -> mutableState.update { it.copy(searchLoading = false, searchError = reason) } }
+
+    private val directories = LookupQueue<Pair<String?, String>>(main, { (hostId, prefix) ->
+        sendJson(JSONObject().put("type", "list_dirs").put("prefix", prefix).apply {
+            hostId?.let { put("hostId", it) }
+        })
+    }) { reason -> mutableState.update { it.copy(dirLoading = false, dirError = reason) } }
+
+    private fun cancelLookups(reason: String) {
+        searches.cancel(reason)
+        directories.cancel(reason)
+    }
+
     private var nextSearch = 0L
 
     fun grantTaskSearch(workspaceId: String, agentId: String, targets: List<SearchTarget>) {
@@ -1128,16 +1143,15 @@ internal class CenterClient(
         }
     }
 
-    fun retryTaskSearch() {
+    fun retryTaskSearch(targets: List<SearchTarget>) {
         val cur = state.value
         val old = cur.taskSearch ?: return
-        val targets = old.retryTargets
         if (!cur.connected || targets.isEmpty() || old.pdf in listOf("sending", "extracting")) return
-        if (targets.any { t -> cur.hosts.none { it.connected && it.id == t.device && t.folder in it.shares } }) {
+        if (!old.acceptsRetry(targets, cur.hosts)) {
             mutableState.update { it.copy(lastError = "A folder changed or is offline. Check the search permissions.") }
             return
         }
-        val next = old.retry(++nextSearch)
+        val next = old.retry(++nextSearch, targets)
         val request = next.command("grant_task_search").put("targets", JSONArray(targets.map { it.json() }))
         if (sendJson(request)) mutableState.update { it.copy(taskSearch = next) }
     }
@@ -1160,13 +1174,15 @@ internal class CenterClient(
     }
 
     fun searchServer(query: String): Boolean {
-        latestQuery = query
-        return sendJson(JSONObject().put("type", "search").put("query", query))
+        mutableState.update { it.copy(searchQuery = query, searchResults = emptyList(),
+            searchLoading = true, searchError = null) }
+        return searches.request(query)
     }
 
     fun listDirs(prefix: String, hostId: String? = null): Boolean {
-        latestDirectory = hostId to prefix
-        return sendJson(JSONObject().put("type", "list_dirs").put("prefix", prefix).apply { hostId?.let { put("hostId", it) } })
+        mutableState.update { it.copy(dirHostId = hostId, dirPrefix = prefix, dirSuggestions = emptyList(),
+            dirLoading = true, dirError = null) }
+        return directories.request(hostId to prefix)
     }
 
     fun refreshModels(hostId: String? = null): Boolean {

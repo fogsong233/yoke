@@ -42,9 +42,20 @@ internal data class TaskSearch(
         runs.none { it.device == t.device && it.status == "done" }
     }
 
-    fun retry(nextId: Long): TaskSearch {
+    fun acceptsRetry(selection: List<SearchTarget>, hosts: List<HostInfo>): Boolean =
+        selection.size in 1..4 && selection.distinctBy { it.device }.size == selection.size &&
+            selection.all { target ->
+                retryTargets.any { it.device == target.device } &&
+                    hosts.any { it.connected && it.id == target.device && target.folder in it.shares }
+            }
+
+    fun availableRetries(hosts: List<HostInfo>): List<SearchTarget> =
+        retryTargets.filter { acceptsRetry(listOf(it), hosts) }
+
+    fun retry(nextId: Long, selection: List<SearchTarget> = retryTargets): TaskSearch {
         val saved = runs.filter { it.status == "done" }.map { it.copy(retained = true) }
-        return TaskSearch(workspaceId, agentId, nextId, targets, runs = saved)
+        val updated = targets.map { old -> selection.find { it.device == old.device } ?: old }
+        return TaskSearch(workspaceId, agentId, nextId, updated, runs = saved)
     }
 
     fun canExtract(device: String, revision: String): Boolean =
