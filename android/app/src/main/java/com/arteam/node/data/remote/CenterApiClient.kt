@@ -37,6 +37,7 @@ import org.json.JSONObject
 internal class CenterApiClient(
     private val httpClient: () -> OkHttpClient,
     private val currentAddress: () -> CenterAddress?,
+    private val hostedUploads: () -> Boolean = { false },
 ) {
     private val address: CenterAddress? get() = currentAddress()
 
@@ -49,46 +50,69 @@ internal class CenterApiClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val target = address ?: error("未配置 Center 地址")
-                val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("无法读取图片")
-                val (payload, mime) = prepareUploadImage(rawBytes)
-                val req = Request.Builder()
-                    .url(target.origin + "/upload")
-                    .header("Origin", target.origin)
-                    .header("Content-Type", mime)
-                    .header("X-Filename", URLEncoder.encode(displayName, "UTF-8").replace("+", "%20"))
-                    .post(payload.toRequestBody(mime.toMediaType()))
-                    .build()
-                httpClient().newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                        error(err?.takeIf { it.isNotBlank() } ?: "上传失败 (HTTP ${resp.code})")
+                val hosted = hostedUploads()
+                fun stream() = context.contentResolver.openInputStream(uri) ?: error("Cannot open image")
+                val original = if (hosted) stream().use { input ->
+                    val max = 5 * 1024 * 1024
+                    val bytes = ByteArrayOutputStream()
+                    val buf = ByteArray(16384)
+                    while (bytes.size() <= max) {
+                        val count = input.read(buf)
+                        if (count < 0) return@use bytes.toByteArray()
+                        bytes.write(buf, 0, count)
                     }
-                    val json = JSONObject(body)
-                    MessageImage(json.optString("name", displayName), json.getString("url"))
+                    null
+                } else null
+                val name = displayName.substringAfterLast('/').substringAfterLast('\\')
+                    .filterNot { it.isISOControl() }.takeIf { it.isNotBlank() && it.toByteArray().size <= 255 }
+                    ?: "image.jpg"
+                val filename = if (!hosted && name.all { it.code in 32..126 }) name
+                    else URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+                val invalid = "Cannot read this image. Try a screenshot or export it as JPEG or PNG."
+                fun send(payload: ByteArray, mime: String): MessageImage? {
+                    check(address?.origin == target.origin) { "Center changed" }
+                    val req = Request.Builder()
+                        .url(target.origin + "/upload")
+                        .header("Origin", target.origin)
+                        .header("X-Filename", filename)
+                        .post(payload.toRequestBody(mime.toMediaType()))
+                        .build()
+                    return httpClient().newCall(req).execute().use { resp ->
+                        if (resp.code == 415) return@use null
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                            error(err?.takeIf { it.isNotBlank() } ?: "Upload failed (HTTP ${resp.code})")
+                        }
+                        MessageImage.parse(JSONObject(body)) ?: error("Invalid upload receipt")
+                    }
                 }
+                if (original != null) {
+                    send(original, detectImageMime(original) ?: "application/octet-stream")?.let { return@runCatching it }
+                }
+                // Decode large camera images at a reduced resolution before the final scale.
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                stream().use { BitmapFactory.decodeStream(it, null, options) }
+                val longest = maxOf(options.outWidth, options.outHeight)
+                check(longest > 0) { invalid }
+                options.inJustDecodeBounds = false
+                while (longest / options.inSampleSize.coerceAtLeast(1) >= 3200) {
+                    options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+                }
+                val bitmap = stream().use { BitmapFactory.decodeStream(it, null, options) } ?: error(invalid)
+                val ratio = minOf(1f, 1600f / maxOf(bitmap.width, bitmap.height))
+                val scaled = Bitmap.createScaledBitmap(bitmap, maxOf(1, Math.round(bitmap.width * ratio)),
+                    maxOf(1, Math.round(bitmap.height * ratio)), true)
+                if (scaled !== bitmap) bitmap.recycle()
+                val jpeg = ByteArrayOutputStream()
+                try {
+                    check(scaled.compress(Bitmap.CompressFormat.JPEG, 85, jpeg)) { invalid }
+                } finally {
+                    scaled.recycle()
+                }
+                send(jpeg.toByteArray(), "image/jpeg") ?: error(invalid)
             }
         }
-
-    private fun prepareUploadImage(raw: ByteArray): Pair<ByteArray, String> {
-        val detected = detectImageMime(raw)
-        if (raw.size <= 4 * 1024 * 1024 && detected != null) return raw to detected
-        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
-            ?: return raw to (detected ?: "application/octet-stream")
-        val maxDim = 1600
-        val w = bmp.width
-        val h = bmp.height
-        val scaled = if (maxOf(w, h) > maxDim) {
-            val ratio = maxDim.toFloat() / maxOf(w, h)
-            Bitmap.createScaledBitmap(bmp, (w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1), true)
-        } else bmp
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-        if (scaled !== bmp) scaled.recycle()
-        bmp.recycle()
-        return out.toByteArray() to "image/jpeg"
-    }
 
     private fun detectImageMime(bytes: ByteArray): String? {
         if (bytes.size < 12) return null
@@ -102,6 +126,35 @@ internal class CenterApiClient(
         }
     }
 
+    // Scope cancellation to this read. Opening another path must not cancel the Center socket.
+    private suspend fun <T> readFileResponse(req: Request, parse: (okhttp3.Response) -> T): T {
+        val client = httpClient()
+        val origin = req.header("Origin")
+        suspend fun attempt(): T = kotlinx.coroutines.suspendCancellableCoroutine { pending ->
+            val call = client.newCall(req)
+            pending.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    pending.resumeWith(Result.failure(e))
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    pending.resumeWith(runCatching { response.use(parse) })
+                }
+            })
+        }
+        try {
+            return attempt()
+        } catch (failure: java.io.IOException) {
+            // A reused connection may close after headers, beyond OkHttp's automatic retry.
+            if (failure is javax.net.ssl.SSLException || failure is java.io.InterruptedIOException ||
+                failure is java.net.UnknownHostException) throw failure
+            kotlinx.coroutines.delay(200)
+            if (address?.origin != origin) throw failure
+            return attempt()
+        }
+    }
+
     suspend fun fetchFile(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): FileViewResult =
         withContext(Dispatchers.IO) {
             val target = address ?: return@withContext FileViewResult(path, kind = "error", isDirectory = false, error = "未配置 Center 地址")
@@ -112,11 +165,11 @@ internal class CenterApiClient(
             val url = "${target.origin}/api/file?$location"
             runCatching {
                 val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
-                httpClient().newCall(req).execute().use { resp ->
+                readFileResponse(req) { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                        return@use FileViewResult(path, kind = "error", isDirectory = false, error = err ?: "HTTP ${resp.code}")
+                        return@readFileResponse FileViewResult(path, kind = "error", isDirectory = false, error = err?.takeIf { it.isNotBlank() } ?: "HTTP ${resp.code}")
                     }
                     val json = JSONObject(body)
                     val entries = json.optJSONArray("entries")?.toObjects(DirEntryItem::parse)
@@ -179,7 +232,7 @@ internal class CenterApiClient(
                 val parsed = CenterAddress.parse(url) ?: error("无效地址")
                 require(parsed.origin == target.origin) { "仅允许读取当前 Center 同源资源" }
                 val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
-                httpClient().newCall(req).execute().use { resp ->
+                readFileResponse(req) { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
                     val body = resp.body ?: error("空响应体")
                     val declared = body.contentLength()
@@ -194,7 +247,7 @@ internal class CenterApiClient(
             val target = address ?: error("未配置 Center 地址")
             val url = "${target.origin}/api/diff?ws=${URLEncoder.encode(workspaceId, "UTF-8")}"
             val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
-            httpClient().newCall(req).execute().use { resp ->
+            readFileResponse(req) { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val reason = runCatching { JSONObject(body).optString("error") }.getOrNull()
@@ -203,6 +256,9 @@ internal class CenterApiClient(
                 val json = JSONObject(body)
                 GitChangesResult(
                     against = json.optString("against"),
+                    top = json.optString("top"),
+                    branch = json.optStringOrNull("branch"),
+                    base = json.optStringOrNull("base"),
                     files = json.optJSONArray("files")?.toObjects(GitChangedFile::parse).orEmpty(),
                     truncated = json.optBoolean("truncated", false),
                 )
@@ -228,7 +284,7 @@ internal class CenterApiClient(
                     }
                 }
                 val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
-                httpClient().newCall(req).execute().use { resp ->
+                readFileResponse(req) { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         val err = runCatching { JSONObject(body).optString("error") }.getOrNull()

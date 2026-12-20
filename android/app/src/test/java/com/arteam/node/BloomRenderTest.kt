@@ -1,0 +1,266 @@
+package com.arteam.node
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.View
+import android.view.MotionEvent
+import kotlinx.coroutines.*
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import com.arteam.node.data.media.ImageLoader
+import com.arteam.node.data.auth.CenterCookieJar
+import com.arteam.node.data.auth.SessionCipher
+import com.arteam.node.logic.CenterClient
+import com.arteam.node.ui.screens.chat.ChatScreen
+import com.arteam.node.ui.screens.files.FilesScreen
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
+import com.arteam.node.data.auth.AppearancePrefs
+import com.arteam.node.data.auth.BloomTone
+import com.arteam.node.data.model.*
+import com.arteam.node.ui.components.MarkdownView
+import com.arteam.node.ui.screens.chat.components.ChatComposer
+import com.arteam.node.ui.screens.chat.components.ManageAgentsSheet
+import com.arteam.node.ui.screens.drawer.WorkspaceDrawerSheet
+import com.arteam.node.ui.screens.drawer.drawerWidthDp
+import com.arteam.node.ui.theme.BloomExpressiveTheme
+import com.arteam.node.ui.theme.LocalBloomColors
+import java.io.File
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import com.arteam.node.ui.screens.drawer.BloomDrawer
+import com.arteam.node.ui.screens.drawer.BloomDrawerState
+
+@RunWith(org.robolectric.RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class BloomRenderTest {
+    private val agent = AgentInfo("a", "NewLeader", "gemini 4 neon", "", "", true,
+        effort = "high", effortLevels = listOf("low", "high"), context = ContextUsage(427000, 1048576))
+    private val ws = WorkspaceInfo("w", "agent-team · lead", "agent-team", "pc",
+        agents = listOf(agent), projectLink = ProjectLink("p", "lead"), git = GitInfo("feat/qoder-cn-sdk", 43, 0, 0))
+    private val state = CenterUiState(connected = true, initialized = true,
+        hosts = listOf(HostInfo("pc", "Phone", "remote", true, DeviceMetrics(13.0, 100L, 56L))),
+        projects = listOf(ProjectInfo("p", "agent-team", "/repo", "pc", "w")),
+        workspaces = listOf(ws, ws.copy(id = "t", name = "Phone test", task = true, projectLink = null),
+            ws.copy(id = "worker", name = "Android UI", projectLink = ProjectLink("p", "worker"), awaitsUser = true)))
+
+    @Test fun appearanceAndGestureBoundaries() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val store = com.arteam.node.data.auth.AppearanceStore.create(context)
+        assertTrue(store.state.value.webFont)
+        store.update { it.copy(webFont = false) }
+        assertFalse(com.arteam.node.data.auth.AppearanceStore.create(context).state.value.webFont)
+        assertEquals(327.6f, drawerWidthDp(360f), .01f)
+        assertEquals(412f, drawerWidthDp(800f), .01f)
+        assertFalse(com.arteam.node.ui.screens.chat.components.dismissSessionSheet(.1f, 0f))
+        assertTrue(com.arteam.node.ui.screens.chat.components.dismissSessionSheet(.1f, 700f))
+    }
+
+    @Test fun uploadOriginalAndRecoverUnsupportedImage() = runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val file = File(context.cacheDir, "sample.png")
+        file.outputStream().use {
+            Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+        MockWebServer().use { server ->
+            server.start()
+            val client = okhttp3.OkHttpClient()
+            val address = CenterAddress.parse(server.url("/").toString())
+            val api = com.arteam.node.data.remote.CenterApiClient({ client }, { address }, { true })
+            server.enqueue(MockResponse().setResponseCode(415))
+            server.enqueue(MockResponse().setBody("""{"url":"uploads/a.jpg","name":"photo.png"}"""))
+            val uri = android.net.Uri.fromFile(file)
+            assertEquals("uploads/a.jpg", api.uploadImage(context, uri, "a + b.png").getOrThrow().url)
+            val first = server.takeRequest()
+            assertEquals("/upload", first.path)
+            assertEquals("image/png", first.getHeader("Content-Type"))
+            assertEquals("a%20%2B%20b.png", first.getHeader("X-Filename"))
+            assertArrayEquals(file.readBytes(), first.body.readByteArray())
+            val second = server.takeRequest()
+            assertEquals("image/jpeg", second.getHeader("Content-Type"))
+            assertEquals(255, second.body.readByte().toInt() and 255)
+            server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"Denied"}"""))
+            assertEquals("Denied", api.uploadImage(context, uri, "photo.png").exceptionOrNull()?.message)
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test fun compactDrawer() = draw("drawer") {
+        BloomDrawer(androidx.compose.runtime.remember { BloomDrawerState().apply { drag(1f) } }, true, {
+            WorkspaceDrawerSheet(state, "w", emptyList(), onSelectWorkspace = {}, onNewChat = {},
+                onNewProject = {}, onNewFolder = {}, onOpenSurfaces = {}, onOpenSettings = {},
+                onOpenBoard = {}, onPurgeArchived = {})
+        }) { Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) }
+    }
+
+    @Test fun sessionSheet() = draw("activity") {
+        ManageAgentsSheet(ws, state, onAddAgent = { _, _, _, _, _ -> }, onRemoveAgent = {},
+            onClearContext = {}, onCommand = { _, _ -> }, onRefresh = {}, onCancelTask = { _, _ -> },
+            onStopAll = {}, onInterruptAll = {}, onCancelWakeup = {}, onDismiss = {})
+    }
+
+    @Test fun inlineCodeAndComposer() = draw("composer") {
+        Column(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) {
+            MarkdownView("**Release** · `android-v0.8.0` and `main`\n\n1. `Project Plugin` and `<repo>/.agent-team/plugin.toml`",
+                Modifier.padding(17.dp))
+            ChatComposer(ws, state, "", emptyList(), null, sending = false, expanded = true,
+                onDraftChange = {}, onClearQuote = {}, onPickImages = {}, onRemoveAttachment = {},
+                onSend = {}, onSteer = {}, onStop = {})
+        }
+    }
+
+    @Test fun changesPanel() {
+        val client = CenterClient(CenterCookieJar({ null }, {}, object : SessionCipher {
+            override fun encrypt(plain: String) = plain
+            override fun decrypt(encoded: String) = encoded
+        }))
+        MockWebServer().use { server ->
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse().setBody(
+                    if (request.path?.startsWith("/api/diff") == true)
+                        """{"top":"/repo/agent-team","base":"origin/main","branch":"feat/qoder-cn-sdk","against":"abc123",
+                        "files":[{"path":".agent/skills/add-model/SKILL.md","status":"untracked","added":86},
+                        {"path":".agent/skills/check-app/SKILL.md","status":"modified","added":44,"removed":6}]}"""
+                    else """{"kind":"dir","entries":[]}""")
+            }
+            server.start()
+            client.setForeground(false)
+            shadowOf(Looper.getMainLooper()).idle()
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            try {
+                draw("changes", after = {
+                    repeat(30) {
+                        Thread.sleep(10)
+                        shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
+                    }
+                    assertEquals(1, server.requestCount)
+                }) {
+                    val loader = androidx.compose.runtime.remember {
+                        ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { client.httpClient }, { null })
+                    }
+                    FilesScreen("w", ws.name, false, null, null, 1, client, loader, { _, _ -> }, {})
+                }
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test fun chatAndSentPortal() {
+        val thread = ws.copy(messages = listOf(
+            ChatMessage("first", "user", content = "Review the changes", timestamp = 12345),
+            ChatMessage("reply", "agent", "a", content = "Use `git status` to check the tree."),
+            ChatMessage("last", "user", content = "A second message with a longer line of text", timestamp = 12346)))
+        var opened = false
+        draw(null, after = { view ->
+            val looper = shadowOf(Looper.getMainLooper())
+            fun settle() {
+                repeat(50) {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    looper.idleFor(16, TimeUnit.MILLISECONDS)
+                    view.requestLayout()
+                    view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
+                    view.layout(0, 0, 720, 1600)
+                }
+            }
+            var start = android.os.SystemClock.uptimeMillis()
+            fun touch(action: Int, x: Float) {
+                val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, x, 890f, 0)
+                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                assertTrue("Touch $action at $x in ${view.width}x${view.height}", view.dispatchTouchEvent(event))
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                event.recycle()
+                looper.idleFor(20, TimeUnit.MILLISECONDS)
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            touch(MotionEvent.ACTION_DOWN, 610f)
+            touch(MotionEvent.ACTION_MOVE, 500f)
+            touch(MotionEvent.ACTION_MOVE, 210f)
+            touch(MotionEvent.ACTION_UP, 180f)
+            settle()
+            assertTrue("Left pull should open sent messages", opened)
+            start = android.os.SystemClock.uptimeMillis()
+            touch(MotionEvent.ACTION_DOWN, 70f)
+            touch(MotionEvent.ACTION_MOVE, 300f)
+            touch(MotionEvent.ACTION_MOVE, 570f)
+            touch(MotionEvent.ACTION_UP, 620f)
+            settle()
+            assertFalse("Right pull should close sent messages", opened)
+        }) {
+            val loader = androidx.compose.runtime.remember {
+                ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
+            }
+            ChatScreen(state, thread, AppearancePrefs(), loader, "", onDraftChange = {}, onOpenDrawer = {},
+                onOpenBoard = {}, onOpenFiles = { _, _, _ -> }, onNewChat = {}, onNewProject = {},
+                onLoadOlder = { _, _ -> }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
+                onLoadSubagentEvents = { _, _, _ -> }, onCancelSubagent = { _, _, _ -> },
+                onSendMessage = { _, _, _, _, _ -> true }, onForwardMessage = { _, _, _ -> },
+                onAddAgent = { _, _, _, _, _, _ -> }, onRemoveAgent = { _, _ -> }, onClearContext = { _, _ -> },
+                onGrantSearch = { _, _, _ -> }, onCancelSearch = {}, onRetrySearch = {}, onOpenShared = { _, _ -> },
+                onExtractImages = { _, _, _ -> }, onAgentCommand = { _, _, _ -> }, onRefreshModels = {},
+                onCancelWakeup = { _, _ -> }, onInterrupt = { _, _ -> }, onAbort = { _, _ -> },
+                onCancelQueued = { _, _ -> }, onToggleArchive = {}, onSentOverlayChange = { opened = it },
+                onDownloadUrl = { _, _ -> })
+        }
+    }
+
+    private fun draw(name: String?, after: (View) -> Unit = {}, content: @Composable () -> Unit) {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val main = android.os.Handler(Looper.getMainLooper()).asCoroutineDispatcher()
+        val clock = object : androidx.compose.runtime.MonotonicFrameClock {
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                delay(16)
+                return onFrame(android.os.SystemClock.uptimeMillis() * 1_000_000L)
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + main + clock)
+        val recomposer = androidx.compose.runtime.Recomposer(scope.coroutineContext)
+        scope.launch { recomposer.runRecomposeAndApplyChanges() }
+        try {
+            val activity = controller.get()
+            val compose = ComposeView(activity)
+            compose.setParentCompositionContext(recomposer)
+            activity.setContentView(compose)
+            compose.setContent { BloomExpressiveTheme(AppearancePrefs(tone = BloomTone.JADE), false, content) }
+            val looper = shadowOf(Looper.getMainLooper())
+            looper.idleFor(800, TimeUnit.MILLISECONDS)
+            val view = compose
+            fun exact(px: Int) = View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY)
+            view.measure(exact(720), exact(1600))
+            view.layout(0, 0, 720, 1600)
+            looper.idleFor(600, TimeUnit.MILLISECONDS)
+            after(view)
+            // SharedTransitionLayout uses a RenderNode that a software bitmap cannot draw.
+            if (name != null) capture(view, name)
+        } finally {
+            recomposer.cancel()
+            scope.cancel()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun capture(view: View, name: String) {
+        val image = Bitmap.createBitmap(720, 1600, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(image))
+        val colors = mutableSetOf<Int>()
+        for (x in 0 until 720 step 6) for (y in 0 until 1600 step 6) colors.add(image.getPixel(x, y))
+        assertTrue("Expected text and surfaces in $name, got ${colors.size} colors", colors.size > 12)
+        val folder = File("build/reports/bloom").apply { mkdirs() }
+        File(folder, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+}

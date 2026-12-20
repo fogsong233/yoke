@@ -43,7 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
@@ -64,6 +64,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -164,7 +168,7 @@ private fun MarkdownBlockView(
                 else -> MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
             }
             Column(Modifier.padding(top = if (block.level <= 2) 6.dp else 2.dp)) {
-                Text(
+                BloomInlineText(
                     text = buildInlineText(block.inlines, onOpenFile, context),
                     style = style,
                     color = bloom.ink,
@@ -182,7 +186,7 @@ private fun MarkdownBlockView(
             if (standaloneImg != null) {
                 MarkdownImageCard(standaloneImg.alt, standaloneImg.url, imageLoader, onDownloadUrl)
             } else {
-                Text(
+                BloomInlineText(
                     text = buildInlineText(block.inlines, onOpenFile, context),
                     style = MaterialTheme.typography.bodyLarge.copy(lineHeight = (LocalReadingSizeSp.current * 1.62f).sp),
                     color = LocalContentColor.current,
@@ -201,6 +205,45 @@ private fun MarkdownBlockView(
             color = bloom.rule,
         )
     }
+}
+
+@Composable
+private fun BloomInlineText(
+    text: AnnotatedString,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    fontWeight: FontWeight? = null,
+    textAlign: TextAlign? = null,
+) {
+    val bloom = LocalBloomColors.current
+    val background = bloom.mix(bloom.accent, bloom.soft, 0.12f)
+    val shape = remember { BloomShape(4.dp) }
+    var measured by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    Text(text, style = style, color = color, fontWeight = fontWeight, textAlign = textAlign,
+        onTextLayout = { measured = it },
+        modifier = Modifier.drawBehind {
+            val layout = measured ?: return@drawBehind
+            if (layout.lineCount == 0) return@drawBehind
+            for (span in text.getStringAnnotations("bloom-code", 0, text.length)) {
+                if (span.start >= span.end) continue
+                for (line in layout.getLineForOffset(span.start)..layout.getLineForOffset(span.end - 1)) {
+                    val start = maxOf(span.start, layout.getLineStart(line))
+                    val end = minOf(span.end, layout.getLineEnd(line, visibleEnd = true))
+                    if (end <= start) continue
+                    val first = layout.getBoundingBox(start)
+                    val last = layout.getBoundingBox(end - 1)
+                    val left = minOf(first.left, last.left)
+                    val w = maxOf(first.right, last.right) - left
+                    val top = layout.getLineTop(line)
+                    val bottom = layout.getLineBottom(line)
+                    val h = minOf(bottom - top, style.fontSize.toPx() * 1.38f)
+                    if (w <= 0f || h <= 0f) continue
+                    translate(left, (top + bottom - h) / 2f) {
+                        drawOutline(shape.createOutline(Size(w, h), layoutDirection, this), background)
+                    }
+                }
+            }
+        })
 }
 
 @Composable
@@ -256,12 +299,11 @@ private fun AnnotatedString.Builder.appendInlines(
             is MdInline.Code -> {
                 val isFileRef = node.fileRef != null && onOpenFile != null
                 val style = SpanStyle(
-                    fontFamily = FontFamily.Monospace,
                     fontSize = codeFontSp.sp,
-                    background = inlineCodeBg,
                     color = if (isFileRef) strong else Color.Unspecified,
                     textDecoration = if (isFileRef) TextDecoration.Underline else TextDecoration.None,
                 )
+                pushStringAnnotation("bloom-code", "inline")
                 val ref = node.fileRef
                 if (ref != null && onOpenFile != null) {
                     withLink(
@@ -274,6 +316,7 @@ private fun AnnotatedString.Builder.appendInlines(
                 } else {
                     withStyle(style) { append(" ${node.code} ") }
                 }
+                pop()
             }
             is MdInline.Math -> withStyle(
                 SpanStyle(
@@ -367,7 +410,7 @@ internal fun BloomCodeBlockCard(
     }
 
     val radius = if (inToolCall) 14.dp else 20.dp
-    val shape = RoundedCornerShape(radius)
+    val shape = BloomShape(radius)
     val copyAction: () -> Unit = {
         copyToClipboard(context, "Code", block.code)
         copied = true
@@ -441,7 +484,7 @@ internal fun BloomCodeBlockCard(
 
             Surface(
                 onClick = copyAction,
-                shape = RoundedCornerShape(16.dp),
+                shape = BloomShape(16.dp),
                 color = if (copied) bloom.sel else bloom.pane,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -471,7 +514,7 @@ private fun MathBlockCard(latex: String, onHoldCopy: ((String) -> Unit)?) {
     val semantic = LocalSemanticColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = BloomShape(18.dp),
         color = bloom.mix(semantic.importantAccent, bloom.pane, 0.08f),
     ) {
         Row(
@@ -506,7 +549,7 @@ private fun MathBlockCard(latex: String, onHoldCopy: ((String) -> Unit)?) {
                     copyToClipboard(context, "LaTeX", latex)
                     onHoldCopy?.invoke("Copied LaTeX") ?: Toast.makeText(context, "Copied LaTeX", Toast.LENGTH_SHORT).show()
                 },
-                shape = RoundedCornerShape(14.dp),
+                shape = BloomShape(14.dp),
                 color = bloom.pane,
             ) {
                 Text(
@@ -544,7 +587,7 @@ private fun BlockQuoteCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = BloomShape(18.dp),
         color = bg,
     ) {
         Row(modifier = Modifier.height(IntrinsicSize.Min).padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 12.dp)) {
@@ -686,7 +729,7 @@ private fun DetailsBlockCard(
         label = "detailsChevron",
     )
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = BloomShape(18.dp),
         color = bloom.soft,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -734,7 +777,7 @@ private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
     val colCount = block.headers.size
     if (colCount == 0) return
 
-    val shape = RoundedCornerShape(18.dp)
+    val shape = BloomShape(18.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -756,7 +799,7 @@ private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
                                 .widthIn(min = 84.dp, max = 260.dp)
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                         ) {
-                            Text(
+                            BloomInlineText(
                                 text = buildInlineText(block.headers[c], onOpenFile, context),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
@@ -780,7 +823,7 @@ private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
                                     .widthIn(min = 84.dp, max = 260.dp)
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                             ) {
-                                Text(
+                                BloomInlineText(
                                     text = buildInlineText(row.getOrElse(c) { emptyList() }, onOpenFile, context),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = bloom.ink,
@@ -818,7 +861,7 @@ internal fun MarkdownImageCard(
         }
     }
 
-    val shape = RoundedCornerShape(18.dp)
+    val shape = BloomShape(18.dp)
     Surface(
         shape = shape,
         color = bloom.soft,

@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Computer
@@ -381,7 +381,7 @@ private fun LiveViewportPane(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color.Black, RoundedCornerShape(18.dp)),
+                .background(Color.Black, BloomShape(18.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (bitmap == null) {

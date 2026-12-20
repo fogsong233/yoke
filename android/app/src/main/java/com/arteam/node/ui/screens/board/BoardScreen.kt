@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
@@ -155,7 +155,7 @@ internal fun BoardScreen(
 
         // Bloom `bp-search` pill filter (`panels.css`: 44dp, 24dp radius, --pane)
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = BloomShape(24.dp),
             color = bloom.pane,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).height(44.dp),
         ) {
@@ -274,7 +274,7 @@ internal fun BloomSegmentTab(
 @Composable
 private fun ObjectiveCard(
     obj: ObjectiveInfo,
-    shape: RoundedCornerShape,
+    shape: androidx.compose.ui.graphics.Shape,
     onOpenWorkspace: (String) -> Unit,
     onOpenFile: (String) -> Unit,
 ) {
@@ -376,7 +376,7 @@ private fun ObjectiveCard(
                         MarkdownView(it, selectable = false, onOpenFile = onOpenFile)
                     }
                     obj.context?.takeIf { it.isNotBlank() }?.let { ctx ->
-                        Surface(shape = RoundedCornerShape(16.dp), color = bloom.soft) {
+                        Surface(shape = BloomShape(16.dp), color = bloom.soft) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 obj.contextCommit?.let {
                                     Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = bloom.accent)
@@ -413,7 +413,7 @@ private fun ObjectiveCard(
                     }
                     obj.decisions.forEach { d ->
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = BloomShape(14.dp),
                             color = if (d.outcome.isNullOrBlank()) semantic.warningBg else bloom.soft,
                         ) {
                             Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.Top) {
@@ -438,7 +438,7 @@ private fun ObjectiveCard(
 private fun IssueModuleCard(mod: IssueModuleInfo, onOpenFile: (String) -> Unit) {
     val bloom = LocalBloomColors.current
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = BloomShape(24.dp),
         color = bloom.pane,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -466,7 +466,7 @@ private fun IssueRow(issue: IssueInfo, onOpenFile: (String) -> Unit) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = BloomShape(14.dp),
         color = bloom.soft,
         modifier = Modifier.fillMaxWidth(),
     ) {

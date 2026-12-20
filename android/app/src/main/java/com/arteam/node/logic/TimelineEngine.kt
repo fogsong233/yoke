@@ -167,11 +167,6 @@ internal object TimelineEngine {
         return VIEW_IMAGE_PATH_REGEX.find(ev.content)?.groupValues?.get(1)
     }
 
-    fun afterFirstLine(content: String): String {
-        val nl = content.indexOf('\n')
-        return if (nl < 0) content else content.substring(nl + 1)
-    }
-
     fun formatCharCount(len: Int): String =
         if (len > 1000) "${Math.round(len / 1000.0)}k chars" else "$len chars"
 
@@ -380,5 +375,17 @@ internal object TimelineEngine {
         private val map = java.util.IdentityHashMap<K, V>()
         operator fun set(k: K, v: V) { map[k] = v }
         operator fun get(k: K): V? = map[k]
+    }
+
+    fun longToolBody(text: String, reportedLength: Int) =
+        reportedLength > 480 || text.lineSequence().take(10).count() > 9 ||
+            text.lineSequence().any { it.length > 160 }
+
+    fun commandBody(text: String, name: String?, summary: String): String {
+        val heading = text.substringBefore('\n').trim()
+        val named = name != null && (heading == name || heading.startsWith("**$name**"))
+        if (named && '\n' !in text) return text.removePrefix("**$name**").trimStart()
+        return if (named || (summary.isNotBlank() && '\n' in text))
+            text.substringAfter('\n', "").trimStart() else text
     }
 }

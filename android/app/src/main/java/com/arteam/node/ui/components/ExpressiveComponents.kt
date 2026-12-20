@@ -28,7 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Bolt
@@ -265,7 +265,7 @@ internal fun StreamingCursor(modifier: Modifier = Modifier) {
         modifier = modifier
             .size(width = 7.dp, height = 16.dp)
             .graphicsLayer { this.alpha = alpha }
-            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(3.dp)),
+            .background(MaterialTheme.colorScheme.primary, BloomShape(3.dp)),
     )
 }
 
@@ -317,7 +317,7 @@ internal fun BouncySurfaceCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(22.dp),
+    shape: androidx.compose.ui.graphics.Shape = BloomShape(22.dp),
     content: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -382,7 +382,7 @@ internal fun MorphingComposerButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(if (mode == ComposerActionMode.STOP) RoundedCornerShape(14.dp) else CircleShape)
+            .clip(if (mode == ComposerActionMode.STOP) BloomShape(14.dp) else CircleShape)
             .clickable(enabled = enabled, interactionSource = interaction, indication = null) {
                 when (mode) {
                     ComposerActionMode.SEND -> onSend()
@@ -392,7 +392,7 @@ internal fun MorphingComposerButton(
                 }
             },
         color = bg,
-        shape = if (mode == ComposerActionMode.STOP) RoundedCornerShape(14.dp) else CircleShape,
+        shape = if (mode == ComposerActionMode.STOP) BloomShape(14.dp) else CircleShape,
     ) {
         Box(contentAlignment = Alignment.Center) {
             AnimatedContent(

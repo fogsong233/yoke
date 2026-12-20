@@ -101,6 +101,37 @@ class AlignmentReviewTest {
         assertEquals("done", next.update(reply.put("state", "failed"))?.state)
     }
 
+    @Test fun longToolsAndTallReplies() {
+        val engine = com.arteam.node.logic.TimelineEngine
+        assertEquals("pwd", engine.commandBody("**Bash**\npwd", "Bash", ""))
+        assertTrue(engine.longToolBody("x".repeat(180), 180))
+        assertTrue(engine.longToolBody("x\n".repeat(12), 24))
+        assertTrue(engine.longToolBody("short", 4000))
+        assertFalse(engine.longToolBody("pwd", 3))
+        assertFalse(com.arteam.node.ui.screens.chat.isNearChatEnd(6, 7, 4200, 800, 40))
+        assertTrue(com.arteam.node.ui.screens.chat.isNearChatEnd(6, 7, 810, 800, 40))
+        assertFalse(com.arteam.node.ui.screens.chat.isNearChatEnd(5, 7, 810, 800, 40))
+    }
+
+    @Test fun fileReadRecoversAfterBodyDisconnectAndPreservesAuthorizationErrors() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val client = OkHttpClient()
+            val api = CenterApiClient({ client }, { CenterAddress.parse(server.url("/").toString().trimEnd('/')) })
+            server.enqueue(MockResponse().setBody("""{"kind":"text","content":"incomplete"}""")
+                .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            server.enqueue(MockResponse().setBody("""{"kind":"text","content":"complete"}"""))
+            assertEquals("complete", api.fetchFile("w", "doc.md").content)
+            assertEquals(server.takeRequest().path, server.takeRequest().path)
+            server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"Forbidden"}"""))
+            assertEquals("Forbidden", api.fetchFile("w", "doc.md").error)
+            assertEquals(3, server.requestCount)
+            server.enqueue(MockResponse().setBody("""{"top":"/repo","branch":"dev","base":"main","against":"abc","files":[]}"""))
+            val git = api.fetchDiffList("w").getOrThrow()
+            assertEquals(listOf("/repo", "dev", "main", "abc"), listOf(git.top, git.branch, git.base, git.against))
+        }
+    }
+
     @Test fun notesAndSearchResultsUseTheirOwnRoots() = runBlocking {
         MockWebServer().use { server ->
             server.start()

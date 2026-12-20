@@ -9,7 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -270,12 +270,12 @@ internal fun bloomSplicedShape(
     count: Int,
     outer: Dp = 22.dp,
     inner: Dp = 5.dp,
-): RoundedCornerShape {
-    if (count <= 1) return RoundedCornerShape(outer)
+): androidx.compose.foundation.shape.CornerBasedShape {
+    if (count <= 1) return BloomShape(outer)
     return when {
-        index <= 0 -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner)
-        index >= count - 1 -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer)
-        else -> RoundedCornerShape(inner)
+        index <= 0 -> BloomShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner)
+        index >= count - 1 -> BloomShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer)
+        else -> BloomShape(inner)
     }
 }
 
@@ -440,29 +440,39 @@ private fun bloomColorScheme(bloom: BloomColors): ColorScheme = if (bloom.isDark
 }
 
 internal val ExpressiveShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = BloomShape(8.dp),
+    small = BloomShape(14.dp),
+    medium = BloomShape(20.dp),
+    large = BloomShape(24.dp),
+    extraLarge = BloomShape(28.dp),
 )
 
-private fun expressiveTypography(readingSizeSp: Float): Typography {
+@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+private val webFamily by lazy {
+    FontFamily(listOf(400, 500, 600, 700, 800).map { weight ->
+        androidx.compose.ui.text.font.Font(com.arteam.node.R.font.google_sans_flex,
+            weight = FontWeight(weight),
+            variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
+                androidx.compose.ui.text.font.FontVariation.weight(weight)))
+    })
+}
+
+private fun expressiveTypography(readingSizeSp: Float, family: FontFamily): Typography {
     val scale = (readingSizeSp / 15f).coerceIn(0.85f, 1.25f)
     return Typography(
-        displaySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = (36 * scale).sp, lineHeight = (44 * scale).sp),
-        headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = (30 * scale).sp, lineHeight = (38 * scale).sp),
-        headlineMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = (24 * scale).sp, lineHeight = (32 * scale).sp),
-        headlineSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = (21 * scale).sp, lineHeight = (28 * scale).sp),
-        titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = (20 * scale).sp, lineHeight = (26 * scale).sp, letterSpacing = (-0.02).sp),
-        titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = (16 * scale).sp, lineHeight = (22 * scale).sp),
-        titleSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = (14 * scale).sp, lineHeight = (20 * scale).sp),
-        bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = readingSizeSp.sp, lineHeight = (readingSizeSp * 1.56f).sp),
-        bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = (readingSizeSp * 0.92f).sp, lineHeight = (readingSizeSp * 1.42f).sp),
-        bodySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = (readingSizeSp * 0.82f).sp, lineHeight = (readingSizeSp * 1.28f).sp),
-        labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
-        labelMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
-        labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
+        displaySmall = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = (36 * scale).sp, lineHeight = (44 * scale).sp),
+        headlineLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = (30 * scale).sp, lineHeight = (38 * scale).sp),
+        headlineMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = (24 * scale).sp, lineHeight = (32 * scale).sp),
+        headlineSmall = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = (21 * scale).sp, lineHeight = (28 * scale).sp),
+        titleLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = (20 * scale).sp, lineHeight = (26 * scale).sp, letterSpacing = (-0.02).sp),
+        titleMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = (16 * scale).sp, lineHeight = (22 * scale).sp),
+        titleSmall = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = (14 * scale).sp, lineHeight = (20 * scale).sp),
+        bodyLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = readingSizeSp.sp, lineHeight = (readingSizeSp * 1.56f).sp),
+        bodyMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = (readingSizeSp * 0.92f).sp, lineHeight = (readingSizeSp * 1.42f).sp),
+        bodySmall = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = (readingSizeSp * 0.82f).sp, lineHeight = (readingSizeSp * 1.28f).sp),
+        labelLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+        labelMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
+        labelSmall = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
     )
 }
 
@@ -504,6 +514,7 @@ internal fun BloomExpressiveTheme(
     }
 
     CompositionLocalProvider(
+        androidx.compose.material3.LocalContentColor provides animatedBloom.ink,
         LocalBloomColors provides animatedBloom,
         LocalSemanticColors provides semantic,
         LocalReadingSizeSp provides prefs.readingSizeSp,
@@ -511,7 +522,7 @@ internal fun BloomExpressiveTheme(
         MaterialTheme(
             colorScheme = animatedScheme,
             shapes = ExpressiveShapes,
-            typography = expressiveTypography(prefs.readingSizeSp),
+            typography = expressiveTypography(prefs.readingSizeSp, if (prefs.webFont) webFamily else FontFamily.SansSerif),
             content = content,
         )
     }
