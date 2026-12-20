@@ -12,4 +12,4 @@ export const AGENT_PRESETS: AgentPreset[] = [
   { name: "Explorer", avatar: "⊙", color: "#fdd663" },
 ];
 
-export * from "yoke/src/drivers/models";
+export * from "yoke/src/models";

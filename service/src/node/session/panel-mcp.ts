@@ -4,4 +4,4 @@ export {
   forGemini,
   type McpCallMeta,
   type StdioServer,
-} from "yoke/src/drivers/native-mcp";
+} from "yoke/src/compat";

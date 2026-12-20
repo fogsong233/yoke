@@ -1,7 +1,7 @@
 import type { Driver, DriverLaunchOptions, Session } from "./session";
-import { BackgroundUpdater, NoopUpdater, type HarnessUpdater } from "./updater";
+import { BackgroundUpdater, NoopUpdater, type HarnessUpdater } from "./update/updater";
 import type { DriverId, DriverProbe, SessionSnapshot, SessionSpec } from "./types";
-import { ManagedSession } from "./managed-session";
+import { ManagedSession } from "./update/managed-session";
 import { selectProxy, type ProxyOptions } from "./proxy";
 
 export interface Yoke {

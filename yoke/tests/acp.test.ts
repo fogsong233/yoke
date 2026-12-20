@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { createAcpDriver, createYoke, type DriverCapabilities, type YokeEvent } from "../src";
-import type { RpcMessage } from "../src/rpc";
+import type { RpcMessage } from "../src/transport/json-rpc";
 
 export const capabilities = {
   steer: "none",

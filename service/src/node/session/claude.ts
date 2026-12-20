@@ -1,6 +1,7 @@
+import { formatPanelToolUse } from "./tool-display";
 import { allowedInTask } from "../../protocol/task-tools";
-import type { NativeToolset } from "yoke/src/drivers/native-tools";
-import { ClaudeSession as NativeSession } from "yoke/src/drivers/claude";
+import type { NativeToolset } from "yoke/src/compat";
+import { ClaudeSession as NativeSession } from "yoke/src/compat";
 export {
   MCP_TEXT_LIMIT,
   WAKEUP_NOTE,
@@ -8,11 +9,12 @@ export {
   extractToolInput,
   fenced,
   formatClock,
-  formatToolUse,
   toolResultText,
-} from "yoke/src/drivers/claude";
+} from "yoke/src/compat";
 
 export class ClaudeSession extends NativeSession {
+  protected override formatToolUse = formatPanelToolUse;
+
   override setPanelTools(tools: NativeToolset | null): void {
     if (this.config.task && tools) {
       const permitted = tools.tools.filter((tool) => allowedInTask(tool.name));
@@ -21,3 +23,5 @@ export class ClaudeSession extends NativeSession {
     super.setPanelTools(tools);
   }
 }
+
+export { formatPanelToolUse as formatToolUse } from "./tool-display";

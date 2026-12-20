@@ -2,6 +2,14 @@
 
 `yoke` 是 Node.js 26+ 的多 Harness 驱动库。驱动可以独立于 `service/` 使用。运行 `npm run build -w yoke` 生成 CommonJS 入口和 TypeScript 声明。
 
+## 目录
+
+- `src/drivers/` 按 Harness 存放 SDK 或 CLI 适配、会话和续传实现，通用的工具事件格式及会话转换放在 `drivers/shared/`。
+- `src/acp/` 实现 ACP 握手和通用驱动。JSON-RPC 请求管理位于 `src/transport/`。
+- `src/mcp/` 管理上游 MCP、回环和 socket 入口，以及会话期间的桥接生命周期。
+- `src/platform/` 封装子进程、进程组和 IPC 路径的跨平台差异。各 Harness 自己定位可执行文件。
+- `src/update/` 管理发布源、槽位、探针和会话切换。`src/compat/` 提供面板迁移所需的兼容接口，项目工具权限和呈现细节由 `service/` 注入。
+
 ## 会话与代理
 
 ```ts

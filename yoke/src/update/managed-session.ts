@@ -1,0 +1,312 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { errorMessage } from "../transport/json-rpc";
+import { BaseTurnHandle, type Driver, type DriverLaunchOptions, type Session } from "../session";
+import type { HarnessSlot } from "./slot-store";
+import type {
+  AbortReason,
+  McpServerSpec,
+  SessionPatch,
+  SessionSnapshot,
+  SessionSpec,
+  TurnInput,
+  YokeEvent,
+} from "../types";
+import type { BackgroundUpdater, UpdateSession } from "./updater";
+
+interface ActiveTurn {
+  readonly handle: BaseTurnHandle;
+  readonly input: TurnInput;
+  cancelled: boolean;
+}
+
+export class ManagedSession implements Session, UpdateSession {
+  private inner: Session;
+  private launch: DriverLaunchOptions;
+  private slot?: HarnessSlot;
+  private untrack: () => void;
+  private unsubscribe?: () => void;
+  private events = new Set<(event: YokeEvent) => void>();
+  private active?: ActiveTurn;
+  private queued?: ActiveTurn;
+  private switching?: Promise<void>;
+  private readiness?: Promise<void>;
+  private verified?: { session: Session; epoch?: number };
+  private closed = false;
+
+  constructor(
+    private readonly driverImpl: Driver,
+    private readonly updater: BackgroundUpdater,
+    spec: SessionSpec,
+    launch: DriverLaunchOptions,
+    saved?: SessionSnapshot,
+  ) {
+    this.slot = updater.current(spec.driver);
+    this.launch = { ...launch, mcpServers: launch.mcpServers ?? spec.mcpServers };
+    this.inner = saved
+      ? driverImpl.resume(saved, this.launchFor(this.slot))
+      : driverImpl.open(spec, this.launchFor(this.slot));
+    this.subscribe();
+    this.untrack = updater.track(this);
+  }
+
+  get id() {
+    return this.inner.id;
+  }
+  get driver() {
+    return this.driverImpl.id;
+  }
+  get capabilities() {
+    return this.driverImpl.capabilities;
+  }
+  get startupEpoch() {
+    return this.inner.startupEpoch;
+  }
+
+  send(input: TurnInput): BaseTurnHandle {
+    if (this.closed) throw new Error("Session is closed");
+    if (this.queued || (this.active && !this.switching)) throw new Error("Session is busy");
+    const turn = {
+      handle: new BaseTurnHandle(input.inputId ?? randomUUID()),
+      input,
+      cancelled: false,
+    };
+    if (this.switching) this.queued = turn;
+    else {
+      const target = this.updater.current(this.driver);
+      if (target?.directory !== this.slot?.directory) {
+        this.queued = turn;
+        void this.switchVersion(target, 0)
+          .then(
+            () => target && this.updater.launchResult(this.driver, target),
+            (error: unknown) =>
+              target &&
+              this.updater.launchResult(this.driver, target, new Error(errorMessage(error))),
+          )
+          .catch(() => {});
+      } else this.start(turn);
+    }
+    return turn.handle;
+  }
+
+  private start(turn: ActiveTurn): void {
+    this.active = turn;
+    const run = async () => {
+      const inner = this.inner;
+      try {
+        await this.ready();
+        if (turn.cancelled) return;
+        const actual = inner.send(turn.input);
+        for await (const event of actual) {
+          if (event.kind !== "result" && event.kind !== "error") turn.handle.emit(event);
+          else {
+            if (this.active === turn) this.active = undefined;
+            turn.handle.emit(event);
+          }
+        }
+        turn.handle.finish(await actual.result);
+      } catch (error) {
+        if (this.active === turn) this.active = undefined;
+        if (!turn.cancelled) {
+          const failure: YokeEvent = { kind: "error", content: errorMessage(error) };
+          turn.handle.emit(failure);
+          this.emit(failure);
+        }
+      } finally {
+        if (this.active === turn) this.active = undefined;
+        if (turn.cancelled) turn.handle.emit({ kind: "result", content: "", interrupted: true });
+      }
+    };
+    void run();
+  }
+
+  ready(): Promise<void> {
+    if (this.readiness) return this.readiness;
+    const slot = this.slot;
+    const inner = this.inner;
+    const ready = inner.ready?.();
+    if (!ready) {
+      if (!slot) return Promise.resolve();
+      return Promise.reject(new Error("Managed harness does not expose a startup handshake"));
+    }
+    this.readiness = ready
+      .then(
+        () => {
+          const epoch = inner.startupEpoch;
+          const unchanged = this.verified?.session === inner && this.verified.epoch === epoch;
+          if (inner === this.inner && !unchanged && !this.switching && !this.closed) {
+            this.verified = { session: inner, epoch };
+            if (slot) void this.updater.launchResult(this.driver, slot).catch(() => {});
+          }
+        },
+        (reason: unknown) => {
+          this.readiness = undefined;
+          const error = new Error(errorMessage(reason));
+          if (this.verified?.session === inner) this.verified = undefined;
+          if (
+            slot &&
+            inner === this.inner &&
+            !this.switching &&
+            !this.closed &&
+            !this.active?.cancelled
+          ) {
+            void this.updater.launchResult(this.driver, slot, error).catch(() => {});
+          }
+          throw error;
+        },
+      )
+      .finally(() => {
+        this.readiness = undefined;
+      });
+    return this.readiness;
+  }
+
+  private launchFor(slot?: HarnessSlot): DriverLaunchOptions {
+    return {
+      ...this.launch,
+      executable: slot ? this.updater.executable(this.driver, slot) : this.launch.executable,
+    };
+  }
+
+  switchVersion(slot: HarnessSlot | undefined, drainTimeoutMs: number): Promise<void> {
+    const previous = this.switching;
+    const isTarget = () => this.updater.current(this.driver)?.directory === slot?.directory;
+    const switcher = async () => {
+      await previous?.catch(() => {});
+      if (this.closed || this.slot?.directory === slot?.directory || !isTarget()) return;
+      const deadline = Date.now() + Math.max(0, drainTimeoutMs);
+      while (!this.closed && (this.active || this.inner.state().isRunning)) {
+        if (Date.now() >= deadline) {
+          await this.abortActive("swap");
+          break;
+        }
+        await delay(Math.min(25, deadline - Date.now()));
+      }
+      if (this.closed || !isTarget()) return;
+      const old = this.inner;
+      const saved = old.snapshot();
+      this.unsubscribe?.();
+      this.readiness = undefined;
+      await old.close();
+      if (this.closed) return;
+      let candidate: Session | undefined;
+      try {
+        candidate = this.driverImpl.resume(saved, this.launchFor(slot));
+        this.inner = candidate;
+        if (!candidate.ready)
+          throw new Error("Managed harness does not expose a startup handshake");
+        await candidate.ready();
+        if (this.closed) return;
+        if (isTarget()) {
+          this.slot = slot;
+          this.verified = { session: candidate, epoch: candidate.startupEpoch };
+        } else {
+          await candidate.close();
+          if (!this.closed) this.inner = this.driverImpl.resume(saved, this.launchFor(this.slot));
+        }
+      } catch (error) {
+        await candidate?.close();
+        if (this.closed) return;
+        this.inner = this.driverImpl.resume(saved, this.launchFor(this.slot));
+        throw error;
+      } finally {
+        if (!this.closed) this.subscribe();
+      }
+    };
+    const switching = switcher().finally(() => {
+      if (this.switching !== switching) return;
+      this.switching = undefined;
+      const next = this.queued;
+      this.queued = undefined;
+      if (next && !this.closed) this.start(next);
+    });
+    this.switching = switching;
+    return switching;
+  }
+
+  private subscribe(): void {
+    this.unsubscribe = this.inner.on((event) => this.emit(event));
+  }
+
+  private emit(event: YokeEvent): void {
+    for (const listener of this.events) listener(event);
+  }
+
+  steer(input: TurnInput) {
+    return this.inner.steer(input);
+  }
+  interrupt(): Promise<boolean> {
+    if (this.queued && !this.active) {
+      this.cancelQueue();
+      return Promise.resolve(true);
+    }
+    if (this.active && !this.inner.state().isRunning) {
+      return this.abortActive("user").then(() => true);
+    }
+    return this.inner.interrupt();
+  }
+
+  private cancelQueue(): void {
+    this.queued?.handle.emit({ kind: "result", content: "", interrupted: true });
+    this.queued = undefined;
+  }
+
+  private async abortActive(reason?: AbortReason): Promise<void> {
+    const active = this.active;
+    if (active) active.cancelled = true;
+    this.readiness = undefined;
+    this.verified = undefined;
+    await this.inner.abort(reason);
+    if (active) await active.handle.result;
+  }
+
+  async abort(reason?: AbortReason): Promise<void> {
+    this.cancelQueue();
+    await this.abortActive(reason);
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.untrack();
+    this.cancelQueue();
+    if (this.active) this.active.cancelled = true;
+    this.unsubscribe?.();
+    this.events.clear();
+    await this.inner.close();
+    await this.switching?.catch(() => {});
+    await this.active?.handle.result;
+  }
+
+  async configure(patch: SessionPatch) {
+    await this.switching?.catch(() => {});
+    this.readiness = undefined;
+    return this.inner.configure(patch);
+  }
+
+  async setMcpServers(servers: Readonly<Record<string, McpServerSpec>>) {
+    await this.switching?.catch(() => {});
+    await this.inner.setMcpServers(servers);
+    this.launch = { ...this.launch, mcpServers: servers };
+    this.readiness = undefined;
+  }
+
+  stopTask(taskId: string) {
+    return this.inner.stopTask(taskId);
+  }
+  cancelWake() {
+    return this.inner.cancelWake();
+  }
+  snapshot() {
+    return this.inner.snapshot();
+  }
+  state() {
+    const state = this.inner.state();
+    return { ...state, driverVersion: this.slot?.version ?? state.driverVersion };
+  }
+
+  on(listener: (event: YokeEvent) => void): () => void {
+    this.events.add(listener);
+    return () => this.events.delete(listener);
+  }
+}

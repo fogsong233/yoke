@@ -7,16 +7,17 @@ import type {
   QuotaSnapshot,
   SessionSpec,
 } from "../types";
-import { errorMessage } from "../rpc";
-import { agyBinary, codexBinary } from "../platform/executables";
-import { AgySession } from "./agy";
-import { ClaudeSession } from "./claude";
-import { CodexSession, readCodexRateLimits } from "./codex";
-import { CursorSession } from "./cursor";
-import { QoderSession, readQoderUsage } from "./qoder";
-import { MODEL_OPTIONS } from "./models";
-import { NativeSession, type NativeBackend } from "./native-session";
-import type { RateLimitWindow, SessionState } from "./native-types";
+import { errorMessage } from "../transport/json-rpc";
+import { agyBinary } from "./agy/executable";
+import { codexBinary } from "./codex/executable";
+import { AgySession } from "./agy/session";
+import { ClaudeSession } from "./claude/session";
+import { CodexSession, readCodexRateLimits } from "./codex/session";
+import { CursorSession } from "./cursor/session";
+import { QoderSession, readQoderUsage } from "./qoder/session";
+import { MODEL_OPTIONS } from "../models";
+import { NativeSession, type NativeBackend } from "./shared/session";
+import type { RateLimitWindow, SessionState } from "./shared/session-state";
 
 const defaults = {
   steer: "queue",

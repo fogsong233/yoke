@@ -10,7 +10,7 @@ import {
 } from "../config/presets";
 import { agyBinary } from "./platform/executables";
 import { spawnAgy, type SessionResponse } from "./session/acp";
-import { AppServerClient, type Transport } from "./session/codex-rpc";
+import { AcpConnection, type Transport } from "yoke/src/compat";
 
 const AGY_PREFIX = "agy/";
 const AGY_PROBE_TIMEOUT_MS = 12_000;
@@ -337,7 +337,7 @@ export async function probeAgyModels(opts: ProbeAgyOptions = {}): Promise<ModelO
   }
   opts.onTransport?.(transport);
 
-  const client = new AppServerClient(transport, {
+  const client = new AcpConnection(transport, {
     notification: () => {},
     request: () => Promise.reject(new Error("agent-team model probe handles no requests")),
     close: () => {
@@ -349,14 +349,7 @@ export async function probeAgyModels(opts: ProbeAgyOptions = {}): Promise<ModelO
   const timeoutMs = opts.timeoutMs ?? AGY_PROBE_TIMEOUT_MS;
   try {
     const run = (async () => {
-      await client.request("initialize", {
-        protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-        },
-        clientInfo: { name: "agent-team", version: "0" },
-      });
+      await client.handshake({ name: "agent-team", version: "0" });
       const res = await client.request<SessionResponse>("session/new", {
         cwd,
         mcpServers: [],

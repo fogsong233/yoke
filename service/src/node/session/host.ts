@@ -8,13 +8,14 @@ import type { ModelOption } from "../../config/presets";
 import { ClaudeSession } from "./claude";
 import type { SessionConfig, SessionState } from "../../protocol/session";
 import { selectProxy, type ProxyOptions } from "yoke/src/proxy";
+import type { DriverLaunchOptions } from "yoke/src/session";
 import { CodexSession } from "./codex";
 import { CursorSession } from "./cursor";
 import { AgySession } from "./agy";
 
 import { QoderSession } from "./qoder";
 
-type LocalSession = ClaudeSession | CodexSession | CursorSession | AgySession | QoderSession;
+type LocalSession = HostSessionHandle & { setLaunch(options: DriverLaunchOptions): void };
 
 export class LocalHost implements Host {
   readonly id: string;

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "child_process";
+import type { ChildProcess } from "child_process";
 import * as windows from "./windows";
 import * as posix from "./posix";
 const platform = process.platform === "win32" ? windows : posix;
@@ -52,12 +52,4 @@ export type BashOptions = { cwd?: string; env?: NodeJS.ProcessEnv } & (
 export function spawnBash(args: string[], options: BashOptions) {
   const child = platform.launch(args, options);
   return { child, group: new ProcessGroup(child) };
-}
-export function spawnEditor(cli: string, args: string[], env: NodeJS.ProcessEnv) {
-  return process.platform === "win32"
-    ? spawnBash([cli, ...args], { env, stdout: "ignore", stderr: "pipe" })
-    : {
-        child: spawn(cli, args, { env, detached: true, stdio: ["ignore", "ignore", "pipe"] }),
-        group: undefined,
-      };
 }

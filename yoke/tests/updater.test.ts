@@ -16,8 +16,8 @@ import {
   type SmokeProbe,
   type UpdaterEvent,
 } from "../src";
-import { AcpConnection } from "../src/acp";
-import { spawnJsonRpc } from "../src/rpc";
+import { AcpConnection } from "../src/acp/connection";
+import { spawnJsonRpc } from "../src/platform/json-rpc-process";
 
 const fixture = join(__dirname, "fixtures", "acp.mjs");
 const capabilities: DriverCapabilities = {
@@ -68,7 +68,7 @@ async function scenario(options: { smokeTimeoutMs?: number; stageTimeoutMs?: num
     });
     const rpc = new AcpConnection(transport);
     try {
-      const handshake = await rpc.handshake("yoke", { signal });
+      const handshake = await rpc.handshake(undefined, { signal });
       if (handshake?.protocolVersion !== 1) throw new Error("Smoke handshake refused");
     } finally {
       rpc.close();

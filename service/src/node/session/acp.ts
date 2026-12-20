@@ -1,1 +1,16 @@
-export * from "yoke/src/drivers/agy-acp";
+export {
+  spawnAgy,
+  parseAgyRetryLog,
+  createLogTailer,
+  type AgyRetryInfo,
+  type LogTailer,
+  type ContentBlock,
+  type ToolCallContent,
+  type ToolCall,
+  type SessionUpdate,
+  type ConfigOption,
+  type PromptUsage,
+  type PromptResponse,
+  type AvailableModel,
+  type SessionResponse,
+} from "yoke/src/compat";

@@ -1,0 +1,558 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { abortable } from "../lifetime";
+import { errorMessage } from "../transport/json-rpc";
+import { smokeEnvironment, type SmokeProbe } from "./smoke-probe";
+import { checkEntrypoint, SlotStore, type HarnessSlot, type SlotState } from "./slot-store";
+import type { DriverId, UpdatePlan, UpdateResult, UpdaterEvent, UpdateStatus } from "../types";
+
+export interface UpdatePolicy {
+  readonly enabled: boolean;
+  readonly intervalMs?: number;
+  readonly channel?: string;
+  readonly maxDrainMs?: number;
+}
+
+export interface HarnessUpdater {
+  status(): Readonly<Partial<Record<DriverId, UpdateStatus>>>;
+  check(driver?: DriverId): Promise<readonly UpdatePlan[]>;
+  apply(driver: DriverId, opts?: { readonly drainTimeoutMs?: number }): Promise<UpdateResult>;
+  rollback(driver: DriverId): Promise<void>;
+  on(listener: (event: UpdaterEvent) => void): () => void;
+}
+
+export class NoopUpdater implements HarnessUpdater {
+  private readonly statuses = new Map<DriverId, UpdateStatus>();
+
+  constructor(drivers: readonly DriverId[] = []) {
+    for (const id of drivers) {
+      this.statuses.set(id, { driver: id, state: "idle" });
+    }
+  }
+
+  status(): Readonly<Partial<Record<DriverId, UpdateStatus>>> {
+    return Object.fromEntries(this.statuses);
+  }
+
+  check(driver?: DriverId): Promise<readonly UpdatePlan[]> {
+    const ids = driver ? [driver] : this.statuses.keys();
+    const now = Date.now();
+    for (const id of ids) {
+      this.statuses.set(id, { driver: id, state: "idle", lastCheckedAt: now });
+    }
+    return Promise.resolve([]);
+  }
+
+  apply(driver: DriverId): Promise<UpdateResult> {
+    return Promise.resolve({
+      driver,
+      applied: false,
+      reason: "Auto-update is disabled on this platform",
+    });
+  }
+
+  rollback(_driver: DriverId): Promise<void> {
+    return Promise.resolve();
+  }
+
+  on(_listener: (event: UpdaterEvent) => void): () => void {
+    return () => {};
+  }
+}
+
+export interface HarnessRelease {
+  readonly version: string;
+  readonly url: string;
+  readonly sha256: string;
+  readonly entrypoint: string;
+}
+
+export interface ReleaseSource {
+  latest(options: {
+    driver: DriverId;
+    currentVersion?: string;
+    channel?: string;
+    signal: AbortSignal;
+  }): Promise<HarnessRelease | null>;
+  readonly smoke: SmokeProbe;
+  download?(release: HarnessRelease, file: string, signal: AbortSignal): Promise<void>;
+  verify?(release: HarnessRelease, file: string, signal: AbortSignal): Promise<void>;
+  install?(
+    release: HarnessRelease,
+    file: string,
+    destination: string,
+    signal: AbortSignal,
+  ): Promise<void>;
+}
+
+export interface HarnessUpdaterOptions {
+  readonly store: SlotStore;
+  readonly harnesses: Readonly<Partial<Record<DriverId, ReleaseSource>>>;
+  readonly policy?: UpdatePolicy;
+  readonly failureThreshold?: number;
+  readonly stageTimeoutMs?: number;
+  readonly smokeTimeoutMs?: number;
+}
+
+export interface UpdateSession {
+  readonly driver: DriverId;
+  switchVersion(slot: HarnessSlot | undefined, drainTimeoutMs: number): Promise<void>;
+}
+
+const DEFAULT_DRAIN = 30_000;
+const DEFAULT_INTERVAL = 6 * 60 * 60_000;
+
+async function download(release: HarnessRelease, file: string, signal: AbortSignal) {
+  const url = new URL(release.url);
+  if (url.protocol !== "https:") throw new Error("Harness release downloads require HTTPS");
+  const response = await fetch(url, { signal, redirect: "error" });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error(`Harness download failed (${response.status})`);
+  }
+  await pipeline(
+    Readable.fromWeb(response.body),
+    createWriteStream(file, { flags: "wx", mode: 0o600 }),
+    {
+      signal,
+    },
+  );
+}
+
+async function sha256(file: string, signal: AbortSignal): Promise<string> {
+  if (!(await lstat(file)).isFile()) throw new Error("Harness artifact is not a regular file");
+  const hash = createHash("sha256");
+  await pipeline(createReadStream(file), hash, { signal });
+  return hash.digest("hex");
+}
+
+function inside(base: string, file: string): boolean {
+  const fromBase = relative(base, file);
+  return Boolean(
+    fromBase && fromBase !== ".." && !fromBase.startsWith(".." + sep) && !isAbsolute(fromBase),
+  );
+}
+
+export class BackgroundUpdater implements HarnessUpdater {
+  private readonly statuses = new Map<DriverId, UpdateStatus>();
+  private readonly sessions = new Set<UpdateSession>();
+  private readonly subscribers = new Set<(event: UpdaterEvent) => void>();
+  private readonly pending = new Map<DriverId, Promise<unknown>>();
+  private readonly releases = new Map<DriverId, HarnessRelease | null>();
+  private readonly policy: UpdatePolicy;
+  private lifetime = new AbortController();
+  private timer?: NodeJS.Timeout;
+  private tick?: Promise<void>;
+
+  constructor(private readonly options: HarnessUpdaterOptions) {
+    this.policy = options.policy ?? { enabled: true };
+    for (const driver of Object.keys(options.harnesses)) this.setStatus(driver, { state: "idle" });
+    if (this.policy.enabled) this.start();
+  }
+
+  start(): void {
+    if (!this.policy.enabled || this.timer) return;
+    if (this.lifetime.signal.aborted) this.lifetime = new AbortController();
+    this.timer = setInterval(() => {
+      if (this.tick) return;
+      this.tick = this.check()
+        .then(async (plans) => {
+          for (const plan of plans) {
+            if (plan.updateAvailable && !this.lifetime.signal.aborted)
+              await this.apply(plan.driver);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.tick = undefined;
+        });
+    }, this.policy.intervalMs ?? DEFAULT_INTERVAL);
+    this.timer.unref();
+  }
+
+  async stop(): Promise<void> {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    this.lifetime.abort(new Error("Harness updater stopped"));
+    await Promise.allSettled([...this.pending.values(), this.tick]);
+  }
+
+  current(driver: DriverId): HarnessSlot | undefined {
+    return this.options.store.load(driver).current;
+  }
+
+  executable(driver: DriverId, slot: HarnessSlot): string {
+    return resolve(this.options.store.executable(driver, slot));
+  }
+
+  manages(driver: DriverId): boolean {
+    return this.policy.enabled && Object.hasOwn(this.options.harnesses, driver);
+  }
+
+  track(session: UpdateSession): () => void {
+    this.sessions.add(session);
+    return () => this.sessions.delete(session);
+  }
+
+  on(listener: (event: UpdaterEvent) => void): () => void {
+    this.subscribers.add(listener);
+    return () => this.subscribers.delete(listener);
+  }
+
+  private emit(event: UpdaterEvent): void {
+    for (const listener of this.subscribers) {
+      try {
+        listener(event);
+      } catch {
+        // Observers cannot interrupt a committed slot transition.
+      }
+    }
+  }
+
+  status(): Readonly<Partial<Record<DriverId, UpdateStatus>>> {
+    return Object.fromEntries(this.statuses);
+  }
+
+  private setStatus(
+    driver: DriverId,
+    update: Partial<UpdateStatus>,
+    slots = this.options.store.load(driver),
+  ) {
+    this.statuses.set(driver, {
+      state: "idle",
+      ...this.statuses.get(driver),
+      driver,
+      currentVersion: slots.current?.version,
+      previousVersion: slots.previous?.version,
+      ...update,
+    });
+  }
+
+  private serial<T>(driver: DriverId, operation: () => Promise<T>): Promise<T> {
+    const result = Promise.resolve(this.pending.get(driver))
+      .catch(() => {})
+      .then(operation);
+    this.pending.set(driver, result);
+    const release = () => {
+      if (this.pending.get(driver) === result) this.pending.delete(driver);
+    };
+    void result.then(release, release);
+    return result;
+  }
+
+  private async latest(driver: DriverId, source: ReleaseSource) {
+    const currentVersion = this.current(driver)?.version;
+    const lastCheckedAt = Date.now();
+    this.setStatus(driver, { state: "checking", lastCheckedAt, error: undefined });
+    this.releases.delete(driver);
+    const signal = this.stageSignal();
+    signal.throwIfAborted();
+    const release = await abortable(
+      source.latest({
+        driver,
+        currentVersion,
+        channel: this.policy.channel,
+        signal,
+      }),
+      signal,
+    );
+    const slots = this.options.store.load(driver);
+    const plan: UpdatePlan = {
+      driver,
+      currentVersion,
+      targetVersion: release?.version ?? currentVersion ?? "",
+      updateAvailable: Boolean(
+        release &&
+        release.version !== currentVersion &&
+        release.version !== slots.previous?.version &&
+        release.version !== slots.rejectedVersion,
+      ),
+    };
+    this.releases.set(driver, plan.updateAvailable ? release : null);
+    this.setStatus(driver, { state: "idle", targetVersion: release?.version });
+    this.emit({ type: "checked", plan });
+    return plan;
+  }
+
+  async check(driver?: DriverId): Promise<readonly UpdatePlan[]> {
+    const drivers = (driver ? [driver] : Object.keys(this.options.harnesses)).filter((id) =>
+      this.manages(id),
+    );
+    const checked = await Promise.all(
+      drivers.map((id) =>
+        this.serial(id, async () => {
+          try {
+            return await this.latest(id, this.options.harnesses[id]!);
+          } catch (error) {
+            this.fail(id, error);
+            return null;
+          }
+        }),
+      ),
+    );
+    return checked.filter((plan): plan is UpdatePlan => plan !== null);
+  }
+
+  apply(driver: DriverId, opts: { readonly drainTimeoutMs?: number } = {}): Promise<UpdateResult> {
+    if (!this.manages(driver))
+      return Promise.resolve({ driver, applied: false, reason: "Auto-update disabled" });
+    return this.serial(driver, async () => {
+      const from = this.options.store.load(driver);
+      const timeout = opts.drainTimeoutMs ?? this.policy.maxDrainMs ?? DEFAULT_DRAIN;
+      try {
+        const source = this.options.harnesses[driver]!;
+        if (!this.releases.has(driver)) await this.latest(driver, source);
+        const release = this.releases.get(driver);
+        this.releases.delete(driver);
+        if (!release || release.version === from.current?.version) {
+          return {
+            driver,
+            applied: false,
+            fromVersion: from.current?.version,
+            reason: "No new release",
+          };
+        }
+        this.setStatus(driver, { state: "staging", targetVersion: release.version });
+        const slot = await this.stage(driver, source, release);
+        const slots = {
+          current: slot,
+          previous: from.current,
+          failures: 0,
+          rejectedVersion: from.rejectedVersion,
+        };
+        try {
+          if (this.current(driver)?.directory !== from.current?.directory) {
+            throw new Error("Harness slots changed during staging");
+          }
+          this.options.store.save(driver, slots);
+        } catch (error) {
+          await this.removeSlot(driver, slot);
+          throw error;
+        }
+        this.emit({ type: "staged", driver, version: slot.version });
+        this.setStatus(driver, { state: "draining" }, slots);
+        const outcomes = await this.swap(driver, slot, timeout);
+        if (await this.started(driver, slot, outcomes, timeout)) {
+          return {
+            driver,
+            applied: false,
+            fromVersion: from.current?.version,
+            toVersion: from.current?.version,
+            rolledBack: true,
+            reason: "New harness failed to start",
+          };
+        }
+        this.setStatus(driver, { state: "swapped" });
+        this.emit({
+          type: "swapped",
+          driver,
+          fromVersion: from.current?.version,
+          toVersion: slot.version,
+        });
+        if (from.previous && outcomes.every((result) => result.status === "fulfilled"))
+          await this.removeSlot(driver, from.previous);
+        return {
+          driver,
+          applied: true,
+          fromVersion: from.current?.version,
+          toVersion: slot.version,
+        };
+      } catch (error) {
+        return {
+          driver,
+          applied: false,
+          fromVersion: from.current?.version,
+          reason: this.fail(driver, error),
+        };
+      }
+    });
+  }
+
+  rollback(driver: DriverId): Promise<void> {
+    return this.serial(driver, async () => {
+      await this.revert(driver, "Manual rollback", this.policy.maxDrainMs ?? DEFAULT_DRAIN);
+    });
+  }
+
+  launchResult(driver: DriverId, slot: HarnessSlot, error?: Error): Promise<void> {
+    return this.serial(driver, async () => {
+      const result: PromiseSettledResult<void> = error
+        ? { status: "rejected", reason: error }
+        : { status: "fulfilled", value: undefined };
+      await this.started(driver, slot, [result], this.policy.maxDrainMs ?? DEFAULT_DRAIN);
+    });
+  }
+
+  private async stage(
+    driver: DriverId,
+    source: ReleaseSource,
+    release: HarnessRelease,
+  ): Promise<HarnessSlot> {
+    if (!release.version.trim() || !/^[a-f0-9]{64}$/i.test(release.sha256)) {
+      throw new Error("A harness release requires a version and SHA-256 digest");
+    }
+    checkEntrypoint(release.entrypoint);
+    const base = resolve(this.options.store.directory(driver));
+    await mkdir(base, { recursive: true, mode: 0o700 });
+    const stage = await mkdtemp(join(base, "stage-"));
+    const signal = this.stageSignal();
+    const artifact = join(stage, "download");
+    const install = join(stage, "install");
+    let pending: Promise<void> | undefined;
+    const run = async (work: () => Promise<void>, deadline = signal) => {
+      deadline.throwIfAborted();
+      const operation = work();
+      pending = operation;
+      try {
+        await abortable(operation, deadline);
+      } finally {
+        if (!deadline.aborted) pending = undefined;
+      }
+    };
+    const cleanup = () =>
+      rm(stage, { recursive: true, force: true, maxRetries: 4 }).catch(() => {});
+    try {
+      await run(() => (source.download ?? download)(release, artifact, signal));
+      const checksum = release.sha256.toLowerCase();
+      if (source.verify) await run(() => source.verify!(release, artifact, signal));
+      if ((await sha256(artifact, signal)) !== checksum)
+        throw new Error("Harness SHA-256 verification failed");
+      signal.throwIfAborted();
+      const executable = join(install, release.entrypoint);
+      await mkdir(install);
+      if (source.install) await run(() => source.install!(release, artifact, install, signal));
+      else {
+        await mkdir(join(executable, ".."), { recursive: true });
+        await rename(artifact, executable);
+        if (process.platform !== "win32") await chmod(executable, 0o700);
+      }
+      if (
+        !(await lstat(executable)).isFile() ||
+        !inside(await realpath(install), await realpath(executable))
+      ) {
+        throw new Error("Harness installer returned an invalid executable");
+      }
+      const cwd = join(stage, "smoke");
+      const env = await smokeEnvironment(cwd);
+      const probeSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(this.options.smokeTimeoutMs ?? 15_000),
+      ]);
+      await run(
+        () => source.smoke({ driver, executable, cwd, env, signal: probeSignal }),
+        probeSignal,
+      );
+      probeSignal.throwIfAborted();
+      const directory = `slot-${randomUUID()}`;
+      await rename(install, join(base, directory));
+      const slot = {
+        version: release.version,
+        sha256: checksum,
+        directory,
+        entrypoint: release.entrypoint,
+      };
+      if (signal.aborted) {
+        await this.removeSlot(driver, slot);
+        signal.throwIfAborted();
+      }
+      return slot;
+    } finally {
+      if (pending) void pending.then(cleanup, cleanup);
+      await cleanup();
+    }
+  }
+
+  private stageSignal(): AbortSignal {
+    return AbortSignal.any([
+      this.lifetime.signal,
+      AbortSignal.timeout(this.options.stageTimeoutMs ?? 120_000),
+    ]);
+  }
+
+  private async swap(
+    driver: DriverId,
+    slot: HarnessSlot | undefined,
+    timeout: number,
+  ): Promise<PromiseSettledResult<void>[]> {
+    const results: PromiseSettledResult<void>[] = [];
+    await Promise.all(
+      [...this.sessions]
+        .filter((session) => session.driver === driver)
+        .map(async (session) => {
+          try {
+            await session.switchVersion(slot, timeout);
+            results.push({ status: "fulfilled", value: undefined });
+          } catch (error) {
+            results.push({ status: "rejected", reason: error });
+          }
+        }),
+    );
+    return results;
+  }
+
+  private async started(
+    driver: DriverId,
+    slot: HarnessSlot,
+    results: readonly PromiseSettledResult<void>[],
+    timeout: number,
+  ): Promise<boolean> {
+    if (!results.length) return false;
+    const state = this.options.store.load(driver);
+    if (state.current?.directory !== slot.directory) return false;
+    let failures = state.failures ?? 0;
+    for (const result of results) {
+      if (result.status === "fulfilled") failures = 0;
+      else if (++failures >= (this.options.failureThreshold ?? 2)) {
+        await this.revert(driver, errorMessage(result.reason), timeout);
+        return true;
+      }
+    }
+    this.options.store.save(driver, { ...state, failures });
+    return false;
+  }
+
+  private async revert(driver: DriverId, reason: string, timeout: number): Promise<void> {
+    const state = this.options.store.load(driver);
+    const previous = state.previous;
+    if (!state.current) return;
+    const restored: SlotState = {
+      current: previous,
+      rejectedVersion: state.current.version,
+      failures: 0,
+    };
+    this.options.store.save(driver, restored);
+    this.releases.delete(driver);
+    const outcomes = await this.swap(driver, previous, timeout);
+    this.setStatus(
+      driver,
+      { state: "rolled_back", targetVersion: undefined, error: reason },
+      restored,
+    );
+    this.emit({ type: "rolled_back", driver, toVersion: previous?.version, reason });
+    if (outcomes.every((result) => result.status === "fulfilled"))
+      await this.removeSlot(driver, state.current);
+  }
+
+  private removeSlot(driver: DriverId, slot: HarnessSlot): Promise<void> {
+    return rm(join(this.options.store.directory(driver), slot.directory), {
+      recursive: true,
+      force: true,
+      maxRetries: 4,
+    }).catch(() => {});
+  }
+
+  private fail(driver: DriverId, error: unknown): string {
+    const reason = errorMessage(error);
+    this.setStatus(driver, { state: "failed", error: reason });
+    this.emit({ type: "failed", driver, reason });
+    return reason;
+  }
+}
+
+export function createHarnessUpdater(options: HarnessUpdaterOptions): BackgroundUpdater {
+  return new BackgroundUpdater(options);
+}

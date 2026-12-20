@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { startDaemon } from "@qodercn-ai/qodercn-agent-sdk";
-import { QoderSession } from "../src/drivers/qoder";
+import { QoderSession } from "../src/drivers/qoder/session";
 
 vi.mock("@qodercn-ai/qodercn-agent-sdk", () => ({
   startDaemon: vi.fn(),

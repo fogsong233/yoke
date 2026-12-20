@@ -1,1 +1,1 @@
-export * from "yoke/src/platform/executables";
+export { agyBinary, codexBinary } from "yoke/src/compat/platform";

@@ -2,7 +2,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { JsonRpcClient, spawnJsonRpc } from "../src/rpc";
+import { JsonRpcClient } from "../src/transport/json-rpc";
+import { spawnJsonRpc } from "../src/platform/json-rpc-process";
 
 it("reads final JSON-RPC output without waiting for an independent child holding the same pipe", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "yoke-pipe-test-"));

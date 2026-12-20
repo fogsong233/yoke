@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, expect, it, vi } from "vitest";
 import { bridgeMcpServers, type McpServerSpec } from "../src";
-import type { RpcMessage } from "../src/rpc";
+import type { RpcMessage } from "../src/transport/json-rpc";
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {

@@ -6,8 +6,8 @@ Detailed knowledge lives in skills — load them at the moments their descriptio
 
 - **deploy** — before building, restarting, or checking the production server. You are usually running _inside_ that server.
 - **capture-sdk** — the snap fixtures (`service/tests/snap/`): whenever behaviour depends on what the Claude CLI, `codex app-server`, the Cursor SDK or `agy acp` actually emits. Record first, then code.
-- **stream-debug** — before touching the event pipeline (`yoke/src/drivers/claude.ts` → `workspace/workspace.ts` → `state/stream.ts`/`chat/events.ts` → `chat/messages.tsx`): frame semantics and the event model.
-- **add-model** — before adding or renaming a model in `yoke/src/drivers/models.ts`.
+- **stream-debug** — before touching the event pipeline (`yoke/src/drivers/claude/session.ts` → `workspace/workspace.ts` → `state/stream.ts`/`chat/events.ts` → `chat/messages.tsx`): frame semantics and the event model.
+- **add-model** — before adding or renaming a model in `yoke/src/models.ts`.
 - **review** — before committing anything non-trivial: independent reviewer subagents, findings verified before fixes.
 
 ## Hard Rules

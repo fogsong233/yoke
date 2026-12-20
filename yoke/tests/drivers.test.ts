@@ -7,8 +7,8 @@ import {
   proxyEnv,
   type UsageStats,
 } from "../src";
-import { cursorWorker } from "../src/drivers/cursor-worker";
-import { asRecord } from "../src/rpc";
+import { cursorWorker } from "../src/drivers/cursor/worker";
+import { asRecord } from "../src/transport/json-rpc";
 
 const usage: UsageStats = {
   inputTokens: 11,
