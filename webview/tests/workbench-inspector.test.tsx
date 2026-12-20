@@ -140,7 +140,10 @@ function filesFor(cwd: string) {
           ? Response.json({
               kind: "text",
               path: key,
-              content: "first\nsecond\nthird\n",
+              content:
+                key === "webview/src/next.txt"
+                  ? "first\nsecond\nother\n"
+                  : "first\nsecond\nthird\n",
               size: 19,
               truncated: false,
             })
@@ -239,7 +242,7 @@ it("quotes clicked and Shift-clicked lines and still accepts a native text range
     }),
   );
   await waitFor(() =>
-    expect(container.querySelector(".code-text code")?.textContent).toContain("third"),
+    expect(container.querySelector(".code-text code")?.textContent).toBe("first\nsecond\nother\n"),
   );
   selectText(container.querySelector(".code-text code")!.firstChild!, 7, 9);
   fireEvent.click(screen.getByRole("button", { name: "Ask in chat" }));
