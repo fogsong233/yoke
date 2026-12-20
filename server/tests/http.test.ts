@@ -197,6 +197,21 @@ describe("session cookies", () => {
 });
 
 describe("static files", () => {
+  it.each([
+    ["br, *;q=1, gzip;q=0", "/assets/app.js", 200, undefined],
+    ["gzip;q=0.1, identity;q=1", "/assets/app.js", 200, undefined],
+    ["*;q=0, gzip;q=1", "/assets/app.js", 200, "gzip"],
+    ["*;q=0", "/assets/app.js", 406, undefined],
+    ["gzip, identity;q=0", "/logo.png", 406, undefined],
+    ["gzip;q=0, identity;q=0", "/assets/app.js", 406, undefined],
+  ])("negotiates %s for %s", async (encoding, url, status, contentEncoding) => {
+    const cookie = await login();
+    const res = await request(url, { headers: { Cookie: cookie, "Accept-Encoding": encoding } });
+    expect(res.status).toBe(status);
+    expect(res.headers["content-encoding"]).toBe(contentEncoding);
+    expect(res.headers.vary).toBe("Accept-Encoding");
+  });
+
   it("gzip text assets for clients that accept it, and re-compress after a rebuild", async () => {
     const cookie = await login();
     const file = path.join(web, "assets", "app.js");
@@ -360,6 +375,63 @@ describe("settings", () => {
 });
 
 describe("uploads and snapshots", () => {
+  it("serves a generated URL even when the original extension is unsuitable", async () => {
+    const cookie = await login();
+    const name = "capture.png # fragment";
+    const saved = await request("/upload", {
+      method: "POST",
+      headers: { Cookie: cookie, "x-filename": name, "Content-Type": "image/png" },
+      body: "png data",
+    });
+    const result = JSON.parse(saved.body.toString()) as { name: string; url: string };
+    expect(result.name).toBe(name);
+    expect(result.url).toMatch(/^uploads\/\d+-[a-z0-9]+\.png$/);
+    const back = await request(`/${result.url}`, { headers: { Cookie: cookie } });
+    expect(back.headers["content-type"]).toBe("image/png");
+    expect(back.body.toString()).toBe("png data");
+  });
+
+  it("hides a partial upload and cleans up after the client aborts", async () => {
+    const cookie = await login();
+    const req = http.request({
+      host: "127.0.0.1",
+      port,
+      path: "/upload",
+      method: "POST",
+      headers: { Cookie: cookie },
+    });
+    req.on("error", () => {});
+    req.write("first chunk");
+    const partial = () => fs.readdirSync(uploads).filter((file) => file.startsWith(".partial-"));
+    try {
+      await vi.waitFor(() => expect(partial()).toHaveLength(1));
+      expect(
+        (await request(`/uploads/${partial()[0]}`, { headers: { Cookie: cookie } })).status,
+      ).toBe(404);
+      expect(
+        (await request(`/uploads/${partial()[0].toUpperCase()}`, { headers: { Cookie: cookie } }))
+          .status,
+      ).toBe(404);
+    } finally {
+      req.destroy();
+    }
+    await vi.waitFor(() => expect(partial()).toEqual([]));
+  });
+
+  it("rejects an oversized snapshot without publishing it", async () => {
+    const cookie = await login();
+    const dir = path.join(base, ".agent-team", "debug");
+    fs.mkdirSync(dir, { recursive: true });
+    const before = fs.readdirSync(dir);
+    const res = await request("/debug/snapshot", {
+      method: "POST",
+      headers: { Cookie: cookie },
+      body: Buffer.alloc(8 * 1024 * 1024 + 1),
+    });
+    expect(res.status).toBe(413);
+    expect(fs.readdirSync(dir)).toEqual(before);
+  });
+
   it("store an upload under a fresh name inside uploads/ and serve it back", async () => {
     const cookie = await login();
     const noName = await request("/upload", {

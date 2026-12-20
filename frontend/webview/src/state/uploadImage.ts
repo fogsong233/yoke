@@ -7,6 +7,12 @@ export function imageCandidate(file: File) {
 }
 
 const convertedImages = new WeakMap<File, Blob>();
+const imageSuffix: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
 
 async function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promise<Blob> {
   const img = new Image();
@@ -63,16 +69,20 @@ async function imageType(blob: Blob) {
 export async function uploadImage(file: File): Promise<{ name: string; url: string }> {
   const hosted = import.meta.env.MODE === "cloudflare";
   const original = hosted && file.size <= 5 * 1024 * 1024;
-  const send = async (blob: Blob) =>
-    fetch("upload", {
+  const send = async (blob: Blob) => {
+    const type = await imageType(blob);
+    const suffix = imageSuffix[type];
+    const filename = !hosted && suffix ? `image.${suffix}` : encodeURIComponent(file.name);
+    return fetch("upload", {
       method: "POST",
       headers: {
-        "Content-Type": await imageType(blob),
-        "X-Filename": hosted ? encodeURIComponent(file.name) : file.name,
+        "Content-Type": type,
+        "X-Filename": filename,
       },
       credentials: "include",
       body: blob,
     });
+  };
   // A lost ACK can require the exact same encoded bytes for the same pending attachment.
   const cached = hosted && convertedImages.get(file);
   let body = cached || (original ? file : await compressToBlob(file).catch(() => file));
@@ -91,5 +101,6 @@ export async function uploadImage(file: File): Promise<{ name: string; url: stri
     throw new Error(detail?.error || `Upload failed: ${res.status}`);
   }
   if (hosted && body !== file) convertedImages.set(file, body);
-  return res.json() as Promise<{ name: string; url: string }>;
+  const uploaded = (await res.json()) as { name: string; url: string };
+  return hosted ? uploaded : { ...uploaded, name: file.name };
 }

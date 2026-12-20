@@ -85,6 +85,35 @@ it("stops after a second format rejection", async () => {
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+it.each([true, false])(
+  "uses the actual encoded suffix for a local upload (converted: %j)",
+  async (converted) => {
+    vi.stubEnv("MODE", "test");
+    const file = new File([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)], "图片 # 1.png", {
+      type: "image/png",
+    });
+    if (converted) canvas(original);
+    else
+      vi.stubGlobal(
+        "Image",
+        class {
+          onerror?: () => void;
+          set src(_url: string) {
+            this.onerror?.();
+          }
+        },
+      );
+    const suffix = converted ? "jpg" : "png";
+    const url = `uploads/1-test.${suffix}`;
+    vi.mocked(fetch).mockResolvedValue(Response.json({ name: `image.${suffix}`, url }));
+    expect(await uploadImage(file)).toEqual({ name: file.name, url });
+    expect(vi.mocked(fetch).mock.calls[0][1]?.headers).toMatchObject({
+      "Content-Type": converted ? "image/jpeg" : "image/png",
+      "X-Filename": `image.${suffix}`,
+    });
+  },
+);
+
 it.each([401, 413, 503])("does not retry a %i as a format error", async (status) => {
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: "upload stopped" }, { status }));
   await expect(uploadImage(original)).rejects.toThrow("upload stopped");

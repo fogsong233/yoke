@@ -13,6 +13,7 @@ import * as os from "os";
 import type * as http from "http";
 import * as path from "path";
 import { pipeline } from "stream";
+import { promisify } from "util";
 import * as zlib from "zlib";
 import type { Auth } from "./auth";
 import { handleSettings } from "./settings";
@@ -48,13 +49,14 @@ const MIME: Record<string, string> = {
 };
 
 const GZIP_EXTS = new Set([".js", ".css", ".html", ".json", ".svg", ".webmanifest"]);
+const gzip = promisify(zlib.gzip);
 
 // Everything that is not the WebSocket: login, the app bundle, uploads,
 // file previews and layout debug snapshots.
 export class HttpHandler {
   // Pre-compressed static assets (the JS bundle is ~600 KB raw; gzip is
   // roughly a quarter of that). Cached by path + mtime.
-  private gzipCache = new Map<string, { mtimeMs: number; data: Buffer }>();
+  private gzipCache = new Map<string, { mtimeMs: number; size: number; data: Promise<Buffer> }>();
   private cachedBuildId: string | null = null;
 
   constructor(
@@ -116,6 +118,10 @@ export class HttpHandler {
   }
 
   handle(req: http.IncomingMessage, res: http.ServerResponse): void {
+    void this.route(req, res);
+  }
+
+  private async route(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       // Normalised before the auth check: "/icons/..%2findex.html" must not
@@ -175,7 +181,7 @@ export class HttpHandler {
       }
 
       if (req.method === "POST" && pathname === "/debug/snapshot") {
-        this.handleSnapshot(req, res);
+        await this.handleSnapshot(req, res);
         return;
       }
 
@@ -303,7 +309,7 @@ export class HttpHandler {
       }
 
       if (req.method === "POST" && pathname === "/upload") {
-        this.handleUpload(req, res);
+        await this.handleUpload(req, res);
         return;
       }
 
@@ -316,7 +322,10 @@ export class HttpHandler {
           res.end("Forbidden");
           return;
         }
-        if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+        if (
+          path.basename(target).toLowerCase().startsWith(".partial-") ||
+          !fs.statSync(target, { throwIfNoEntry: false })?.isFile()
+        ) {
           res.statusCode = 404;
           res.end("Not found");
           return;
@@ -339,12 +348,22 @@ export class HttpHandler {
         res.end("Forbidden");
         return;
       }
-      if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      const stat = await fs.promises.stat(target).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      });
+      if (!stat?.isFile()) {
         res.statusCode = 404;
         res.end("Not found");
         return;
       }
       const ext = path.extname(target);
+      const encoding = assetEncoding(req.headers["accept-encoding"], GZIP_EXTS.has(ext));
+      res.setHeader("Vary", "Accept-Encoding");
+      if (!encoding) {
+        res.statusCode = 406;
+        res.end();
+        return;
+      }
       res.setHeader("Content-Type", MIME[ext] ?? "application/octet-stream");
       // Everything under assets/ is content-hashed by Vite (JS, CSS, fonts).
       if (pathname.startsWith("/assets/")) {
@@ -358,15 +377,21 @@ export class HttpHandler {
         // app a re-download on every cold start.
         res.setHeader("Cache-Control", "public, max-age=86400");
       }
-      const gz = this.gzipped(target, ext, req.headers["accept-encoding"]);
-      if (gz) {
+      if (encoding === "gzip") {
+        const gz = await this.gzipped(target, stat);
         res.setHeader("Content-Encoding", "gzip");
-        res.setHeader("Vary", "Accept-Encoding");
         res.end(gz);
         return;
       }
       pipeline(fs.createReadStream(target), res, () => {});
     } catch (e) {
+      if (res.destroyed || res.writableEnded) return;
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      req.resume();
+      res.removeHeader("Cache-Control");
       res.statusCode = 500;
       res.end(String(e));
     }
@@ -635,79 +660,103 @@ export class HttpHandler {
     }, fail);
   }
 
-  private handleUpload(req: http.IncomingMessage, res: http.ServerResponse): void {
-    const MAX_UPLOAD = 50 * 1024 * 1024;
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > MAX_UPLOAD) {
-        res.statusCode = 413;
-        res.end();
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      const buffer = Buffer.concat(chunks);
-      const rawName = (req.headers["x-filename"] as string) || "image.jpg";
-      const ext = path.extname(rawName) || ".jpg";
-      const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-      const filePath = path.join(this.uploadsDir, filename);
-      fs.writeFileSync(filePath, buffer);
-      console.log(`[upload] saved ${rawName} → ${filename} (${buffer.length} bytes)`);
-      res.setHeader("Content-Type", "application/json");
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      res.end(JSON.stringify({ url: `uploads/${filename}`, name: rawName }));
-    });
+  private async handleUpload(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const rawName = (req.headers["x-filename"] as string) || "image.jpg";
+    const suffix = path.extname(rawName).slice(1).toLowerCase();
+    const mime = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+    const ext = /^[a-z0-9]{1,8}$/.test(suffix)
+      ? "." + suffix
+      : (Object.keys(MIME).find((ext) => MIME[ext].split(";")[0] === mime) ?? ".jpg");
+    const filename = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}${ext}`;
+    const size = await saveBody(req, res, path.join(this.uploadsDir, filename), 50 * 1024 * 1024);
+    if (size === undefined) return;
+    console.log(`[upload] saved ${rawName} → ${filename} (${size} bytes)`);
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.end(JSON.stringify({ url: `uploads/${filename}`, name: rawName }));
   }
 
   // Layout debug snapshots from the webview (see debugSnapshot.ts) land in
   // .agent-team/debug/ so they can be inspected with the repo tools.
-  private handleSnapshot(req: http.IncomingMessage, res: http.ServerResponse): void {
-    const MAX = 8 * 1024 * 1024;
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on("data", (c: Buffer) => {
-      size += c.length;
-      if (size > MAX) {
-        res.statusCode = 413;
-        res.end();
-        req.destroy();
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on("end", () => {
-      const dir = path.join(this.baseDir, ".agent-team", "debug");
-      fs.mkdirSync(dir, { recursive: true });
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const file = path.join(dir, `snapshot-${stamp}.json`);
-      fs.writeFileSync(file, Buffer.concat(chunks));
-      const rel = path.relative(this.baseDir, file).replaceAll(path.sep, "/");
-      console.log(`[debug] snapshot saved ${rel} (${size} bytes)`);
-      res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ path: rel }));
-    });
+  private async handleSnapshot(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const dir = path.join(this.baseDir, ".agent-team", "debug");
+    await fs.promises.mkdir(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const file = path.join(dir, `snapshot-${stamp}-${crypto.randomUUID()}.json`);
+    const size = await saveBody(req, res, file, 8 * 1024 * 1024);
+    if (size === undefined) return;
+    const rel = path.relative(this.baseDir, file).replaceAll(path.sep, "/");
+    console.log(`[debug] snapshot saved ${rel} (${size} bytes)`);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ path: rel }));
   }
 
-  private gzipped(
-    file: string,
-    ext: string,
-    acceptEncoding: string | string[] | undefined,
-  ): Buffer | null {
-    if (!GZIP_EXTS.has(ext)) return null;
-    const accept = Array.isArray(acceptEncoding)
-      ? acceptEncoding.join(",")
-      : (acceptEncoding ?? "");
-    if (!/\bgzip\b/.test(accept)) return null;
-    const mtimeMs = fs.statSync(file).mtimeMs;
+  private gzipped(file: string, { mtimeMs, size }: fs.Stats): Promise<Buffer> {
     const cached = this.gzipCache.get(file);
-    if (cached && cached.mtimeMs === mtimeMs) return cached.data;
-    const data = zlib.gzipSync(fs.readFileSync(file), { level: 6 });
-    this.gzipCache.set(file, { mtimeMs, data });
+    if (cached?.mtimeMs === mtimeMs && cached.size === size) return cached.data;
+    const data = fs.promises
+      .readFile(file)
+      .then((buffer) => gzip(buffer, { level: 6 }))
+      .catch((error: unknown) => {
+        if (this.gzipCache.get(file)?.data === data) this.gzipCache.delete(file);
+        throw error;
+      });
+    this.gzipCache.set(file, { mtimeMs, size, data });
     return data;
+  }
+}
+
+function assetEncoding(
+  header: string | undefined,
+  compressible: boolean,
+): "gzip" | "identity" | null {
+  const weights = new Map<string, number>();
+  for (const item of (header ?? "").toLowerCase().split(",")) {
+    const [coding, ...params] = item.split(";").map((part) => part.trim());
+    if (!coding) continue;
+    const quality = /^q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.exec(params.join(";"));
+    weights.set(coding, params.length === 0 ? 1 : Number(quality?.[1] ?? 0));
+  }
+  const wildcard = weights.get("*");
+  const gzip = weights.get("gzip") ?? wildcard ?? 0;
+  const identity = weights.get("identity");
+  if (compressible && gzip > 0 && gzip >= (identity ?? 0)) return "gzip";
+  if (identity === 0 || (identity === undefined && wildcard === 0)) return null;
+  return "identity";
+}
+
+async function saveBody(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  file: string,
+  limit: number,
+): Promise<number | undefined> {
+  const temp = path.join(path.dirname(file), `.partial-${crypto.randomUUID()}`);
+  const handle = await fs.promises.open(temp, "wx", 0o600);
+  let size = 0;
+  let published = false;
+  try {
+    try {
+      for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+        size += chunk.length;
+        if (size > limit) break;
+        await handle.writeFile(chunk);
+      }
+    } finally {
+      await handle.close();
+    }
+    if (size <= limit && req.complete && !res.destroyed) {
+      await fs.promises.rename(temp, file);
+      published = true;
+      return size;
+    }
+  } finally {
+    if (!published) await fs.promises.rm(temp, { force: true });
+  }
+  if (size > limit && !res.destroyed) {
+    req.resume();
+    res.statusCode = 413;
+    res.end();
   }
 }
 
