@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fromMsysPath } from "../platform/paths";
 import { HistoryDb } from "./history-db";
-import { Message, WorkspaceState } from "../../core/workspace/workspace";
+import type { AgentState, Message, WorkspaceState } from "../../core/workspace/workspace";
 import type { CommandInfo, StreamEvent } from "agent-team-wire/protocol/session";
 
 const DATA_DIR = ".agent-team";
@@ -36,13 +36,31 @@ function writeJson(file: string, data: unknown): void {
   writePrivateFile(file, JSON.stringify(data));
 }
 
-function readJson<T>(file: string): T | null {
-  if (!fs.existsSync(file)) return null;
-  makePrivate(file);
+function readJson<T>(file: string): T | undefined {
   try {
+    makePrivate(file);
     return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function readIndex(baseDir: string): string[] {
+  const file = indexPath(baseDir);
+  try {
+    const index = readJson<StateIndex>(file);
+    if (index === undefined) return [];
+    if (
+      !Array.isArray(index?.workspaceIds) ||
+      !index.workspaceIds.every(
+        (id) => typeof id === "string" && id && id !== "." && id !== ".." && !/[/\\:]/.test(id),
+      )
+    )
+      throw Error("Invalid workspaceIds");
+    return index.workspaceIds;
+  } catch (cause) {
+    throw Error(`Unreadable workspace index: ${file}`, { cause });
   }
 }
 
@@ -62,6 +80,7 @@ export function historyIndexFile(baseDir: string): string {
 }
 
 const histories = new Map<string, HistoryDb>();
+const unreadableMetadata = new Map<string, Set<string>>();
 
 export function historyOf(baseDir: string): HistoryDb {
   const file = path.resolve(historyFile(baseDir));
@@ -77,6 +96,7 @@ export function closeHistory(baseDir: string): void {
   const file = path.resolve(historyFile(baseDir));
   histories.get(file)?.close();
   histories.delete(file);
+  unreadableMetadata.delete(file);
 }
 
 // A state without `messages` describes an unloaded (archived) workspace:
@@ -108,25 +128,100 @@ export function deleteWorkspaceState(baseDir: string, workspaceId: string): void
   const logs = path.join(dataRoot(baseDir), LOGS_DIR, workspaceId);
   fs.rmSync(logs, { recursive: true, force: true });
   ensuredLogDirs.delete(logs);
+  unreadableMetadata.get(path.resolve(historyFile(baseDir)))?.delete(workspaceId);
 }
 
 export function saveIndex(baseDir: string, workspaceIds: string[]): void {
-  writeJson(indexPath(baseDir), { workspaceIds });
+  const ids = new Set(workspaceIds);
+  const retained = unreadableMetadata.get(path.resolve(historyFile(baseDir)));
+  for (const id of readIndex(baseDir)) {
+    if (retained?.has(id)) ids.add(id);
+  }
+  writeJson(indexPath(baseDir), { workspaceIds: [...ids] });
 }
 
-function workspaceHeaders(baseDir: string, strict: boolean) {
-  const index = readJson<StateIndex>(indexPath(baseDir));
-  if (!index && strict && fs.existsSync(indexPath(baseDir)))
-    throw Error("Unreadable workspace index");
-  if (!index) return [];
-  return index.workspaceIds.map((id) => ({
-    id,
-    state: readJson<WorkspaceState>(metaPath(baseDir, id)),
-  }));
+function validAgent(agent: AgentState, task: boolean): boolean {
+  const config = agent?.session?.config;
+  return (
+    typeof agent?.id === "string" &&
+    typeof agent.model === "string" &&
+    !!agent.model.trim() &&
+    !!config &&
+    typeof config === "object" &&
+    !Array.isArray(config) &&
+    typeof config.cwd === "string" &&
+    !!config.task === task &&
+    (config.model === undefined || typeof config.model === "string") &&
+    (agent.delivered === undefined || Array.isArray(agent.delivered?.replies))
+  );
+}
+
+function readMetadata(file: string, id: string): WorkspaceState | null {
+  const ws = readJson<WorkspaceState>(file);
+  if (ws === undefined) return null;
+  const link = ws?.projectLink;
+  if (
+    ws?.id !== id ||
+    typeof ws.cwd !== "string" ||
+    (ws.task && ws.cwd !== "") ||
+    !Array.isArray(ws.agents) ||
+    !ws.agents.every((agent) => validAgent(agent, !!ws.task)) ||
+    (link !== undefined &&
+      (!link?.projectId ||
+        typeof link.projectId !== "string" ||
+        (link.role !== "worker" && link.role !== "lead")))
+  )
+    throw Error("Invalid workspace metadata");
+  return ws;
+}
+
+function workspaceHeaders(baseDir: string) {
+  const failed = new Set<string>();
+  const headers = readIndex(baseDir).map((id) => {
+    const file = metaPath(baseDir, id);
+    try {
+      return { id, state: readMetadata(file, id) };
+    } catch (error) {
+      failed.add(id);
+      console.error(
+        `[state] Cannot read ${file}, keeping its index entry`,
+        error instanceof SyntaxError ? "Malformed JSON" : error,
+      );
+      return { id, state: null };
+    }
+  });
+  const key = path.resolve(historyFile(baseDir));
+  if (failed.size) unreadableMetadata.set(key, failed);
+  else unreadableMetadata.delete(key);
+  return headers;
+}
+
+export function checkProjectMembership(
+  baseDir: string,
+  projectId: string,
+  workspace: (id: string) => WorkspaceState["projectLink"],
+): void {
+  for (const id of readIndex(baseDir)) {
+    let state: WorkspaceState | null;
+    try {
+      state = readMetadata(metaPath(baseDir, id), id);
+    } catch (cause) {
+      throw Error(`Cannot determine project membership of workspace ${id}`, { cause });
+    }
+    const link = workspace(id);
+    if (
+      !state ||
+      Array.isArray(state.messages) ||
+      ((state.projectLink?.projectId === projectId || link?.projectId === projectId) &&
+        (state.projectLink?.projectId !== link?.projectId ||
+          state.projectLink?.role !== link?.role))
+    )
+      throw Error(`Cannot determine project membership of workspace ${id}`);
+  }
 }
 
 export function libraryIndex(baseDir: string) {
-  const headers = workspaceHeaders(baseDir, true);
+  const headers = workspaceHeaders(baseDir);
   const leads = new Map<string, string>();
   const mixed = new Set<string>();
   for (const { id, state } of headers) {
@@ -144,7 +239,7 @@ export function loadAll(
   baseDir: string,
   local: (id: string) => boolean = () => true,
   include?: (id: string, state: WorkspaceState | null) => boolean,
-  headers = workspaceHeaders(baseDir, !!include),
+  headers = workspaceHeaders(baseDir),
 ): WorkspaceState[] {
   const results: WorkspaceState[] = [];
   for (const { id, state: ws } of headers) {
@@ -159,9 +254,10 @@ export function loadAll(
     }
     // Saved before history.db: loaded as it is, the first save would drop
     // the history.
-    if (ws.messages) {
+    if (Array.isArray(ws.messages)) {
       throw new Error(`${file} still holds its messages, from before history.db`);
     }
+    delete ws.messages;
     if (stripProviderEnv(ws)) writeJson(file, ws);
     // Leave archived histories unloaded at startup.
     if (!ws.archivedAt) {
@@ -222,7 +318,11 @@ function settingsPath(baseDir: string): string {
 }
 
 export function loadSettings(baseDir: string): RuntimeSettings {
-  return readJson<RuntimeSettings>(settingsPath(baseDir)) ?? {};
+  try {
+    return readJson<RuntimeSettings>(settingsPath(baseDir)) ?? {};
+  } catch {
+    return {};
+  }
 }
 
 export function saveSettings(baseDir: string, settings: RuntimeSettings): void {

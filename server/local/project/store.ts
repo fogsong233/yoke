@@ -28,6 +28,8 @@ export class ProjectStore {
       if (!fs.existsSync(file)) continue;
       try {
         const p = JSON.parse(fs.readFileSync(file, "utf-8")) as Project;
+        if (p?.id !== id || typeof p.root !== "string" || typeof p.name !== "string")
+          throw Error("Invalid project metadata");
         if (!p.hostId || p.hostId === "local") p.root = fromMsysPath(p.root);
         if (include && !include(p)) continue;
         this.projects.set(p.id, p);
@@ -43,6 +45,16 @@ export class ProjectStore {
 
   get(id: string): Project | undefined {
     return this.projects.get(id);
+  }
+
+  isDeleted(id: string): boolean {
+    if (this.projects.has(id)) return false;
+    try {
+      fs.lstatSync(path.join(this.dir, id));
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
   }
 
   notesDir(id: string): string {

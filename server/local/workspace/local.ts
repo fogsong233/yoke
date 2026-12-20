@@ -20,6 +20,7 @@ import {
   saveWorkspace,
   deleteWorkspaceState,
   saveIndex,
+  checkProjectMembership,
   loadAll,
   libraryIndex,
   loadWorkspaceMessages,
@@ -89,6 +90,7 @@ export abstract class LocalWorkspaces {
   protected hostRegistry: HostRegistry;
   protected defaultAccount: string | null = null;
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private startupUnreadable = new Set<string>();
   private lastAccountSwitchAt = new Map<string, number>();
   private archiveTimer: ReturnType<typeof setInterval> | null = null;
   protected git: GitScanner<Workspace>;
@@ -947,10 +949,16 @@ export abstract class LocalWorkspaces {
         }
       const workspace = Workspace.fromState(wsState, this.hostRegistry, this.makeCallbacks());
       if (workspace.isArchived) workspace.unloadMessages();
+      else if (!workspace.messagesLoaded) this.startupUnreadable.add(workspace.id);
       this.workspaces.set(workspace.id, workspace);
       // Turns the stop cut short are written (and searchable) right away.
       if (workspace.hasChanges()) this.persistWorkspaceNow(workspace.id);
       this.projects.installTools(workspace);
+    }
+    try {
+      this.projects.adoptAll();
+    } catch (e) {
+      console.error("[projects] workspaces from before projects stay on their own", e);
     }
     // Messages still queued when the server went down, and retries of turns
     // a rate limit paused; spaced out so a restart does not start many CLI
@@ -958,22 +966,18 @@ export abstract class LocalWorkspaces {
     for (const workspace of this.workspaces.values()) {
       if (workspace.isArchived) continue;
       for (const [agentId, entry] of workspace.agents) {
-        if (entry.retryPending) {
-          this.scheduleRetry(workspace.id, agentId, (entry.pausedUntil ?? 0) - Date.now());
+        if (entry.retryPending || (!workspace.messagesLoaded && !this.remote(workspace.hostId))) {
+          const delay = workspace.messagesLoaded ? (entry.pausedUntil ?? 0) - Date.now() : 1000;
+          this.scheduleRetry(workspace.id, agentId, delay);
         } else if (
           !this.remote(workspace.hostId) &&
           workspace.messages.some((m) => m.status === "queued" && m.queuedFor === agentId)
         ) {
-          setTimeout(() => workspace.dequeueNext(agentId), this.projects.takeStartSlot(1000));
+          this.scheduleRetry(workspace.id, agentId, 1000);
         }
       }
     }
 
-    try {
-      this.projects.adoptAll();
-    } catch (e) {
-      console.error("[projects] workspaces from before projects stay on their own", e);
-    }
     this.projects.archiveShelved();
     this.projects.recheckWorkers();
     const dormantBefore = Date.now() - DORMANT_HISTORY_MS;
@@ -1128,6 +1132,12 @@ export abstract class LocalWorkspaces {
       },
       restoreWorkspace: (w) => this.unarchiveWorkspace(w),
       loadWorkspace: (w) => this.ensureLoaded(w),
+      checkProjectMembership: (id) =>
+        checkProjectMembership(
+          this.baseDir,
+          id,
+          (workspaceId) => this.workspaces.get(workspaceId)?.projectLink,
+        ),
       lastReply: (w) => {
         if (this.dormantHistories.has(w.id)) {
           try {
@@ -1159,9 +1169,12 @@ export abstract class LocalWorkspaces {
       return true;
     }
     try {
-      ws.setMessages(loadWorkspaceMessages(this.baseDir, ws.id));
+      const messages = loadWorkspaceMessages(this.baseDir, ws.id);
+      if (this.startupUnreadable.delete(ws.id)) ws.releaseRestoredSteering(messages);
+      ws.setMessages(messages);
       this.dormantHistories.delete(ws.id);
       this.historyAccess.set(ws.id, Date.now());
+      this.projects.reconcileRestored(ws);
       return true;
     } catch (e) {
       this.reportHistoryReadError(ws, e);
@@ -1262,6 +1275,12 @@ export abstract class LocalWorkspaces {
           // A turn whose output could not be saved does not run; try later.
           if (!this.ensureLoaded(w)) {
             this.scheduleRetry(wsId, agentId, 60_000);
+            return;
+          }
+          const entry = w.agents.get(agentId);
+          const remaining = (entry?.pausedUntil ?? 0) - Date.now();
+          if (entry?.retryPending && remaining > 0) {
+            this.scheduleRetry(wsId, agentId, remaining);
             return;
           }
           if (!w.retryLast(agentId)) w.dequeueNext(agentId);

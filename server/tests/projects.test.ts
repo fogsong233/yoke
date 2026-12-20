@@ -4,6 +4,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { z } from "zod";
 import { ProjectStore } from "../local/project/store";
+import { IssueStore } from "../local/project/issue-store";
+import { ObjectiveStore } from "../local/project/objective-store";
 import { leadToolset, workerToolset, type PanelApi } from "../core/project/tools";
 import { SETTLE_MS, START_SPACING_MS, awaitsUser } from "../core/project/manager";
 import { MCP_TEXT_LIMIT } from "../../node/src/session/claude";
@@ -1039,6 +1041,70 @@ describe("ProjectManager", () => {
     expect(objectives()[0].sessions).toEqual([]);
     expect(objectives()[0].tasks[0].session).toBeUndefined();
   });
+
+  it("rolls back the lead and closes its stores if opening the board fails", () => {
+    const { create, manager, workspaces } = setup();
+    const watch = vi.spyOn(ObjectiveStore.prototype, "watch").mockImplementationOnce(() => {
+      throw Error("watch failed");
+    });
+    const close = vi.spyOn(IssueStore.prototype, "close");
+    try {
+      expect(() => create("clice")).toThrow("watch failed");
+      expect(manager.list()).toEqual([]);
+      expect(workspaces.size).toBe(0);
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      watch.mockRestore();
+      close.mockRestore();
+    }
+  });
+
+  it("rolls back an unassigned worker but keeps a committed assignment after a broadcast fails", async () => {
+    const { create, call, workers, objectives, host } = setup();
+    const { lead } = create("clice");
+    await withTask(call, lead);
+    const args = { title: "w", cwd: "wt", task: "t", objective_id: "core/modules", task_id: "t1" };
+    const write = vi.spyOn(ObjectiveStore.prototype, "write").mockImplementationOnce(() => {
+      throw Error("disk full");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(call(lead, "start_session", args)).rejects.toThrow("disk full");
+      expect(workers()).toHaveLength(0);
+      expect(objectives()[0].sessions).toEqual([]);
+      const broadcast = host.broadcast.bind(host);
+      host.broadcast = (msg) => {
+        if ((msg as { type?: string }).type === "project_updated") throw Error("disconnected");
+        broadcast(msg);
+      };
+      await call(lead, "start_session", args);
+      expect(objectives()[0].tasks[0]).toMatchObject({ state: "doing", session: workers()[0].id });
+      expect(log).toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it("preflights all live workers before deleting or switching off reporting", async () => {
+    const { create, call, workers, manager, host, workspaces, store } = setup();
+    const { project, lead } = create("clice");
+    await call(lead, "start_session", { title: "w", cwd: "wt", task: "t" });
+    const [worker] = workers();
+    store(worker, worker.messages);
+    const load = vi.spyOn(host, "loadWorkspace").mockReturnValue(false);
+    try {
+      expect(() => manager.delete(project.id)).toThrow("cannot be loaded");
+      expect(() => manager.setReporting(worker.id, false)).toThrow("cannot be loaded");
+      expect(manager.get(project.id)).toBeDefined();
+      expect(workspaces.get(lead.id)).toBe(lead);
+      expect(worker.projectLink).toEqual({ projectId: project.id, role: "worker" });
+    } finally {
+      load.mockRestore();
+    }
+    manager.setReporting(worker.id, false);
+    expect(worker.messagesLoaded).toBe(true);
+  });
 });
 
 describe("project messages that must not be lost or looped", () => {
@@ -1057,6 +1123,7 @@ describe("project messages that must not be lost or looped", () => {
     lead.removeAgent([...lead.agents.keys()][0]);
 
     await expect(call(worker, "finish_task", { summary: "done" })).rejects.toThrow("has no agent");
+    expect(worker.lastDelivered()[0]?.answered).toBe(false);
     expect(objectives()[0].tasks[0].state).toBe("doing");
     worker.removeAgent([...worker.agents.keys()][0]);
     const tools = manager.toolsFor(lead)!.tools;

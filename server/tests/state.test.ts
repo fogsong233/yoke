@@ -1,5 +1,5 @@
 import { expectPrivate, expose } from "./private-files";
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import * as fs from "fs";
 import * as os from "os";
@@ -16,8 +16,10 @@ import {
   saveIndex,
   saveWorkspace,
 } from "../local/workspace/state";
-import { Message, WorkspaceState } from "../core/workspace/workspace";
+import { HostRegistry } from "agent-team-wire/protocol/host";
+import { Message, Workspace, WorkspaceState } from "../core/workspace/workspace";
 import { ProjectStore } from "../local/project/store";
+import { FakeHost } from "./fakes";
 
 const bases: string[] = [];
 function tmpBase(): string {
@@ -87,7 +89,7 @@ describe("loading", () => {
       cwd,
       messages: undefined,
       projectLink: { projectId: project.id, role: "lead" },
-      agents: [{ session: { config: { cwd } } }],
+      agents: [{ id: "a", model: "m", session: { config: { cwd } } }],
     };
     fs.writeFileSync(path.join(dir, "ws-1.json"), JSON.stringify(ws));
     saveIndex(base, ["ws-1"]);
@@ -96,6 +98,81 @@ describe("loading", () => {
     expect(restored.cwd).toBe(expected);
     expect(restored.agents[0].session.config.cwd).toBe(expected);
   });
+
+  it.each(["{", "null", "{}", '{"workspaceIds":[1]}'])(
+    "leaves a damaged index untouched (%s)",
+    (data) => {
+      const base = tmpBase();
+      const file = path.join(base, ".agent-team/cache/index.json");
+      saveIndex(base, ["ws-1"]);
+      fs.writeFileSync(file, data);
+      expect(() => loadAll(base)).toThrow("Unreadable workspace index");
+      expect(() => saveIndex(base, [])).toThrow("Unreadable workspace index");
+      expect(fs.readFileSync(file, "utf8")).toBe(data);
+    },
+  );
+
+  it.each(["{", "directory", "agent"])(
+    "keeps a workspace with unreadable metadata indexed until repair (%s)",
+    (damage) => {
+      const base = tmpBase();
+      const file = path.join(base, ".agent-team/cache/workspaces/ws-1.json");
+      const state = wsWithRaw();
+      saveWorkspace(base, state);
+      saveWorkspace(base, { ...state, id: "ok" });
+      saveIndex(base, ["ok", state.id]);
+      const original = fs.readFileSync(file, "utf8");
+      if (damage === "directory") {
+        fs.unlinkSync(file);
+        fs.mkdirSync(file);
+      } else {
+        fs.writeFileSync(
+          file,
+          damage === "{" ? damage : JSON.stringify({ ...state, agents: [{ id: "a" }] }),
+        );
+      }
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(loadAll(base).map((w) => w.id)).toEqual(["ok"]);
+        saveIndex(base, ["ok"]);
+        if (damage === "directory") fs.rmdirSync(file);
+        fs.writeFileSync(file, original);
+        expect(loadAll(base).find((w) => w.id === state.id)?.messages).toHaveLength(1);
+        deleteWorkspaceState(base, state.id);
+        saveIndex(base, ["ok"]);
+        expect(loadAll(base).map((w) => w.id)).toEqual(["ok"]);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it.each([null, false, 0, "bad"])(
+    "keeps unreadable history unloaded during a full save with metadata messages=%j",
+    (messages) => {
+      const base = tmpBase();
+      const state = wsWithRaw();
+      state.messages!.push({ ...state.messages![0], id: "m2", content: "kept" });
+      saveWorkspace(base, state);
+      saveIndex(base, [state.id]);
+      const file = path.join(base, ".agent-team/cache/workspaces/ws-1.json");
+      fs.writeFileSync(file, JSON.stringify({ ...state, messages }));
+      setBody(base, "m1", "{");
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const hosts = new HostRegistry();
+        hosts.register(new FakeHost());
+        const ws = Workspace.fromState(loadAll(base)[0], hosts);
+        expect(ws.messagesLoaded).toBe(false);
+        expect(saveWorkspace(base, ws.getState(), "all")).toBe(false);
+        closeHistory(base);
+        setBody(base, "m1", JSON.stringify(state.messages![0]));
+        expect(loadAll(base)[0].messages?.map((m) => m.id)).toEqual(["m1", "m2"]);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
 
   it("refuses a workspace file that still holds its messages, and leaves it as it is", () => {
     const base = tmpBase();

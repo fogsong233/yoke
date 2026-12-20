@@ -633,6 +633,100 @@ describe("conversation tasks", () => {
 });
 
 describe("server restart with projects", () => {
+  it.each(["index", "metadata", "duplicate lead"])(
+    "refuses to delete a project with damaged membership (%s)",
+    async (damage) => {
+      const { base, web } = seed();
+      const file = path.join(
+        base,
+        ".agent-team/cache",
+        damage === "index" ? "index.json" : "workspaces/ws-live.json",
+      );
+      if (damage === "duplicate lead") {
+        const state = readState(base, "ws-live");
+        state.projectLink!.role = "lead";
+        saveWorkspace(base, state);
+        closeHistory(base);
+      }
+      const original = fs.readFileSync(file, "utf8");
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { send, frames, stop } = await start(base, web);
+      try {
+        if (damage !== "duplicate lead") fs.writeFileSync(file, "{");
+        send({ type: "delete_project", projectId: "proj-1" });
+        await until(
+          () => frames.some((frame) => frame.type === "error" || frame.type === "project_deleted"),
+          "project deletion",
+        );
+        expect(frames.some((frame) => frame.type === "error")).toBe(true);
+        expect(
+          frames.some(
+            (frame) => frame.type === "project_deleted" || frame.type === "workspace_deleted",
+          ),
+        ).toBe(false);
+        expect(fs.existsSync(path.join(base, ".agent-team/cache/workspaces/ws-lead.json"))).toBe(
+          true,
+        );
+      } finally {
+        fs.writeFileSync(file, original);
+        stop();
+        log.mockRestore();
+        await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
+
+  it("releases recovered user steering and leaves the orphan detached during a reporting switch", async () => {
+    const { base, web } = seed({ orphanPaused: 60_000 });
+    const state = readState(base, "ws-orphan");
+    const stale = { workspaceId: "old", name: "old lead", role: "lead" as const };
+    state.agents[0].delivered = { id: "sent", replies: [] };
+    const queued: Message = {
+      ...HISTORY[0],
+      id: "queued",
+      status: "queued",
+      queuedFor: state.agents[0].id,
+      queuedPrompt: "user",
+      steering: true,
+    };
+    state.messages = [
+      { ...HISTORY[0], id: "sent", from: stale },
+      { ...queued, id: "stale", queuedPrompt: "stale", from: stale },
+      queued,
+    ];
+    saveWorkspace(base, state);
+    closeHistory(base);
+    const db = historyOf(base);
+    const load = db.load.bind(db);
+    const unreadable = vi.spyOn(db, "load").mockImplementation((id) => {
+      if (id === state.id) throw Error("temporarily unreadable");
+      return load(id);
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { send, frames, stop } = await start(base, web);
+    try {
+      unreadable.mockRestore();
+      send({ type: "set_reporting", workspaceId: state.id, reports: false });
+      await until(
+        () => frames.some((frame) => frame.type === "workspace_updated"),
+        "recovered workspace",
+      );
+    } finally {
+      stop();
+      log.mockRestore();
+    }
+    try {
+      const saved = readState(base, state.id);
+      expect(saved.projectLink).toBeUndefined();
+      expect(saved.agents[0].pausedUntil).toBeUndefined();
+      expect(saved.agents[0].delivered?.answered).toBe(true);
+      expect(saved.messages?.map((m) => m.id)).toEqual(["sent", "queued"]);
+      expect(saved.messages?.[1].steering).toBeUndefined();
+    } finally {
+      await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("retains a legacy worker's thread, archive, attachment and paused queue across two restarts", async () => {
     const { base, web } = seed({ livePaused: 3600_000, liveQueued: true });
     const image = { name: "legacy.png", url: "uploads/legacy.png" };
@@ -703,9 +797,7 @@ describe("server restart with projects", () => {
         projectLink: { projectId: "proj-1", role: "lead" },
         archivedAt: null,
       });
-      // Its project is unreadable or gone: the link stays (a repaired
-      // project.json brings it back), it just gets no tools.
-      expect(infos.find((w) => w.id === "ws-orphan")!.projectLink).toBeDefined();
+      expect(infos.find((w) => w.id === "ws-orphan")!.projectLink).toBeUndefined();
       expect((init.projects as Project[]).map((p) => p.id)).toEqual(["proj-1"]);
 
       send({ type: "send_message", workspaceId: "ws-lead", content: "hello" });
@@ -928,13 +1020,13 @@ describe("server restart with projects", () => {
   });
 
   it("runs no retry for a worker archived while it waited for it", async () => {
-    const { base, web } = seed({ livePaused: -1000 });
+    const { base, web } = seed({ livePaused: 3000 });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const { send, stop } = await start(base, web);
     try {
       send({ type: "archive_workspace", workspaceId: "ws-live" });
       send({ type: "archive_workspace", workspaceId: "ws-orphan" });
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, 3300));
       expect(launches).toEqual([]);
     } finally {
       stop();
@@ -942,7 +1034,7 @@ describe("server restart with projects", () => {
     }
     expect(readState(base, "ws-live").agents[0].pausedUntil).toBeUndefined();
     await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
-  });
+  }, 10_000);
 
   it("archives a lead only with its project, which a session opened again brings back", async () => {
     const { base, web } = seed();

@@ -582,6 +582,17 @@ export class Workspace {
     if (last && last.timestamp > this.lastActivityAt) this.lastActivityAt = last.timestamp;
   }
 
+  // A steering message can arrive when startup's first history read failed.
+  // The turn it was directed to is gone either way.
+  releaseRestoredSteering(messages: Message[]): void {
+    for (const message of messages) {
+      if (!message.steering) continue;
+      if (this.hostRegistry.get(this.hostId)?.type === "remote") markUncertain(message);
+      delete message.steering;
+      this.changed.add(message.id);
+    }
+  }
+
   private pushSystemMessage(content: string): void {
     const msg: Message = {
       id: genId("msg"),

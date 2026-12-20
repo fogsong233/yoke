@@ -126,6 +126,7 @@ export interface ProjectHost {
   // Unarchives and loads the history; false when it cannot be read.
   restoreWorkspace(workspace: Workspace): boolean;
   loadWorkspace(workspace: Workspace): boolean;
+  checkProjectMembership?(projectId: string): void;
   history: HistoryAccess;
   toolDescriptions?: Readonly<Record<string, string>>;
   resumeInterrupted?: boolean;
@@ -149,6 +150,7 @@ interface ProjectRepository {
   gitStatus(cwd: string): Promise<GitInfo | null>;
 }
 export interface ProjectStorage extends ProjectRecords {
+  isDeleted?(id: string): boolean;
   board(id: string): ObjectiveStorage;
   issues(id: string): IssueStorage;
   notes(id: string, canWrite: boolean): ReturnType<typeof notesTool>;
@@ -360,12 +362,15 @@ export class ProjectManager {
       const preset = AGENT_PRESETS[0];
       const effort = model === defaults.model ? defaults.effort : undefined;
       this.host.addAgent(lead, "Lead", model, preset.avatar, preset.color, effort);
+      this.changed(project.id);
     } catch (e) {
-      if (lead) this.host.removeWorkspace(lead.id);
-      this.store.remove(project.id);
+      try {
+        if (lead) this.host.removeWorkspace(lead.id);
+      } finally {
+        this.removeProject(project.id);
+      }
       throw e;
     }
-    this.changed(project.id);
     return project;
   }
 
@@ -391,7 +396,11 @@ export class ProjectManager {
     const byRoot = new Map<string, Workspace[]>();
     const roots = new Map<string, string>();
     for (const w of this.host.workspaces()) {
-      if (w.task || w.projectLink || this.host.remote?.(w.hostId)) continue;
+      if (w.projectLink) {
+        this.reconcileRestored(w);
+        continue;
+      }
+      if (w.task || this.host.remote?.(w.hostId)) continue;
       let root = roots.get(w.cwd);
       if (root === undefined) roots.set(w.cwd, (root = this.local.repositoryRoot(w.cwd)));
       const key = JSON.stringify([w.hostId, root]);
@@ -415,6 +424,26 @@ export class ProjectManager {
       }
       this.changed(project.id);
     }
+  }
+
+  reconcileRestored(w: Workspace): void {
+    const link = w.projectLink;
+    if (!link) return;
+    const deleted = this.store.isDeleted?.(link.projectId);
+    if (!deleted && !link.unreported) return;
+    if (!w.messagesLoaded && !w.isArchived) return;
+    if (deleted) {
+      w.projectLink = undefined;
+      this.installTools(w);
+    }
+    const changed = this.dropLeadWork(w);
+    if (!deleted && !changed) return;
+    try {
+      this.host.saveWorkspaceNow(w);
+    } catch (error) {
+      console.error(`[projects] ${w.id}: could not save reconciled workspace`, error);
+    }
+    if (deleted) this.host.workspaceChanged(w);
   }
 
   // A project is archived with its sessions, none of which may be busy, and
@@ -483,7 +512,14 @@ export class ProjectManager {
 
   delete(id: string): void {
     const project = this.require(id);
+    this.host.checkProjectMembership?.(id);
     const members = this.members(id);
+    const leads = members.filter((w) => w.projectLink?.role === "lead");
+    if (leads.length !== 1 || leads[0].id !== project.leadWorkspaceId)
+      throw Error(`Cannot determine the lead of project ${id}`);
+    for (const w of members) {
+      if (w.projectLink?.role === "worker") this.requireWorkerHistory(w);
+    }
     if (project.taskProject)
       members.sort(
         (a, b) =>
@@ -499,17 +535,20 @@ export class ProjectManager {
         a.revokeSearch?.();
         a.session.setPanelTools?.(null);
       }
-      this.dropQueuedFromLead(w);
-      w.dropLeadRetries();
+      this.dropLeadWork(w);
       this.host.saveWorkspaceNow(w);
       this.host.workspaceChanged(w);
     }
+    this.removeProject(id);
+    this.host.broadcast({ type: "project_deleted", projectId: id });
+  }
+
+  private removeProject(id: string): void {
     this.boards.get(id)?.close();
     this.boards.delete(id);
     this.issueStores.get(id)?.close();
     this.issueStores.delete(id);
     this.store.remove(id);
-    this.host.broadcast({ type: "project_deleted", projectId: id });
   }
 
   // A worker session is being deleted: the objectives stop pointing at it,
@@ -566,7 +605,12 @@ export class ProjectManager {
       // the project's folder back.
       this.require(id);
       board = this.store.board(id);
-      board.watch(() => this.changed(id));
+      try {
+        board.watch(() => this.changed(id));
+      } catch (error) {
+        board.close();
+        throw error;
+      }
       this.boards.set(id, board);
     }
     return board;
@@ -580,7 +624,12 @@ export class ProjectManager {
       if (this.closed) throw new Error("The server is shutting down");
       this.require(id);
       issues = this.store.issues(id);
-      issues.watch(() => this.issuesChanged(id));
+      try {
+        issues.watch(() => this.issuesChanged(id));
+      } catch (error) {
+        issues.close();
+        throw error;
+      }
       this.issueStores.set(id, issues);
     }
     return issues;
@@ -899,20 +948,27 @@ export class ProjectManager {
     if (!w || link?.role !== "worker")
       throw new Error("Only a project's sessions report to its lead");
     if (!reports === (link.unreported === true)) return;
+    if (!reports) {
+      this.requireWorkerHistory(w);
+      if (w.projectLink !== link) return;
+    }
     const { unreported: _, ...rest } = link;
     w.projectLink = reports ? rest : { ...rest, unreported: true };
     // What a running turn already took stays: the switch stops nothing.
     // The board no longer says it works on the lead's tasks.
     if (!reports) {
-      this.dropQueuedFromLead(w, false);
-      w.dropLeadRetries();
-      this.markAnswered(w);
+      this.dropLeadWork(w, false);
       this.forget(w);
     }
     this.installTools(w);
     this.host.saveWorkspaceNow(w);
     this.host.workspaceChanged(w);
     this.changed(link.projectId);
+  }
+
+  private requireWorkerHistory(w: Workspace): void {
+    if (!w.isArchived && !w.messagesLoaded && !this.host.loadWorkspace(w))
+      throw Error(`"${w.name}" cannot be loaded`);
   }
 
   // A worker's turn ended or its agent went idle: the check waits until it
@@ -1086,7 +1142,16 @@ export class ProjectManager {
   }
 
   private carryOnNow(w: Workspace, cut: { id: string }): void {
-    if (this.host.workspace(w.id) !== w || w.isArchived || !w.isQuiet) return;
+    const link = w.projectLink;
+    if (
+      this.host.workspace(w.id) !== w ||
+      w.isArchived ||
+      !w.isQuiet ||
+      link?.role !== "worker" ||
+      link.unreported ||
+      !this.leadOf(link.projectId)
+    )
+      return;
     const d = w.lastDelivered().find((x) => x.input.id === cut.id);
     if (!d || d.since || d.answered) return;
     w.markAnswered(cut.id);
@@ -1104,6 +1169,21 @@ export class ProjectManager {
       if (input.from?.role === "lead" || input.from?.role === "panel") w.markAnswered(input.id);
     }
     this.host.persistWorkspace(w);
+  }
+
+  private dropLeadWork(w: Workspace, evenSteered = true): boolean {
+    const queued = w.messages.length;
+    const retries = [...w.agents.values()].filter((a) => a.retryPending);
+    const unanswered = w
+      .lastDelivered()
+      .some(
+        ({ input, answered }) =>
+          !answered && (input.from?.role === "lead" || input.from?.role === "panel"),
+      );
+    this.dropQueuedFromLead(w, evenSteered);
+    w.dropLeadRetries();
+    if (unanswered) this.markAnswered(w);
+    return unanswered || queued !== w.messages.length || retries.some((a) => !a.retryPending);
   }
 
   // What the lead said that has not run yet (a task still waiting for its
@@ -1138,10 +1218,12 @@ export class ProjectManager {
   private changed(id: string): void {
     const project = this.store.get(id);
     if (!project) return;
-    this.host.broadcast({
-      type: "project_updated",
-      project: { ...project, objectives: this.board(id).list() },
-    });
+    const objectives = this.board(id).list();
+    try {
+      this.host.broadcast({ type: "project_updated", project: { ...project, objectives } });
+    } catch (error) {
+      console.error(`[projects] ${id}: update not broadcast`, error);
+    }
   }
 
   private require(id: string): Project {
@@ -1380,20 +1462,20 @@ export class ProjectManager {
     );
     try {
       this.host.addAgent(w, preset.name, model, preset.avatar, preset.color, effort);
+      if (objective) {
+        this.saveObjective(projectId, {
+          ...objective,
+          sessions: [...objective.sessions, w.id],
+          tasks: objective.tasks.map((t) =>
+            t.id === a.taskId
+              ? { ...t, session: w.id, state: t.state === "todo" ? ("doing" as const) : t.state }
+              : t,
+          ),
+        });
+      }
     } catch (e) {
       this.host.removeWorkspace(w.id);
       throw e;
-    }
-    if (objective) {
-      this.saveObjective(projectId, {
-        ...objective,
-        sessions: [...objective.sessions, w.id],
-        tasks: objective.tasks.map((t) =>
-          t.id === a.taskId
-            ? { ...t, session: w.id, state: t.state === "todo" ? ("doing" as const) : t.state }
-            : t,
-        ),
-      });
     }
     const delay = this.spaceStart(w);
     this.deliver(w, a.task, ...this.fromLead(projectId, a.task));
@@ -2145,7 +2227,7 @@ export class ProjectManager {
     }
     // The user may switch it off while the context is written.
     check();
-    if (final) this.markAnswered(w);
+    if (this.leadOf(projectId) !== lead) throw Error("This session has no project lead");
     const body = `${final ? "Finished" : "Progress"}:\n\n${text}`;
     this.deliver(
       lead,
@@ -2154,6 +2236,7 @@ export class ProjectManager {
       `[From session "${w.name}" (${w.id})]\n\n${body}`,
     );
     if (final) {
+      this.markAnswered(w);
       const doing = (t: { session?: string; state: string }) =>
         t.session === w.id && t.state === "doing";
       this.rewrite(
