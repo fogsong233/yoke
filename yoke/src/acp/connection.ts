@@ -15,9 +15,10 @@ interface InitializeResult {
 
 export class AcpConnection extends JsonRpcClient {
   handshake(
-    clientInfo = { name: "yoke", version: "1" },
+    client: string | { name: string; version: string } = { name: "yoke", version: "1" },
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ) {
+    const clientInfo = typeof client === "string" ? { name: client, version: "1" } : client;
     return this.request<InitializeResult>(
       "initialize",
       {
