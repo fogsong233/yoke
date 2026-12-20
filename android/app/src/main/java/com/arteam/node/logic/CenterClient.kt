@@ -1290,6 +1290,7 @@ internal class CenterClient(
     val api: CenterApiClient = CenterApiClient(
         httpClient = { httpClient },
         currentAddress = { address },
+        hostedUploads = { sendAckSupported },
     )
 
     // --- Authenticated HTTP REST endpoint delegates ---

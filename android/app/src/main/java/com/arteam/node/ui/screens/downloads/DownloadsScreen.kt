@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
@@ -133,7 +133,7 @@ internal fun DownloadsScreen(
             // Summary banner
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(20.dp),
+                shape = BloomShape(20.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Row(
@@ -292,7 +292,7 @@ private fun DownloadItemCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = BloomShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {

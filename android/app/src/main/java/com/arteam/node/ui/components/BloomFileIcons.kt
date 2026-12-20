@@ -60,7 +60,7 @@ internal fun BloomFileIcon(
     name: String,
     isDir: Boolean,
     modifier: Modifier = Modifier,
-    size: Dp = 16.dp,
+    size: Dp = 21.dp,
 ) {
     val resources = LocalContext.current.resources
     val id = remember(resources, name, isDir) {

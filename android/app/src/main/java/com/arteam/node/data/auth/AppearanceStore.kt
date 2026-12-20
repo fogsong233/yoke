@@ -34,6 +34,7 @@ internal data class AppearancePrefs(
     val readingSizeSp: Float = 15f,
     val compactMode: Boolean = false,
     val autoScroll: Boolean = true,
+    val webFont: Boolean = true,
 )
 
 internal class AppearanceStore(private val prefs: SharedPreferences) {
@@ -46,6 +47,7 @@ internal class AppearanceStore(private val prefs: SharedPreferences) {
         dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false),
         readingSizeSp = prefs.getFloat(KEY_READING_SIZE, 15f).coerceIn(13f, 18f),
         compactMode = prefs.getBoolean(KEY_COMPACT_MODE, false),
+        webFont = prefs.getBoolean("web_font", true),
         autoScroll = prefs.getBoolean(KEY_AUTO_SCROLL, true),
     )
 
@@ -64,6 +66,7 @@ internal class AppearanceStore(private val prefs: SharedPreferences) {
             .putBoolean(KEY_DYNAMIC_COLOR, next.dynamicColor)
             .putFloat(KEY_READING_SIZE, next.readingSizeSp)
             .putBoolean(KEY_COMPACT_MODE, next.compactMode)
+            .putBoolean("web_font", next.webFont)
             .putBoolean(KEY_AUTO_SCROLL, next.autoScroll)
             .apply()
     }

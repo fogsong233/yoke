@@ -19,6 +19,9 @@ internal data class FilesUiState(
     val pdfError: String? = null,
     val diffFiles: List<GitChangedFile> = emptyList(),
     val diffAgainst: String = "",
+    val diffTop: String = "",
+    val diffBranch: String? = null,
+    val diffBase: String? = null,
     val selectedDiffFile: GitChangedFile? = null,
     val changesTruncated: Boolean = false,
     val diffTruncated: Boolean = false,
@@ -112,7 +115,8 @@ internal class FilesViewModel(
     suspend fun loadDiffList() {
         mutableState.update { it.copy(loadingDiff = true, diffError = null) }
         client.fetchDiffList(workspaceId).onSuccess { res ->
-            mutableState.update { it.copy(diffAgainst = res.against, diffFiles = res.files, changesTruncated = res.truncated) }
+            mutableState.update { it.copy(diffAgainst = res.against, diffFiles = res.files,
+                diffTop = res.top, diffBranch = res.branch, diffBase = res.base, changesTruncated = res.truncated) }
         }.onFailure { err ->
             mutableState.update { it.copy(diffError = err.message ?: "Cannot load changes") }
         }

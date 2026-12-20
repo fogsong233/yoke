@@ -32,8 +32,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -143,14 +145,14 @@ internal fun StartEmptyStage(
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             BloomStartEntryCard(
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 7.dp, bottomEnd = 7.dp),
+                shape = BloomShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 7.dp, bottomEnd = 7.dp),
                 iconName = "conversation",
                 title = "New conversation",
                 subtitle = "快速提问或让任意在线设备执行任务",
                 onClick = onNewChat,
             )
             BloomStartEntryCard(
-                shape = RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
+                shape = BloomShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
                 iconName = "project",
                 title = "New project",
                 subtitle = "绑定代码仓库、任务看板与多 Agent 协作",
@@ -175,7 +177,7 @@ internal fun StartEmptyStage(
 
 @Composable
 internal fun BloomStartEntryCard(
-    shape: RoundedCornerShape,
+    shape: androidx.compose.ui.graphics.Shape,
     iconName: String,
     title: String,
     subtitle: String,
@@ -254,7 +256,7 @@ private fun ForwardQuoteBar(ref: ForwardRef, onSelSurface: Boolean) {
 /**
  * Exact Bloom User Bubble & Handoff Card (`styles.css` + `messages.tsx` + `sent.css`):
  * - Regular user message: right-aligned `25/25/25/bottomEndRadius` (`7dp -> 24dp` on left-swipe),
- *   renders `@mention` pill + Markdown, reports live `boundsInRoot()` for FLIP Sent portal.
+ *   renders `@mention` pill + Markdown, reports root coordinates for shared message transitions.
  * - Handoff (`from != null`): full-width left-aligned `8/23/23/23dp` card with clickable `originLabel`
  *   jumping to the source session + Markdown body.
  */
@@ -274,6 +276,8 @@ internal fun UserMessageBubble(
     authorAlpha: Float = 1f,
     highlight: Boolean = false,
     onBubbleBounds: ((Rect) -> Unit)? = null,
+    bubbleModifier: Modifier = Modifier,
+    sentQuery: String? = null,
 ) {
     val bloom = LocalBloomColors.current
     val haptic = LocalHapticFeedback.current
@@ -287,7 +291,7 @@ internal fun UserMessageBubble(
 
     if (message.from != null) {
         val from = message.from
-        val handoffShape = RoundedCornerShape(topStart = 8.dp, topEnd = 23.dp, bottomStart = 23.dp, bottomEnd = 23.dp)
+        val handoffShape = BloomShape(topStart = 8.dp, topEnd = 23.dp, bottomStart = 23.dp, bottomEnd = 23.dp)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -318,7 +322,7 @@ internal fun UserMessageBubble(
                     Row(
                         modifier = Modifier
                             .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(BloomShape(10.dp))
                             .clickable { onOpenWorkspace(from.workspaceId) }
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -365,7 +369,7 @@ internal fun UserMessageBubble(
         label = "bubble_corner",
     )
     val tailCorner = if (pressed) 16.dp else bottomEndRadius
-    val bubbleShape = RoundedCornerShape(
+    val bubbleShape = BloomShape(
         topStart = outerCorner,
         topEnd = outerCorner,
         bottomStart = outerCorner,
@@ -377,9 +381,13 @@ internal fun UserMessageBubble(
         horizontalAlignment = Alignment.End,
     ) {
         Surface(
-            modifier = Modifier
-                .widthIn(max = 316.dp)
-                .onGloballyPositioned { coords -> onBubbleBounds?.invoke(coords.boundsInRoot()) }
+            modifier = bubbleModifier
+                .then(if (sentQuery == null) Modifier.widthIn(max = 316.dp) else Modifier.fillMaxWidth())
+                .onGloballyPositioned { coords ->
+                    val origin = coords.positionInRoot()
+                    onBubbleBounds?.invoke(Rect(origin.x, origin.y,
+                        origin.x + coords.size.width, origin.y + coords.size.height))
+                }
                 .graphicsLayer { scaleX = holdScale; scaleY = holdScale }
                 .clip(bubbleShape)
                 .combinedClickable(
@@ -397,7 +405,7 @@ internal fun UserMessageBubble(
             border = if (highlight) BorderStroke(2.dp, bloom.accent) else null,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 17.dp, vertical = 11.dp),
+                modifier = Modifier.wrapContentWidth(Alignment.Start).widthIn(max = 316.dp).padding(horizontal = 17.dp, vertical = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 message.forwardRef?.let { ForwardQuoteBar(it, onSelSurface = true) }
@@ -405,7 +413,10 @@ internal fun UserMessageBubble(
                     MarkdownImageCard(img.name, img.url, imageLoader, onDownloadUrl)
                 }
                 if (message.content.isNotEmpty()) {
-                    UserMentionAndMarkdown(
+                    if (!sentQuery.isNullOrBlank()) {
+                        Text(highlightMatch(message.content, sentQuery, bloom.accent, bloom.on),
+                            style = MaterialTheme.typography.bodyLarge, color = bloom.selink)
+                    } else UserMentionAndMarkdown(
                         content = message.content,
                         agents = agents,
                         imageLoader = imageLoader,
@@ -446,8 +457,8 @@ internal fun UserMessageBubble(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("You", fontSize = 11.sp, color = bloom.dim)
-                Text(formatTime(message.timestamp), fontSize = 11.sp, color = bloom.dim)
+                if (sentQuery == null) Text("You", fontSize = 11.sp, color = bloom.dim)
+                Text(if (sentQuery == null) formatTime(message.timestamp) else formatDate(message.timestamp), fontSize = 11.sp, color = bloom.dim)
             }
         }
     }
@@ -508,7 +519,7 @@ internal fun SystemMessageBanner(
     val bloom = LocalBloomColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = BloomShape(20.dp),
         color = bloom.soft,
     ) {
         Row(
@@ -593,7 +604,7 @@ internal fun AgentMessageCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(BloomShape(18.dp))
             .background(highlightBg)
             .padding(if (highlight) 8.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
@@ -730,7 +741,7 @@ internal fun AgentMessageCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .graphicsLayer { scaleX = bodyScale; scaleY = bodyScale }
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .clip(BloomShape(20.dp))
                                     .combinedClickable(
                                         interactionSource = bodyInteraction,
                                         indication = null,
@@ -740,7 +751,7 @@ internal fun AgentMessageCard(
                                             onLongPressActions()
                                         },
                                     ),
-                                shape = RoundedCornerShape(20.dp),
+                                shape = BloomShape(20.dp),
                                 color = bloom.mix(bloom.error, bloom.pane, 0.12f),
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -890,7 +901,7 @@ private fun TimelineBlockList(
         blocks.forEachIndexed { idx, block ->
             val prevIsBannerLike = idx > 0 && (blocks[idx - 1] is TimelineBlock.Banner || blocks[idx - 1] is TimelineBlock.Action)
             val nextIsBannerLike = idx < blocks.lastIndex && (blocks[idx + 1] is TimelineBlock.Banner || blocks[idx + 1] is TimelineBlock.Action)
-            val bannerShape = RoundedCornerShape(
+            val bannerShape = BloomShape(
                 topStart = if (prevIsBannerLike) 6.dp else 20.dp,
                 topEnd = if (prevIsBannerLike) 6.dp else 20.dp,
                 bottomStart = if (nextIsBannerLike) 6.dp else 20.dp,
@@ -1007,7 +1018,7 @@ private fun BloomStepBox(
     val groupBg = if (open) bloom.mix(bloom.accent, bloom.pane, 0.10f) else bloom.soft
 
     Surface(
-        shape = RoundedCornerShape(groupRadius),
+        shape = BloomShape(groupRadius),
         color = groupBg,
         modifier = Modifier
             .fillMaxWidth()
@@ -1023,8 +1034,8 @@ private fun BloomStepBox(
                     .fillMaxWidth()
                     .heightIn(min = 44.dp)
                     .clip(
-                        if (open) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 9.dp, bottomEnd = 9.dp)
-                        else RoundedCornerShape(24.dp),
+                        if (open) BloomShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 9.dp, bottomEnd = 9.dp)
+                        else BloomShape(24.dp),
                     )
                     .clickable {
                         if (!open && summarized) onLoadDetails()
@@ -1085,9 +1096,9 @@ private fun BloomStepBox(
                     events.forEachIndexed { idx, ev ->
                         val isLast = idx == totalRows - 1
                         val rowShape = if (isLast) {
-                            RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 17.dp, bottomEnd = 17.dp)
+                            BloomShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 17.dp, bottomEnd = 17.dp)
                         } else {
-                            RoundedCornerShape(7.dp)
+                            BloomShape(7.dp)
                         }
                         EventItemRow(
                             ev = ev,
@@ -1104,7 +1115,7 @@ private fun BloomStepBox(
                         LiveThinkingRow(
                             text = liveText,
                             secs = liveSecs,
-                            shape = RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 17.dp, bottomEnd = 17.dp),
+                            shape = BloomShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 17.dp, bottomEnd = 17.dp),
                             onOpenFile = onOpenFile,
                             onCopied = onCopied,
                         )
@@ -1126,7 +1137,7 @@ private fun BloomStepBox(
 @Composable
 private fun EventItemRow(
     ev: StreamEvent,
-    shape: RoundedCornerShape,
+    shape: androidx.compose.ui.graphics.Shape,
     turnRunning: Boolean,
     summarized: Boolean,
     onOpenFile: (String) -> Unit,
@@ -1166,10 +1177,12 @@ private fun EventItemRow(
     val multiLine = isToolUse && (ev.content.contains('\n') || bodyLen > ev.content.length)
     val viewImagePath = remember(ev) { TimelineEngine.viewImagePath(ev) }
     val summary = remember(ev, viewImagePath) {
-        viewImagePath ?: if (isToolUse) StreamMerger.toolSummaryOf(ev) else ""
+        viewImagePath ?: if (isToolUse) StreamMerger.toolSummaryOf(ev)
+            .replace("`", "").takeUnless { it == toolName || it.length > 160 }.orEmpty() else ""
     }
-    val showBodyByDefault = isToolUse && (multiLine || summary.isEmpty())
-    val hasHiddenBody = isToolUse && !showBodyByDefault && bodyLen > summary.length + 16
+    val longBody = remember(ev.content, bodyLen) { TimelineEngine.longToolBody(ev.content, bodyLen) }
+    val showBodyByDefault = isToolUse && !longBody && (multiLine || summary.isEmpty())
+    val hasHiddenBody = isToolUse && !showBodyByDefault && (longBody || bodyLen > summary.length + 16)
     val resultLen = if (isResult) (ev.contentLength ?: ev.content.length) else (ev.resultLength ?: ev.toolResult?.length ?: 0)
     val hasResult = isToolUse && (ev.toolResult != null || ev.resultLength != null)
     val bodyMissing = summarized && !isToolUse && ev.content.isEmpty() && (ev.contentLength ?: 0) > 0
@@ -1214,6 +1227,7 @@ private fun EventItemRow(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -1280,7 +1294,7 @@ private fun EventItemRow(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(BloomShape(10.dp))
                         .combinedClickable(
                             interactionSource = summaryInteraction,
                             indication = null,
@@ -1318,7 +1332,7 @@ private fun EventItemRow(
                         onLoadDetails()
                         if (isResult) resultOpen = true else bodyOpen = true
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = BloomShape(12.dp),
                     color = bloom.soft,
                 ) {
                     Text(
@@ -1347,7 +1361,7 @@ private fun EventItemRow(
                 }
             } else {
                 val bodyText = remember(ev.content, summary, isToolUse) {
-                    if (isToolUse && summary.isNotEmpty()) TimelineEngine.afterFirstLine(ev.content) else ev.content
+                    if (isToolUse) TimelineEngine.commandBody(ev.content, toolName, summary) else ev.content
                 }
                 val showBody = !bodyMissing && !toolBodyMissing && bodyText.isNotBlank() &&
                     (!isToolUse || showBodyByDefault || bodyOpen)
@@ -1425,8 +1439,8 @@ private fun EventInlinePill(
         else -> bloom.strong
     }
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.clip(BloomShape(18.dp)).clickable(onClick = onClick),
+        shape = BloomShape(18.dp),
         color = bg,
     ) {
         Text(
@@ -1474,7 +1488,7 @@ private fun EventResultBody(
 private fun LiveThinkingRow(
     text: String,
     secs: Long,
-    shape: RoundedCornerShape,
+    shape: androidx.compose.ui.graphics.Shape,
     onOpenFile: (String) -> Unit,
     onCopied: (String) -> Unit,
 ) {
@@ -1575,7 +1589,7 @@ private fun SubAgentItem(
     )
 
     Surface(
-        shape = RoundedCornerShape(cardRadius),
+        shape = BloomShape(cardRadius),
         color = bloom.soft,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1583,7 +1597,7 @@ private fun SubAgentItem(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(BloomShape(18.dp))
                     .clickable {
                         val willOpen = !open
                         open = willOpen
@@ -1625,7 +1639,7 @@ private fun SubAgentItem(
                     if (isRunning) {
                         Surface(
                             onClick = { onCancelSubagent(sa.taskId) },
-                            shape = RoundedCornerShape(18.dp),
+                            shape = BloomShape(18.dp),
                             color = bloom.pane,
                         ) {
                             Text(
@@ -1657,7 +1671,7 @@ private fun SubAgentItem(
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (!sa.prompt.isNullOrBlank()) {
-                        Surface(shape = RoundedCornerShape(14.dp), color = bloom.pane) {
+                        Surface(shape = BloomShape(14.dp), color = bloom.pane) {
                             Box(Modifier.padding(10.dp)) {
                                 CompositionLocalProvider(LocalContentColor provides bloom.ink) {
                                     MarkdownView(
@@ -1696,7 +1710,7 @@ private fun SubAgentItem(
                         )
                     }
                     if (!sa.summary.isNullOrBlank()) {
-                        Surface(shape = RoundedCornerShape(14.dp), color = bloom.pane) {
+                        Surface(shape = BloomShape(14.dp), color = bloom.pane) {
                             Box(Modifier.padding(10.dp)) {
                                 CompositionLocalProvider(LocalContentColor provides bloom.ink) {
                                     MarkdownView(
@@ -1733,7 +1747,7 @@ private fun SubAgentItem(
 @Composable
 internal fun BannerItem(
     ev: StreamEvent,
-    shape: RoundedCornerShape = RoundedCornerShape(20.dp),
+    shape: androidx.compose.ui.graphics.Shape = BloomShape(20.dp),
     onOpenFile: (String) -> Unit = {},
     onLoadDetails: () -> Unit = {},
     onCopied: (String) -> Unit = {},
@@ -1816,7 +1830,7 @@ internal fun BannerItem(
                         if (truncated) onLoadDetails()
                         open = !open
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = BloomShape(16.dp),
                     color = bloom.pane,
                 ) {
                     Text(
@@ -1841,7 +1855,7 @@ internal fun BannerItem(
 private fun PanelActionItem(
     ev: StreamEvent,
     action: String,
-    shape: RoundedCornerShape,
+    shape: androidx.compose.ui.graphics.Shape,
     workspaceNameOf: (String) -> String?,
     onOpenWorkspace: (String) -> Unit,
     onOpenFile: (String) -> Unit,
@@ -1946,7 +1960,7 @@ private fun PanelActionItem(
                         if (partial) onLoadDetails()
                         open = !open
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = BloomShape(16.dp),
                     color = bloom.pane,
                 ) {
                     Text(

@@ -10,9 +10,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.draw.blur
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -44,7 +48,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
@@ -113,7 +117,7 @@ import org.json.JSONObject
 
 internal data class PendingAttachment(val uri: Uri, val name: String)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun ChatScreen(
     state: CenterUiState,
@@ -155,7 +159,7 @@ internal fun ChatScreen(
     onToggleArchive: (WorkspaceInfo) -> Unit,
     onSetReporting: (String, Boolean) -> Unit = { _, _ -> },
     onPromoteTask: (String, String) -> Unit = { _, _ -> },
-    onSentOverlayChange: (Boolean) -> Unit = {},
+    onDrawerGesturesBlocked: (Boolean) -> Unit = {},
     onDownloadUrl: (String, String?) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
@@ -184,7 +188,7 @@ internal fun ChatScreen(
     var sending by remember { mutableStateOf(false) }
     var holdFeedback by remember { mutableStateOf<String?>(null) }
 
-    // Same-position FLIP "任意门" state (`pull.ts` + `SentMessages.tsx` + `landing.ts`)
+    // Capture the release point before measuring the destination list.
     var stageWidthPx by remember { mutableFloatStateOf(1080f) }
     var chatBounds by remember { mutableStateOf(Rect.Zero) }
     val visibleUserRects = remember(workspace?.id) { mutableStateMapOf<String, Rect>() }
@@ -222,11 +226,12 @@ internal fun ChatScreen(
         }
     }
 
-    LaunchedEffect(showSentView) {
-        onSentOverlayChange(showSentView)
-    }
-    DisposableEffect(Unit) {
-        onDispose { onSentOverlayChange(false) }
+    val drawerGesturesBlocked = showSentView || showAgentsSheet || actionTarget != null ||
+        showUpgradeSheet || (showSearchSheet && workspace?.task == true)
+    val notifyDrawer by androidx.compose.runtime.rememberUpdatedState(onDrawerGesturesBlocked)
+    DisposableEffect(drawerGesturesBlocked) {
+        notifyDrawer(drawerGesturesBlocked)
+        onDispose { if (drawerGesturesBlocked) notifyDrawer(false) }
     }
 
     val allMessages = workspace?.messages.orEmpty()
@@ -277,7 +282,8 @@ internal fun ChatScreen(
         derivedStateOf {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            last.index >= info.totalItemsCount - 2
+            isNearChatEnd(last.index, info.totalItemsCount, last.offset + last.size,
+                info.viewportEndOffset - info.afterContentPadding, with(density) { 40.dp.roundToPx() })
         }
     }
 
@@ -289,7 +295,14 @@ internal fun ChatScreen(
 
     LaunchedEffect(workspace?.id, messages.size, messages.lastOrNull()?.content?.length) {
         if (workspace != null && messages.isNotEmpty() && highlightMessageId == null && prefs.autoScroll && isAtBottom && !showSentView) {
-            listState.animateScrollToItem(messages.size - 1 + if (workspace.hasMore) 1 else 0)
+            // The final agent reply can be many viewports tall. Follow its end, never its start.
+            if (!listState.isScrollInProgress) {
+                val lastIndex = messages.lastIndex + if (workspace.hasMore) 1 else 0
+                if (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index != lastIndex) {
+                    listState.scrollToItem(lastIndex)
+                }
+                listState.scrollBy((listState.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0).toFloat() + listState.layoutInfo.afterContentPadding)
+            }
         }
     }
 
@@ -315,466 +328,472 @@ internal fun ChatScreen(
                 onDraftChange("")
                 chatViewModel.clearAfterSend()
                 composerExpanded = false
-            } else {
-                Toast.makeText(context, "发送失败，请检查网络后重试", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bloom.bg)
-            .onSizeChanged { stageWidthPx = it.width.toFloat().coerceAtLeast(1f) },
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Exact Web Bloom Two-Row Header:
-            // Row 1: `menu` + title + `.header-rail` (`view_kanban` Board, `folder_open` Files, `changes` Changes)
-            // Row 2: `.agents-chip` + (`conversation-device` OR `GitBar`) + `ReportSwitch` + `Upgrade` + `Archive`
-            BloomChatHeader(
-                state = state,
-                workspace = workspace,
-                hostLabel = host?.label,
-                hostConnected = state.connected && (host?.connected != false),
-                onOpenDrawer = onOpenDrawer,
-                onOpenAgents = { chatViewModel.setShowAgentsSheet(true) },
-                onOpenBoard = { pid -> onOpenBoard(pid) },
-                onOpenFiles = { wsId -> onOpenFiles(wsId, null, 0) },
-                onOpenChanges = { wsId -> onOpenFiles(wsId, null, 1) },
-                onOpenDevices = onOpenSurfaces,
-                onTaskSearch = { showSearchSheet = true },
-                onToggleReporting = { reports -> workspace?.let { onSetReporting(it.id, reports) } },
-                onUpgrade = { showUpgradeSheet = true },
-                onArchive = { workspace?.let(onToggleArchive) },
+    var portalActive by remember(workspace?.id) { mutableStateOf(false) }
+    var returning by remember(workspace?.id) { mutableStateOf<String?>(null) }
+    val blurRadius by androidx.compose.animation.core.animateDpAsState(
+        if (showAgentsSheet) 14.dp else 0.dp, tween(240, easing = BloomEase), label = "session_backdrop")
+    SharedTransitionLayout(Modifier.fillMaxSize().blur(blurRadius)) {
+        @Composable
+        fun bubbleTransition(id: String, destination: Boolean): Modifier {
+            val showDestination = portalActive && returning != id
+            return Modifier.sharedElementWithCallerManagedVisibility(
+                rememberSharedContentState(workspace?.id to id), visible = destination == showDestination,
+                boundsTransform = BoundsTransform { _, _ ->
+                    tween(if (returning == id) 310 else 460,
+                        easing = androidx.compose.animation.core.CubicBezierEasing(0.18f, 0.74f, 0.25f, 1f))
+                },
             )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bloom.bg)
+                .onSizeChanged { stageWidthPx = it.width.toFloat().coerceAtLeast(1f) },
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Exact Web Bloom Two-Row Header:
+                // Row 1: `menu` + title + `.header-rail` (`view_kanban` Board, `folder_open` Files, `changes` Changes)
+                // Row 2: `.agents-chip` + (`conversation-device` OR `GitBar`) + `ReportSwitch` + `Upgrade` + `Archive`
+                BloomChatHeader(
+                    state = state,
+                    workspace = workspace,
+                    hostLabel = host?.label,
+                    hostConnected = state.connected && (host?.connected != false),
+                    onOpenDrawer = onOpenDrawer,
+                    member = filteredAgent?.name,
+                    onOpenAgents = { chatViewModel.setShowAgentsSheet(true) },
+                    onOpenBoard = { pid -> onOpenBoard(pid) },
+                    onOpenFiles = { wsId -> onOpenFiles(wsId, null, 0) },
+                    onOpenChanges = { wsId -> onOpenFiles(wsId, null, 1) },
+                    onOpenDevices = onOpenSurfaces,
+                    onTaskSearch = { showSearchSheet = true },
+                    onToggleReporting = { reports -> workspace?.let { onSetReporting(it.id, reports) } },
+                    onUpgrade = { showUpgradeSheet = true },
+                    onArchive = { workspace?.let(onToggleArchive) },
+                )
 
-            // Archived workspace banner (`WorkspaceUI.tsx:1196`)
-            if (workspace?.isArchived == true) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = bloom.soft,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // Archived workspace banner (`WorkspaceUI.tsx:1196`)
+                if (workspace?.isArchived == true) {
+                    Surface(
+                        shape = BloomShape(16.dp),
+                        color = bloom.soft,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                     ) {
-                        BloomArtIcon("archive", size = 16.dp, tint = bloom.dim)
-                        Text(
-                            text = "此会话已归档，发送消息即可恢复。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = bloom.dim,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Surface(
-                            onClick = { onToggleArchive(workspace) },
-                            shape = CircleShape,
-                            color = bloom.sel,
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            BloomArtIcon("archive", size = 16.dp, tint = bloom.dim)
                             Text(
-                                "恢复",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = bloom.selink,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                text = "此会话已归档，发送消息即可恢复。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = bloom.dim,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Surface(
+                                onClick = { onToggleArchive(workspace) },
+                                shape = CircleShape,
+                                color = bloom.sel,
+                            ) {
+                                Text(
+                                    "恢复",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = bloom.selink,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Signature Bloom Arched `--pane` Message Sheet (`28dp` top corners)
+                if (workspace == null) {
+                    StartEmptyStage(
+                        connected = state.connected,
+                        onNewChat = onNewChat,
+                        onNewProject = onNewProject,
+                        onOpenDrawer = onOpenDrawer,
+                    )
+                } else {
+                    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    Surface(
+                        shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
+                        color = bloom.pane,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .onGloballyPositioned { chatBounds = it.boundsInRoot() }
+                            .pointerInput(workspace.id, sentMessages.size) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (sentMessages.isEmpty()) return@awaitEachGesture
+                                    val slop = viewConfiguration.touchSlop
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var lockedLeft = false
+                                    var lastX = down.position.x
+                                    var lastTime = down.uptimeMillis
+                                    var speed = 0f
+                                    var tipY = chatBounds.top + down.position.y
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) {
+                                                if (lockedLeft) {
+                                                    val dist = swipeLeftDistancePx
+                                                    if (SentPortalMath.committed(dist, stageWidthPx, SentPortalMath.releaseSpeed(speed, lastTime, change.uptimeMillis), minFlickPx)) {
+                                                        val visibleRects = visibleUserRects.filterValues { r ->
+                                                            r.height > 0f && (chatBounds.height <= 0f || r.overlaps(chatBounds))
+                                                        }
+                                                        portalSnapshot = SentPortalSnapshot(
+                                                            fingerY = tipY,
+                                                            startPhase = SentPortalMath.pullPhase(dist, stageWidthPx),
+                                                            originRects = visibleRects,
+                                                            chatBounds = chatBounds,
+                                                        )
+                                                        chatViewModel.setShowSentOverlay(true)
+                                                    }
+                                                    swipeLeftDistancePx = 0f
+                                                }
+                                                break
+                                            }
+                                            val delta = change.positionChange()
+                                            if (!lockedLeft) {
+                                                if (change.isConsumed) break
+                                                totalDx += delta.x
+                                                totalDy += delta.y
+                                                if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                                                if (totalDx > slop) break // Leave rightward gestures to the drawer.
+                                                if (totalDx < -slop && abs(totalDx) > abs(totalDy) * 1.45f) {
+                                                    lockedLeft = true
+                                                    change.consume()
+                                                    swipeLeftDistancePx = (-totalDx - slop).coerceAtLeast(0f)
+                                                    lastX = change.position.x
+                                                    lastTime = change.uptimeMillis
+                                                    tipY = chatBounds.top + change.position.y
+                                                }
+                                            } else {
+                                                change.consume()
+                                                val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
+                                                speed = (lastX - change.position.x) / dt / density.density
+                                                lastX = change.position.x
+                                                lastTime = change.uptimeMillis
+                                                tipY = chatBounds.top + change.position.y
+                                                swipeLeftDistancePx = (swipeLeftDistancePx - delta.x).coerceAtLeast(0f)
+                                            }
+                                        }
+                                    } finally {
+                                        swipeLeftDistancePx = 0f
+                                    }
+                                }
+                            },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = composerExpanded && draftText.isEmpty() && attachments.isEmpty() && quotedMessage == null,
+                                ) { composerExpanded = false },
+                        ) {
+                            if (!workspace.messagesLoaded && messages.isEmpty()) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        CircularProgressIndicator(strokeWidth = 2.5.dp, color = bloom.accent)
+                                        Spacer(Modifier.height(10.dp))
+                                        Text("正在同步会话消息…", style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+                                    }
+                                }
+                            } else {
+                                PullToRefreshBox(
+                                    isRefreshing = refreshing,
+                                    onRefresh = {
+                                        refreshing = true
+                                        onRefreshMessages(workspace.id)
+                                        scope.launch {
+                                            delay(900L)
+                                            refreshing = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    LazyColumn(
+                                        state = listState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(
+                                            start = 17.dp,
+                                            end = 17.dp,
+                                            top = 13.dp,
+                                            bottom = navBottom + if (composerExpanded || draftText.isNotEmpty()) 112.dp else 94.dp,
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(if (prefs.compactMode) 12.dp else 13.dp),
+                                    ) {
+                                        if (workspace.hasMore) {
+                                            item(key = "load_more") {
+                                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                                    Surface(
+                                                        onClick = {
+                                                            allMessages.firstOrNull()?.timestamp?.let { onLoadOlder(workspace.id, it) }
+                                                        },
+                                                        shape = CircleShape,
+                                                        color = bloom.soft,
+                                                    ) {
+                                                        Text(
+                                                            "Load earlier messages",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = bloom.dim,
+                                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (messages.isEmpty()) {
+                                            item(key = "empty_chat") {
+                                                Box(
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 84.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Column(
+                                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    ) {
+                                                        BloomSprite(
+                                                            agentName = defaultAgent?.name ?: "Kisara",
+                                                            avatar = defaultAgent?.avatar,
+                                                            phase = resolveBloomPhase(defaultAgent),
+                                                            size = 54.dp,
+                                                        )
+                                                        Text(
+                                                            text = defaultAgent?.name ?: workspace.name,
+                                                            fontSize = 18.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = bloom.ink,
+                                                        )
+                                                        if (workspace.agents.isEmpty() && !workspace.task && !workspace.isArchived) {
+                                                            com.arteam.node.ui.components.BloomSelectPill("Add an agent to get started", true) {
+                                                                chatViewModel.setShowAgentsSheet(true)
+                                                            }
+                                                        } else Text(
+                                                            text = "Send a message to start working.",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = bloom.dim,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        itemsIndexed(messages, key = { _, it -> it.id }) { idx, msg ->
+                                            val isCompact = msg.continuesTurn(messages.getOrNull(idx - 1))
+                                            if (idx > 0 && !isCompact && !prefs.compactMode) Spacer(Modifier.height(13.dp))
+                                            when (msg.kind) {
+                                                "user" -> {
+                                                    DisposableEffect(msg.id) {
+                                                        onDispose { visibleUserRects.remove(msg.id) }
+                                                    }
+                                                    val morphCorner = lerp(7.dp, 24.dp, if (returning == null) portalSnapshot?.startPhase ?: pullPhase else 0f)
+                                                    UserMessageBubble(
+                                                        message = msg,
+                                                        agents = workspace.agents,
+                                                        imageLoader = imageLoader,
+                                                        bubbleModifier = if (msg.from == null) bubbleTransition(msg.id, false) else Modifier,
+                                                        bottomEndRadius = morphCorner,
+                                                        authorAlpha = 1f - pullPhase,
+                                                        highlight = msg.id == highlightMessageId,
+                                                        onBubbleBounds = { rect -> visibleUserRects[msg.id] = rect },
+                                                        onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
+                                                        onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                        onOpenWorkspace = onOpenWorkspace,
+                                                        onDownloadUrl = onDownloadUrl,
+                                                        onCopied = { label -> holdFeedback = label },
+                                                        onLongPressActions = { chatViewModel.setActionTarget(msg) },
+                                                    )
+                                                }
+                                                "system" -> Box(
+                                                    modifier = Modifier.graphicsLayer {
+                                                        translationX = -pullX
+                                                        alpha = pullFade
+                                                    },
+                                                ) {
+                                                    SystemMessageBanner(
+                                                        message = msg,
+                                                        onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                    )
+                                                }
+                                                else -> {
+                                                    Box(
+                                                        modifier = Modifier.graphicsLayer {
+                                                            translationX = -pullX
+                                                            alpha = pullFade
+                                                        },
+                                                    ) {
+                                                        AgentMessageCard(
+                                                            message = msg,
+                                                            agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,
+                                                            compact = isCompact,
+                                                            imageLoader = imageLoader,
+                                                            workspaceNameOf = { id ->
+                                                                state.workspaceById(id)?.name ?: state.projectById(id)?.name
+                                                            },
+                                                            highlight = msg.id == highlightMessageId,
+                                                            onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                            onOpenWorkspace = onOpenWorkspace,
+                                                            onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
+                                                            onDownloadUrl = onDownloadUrl,
+                                                            onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
+                                                            onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
+                                                            onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
+                                                            onCopied = { label -> holdFeedback = label },
+                                                            onQuote = {
+                                                                chatViewModel.setQuotedMessage(msg)
+                                                                composerExpanded = true
+                                                            },
+                                                            onLongPressActions = { chatViewModel.setActionTarget(msg) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Scroll-to-bottom circular button
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !isAtBottom && messages.isNotEmpty(),
+                                enter = scaleIn(tween(260, easing = BloomEase)) + fadeIn(tween(180)),
+                                exit = scaleOut(tween(180)) + fadeOut(tween(140)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .navigationBarsPadding()
+                                    .imePadding()
+                                    .padding(end = 20.dp, bottom = if (composerExpanded || draftText.isNotEmpty()) 94.dp else 82.dp),
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        scope.launch {
+                                            listState.scrollToItem(messages.lastIndex + if (workspace.hasMore) 1 else 0)
+                                            listState.scrollBy((listState.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0).toFloat() + listState.layoutInfo.afterContentPadding)
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = bloom.pane,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        BloomArtIcon("expand_more", size = 18.dp, tint = bloom.dim)
+                                    }
+                                }
+                            }
+
+                            // Bloom Floating Toast Pill
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = holdFeedback != null,
+                                enter = scaleIn(tween(300, easing = BloomEase), initialScale = 0.65f) + fadeIn(tween(160)),
+                                exit = scaleOut(tween(160), targetScale = 0.8f) + fadeOut(tween(140)),
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = bloom.ink,
+                                    contentColor = bloom.pane,
+                                    shadowElevation = 4.dp,
+                                ) {
+                                    Text(
+                                        text = holdFeedback.orEmpty(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+
+                            // Floating Bloom Idle FAB (long-press refreshes!) <-> Expanding `28dp` Composer Capsule
+                            ChatComposer(
+                                workspace = workspace,
+                                state = state,
+                                draft = draftText,
+                                attachments = attachments,
+                                quotedMessage = quotedMessage,
+                                memberAgent = filteredAgent,
+                                sending = sending,
+                                expanded = composerExpanded,
+                                onExpandedChange = { composerExpanded = it },
+                                onRefreshFab = {
+                                    onRefreshMessages(workspace.id)
+                                    holdFeedback = "正在刷新会话…"
+                                },
+                                onDraftChange = onDraftChange,
+                                onClearQuote = { chatViewModel.setQuotedMessage(null) },
+                                onPickImages = { imagePicker.launch(arrayOf("image/*")) },
+                                onRemoveAttachment = { chatViewModel.removeAttachment(it) },
+                                onSend = { dispatchSend(null) },
+                                onSteer = { dispatchSend("steer") },
+                                onQueue = { dispatchSend("queue") },
+                                onStop = { agentId -> onInterrupt(workspace.id, agentId) },
+                                modifier = Modifier.align(Alignment.BottomCenter),
                             )
                         }
                     }
                 }
             }
 
-            // Active `@member` filter chip
-            if (filteredAgent != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        onClick = { filteredAgentId = null },
-                        shape = CircleShape,
-                        color = bloom.sel,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("只看 @${filteredAgent.name}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = bloom.selink)
-                            BloomArtIcon("close", size = 13.dp, tint = bloom.selink)
-                        }
-                    }
-                }
-            }
-
-            // Signature Bloom Arched `--pane` Message Sheet (`28dp` top corners)
-            if (workspace == null) {
-                StartEmptyStage(
+            // Shared message transition to "任意门" Sent View (`SentMessages.tsx` + `landing.ts`)
+            if (showSentView && workspace != null) {
+                SentMessagesView(
+                    workspaceName = workspace.name,
+                    memberName = filteredAgent?.name,
+                    sentMessages = sentMessages,
+                    hasMore = workspace.hasMore,
+                    loadingOlder = workspace.loadingOlder,
                     connected = state.connected,
-                    onNewChat = onNewChat,
-                    onNewProject = onNewProject,
-                    onOpenDrawer = onOpenDrawer,
+                    portal = portalSnapshot,
+                    onReady = { portalActive = true },
+                    transition = { bubbleTransition(it, true) },
+                    imageLoader = imageLoader,
+                    agents = workspace.agents,
+                    onLoadEarlier = {
+                        allMessages.firstOrNull()?.timestamp?.let { onLoadOlder(workspace.id, it) }
+                    },
+                    onRefresh = {
+                        onRefreshMessages(workspace.id)
+                        holdFeedback = "正在刷新消息…"
+                    },
+                    onAlignChatForJump = { msgId, anchorScreenY ->
+                        val idx = messages.indexOfFirst { it.id == msgId }
+                        if (idx >= 0) {
+                            val targetItem = idx + if (workspace.hasMore) 1 else 0
+                            val desiredTopInChat = (anchorScreenY - chatBounds.top).coerceAtLeast(0f)
+                            listState.scrollToItem(targetItem, scrollOffset = (-desiredTopInChat).toInt())
+                            repeat(2) {
+                                withFrameNanos {}
+                                visibleUserRects[msgId]?.let { listState.scrollBy(it.top - anchorScreenY) }
+                            }
+                            withFrameNanos {}
+                            returning = msgId
+                        }
+                    },
+                    onDismiss = {
+                        portalActive = false
+                        returning = null
+                        chatViewModel.setShowSentOverlay(false)
+                        portalSnapshot = null
+                    },
                 )
-            } else {
-                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                Surface(
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                    color = bloom.pane,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .onGloballyPositioned { chatBounds = it.boundsInRoot() }
-                        .pointerInput(workspace.id, sentMessages.size, stageWidthPx) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                if (sentMessages.isEmpty()) return@awaitEachGesture
-                                val slop = viewConfiguration.touchSlop
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var lockedLeft = false
-                                var lastX = down.position.x
-                                var lastTime = down.uptimeMillis
-                                var speed = 0f
-                                var tipY = chatBounds.top + down.position.y
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            if (lockedLeft) {
-                                                val dist = swipeLeftDistancePx
-                                                if (SentPortalMath.committed(dist, stageWidthPx, SentPortalMath.releaseSpeed(speed, lastTime, change.uptimeMillis), minFlickPx)) {
-                                                    val visibleRects = visibleUserRects.filterValues { r ->
-                                                        r.height > 0f && (chatBounds.height <= 0f || r.overlaps(chatBounds))
-                                                    }
-                                                    portalSnapshot = SentPortalSnapshot(
-                                                        fingerY = tipY,
-                                                        startPhase = SentPortalMath.pullPhase(dist, stageWidthPx),
-                                                        originRects = visibleRects,
-                                                        chatBounds = chatBounds,
-                                                    )
-                                                    chatViewModel.setShowSentOverlay(true)
-                                                }
-                                                swipeLeftDistancePx = 0f
-                                            }
-                                            break
-                                        }
-                                        val delta = change.positionChange()
-                                        if (!lockedLeft) {
-                                            if (change.isConsumed) break
-                                            totalDx += delta.x
-                                            totalDy += delta.y
-                                            if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
-                                            if (totalDx > slop) break // Right swipe belongs to ModalNavigationDrawer!
-                                            if (totalDx < -slop && abs(totalDx) > abs(totalDy) * 1.45f) {
-                                                lockedLeft = true
-                                                change.consume()
-                                                swipeLeftDistancePx = (-totalDx - slop).coerceAtLeast(0f)
-                                                lastX = change.position.x
-                                                lastTime = change.uptimeMillis
-                                                tipY = chatBounds.top + change.position.y
-                                            }
-                                        } else {
-                                            change.consume()
-                                            val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
-                                            speed = (lastX - change.position.x) / dt / density.density
-                                            lastX = change.position.x
-                                            lastTime = change.uptimeMillis
-                                            tipY = chatBounds.top + change.position.y
-                                            swipeLeftDistancePx = (swipeLeftDistancePx - delta.x).coerceAtLeast(0f)
-                                        }
-                                    }
-                                } finally {
-                                    swipeLeftDistancePx = 0f
-                                }
-                            }
-                        },
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = composerExpanded && draftText.isEmpty() && attachments.isEmpty() && quotedMessage == null,
-                            ) { composerExpanded = false },
-                    ) {
-                        if (!workspace.messagesLoaded && messages.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    CircularProgressIndicator(strokeWidth = 2.5.dp, color = bloom.accent)
-                                    Spacer(Modifier.height(10.dp))
-                                    Text("正在同步会话消息…", style = MaterialTheme.typography.bodySmall, color = bloom.dim)
-                                }
-                            }
-                        } else {
-                            PullToRefreshBox(
-                                isRefreshing = refreshing,
-                                onRefresh = {
-                                    refreshing = true
-                                    onRefreshMessages(workspace.id)
-                                    scope.launch {
-                                        delay(900L)
-                                        refreshing = false
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                LazyColumn(
-                                    state = listState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(
-                                        start = 17.dp,
-                                        end = 17.dp,
-                                        top = 13.dp,
-                                        bottom = navBottom + if (composerExpanded || draftText.isNotEmpty()) 112.dp else 94.dp,
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(if (prefs.compactMode) 12.dp else 13.dp),
-                                ) {
-                                    if (workspace.hasMore) {
-                                        item(key = "load_more") {
-                                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                Surface(
-                                                    onClick = {
-                                                        allMessages.firstOrNull()?.timestamp?.let { onLoadOlder(workspace.id, it) }
-                                                    },
-                                                    shape = CircleShape,
-                                                    color = bloom.soft,
-                                                ) {
-                                                    Text(
-                                                        "Load earlier messages",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = bloom.dim,
-                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if (messages.isEmpty()) {
-                                        item(key = "empty_chat") {
-                                            Box(
-                                                modifier = Modifier.fillMaxWidth().padding(vertical = 84.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Column(
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                                ) {
-                                                    BloomSprite(
-                                                        agentName = defaultAgent?.name ?: "Kisara",
-                                                        avatar = defaultAgent?.avatar,
-                                                        phase = resolveBloomPhase(defaultAgent),
-                                                        size = 54.dp,
-                                                    )
-                                                    Text(
-                                                        text = defaultAgent?.name ?: workspace.name,
-                                                        fontSize = 18.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = bloom.ink,
-                                                    )
-                                                    if (workspace.agents.isEmpty() && !workspace.task && !workspace.isArchived) {
-                                                        com.arteam.node.ui.components.BloomSelectPill("Add an agent to get started", true) {
-                                                            chatViewModel.setShowAgentsSheet(true)
-                                                        }
-                                                    } else Text(
-                                                        text = "Send a message to start working.",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = bloom.dim,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    itemsIndexed(messages, key = { _, it -> it.id }) { idx, msg ->
-                                        val isCompact = msg.continuesTurn(messages.getOrNull(idx - 1))
-                                        if (idx > 0 && !isCompact && !prefs.compactMode) Spacer(Modifier.height(13.dp))
-                                        when (msg.kind) {
-                                            "user" -> {
-                                                DisposableEffect(msg.id) {
-                                                    onDispose { visibleUserRects.remove(msg.id) }
-                                                }
-                                                val morphCorner = lerp(7.dp, 24.dp, pullPhase)
-                                                UserMessageBubble(
-                                                    message = msg,
-                                                    agents = workspace.agents,
-                                                    imageLoader = imageLoader,
-                                                    bottomEndRadius = morphCorner,
-                                                    authorAlpha = 1f - pullPhase,
-                                                    highlight = msg.id == highlightMessageId,
-                                                    onBubbleBounds = { rect -> visibleUserRects[msg.id] = rect },
-                                                    onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
-                                                    onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                    onOpenWorkspace = onOpenWorkspace,
-                                                    onDownloadUrl = onDownloadUrl,
-                                                    onCopied = { label -> holdFeedback = label },
-                                                    onLongPressActions = { chatViewModel.setActionTarget(msg) },
-                                                )
-                                            }
-                                            "system" -> Box(
-                                                modifier = Modifier.graphicsLayer {
-                                                    translationX = -pullX
-                                                    alpha = pullFade
-                                                },
-                                            ) {
-                                                SystemMessageBanner(
-                                                    message = msg,
-                                                    onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                )
-                                            }
-                                            else -> {
-                                                Box(
-                                                    modifier = Modifier.graphicsLayer {
-                                                        translationX = -pullX
-                                                        alpha = pullFade
-                                                    },
-                                                ) {
-                                                    AgentMessageCard(
-                                                        message = msg,
-                                                        agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,
-                                                        compact = isCompact,
-                                                        imageLoader = imageLoader,
-                                                        workspaceNameOf = { id ->
-                                                            state.workspaceById(id)?.name ?: state.projectById(id)?.name
-                                                        },
-                                                        highlight = msg.id == highlightMessageId,
-                                                        onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                        onOpenWorkspace = onOpenWorkspace,
-                                                        onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
-                                                        onDownloadUrl = onDownloadUrl,
-                                                        onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
-                                                        onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
-                                                        onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
-                                                        onCopied = { label -> holdFeedback = label },
-                                                        onQuote = {
-                                                            chatViewModel.setQuotedMessage(msg)
-                                                            composerExpanded = true
-                                                        },
-                                                        onLongPressActions = { chatViewModel.setActionTarget(msg) },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Scroll-to-bottom circular button
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !isAtBottom && messages.isNotEmpty(),
-                            enter = scaleIn(tween(260, easing = BloomEase)) + fadeIn(tween(180)),
-                            exit = scaleOut(tween(180)) + fadeOut(tween(140)),
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .navigationBarsPadding()
-                                .imePadding()
-                                .padding(end = 20.dp, bottom = if (composerExpanded || draftText.isNotEmpty()) 94.dp else 82.dp),
-                        ) {
-                            Surface(
-                                onClick = {
-                                    scope.launch {
-                                        listState.animateScrollToItem(messages.size - 1 + if (workspace.hasMore) 1 else 0)
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = bloom.pane,
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    BloomArtIcon("expand_more", size = 18.dp, tint = bloom.dim)
-                                }
-                            }
-                        }
-
-                        // Bloom Floating Toast Pill
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = holdFeedback != null,
-                            enter = scaleIn(tween(300, easing = BloomEase), initialScale = 0.65f) + fadeIn(tween(160)),
-                            exit = scaleOut(tween(160), targetScale = 0.8f) + fadeOut(tween(140)),
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = bloom.ink,
-                                contentColor = bloom.pane,
-                                shadowElevation = 4.dp,
-                            ) {
-                                Text(
-                                    text = holdFeedback.orEmpty(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                                )
-                            }
-                        }
-
-                        // Floating Bloom Idle FAB (long-press refreshes!) <-> Expanding `28dp` Composer Capsule
-                        ChatComposer(
-                            workspace = workspace,
-                            state = state,
-                            draft = draftText,
-                            attachments = attachments,
-                            quotedMessage = quotedMessage,
-                            memberAgent = filteredAgent,
-                            sending = sending,
-                            expanded = composerExpanded,
-                            onExpandedChange = { composerExpanded = it },
-                            onRefreshFab = {
-                                onRefreshMessages(workspace.id)
-                                holdFeedback = "正在刷新会话…"
-                            },
-                            onDraftChange = onDraftChange,
-                            onClearQuote = { chatViewModel.setQuotedMessage(null) },
-                            onPickImages = { imagePicker.launch(arrayOf("image/*")) },
-                            onRemoveAttachment = { chatViewModel.removeAttachment(it) },
-                            onSend = { dispatchSend(null) },
-                            onSteer = { dispatchSend("steer") },
-                            onQueue = { dispatchSend("queue") },
-                            onStop = { agentId -> onInterrupt(workspace.id, agentId) },
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
-                    }
-                }
             }
         }
 
-        // Exact Same-Position FLIP "任意门" Sent View (`SentMessages.tsx` + `landing.ts`)
-        if (showSentView && workspace != null) {
-            SentMessagesView(
-                workspaceName = workspace.name,
-                memberName = filteredAgent?.name,
-                sentMessages = sentMessages,
-                hasMore = workspace.hasMore,
-                loadingOlder = workspace.loadingOlder,
-                connected = state.connected,
-                portal = portalSnapshot,
-                liveChatUserRects = visibleUserRects,
-                onLoadEarlier = {
-                    allMessages.firstOrNull()?.timestamp?.let { onLoadOlder(workspace.id, it) }
-                },
-                onRefresh = {
-                    onRefreshMessages(workspace.id)
-                    holdFeedback = "正在刷新消息…"
-                },
-                onAlignChatForJump = { msgId, anchorScreenY ->
-                    val idx = messages.indexOfFirst { it.id == msgId }
-                    if (idx >= 0) {
-                        val targetItem = idx + if (workspace.hasMore) 1 else 0
-                        val desiredTopInChat = (anchorScreenY - chatBounds.top).coerceAtLeast(0f)
-                        listState.scrollToItem(targetItem, scrollOffset = (-desiredTopInChat).toInt())
-                        withFrameNanos {}
-                    }
-                },
-                onDismiss = {
-                    chatViewModel.setShowSentOverlay(false)
-                    portalSnapshot = null
-                },
-            )
-        }
     }
 
     actionTarget?.let { target ->
@@ -850,6 +869,7 @@ private fun BloomChatHeader(
     hostLabel: String?,
     hostConnected: Boolean,
     onOpenDrawer: () -> Unit,
+    member: String?,
     onOpenAgents: () -> Unit,
     onOpenBoard: (String) -> Unit,
     onOpenFiles: (String) -> Unit,
@@ -865,7 +885,7 @@ private fun BloomChatHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(bloom.bg)
-            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = if (workspace != null) 8.dp else 4.dp),
+            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         // Row 1: Menu + Title + `.header-rail` (Board / Files / Changes — exact Web Bloom position!)
@@ -883,7 +903,7 @@ private fun BloomChatHeader(
                 modifier = Modifier.size(40.dp).bloomPressScale(menuInteraction, 0.90f),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    BloomArtIcon("menu", size = 22.dp, tint = bloom.ink)
+                    BloomArtIcon("menu", size = 25.dp, tint = bloom.ink)
                 }
             }
 
@@ -901,16 +921,6 @@ private fun BloomChatHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                val projName = workspace?.project
-                if (workspace != null && !projName.isNullOrBlank() && projName != workspace.name && !workspace.name.startsWith("$projName ")) {
-                    Text(
-                        text = " · $projName",
-                        fontSize = 14.sp,
-                        color = bloom.dim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
 
             // Exact `.header-rail` `--pane` pill RIGHT ON ROW 1!
@@ -921,7 +931,7 @@ private fun BloomChatHeader(
                     (hostConnected || state.taskSearch != null)
                 if (hasBoard || hasRepoPanels || searchable) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = BloomShape(16.dp),
                         color = bloom.pane,
                         modifier = Modifier.height(34.dp),
                     ) {
@@ -940,7 +950,7 @@ private fun BloomChatHeader(
                                     onClick = { onOpenBoard(pid) },
                                     modifier = Modifier.size(34.dp),
                                 ) {
-                                    BloomArtIcon("view_kanban", size = 19.dp, tint = bloom.dim)
+                                    BloomArtIcon("view_kanban", size = 20.dp, tint = bloom.strong)
                                 }
                             }
                             if (hasRepoPanels) {
@@ -948,13 +958,13 @@ private fun BloomChatHeader(
                                     onClick = { onOpenFiles(workspace.id) },
                                     modifier = Modifier.size(34.dp),
                                 ) {
-                                    BloomArtIcon("folder_open", size = 19.dp, tint = bloom.dim)
+                                    BloomArtIcon("folder_open", size = 20.dp, tint = bloom.strong)
                                 }
                                 IconButton(
                                     onClick = { onOpenChanges(workspace.id) },
                                     modifier = Modifier.size(34.dp),
                                 ) {
-                                    BloomArtIcon("changes", size = 19.dp, tint = bloom.dim)
+                                    BloomArtIcon("changes", size = 20.dp, tint = bloom.strong)
                                 }
                             }
                         }
@@ -966,21 +976,21 @@ private fun BloomChatHeader(
         // Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` | `GitBar`) + `ReportSwitch` + `Upgrade` + `Archive`
         if (workspace != null) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 // `.agents-chip` `--pane` pill with live BloomSprites
                 val agentsInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onOpenAgents,
                     interactionSource = agentsInteraction,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = BloomShape(16.dp),
                     color = bloom.pane,
-                    modifier = Modifier.widthIn(max = 142.dp).height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
+                    modifier = Modifier.widthIn(min = 42.dp, max = if (workspace.git != null) 114.dp else 145.dp).height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -989,15 +999,11 @@ private fun BloomChatHeader(
                                 agentName = ag.name,
                                 avatar = ag.avatar,
                                 phase = resolveBloomPhase(ag),
-                                size = 17.dp,
+                                size = 18.dp,
                             )
                         }
-                        val label = when {
-                            workspace.agents.isEmpty() -> "No agents"
-                            workspace.agents.size == 1 -> workspace.agents[0].model.substringAfterLast('/').ifBlank { workspace.agents[0].name }
-                            else -> "${workspace.agents.size} agents"
-                        }
-                        Text(
+                        val label = workspace.presenceLabel(member, state.connected)
+                        if (label.isNotBlank()) Text(
                             text = label,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
@@ -1012,9 +1018,9 @@ private fun BloomChatHeader(
                 if (workspace.task) {
                     Surface(
                         onClick = onOpenDevices,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = BloomShape(16.dp),
                         color = bloom.pane,
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.widthIn(max = 115.dp).height(32.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp),
@@ -1032,6 +1038,8 @@ private fun BloomChatHeader(
                         }
                     }
                 } else {
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically) {
                     workspace.git?.branch?.let { branch ->
                         Canvas(Modifier.size(14.dp)) {
                             val unit = size.minDimension / 16f
@@ -1052,17 +1060,10 @@ private fun BloomChatHeader(
                             if (g.ahead > 0) add("↑${g.ahead}")
                             if (g.behind > 0) add("↓${g.behind}")
                         }.joinToString(" ")
-                        Text(
-                            text = buildString {
-                                append(branch)
-                                if (stats.isNotEmpty()) append(" $stats")
-                            },
-                            fontSize = 11.5.sp,
-                            color = bloom.dim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
+                        Text(branch, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = bloom.dim,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (stats.isNotEmpty()) Text(stats, fontSize = 12.sp, color = bloom.dim, maxLines = 1)
+                    }
                     }
                     workspace.pr?.let { pr ->
                         val handler = LocalUriHandler.current
@@ -1078,7 +1079,7 @@ private fun BloomChatHeader(
                     }
                 }
 
-                Spacer(Modifier.weight(1f))
+                if (workspace.task) Spacer(Modifier.weight(1f))
 
                 // Worker `ReportSwitch`
                 val link = workspace.projectLink
@@ -1092,7 +1093,7 @@ private fun BloomChatHeader(
                     ) {
                         Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                text = if (reporting) "Reporting" else "Solo",
+                                text = if (reporting) "Report ✓" else "Solo",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (reporting) bloom.selink else bloom.dim,

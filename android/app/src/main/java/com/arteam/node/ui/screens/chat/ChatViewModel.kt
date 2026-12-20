@@ -41,7 +41,7 @@ internal class ChatViewModel : ViewModel() {
 
     fun addAttachments(items: List<PendingAttachment>) {
         if (items.isEmpty()) return
-        mutableUi.update { it.copy(pendingAttachments = (it.pendingAttachments + items).take(8)) }
+        mutableUi.update { it.copy(pendingAttachments = (it.pendingAttachments + items).distinctBy { file -> file.uri }.take(8)) }
     }
 
     fun removeAttachment(target: PendingAttachment) {

@@ -13,7 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,7 +43,7 @@ internal fun TaskSearchSheet(
     var selected by remember(search?.requestId) { mutableStateOf<Pair<String, SearchFile>?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss, containerColor = bloom.soft,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -176,7 +176,7 @@ internal fun TaskSearchSheet(
                         val live = target != null && source != null && target.folder in source.shares && state.connected
                         Surface(
                             enabled = live, onClick = { target?.let { onOpen(SharedFile(it, file)) } },
-                            shape = RoundedCornerShape(16.dp), color = bloom.pane,
+                            shape = BloomShape(16.dp), color = bloom.pane,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(Modifier.padding(12.dp)) {

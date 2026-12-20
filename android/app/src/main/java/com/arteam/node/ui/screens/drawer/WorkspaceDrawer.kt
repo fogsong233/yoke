@@ -37,7 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,7 +45,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -170,20 +171,20 @@ internal fun WorkspaceDrawerSheet(
         state.hostById(activeWs?.hostId)?.metrics ?: state.hosts.firstOrNull { it.connected && it.metrics != null }?.metrics
     }
 
-    ModalDrawerSheet(
-        modifier = Modifier.fillMaxHeight().widthIn(max = 368.dp),
-        drawerContainerColor = bloom.bg,
-        drawerContentColor = bloom.ink,
-        drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = bloom.bg,
+        contentColor = bloom.ink,
+        shape = BloomShape(topEnd = 28.dp, bottomEnd = 28.dp),
     ) {
-        Column(modifier = Modifier.fillMaxHeight()) {
+        Column(modifier = Modifier.fillMaxHeight().systemBarsPadding()) {
             // 1. Exact Web Bloom `.sidebar-header`: Clover mark (opens LookSheet!) + "Workspaces" + devices + settings + close
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
+                    .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 val markInteraction = remember { MutableInteractionSource() }
                 val markPressed by markInteraction.collectIsPressedAsState()
@@ -194,14 +195,14 @@ internal fun WorkspaceDrawerSheet(
                 )
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .clickable(interactionSource = markInteraction, indication = null) { onOpenAppearance() },
                     contentAlignment = Alignment.Center,
                 ) {
                     BloomArtIcon(
                         name = "mark",
-                        size = 30.dp,
+                        size = 34.dp,
                         tint = bloom.accent,
                         modifier = Modifier.rotate(markRotate),
                     )
@@ -213,8 +214,8 @@ internal fun WorkspaceDrawerSheet(
                 ) {
                     Text(
                         text = "Workspaces",
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.35).sp,
                         color = bloom.ink,
                         maxLines = 1,
@@ -258,7 +259,7 @@ internal fun WorkspaceDrawerSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(32.dp),
+                    shape = BloomShape(22.dp),
                     color = bloom.pane,
                     modifier = Modifier.weight(1f).height(46.dp),
                 ) {
@@ -270,13 +271,13 @@ internal fun WorkspaceDrawerSheet(
                         BloomArtIcon("search", size = 19.dp, tint = bloom.dim)
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (searchQuery.isEmpty()) {
-                                Text("Search messages…", style = MaterialTheme.typography.bodyMedium, color = bloom.mute)
+                                Text("Search messages…", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                             }
                             BasicTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = bloom.ink),
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink),
                                 cursorBrush = SolidColor(bloom.accent),
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -298,7 +299,7 @@ internal fun WorkspaceDrawerSheet(
                 Surface(
                     onClick = { showStartMenu = !showStartMenu },
                     interactionSource = createInteraction,
-                    shape = RoundedCornerShape(17.dp),
+                    shape = BloomShape(17.dp),
                     color = bloom.accent,
                     contentColor = bloom.on,
                     modifier = Modifier.size(46.dp).bloomPressScale(createInteraction, 0.90f),
@@ -320,21 +321,21 @@ internal fun WorkspaceDrawerSheet(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     BloomStartEntryCard(
-                        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
+                        shape = BloomShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
                         iconName = "conversation",
                         title = "New conversation",
                         subtitle = "Chat without a folder",
                         onClick = { showStartMenu = false; onNewChat(null) },
                     )
                     BloomStartEntryCard(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = BloomShape(6.dp),
                         iconName = "folder_open",
                         title = "New workspace",
                         subtitle = "Work in a folder on a device",
                         onClick = { showStartMenu = false; onNewFolder(FolderStart()) },
                     )
                     BloomStartEntryCard(
-                        shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
+                        shape = BloomShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
                         iconName = "project",
                         title = "New project",
                         subtitle = "Share a board and notes across sessions",
@@ -408,8 +409,8 @@ internal fun WorkspaceDrawerSheet(
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     // Conversations (`temporary-chats`)
                     if (conversations.isNotEmpty()) {
@@ -427,7 +428,9 @@ internal fun WorkspaceDrawerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text("Conversations", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = bloom.accent)
+                                    Text("Temporary chats", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = bloom.accent)
+                                    BloomArtIcon("expand_more", size = 16.dp, tint = bloom.accent,
+                                        modifier = Modifier.rotate(if (showConversations) 0f else -90f))
                                     if (!showConversations) {
                                         Text("${conversations.size}", fontSize = 11.sp, color = bloom.dim)
                                     }
@@ -458,12 +461,13 @@ internal fun WorkspaceDrawerSheet(
                     // Projects (`DrawerGroup` with `view_kanban` mark!)
                     if (activeProjects.isNotEmpty()) {
                         item(key = "hdr_proj") {
+                            if (conversations.isNotEmpty()) HorizontalDivider(color = bloom.rule)
                             Text(
                                 text = "Projects",
-                                style = MaterialTheme.typography.labelMedium,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = bloom.accent,
-                                modifier = Modifier.padding(start = 10.dp, top = 6.dp),
+                                modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 6.dp),
                             )
                         }
                         items(activeProjects, key = { "proj_${it.id}" }) { project ->
@@ -517,7 +521,7 @@ internal fun WorkspaceDrawerSheet(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = bloom.accent,
-                                modifier = Modifier.padding(start = 10.dp, top = 6.dp),
+                                modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 6.dp),
                             )
                         }
                         items(folderGroups, key = { "fld_${it.first().hostId}:${it.first().cwd}" }) { list ->
@@ -630,13 +634,15 @@ internal fun WorkspaceDrawerSheet(
             }
 
             // 4. Exact Unrolling Ring-to-Bar CPU / Mem / Quota `BloomUsagePanel`!
+            HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = bloom.rule)
             BloomUsagePanel(
+                hostQuota = state.hostById(activeWs?.hostId)?.quota.orEmpty(),
                 status = state.systemStatus,
                 activeMetrics = activeHostMetrics,
                 accounts = state.accounts,
                 defaultAccount = state.defaultAccount,
                 onSetDefaultAccount = onSetDefaultAccount,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
             )
         }
     }
@@ -678,10 +684,10 @@ private fun DrawerHeaderAction(iconName: String, contentDescription: String, onC
         interactionSource = interaction,
         shape = CircleShape,
         color = Color.Transparent,
-        modifier = Modifier.size(38.dp).bloomPressScale(interaction, 0.90f),
+        modifier = Modifier.size(40.dp).bloomPressScale(interaction, 0.90f),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            BloomArtIcon(iconName, size = 20.dp, tint = bloom.dim)
+            BloomArtIcon(iconName, size = 24.dp, tint = bloom.dim)
         }
     }
 }
@@ -702,24 +708,9 @@ private fun DrawerNoticeBadge(unread: Int, awaits: Boolean, onSelected: Boolean)
             }
         }
         if (awaits) {
-            Surface(shape = CircleShape, color = bloom.mix(bloom.warning, bloom.pane, 0.22f)) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = "your turn",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (onSelected) bloom.selink else bloom.warning,
-                    )
-                    BloomArtIcon(
-                        "drawer_reply",
-                        size = 11.dp,
-                        tint = if (onSelected) bloom.selink else bloom.warning,
-                    )
-                }
+            Box(Modifier.size(24.dp).clip(CircleShape).background(bloom.warning.copy(alpha = .08f)),
+                contentAlignment = Alignment.Center) {
+                BloomArtIcon("drawer_reply", size = 20.dp, tint = if (onSelected) bloom.selink else bloom.warning)
             }
         }
     }
@@ -740,7 +731,7 @@ private fun BloomConversationPill(
     val activeAgent = remember(ws.agents) {
         ws.agents.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING }
     }
-    val shape = RoundedCornerShape(22.dp)
+    val shape = BloomShape(22.dp)
     Surface(
         shape = shape,
         color = if (selected) bloom.sel else Color.Transparent,
@@ -757,14 +748,15 @@ private fun BloomConversationPill(
             ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            DrawerStatusDot(ws.isBusy, selected)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = ws.name,
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 15.sp, lineHeight = 18.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = when {
                         selected -> bloom.selink
@@ -777,7 +769,7 @@ private fun BloomConversationPill(
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        fontSize = 11.sp,
+                        fontSize = 12.5.sp, lineHeight = 16.sp,
                         color = if (selected) bloom.selink.copy(alpha = 0.72f) else bloom.dim,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -795,9 +787,9 @@ private fun BloomConversationPill(
                 if (showNotice) {
                     DrawerNoticeBadge(ws.unread, ws.awaitsUser && !selected, selected)
                 } else {
-                    val rel = formatRelativeTime(ws.sortTimestamp)
+                    val rel = drawerTime(ws.sortTimestamp)
                     if (rel.isNotEmpty()) {
-                        Text(rel, fontSize = 11.sp, color = if (selected) bloom.selink.copy(alpha = 0.65f) else bloom.mute)
+                        Text(rel, fontSize = 12.5.sp, lineHeight = 16.sp, color = if (selected) bloom.selink.copy(alpha = 0.65f) else bloom.mute)
                     }
                 }
             }
@@ -827,7 +819,7 @@ private fun BloomDrawerGroupCard(
     val bloom = LocalBloomColors.current
     val hasContent = members.isNotEmpty() || archivedMembers.isNotEmpty()
     val outerRadius by animateDpAsState(
-        targetValue = if (expanded && hasContent) 34.dp else 28.dp,
+        targetValue = if (expanded && hasContent) 28.dp else 22.dp,
         animationSpec = tween(260, easing = BloomEase),
         label = "proj_outer_r",
     )
@@ -840,7 +832,7 @@ private fun BloomDrawerGroupCard(
     val containerColor = bloom.mix(bloom.accent, bloom.bg, if (expanded) 0.12f else 0.06f)
 
     Surface(
-        shape = RoundedCornerShape(outerRadius),
+        shape = BloomShape(outerRadius),
         color = containerColor,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -848,12 +840,12 @@ private fun BloomDrawerGroupCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(BloomShape(24.dp))
                     .combinedClickable(
                         onClick = onToggle,
                         onLongClick = onLongClickHeader,
                     )
-                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
@@ -863,19 +855,19 @@ private fun BloomDrawerGroupCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = bloom.ink,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (expanded) bloom.strong else bloom.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (!expanded && workerCount > 0) {
-                            Text("$workerCount", fontSize = 11.sp, color = bloom.dim)
+                            Text("$workerCount", fontSize = 12.5.sp, lineHeight = 16.sp, color = bloom.dim)
                         }
                     }
                     if (!branch.isNullOrBlank()) {
-                        Text(branch, fontSize = 11.sp, color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(branch, fontSize = 12.5.sp, lineHeight = 16.sp, color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (busyAgent != null && !expanded) {
@@ -900,10 +892,10 @@ private fun BloomDrawerGroupCard(
                         val selected = ws.id == activeWorkspaceId
                         val isLead = ws.projectLink?.role == "lead"
                         val rowShape = when {
-                            totalVisible == 1 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
-                            idx == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
-                            idx == members.lastIndex && archivedMembers.isEmpty() -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
-                            else -> RoundedCornerShape(4.dp)
+                            totalVisible == 1 -> BloomShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
+                            idx == 0 -> BloomShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+                            idx == members.lastIndex && archivedMembers.isEmpty() -> BloomShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
+                            else -> BloomShape(4.dp)
                         }
                         val activeAgent = ws.agents.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING }
                         val rowInteraction = remember { MutableInteractionSource() }
@@ -912,7 +904,7 @@ private fun BloomDrawerGroupCard(
                             color = if (selected) bloom.sel else bloom.mix(bloom.accent, bloom.pane, 0.04f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 46.dp)
+                                .heightIn(min = 48.dp)
                                 .bloomPressScale(rowInteraction, 0.97f)
                                 .clip(rowShape)
                                 .combinedClickable(
@@ -923,13 +915,14 @@ private fun BloomDrawerGroupCard(
                                 ),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                DrawerStatusDot(ws.isBusy, selected)
                                 Text(
                                     text = ws.name,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontSize = 15.sp, lineHeight = 18.sp,
                                     fontWeight = if (selected || isLead) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (selected) bloom.selink else bloom.ink,
                                     maxLines = 1,
@@ -946,10 +939,11 @@ private fun BloomDrawerGroupCard(
                                     val showNotice = ws.unread > 0 || (ws.awaitsUser && !selected)
                                     if (showNotice) {
                                         DrawerNoticeBadge(ws.unread, ws.awaitsUser && !selected, selected)
-                                    } else {
-                                        val rel = formatRelativeTime(ws.sortTimestamp)
+                                    }
+                                    if (ws.unread == 0) {
+                                        val rel = drawerTime(ws.sortTimestamp)
                                         if (rel.isNotEmpty()) {
-                                            Text(rel, fontSize = 10.5.sp, color = if (selected) bloom.selink.copy(alpha = 0.65f) else bloom.mute)
+                                            Text(rel, fontSize = 12.5.sp, color = if (selected) bloom.selink.copy(alpha = 0.65f) else bloom.mute)
                                         }
                                     }
                                 }
@@ -971,8 +965,8 @@ private fun BloomDrawerGroupCard(
                                 archivedMembers.forEachIndexed { aIdx, ws ->
                                     val selected = ws.id == activeWorkspaceId
                                     val shape = if (aIdx == archivedMembers.lastIndex) {
-                                        RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
-                                    } else RoundedCornerShape(4.dp)
+                                        BloomShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
+                                    } else BloomShape(4.dp)
                                     Surface(
                                         shape = shape,
                                         color = if (selected) bloom.sel else bloom.mix(bloom.accent, bloom.pane, 0.02f),
@@ -1026,7 +1020,7 @@ private fun DrawerFoldRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(BloomShape(16.dp))
             .clickable(onClick = onToggle)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1068,7 +1062,7 @@ private fun DrawerWorkspaceActionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
@@ -1086,7 +1080,7 @@ private fun DrawerWorkspaceActionSheet(
             )
 
             if (link?.role == "worker") {
-                Surface(shape = RoundedCornerShape(20.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                Surface(shape = BloomShape(20.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1101,7 +1095,7 @@ private fun DrawerWorkspaceActionSheet(
             }
 
             if (confirmingDelete) {
-                Surface(shape = RoundedCornerShape(22.dp), color = bloom.mix(bloom.error, bloom.pane, 0.14f), modifier = Modifier.fillMaxWidth()) {
+                Surface(shape = BloomShape(22.dp), color = bloom.mix(bloom.error, bloom.pane, 0.14f), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("确定永久删除「${ws.name}」及其历史记录？", style = MaterialTheme.typography.bodyMedium, color = bloom.error, fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1170,7 +1164,7 @@ private fun DrawerProjectActionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
@@ -1189,7 +1183,7 @@ private fun DrawerProjectActionSheet(
 
             when {
                 renaming -> {
-                    Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                         Box(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                             BasicTextField(
                                 value = renameText,
@@ -1215,7 +1209,7 @@ private fun DrawerProjectActionSheet(
                     }
                 }
                 confirmingDelete -> {
-                    Surface(shape = RoundedCornerShape(22.dp), color = bloom.mix(bloom.error, bloom.pane, 0.14f), modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = BloomShape(22.dp), color = bloom.mix(bloom.error, bloom.pane, 0.14f), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("确定删除项目「${project.name}」及其所有会话？", style = MaterialTheme.typography.bodyMedium, color = bloom.error, fontWeight = FontWeight.SemiBold)
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1271,4 +1265,16 @@ internal suspend fun submitDrawerSearch(query: String, connected: Boolean, send:
     if (!connected || trimmed.isEmpty()) return
     delay(220L)
     send(trimmed)
+}
+
+@Composable
+private fun DrawerStatusDot(busy: Boolean, selected: Boolean) {
+    val bloom = LocalBloomColors.current
+    Box(Modifier.size(9.dp).clip(CircleShape).background(
+        if (busy) bloom.accent else (if (selected) bloom.selink else bloom.dim).copy(alpha = .42f)))
+}
+
+private fun drawerTime(timestamp: Long): String {
+    val time = formatRelativeTime(timestamp)
+    return if (time.lastOrNull() in listOf('m', 'h', 'd')) "$time ago" else time
 }

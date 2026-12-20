@@ -42,16 +42,16 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DrawerValue
+import com.arteam.node.ui.screens.drawer.BloomDrawerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
+import com.arteam.node.ui.screens.drawer.BloomDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
+import com.arteam.node.ui.theme.BloomEase
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -155,7 +155,7 @@ internal class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsState()
             val activeWorkspaceId = uiState.activeWorkspaceId
             val route = uiState.route
-            val drawerState = rememberDrawerState(DrawerValue.Closed)
+            val drawerState = remember { BloomDrawerState() }
             val snackbarHost = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 
@@ -242,10 +242,11 @@ internal class MainActivity : ComponentActivity() {
                             LaunchedEffect(activeWorkspaceId) {
                                 if (highlight?.messageFor(activeWorkspaceId) == null) highlight = null
                             }
-                            var sentOverlayOpen by remember { mutableStateOf(false) }
-                            ModalNavigationDrawer(
+                            var drawerGesturesBlocked by remember { mutableStateOf(false) }
+                            BloomDrawer(
                                 drawerState = drawerState,
-                                gesturesEnabled = route == MainRoute.Chat && !sentOverlayOpen,
+                                gesturesEnabled = route == MainRoute.Chat && !drawerGesturesBlocked &&
+                                    !showLookSheet && !uiState.showNewChat && !uiState.showNewProject,
                                 drawerContent = {
                                     WorkspaceDrawerSheet(
                                         state = centerState,
@@ -309,7 +310,7 @@ internal class MainActivity : ComponentActivity() {
                                             targetState = route,
                                             transitionSpec = {
                                                 val forward = targetState != MainRoute.Chat
-                                                (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { if (forward) it / 8 else -it / 8 }) togetherWith
+                                                (fadeIn(tween(180)) + slideInHorizontally(tween(380, easing = BloomEase)) { if (forward) it / 8 else -it / 8 }) togetherWith
                                                     (fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { if (forward) -it / 8 else it / 8 })
                                             },
                                             label = "main_route",
@@ -379,7 +380,7 @@ internal class MainActivity : ComponentActivity() {
                                                     },
                                                     onSetReporting = centerClient::setReporting,
                                                     onPromoteTask = centerClient::promoteTask,
-                                                    onSentOverlayChange = { sentOverlayOpen = it },
+                                                    onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
                                                     onDownloadUrl = { url, name ->
                                                         runCatching {
                                                             downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())

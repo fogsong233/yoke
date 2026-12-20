@@ -31,7 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -57,7 +57,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import com.arteam.node.data.media.ImageLoader
+import com.arteam.node.data.model.AgentInfo
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -146,15 +149,6 @@ private val SentFlipOpenEase = CubicBezierEasing(0.18f, 0.74f, 0.25f, 1f)
 private val SentFlipReturnEase = CubicBezierEasing(0.20f, 0.72f, 0.23f, 1f)
 private val SentClipEase = CubicBezierEasing(0.19f, 0.88f, 0.25f, 1f)
 
-/**
- * Exact Web Bloom FLIP Same-Position "任意门" Sent View (`SentMessages.tsx` + `landing.ts` + `sent.css`):
- * - Opens anchored to the EXACT screen Y of the chat user bubble under your finger (`SentPortalSnapshot`)
- *   and smoothly FLIP-morphs every visible user bubble in-place from `25/25/25/7dp` -> full-width `24dp` card!
- * - Tapping ANY sent card aligns the underlying Chat list to that exact card's screen Y, slides other sent
- *   cards out to the right, and smoothly FLIP-morphs the tapped card straight into its Chat bubble (`24dp -> 7dp`)!
- * - Bottom-right `56dp` Search FAB morphs via horizontal clip-reveal into a `28dp` `--pane` search field;
- *   long-pressing the FAB triggers refresh/load-earlier!
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SentMessagesView(
@@ -165,7 +159,10 @@ internal fun SentMessagesView(
     loadingOlder: Boolean,
     connected: Boolean,
     portal: SentPortalSnapshot?,
-    liveChatUserRects: Map<String, Rect>,
+    onReady: () -> Unit,
+    transition: @Composable (String) -> Modifier,
+    agents: List<AgentInfo>,
+    imageLoader: ImageLoader,
     onLoadEarlier: () -> Unit,
     onRefresh: () -> Unit,
     onAlignChatForJump: suspend (msgId: String, anchorScreenY: Float) -> Unit,
@@ -184,15 +181,15 @@ internal fun SentMessagesView(
     var listBounds by remember { mutableStateOf(Rect.Zero) }
     val cardRects = remember { mutableStateMapOf<String, Rect>() }
 
-    // Opening FLIP progress 0f -> 1f
+    // Only unpaired rows slide in. Matched messages use the shared overlay.
     val openProgress = remember { Animatable(if (portal != null) 0f else 1f) }
     val bgAlpha = remember { Animatable(0f) }
     val headerProgress = remember { Animatable(0f) }
     val fabProgress = remember { Animatable(0f) }
 
-    // Returning-via-tap FLIP state ("点击别的也是自然同位置的划出")
+
     var returningId by remember { mutableStateOf<String?>(null) }
-    var returningOriginRect by remember { mutableStateOf<Rect?>(null) }
+    var ready by remember { mutableStateOf(false) }
     val returnProgress = remember { Animatable(0f) }
 
     // Right-drag rubber-band back state (`pull.ts` closing)
@@ -221,28 +218,35 @@ internal fun SentMessagesView(
         else SentPortalMath.findAnchorMessageId(sentMessages.map { it.id }, portal.originRects, portal.fingerY)
     }
 
-    // Initial same-position scroll alignment + FLIP entrance choreography
+    // Align measured root coordinates, including list padding and pagination.
     LaunchedEffect(Unit) {
         val itemOffset = if (hasMore) 1 else 0
         if (portal != null && anchorId != null) {
             val idx = sentMessages.indexOfFirst { it.id == anchorId }
             val origin = portal.originRects[anchorId]
             if (idx >= 0 && origin != null) {
-                if (listBounds.top <= 0f) withFrameNanos {}
-                val listTopPx = if (listBounds.top > 0f) listBounds.top else portal.chatBounds.top
-                val desiredTopInListPx = (origin.top - listTopPx).coerceAtLeast(0f)
-                if (idx == 0 && desiredTopInListPx > 0f) {
-                    landingTopDp = with(density) { desiredTopInListPx.toDp() } + 4.dp
-                }
+                withFrameNanos {}
+                val y = origin.top - listBounds.top
+                if (idx == 0) landingTopDp = with(density) { y.coerceAtLeast(0f).toDp() }
                 if (idx == sentMessages.lastIndex) {
-                    val remainingBelowPx = (portal.chatBounds.bottom - origin.bottom).coerceAtLeast(0f)
-                    landingBottomDp = with(density) { remainingBelowPx.toDp() }.coerceAtLeast(96.dp)
+                    landingBottomDp = with(density) {
+                        (listBounds.bottom - origin.bottom).coerceAtLeast(0f).toDp()
+                    }.coerceAtLeast(96.dp)
                 }
-                listState.scrollToItem(idx + itemOffset, scrollOffset = (-desiredTopInListPx).toInt())
+                withFrameNanos {}
+                val padding = with(density) { landingTopDp.toPx() }
+                listState.scrollToItem(idx + itemOffset, (padding - y).toInt())
+                repeat(2) {
+                    withFrameNanos {}
+                    cardRects[anchorId]?.let { listState.scrollBy(it.top - origin.top) }
+                }
             }
         } else if (sentMessages.isNotEmpty()) {
             listState.scrollToItem(sentMessages.lastIndex + itemOffset)
         }
+        withFrameNanos {}
+        ready = true
+        onReady()
         launch { bgAlpha.animateTo(1f, tween(250)) }
         launch { headerProgress.animateTo(1f, tween(340, easing = SentFlipOpenEase)) }
         launch { fabProgress.animateTo(1f, tween(420, easing = BloomEase)) }
@@ -275,11 +279,12 @@ internal fun SentMessagesView(
             return
         }
         returningId = msgId
-        returningOriginRect = origin
+
         scope.launch {
-            // Step A: Align underlying Chat LazyColumn & wait one frame so fresh bubble rect is measured before FLIP!
+            // Place the destination before starting the reverse shared transition.
             onAlignChatForJump(msgId, origin.top)
-            returnProgress.animateTo(1f, tween(310, easing = SentFlipReturnEase))
+            withFrameNanos {}
+            returnProgress.animateTo(1f, tween(340, easing = SentFlipReturnEase))
             onDismiss()
         }
     }
@@ -325,14 +330,10 @@ internal fun SentMessagesView(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { viewWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .graphicsLayer {
-                translationX = overallTx
-                alpha = overallAlpha
-            }
-            .pointerInput(viewWidthPx, isReturning) {
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (isReturning || dismissingRight) return@awaitEachGesture
+                    if (returningId != null || dismissingRight) return@awaitEachGesture
                     val slop = viewConfiguration.touchSlop
                     var totalDx = 0f
                     var totalDy = 0f
@@ -382,6 +383,10 @@ internal fun SentMessagesView(
                         if (!dismissingRight) dragDistancePx = 0f
                     }
                 }
+            }
+            .graphicsLayer {
+                translationX = overallTx
+                alpha = overallAlpha
             },
     ) {
         // Backdrop `--bg` (fades in smoothly on open and fades out on jump return so Chat shows through!)
@@ -450,7 +455,7 @@ internal fun SentMessagesView(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Surface(shape = RoundedCornerShape(18.dp), color = bloom.sel) {
+                Surface(shape = BloomShape(18.dp), color = bloom.sel) {
                     Text(
                         text = "${filtered.size}",
                         fontSize = 13.sp,
@@ -476,8 +481,8 @@ internal fun SentMessagesView(
                         .fillMaxSize()
                         .onGloballyPositioned { listBounds = it.boundsInRoot() },
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
+                        start = 17.dp,
+                        end = 17.dp,
                         top = if (query.isBlank()) landingTopDp else 4.dp,
                         bottom = if (query.isBlank()) landingBottomDp else 96.dp,
                     ),
@@ -510,151 +515,34 @@ internal fun SentMessagesView(
                         DisposableEffect(msg.id) {
                             onDispose { cardRects.remove(msg.id) }
                         }
-                        val openP = openProgress.value
-                        val origin = portal?.originRects?.get(msg.id)
-                        val currentRect = cardRects[msg.id]
-                        val isTargetReturning = returningId == msg.id
-                        val isOtherLeaving = isReturning && !isTargetReturning
-
-                        // Calculate exact FLIP opening or returning transform!
-                        var tx = 0f
-                        var ty = 0f
-                        var sx = 1f
-                        var sy = 1f
-                        var cardAlpha = 1f
-                        var cornerBottomEnd = 24.dp
-
-                        if (isOtherLeaving) {
-                            // Exact `sent-others-out`: slide +28% right & fade out!
-                            tx = viewWidthPx * 0.28f * retP
-                            cardAlpha = (1f - retP * 1.15f).coerceIn(0f, 1f)
-                        } else if (isTargetReturning && returningOriginRect != null) {
-                            // Morph tapped Sent card smoothly from its own rect into its Chat bubble rect!
-                            val src = returningOriginRect!!
-                            val dst = liveChatUserRects[msg.id]
-                            if (dst != null && dst.width > 0f && dst.height > 0f && src.width > 0f && src.height > 0f) {
-                                tx = (dst.left - src.left) * retP
-                                ty = (dst.top - src.top) * retP
-                                sx = 1f + (dst.width / src.width - 1f) * retP
-                                sy = 1f + ((dst.height / src.height).coerceIn(0.4f, 1.4f) - 1f) * retP
-                                cornerBottomEnd = (24f - 17f * retP).dp
-                                cardAlpha = (1f - ((retP - 0.78f) / 0.22f).coerceIn(0f, 1f))
-                            } else {
-                                cardAlpha = (1f - retP).coerceIn(0f, 1f)
+                        val departing = isReturning && returningId != msg.id
+                        val matched = portal?.originRects?.containsKey(msg.id) == true
+                        Box(Modifier.fillMaxWidth().graphicsLayer {
+                            val slide = when {
+                                departing -> retP * 0.28f
+                                !matched -> (openProgress.value - 1f) * 0.55f
+                                else -> 0f
                             }
-                        } else if (openP < 1f && portal != null) {
-                            // Opening FLIP (`SentMessages.tsx#drawCards`)!
-                            val inv = 1f - openP
-                            if (origin != null && currentRect != null && currentRect.width > 0f && currentRect.height > 0f) {
-                                // Pinned card: morph smoothly from EXACT chat bubble rect!
-                                tx = (origin.left - currentRect.left) * inv
-                                ty = (origin.top - currentRect.top) * inv
-                                sx = 1f + (origin.width / currentRect.width - 1f) * inv
-                                sy = 1f + (min(1.6f, origin.height / currentRect.height) - 1f) * inv
-                                val startCorner = 7f + 17f * portal.startPhase
-                                cornerBottomEnd = (startCorner + (24f - startCorner) * openP).dp
-                                cardAlpha = 1f
-                            } else {
-                                // Non-pinned card: glide in from left & vertical edge with stagger!
-                                val staggerDelay = min(idx * 0.045f, 0.22f)
-                                val localP = ((openP - staggerDelay) / (1f - staggerDelay)).coerceIn(0f, 1f)
-                                val lInv = 1f - localP
-                                tx = -viewWidthPx * 0.55f * lInv
-                                ty = (if (origin != null && origin.bottom <= portal.chatBounds.top) -48f else 48f) * lInv
-                                sx = 0.88f + 0.12f * localP
-                                sy = 0.90f + 0.10f * localP
-                                cardAlpha = localP
+                            translationX = viewWidthPx * slide
+                            alpha = when {
+                                !ready -> 0f
+                                departing -> 1f - retP
+                                else -> 1f
                             }
-                        }
-
-                        val cardShape = RoundedCornerShape(
-                            topStart = 24.dp,
-                            topEnd = 24.dp,
-                            bottomStart = 24.dp,
-                            bottomEnd = cornerBottomEnd,
-                        )
-                        val cardInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = { triggerJumpToCard(msg.id) },
-                            interactionSource = cardInteraction,
-                            shape = cardShape,
-                            color = bloom.sel,
-                            contentColor = bloom.selink,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onGloballyPositioned { coords -> cardRects[msg.id] = coords.boundsInRoot() }
-                                .graphicsLayer {
-                                    transformOrigin = TransformOrigin(0f, 0f)
-                                    translationX = tx
-                                    translationY = ty
-                                    scaleX = sx
-                                    scaleY = sy
-                                    alpha = cardAlpha
-                                }
-                                .bloomPressScale(cardInteraction, 0.98f),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(start = 17.dp, end = 17.dp, top = 14.dp, bottom = 11.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                // Quoted / forwarded preview bar (`sent-quote`)
-                                msg.forwardRef?.let { fwd ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(3.dp)
-                                                .height(28.dp)
-                                                .clip(CircleShape)
-                                                .background(bloom.accent),
-                                        )
-                                        Spacer(Modifier.width(9.dp))
-                                        Text(
-                                            text = highlightMatch(fwd.preview, query, bloom.accent, bloom.on),
-                                            fontSize = 12.5.sp,
-                                            color = bloom.selink.copy(alpha = 0.85f),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if (msg.content.isNotBlank()) {
-                                    Text(
-                                        text = highlightMatch(msg.content, query, bloom.accent, bloom.on),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = bloom.selink,
-                                        maxLines = 5,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (msg.images.isNotEmpty()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        BloomArtIcon("attach", size = 15.dp, tint = bloom.strong)
-                                        Text(
-                                            text = msg.images.joinToString(", ") { it.name },
-                                            fontSize = 12.sp,
-                                            color = bloom.strong,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = buildString {
-                                        if (msg.status == MessageStatus.QUEUED) append("Queued · ")
-                                        append(formatDate(msg.timestamp))
-                                    },
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = bloom.strong,
-                                    modifier = Modifier.align(Alignment.End),
-                                )
-                            }
+                        }) {
+                            val tail = 7f + 17f * (portal?.startPhase ?: 1f)
+                            UserMessageBubble(
+                                message = msg, agents = agents, imageLoader = imageLoader,
+                                onCancelQueued = {}, onDownloadUrl = { _, _ -> }, onCopied = {},
+                                onLongPressActions = {}, sentQuery = query,
+                                bottomEndRadius = (tail + (24f - tail) * openProgress.value).dp,
+                                onBubbleBounds = { cardRects[msg.id] = it },
+                                bubbleModifier = transition(msg.id),
+                            )
+                            Box(Modifier.matchParentSize().clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { triggerJumpToCard(msg.id) })
                         }
                     }
                 }
@@ -676,7 +564,7 @@ internal fun SentMessagesView(
             // Horizontal right-to-left clip-reveal `.sent-field` (`clip-path: inset(0 0 0 calc(100% - 56px) round 28px)`)
             if (searchReveal > 0.01f) {
                 Surface(
-                    shape = RoundedCornerShape(28.dp),
+                    shape = BloomShape(28.dp),
                     color = bloom.pane,
                     shadowElevation = 6.dp,
                     border = if (searchFocused) BorderStroke(2.dp, bloom.accent) else null,
@@ -773,7 +661,7 @@ internal fun SentMessagesView(
     }
 }
 
-private fun highlightMatch(
+internal fun highlightMatch(
     text: String,
     rawQuery: String,
     markBg: Color,

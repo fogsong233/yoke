@@ -104,6 +104,23 @@ fun generateIconResources(res: File, names: List<String>) {
     )
 }
 
+val bloomFontRes = layout.buildDirectory.dir("generated/bloomFont/res")
+val generateBloomFont = tasks.register("generateBloomFont") {
+    val source = rootProject.file("../webview/src/fonts/google-sans-flex")
+    val resource = rootProject.file("google-sans-flex.txt")
+    inputs.files(source, resource)
+    outputs.dir(bloomFontRes)
+    doLast {
+        val (hash, data) = resource.readLines()
+        val digest = MessageDigest.getInstance("SHA-256").digest(source.resolve("latin.woff2").readBytes())
+        check(hash == digest.joinToString("") { "%02x".format(it) }) { "Refresh with python android/prepare-font.py" }
+        val res = bloomFontRes.get().asFile
+        res.resolve("font").mkdirs()
+        res.resolve("font/google_sans_flex.ttf").writeBytes(Base64.getDecoder().decode(data))
+        source.resolve("LICENSE").copyTo(res.resolve("raw/google_sans_flex_license.txt"), overwrite = true)
+    }
+}
+
 val generateBloomIcons = tasks.register("generateBloomIcons") {
     inputs.files(iconTable, iconSources, iconFallbacks)
     outputs.dir(iconResources)
@@ -142,6 +159,7 @@ val verifyBloomIcons = tasks.register("verifyBloomIcons") {
 tasks.matching { it.name == "testDebugUnitTest" }.configureEach { dependsOn(verifyBloomIcons) }
 
 android {
+    sourceSets.getByName("main").res.srcDir(bloomFontRes)
     sourceSets.getByName("main").res.srcDir(iconResources)
     namespace = "com.arteam.node"
     compileSdk = 34
@@ -194,6 +212,7 @@ android {
         }
     }
 
+    testOptions.unitTests.isIncludeAndroidResources = true
     testOptions.unitTests.all {
         it.jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
         it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
@@ -257,4 +276,4 @@ tasks.configureEach {
     }
 }
 
-tasks.named("preBuild").configure { dependsOn(generateBloomIcons) }
+tasks.named("preBuild").configure { dependsOn(generateBloomIcons, generateBloomFont) }

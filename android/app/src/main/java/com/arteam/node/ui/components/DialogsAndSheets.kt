@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -118,7 +118,7 @@ internal fun CenterLoginScreen(
                 fontFamily = FontFamily.Monospace,
             )
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = BloomShape(28.dp),
                 color = bloom.pane,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -132,7 +132,7 @@ internal fun CenterLoginScreen(
                             onValueChange = { username = it },
                             label = { Text("用户名（自托管模式）") },
                             singleLine = true,
-                            shape = RoundedCornerShape(18.dp),
+                            shape = BloomShape(18.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -144,7 +144,7 @@ internal fun CenterLoginScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = BloomShape(18.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (!error.isNullOrBlank()) {
@@ -251,7 +251,7 @@ internal fun NewChatDialog(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
@@ -268,7 +268,7 @@ internal fun NewChatDialog(
                 fontWeight = FontWeight.SemiBold,
                 color = bloom.ink,
             )
-            Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+            Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                     if (name.isEmpty()) Text("Title (optional)", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
@@ -386,7 +386,7 @@ internal fun NewProjectDialog(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
@@ -398,7 +398,7 @@ internal fun NewProjectDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(if (folder == null) "New project" else "New workspace", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
-            Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+            Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                     if (name.isEmpty()) Text(if (folder == null) "Project name" else "Workspace name (optional)", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
@@ -419,7 +419,7 @@ internal fun NewProjectDialog(
                     }
                 }
             }
-            Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+            Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                     if (path.isEmpty()) Text("Folder path", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
@@ -444,7 +444,7 @@ internal fun NewProjectDialog(
                 state.projects.none { contains(it.hostId ?: "local", it.root) } &&
                 state.workspaces.none { it.projectLink != null && contains(it.hostId, it.cwd) }
             if (newProject) {
-                Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane) {
+                Surface(shape = BloomShape(18.dp), color = bloom.pane) {
                     Box(Modifier.fillMaxWidth().padding(14.dp)) {
                         if (projectName.isEmpty()) Text("New project name (optional)", color = bloom.mute)
                         BasicTextField(projectName, { projectName = it }, singleLine = true,
@@ -530,7 +530,7 @@ internal fun BloomLookSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
@@ -545,7 +545,11 @@ internal fun BloomLookSheet(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(24.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BloomSelectPill("Google Sans Flex", prefs.webFont) { onUpdatePrefs { it.copy(webFont = true) } }
+                BloomSelectPill("系统字体", !prefs.webFont) { onUpdatePrefs { it.copy(webFont = false) } }
+            }
+            Surface(shape = BloomShape(24.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -592,7 +596,7 @@ internal fun BloomLookSheet(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(24.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+            Surface(shape = BloomShape(24.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,

@@ -35,3 +35,21 @@ internal fun WorkspaceInfo.searchLanding(id: String, lastRequested: Long?): Sear
     if (!hasMore || before == null || (lastRequested != null && before >= lastRequested)) return SearchLanding.Missing
     return SearchLanding.Earlier(before)
 }
+
+internal fun WorkspaceInfo.presenceLabel(member: String?, connected: Boolean): String {
+    val status = when {
+        agents.isEmpty() -> "No agents"
+        !connected -> "Offline"
+        isBusy -> "Working"
+        agents.any { it.state == RunState.WAITING } -> "Waiting"
+        agents.any { it.wake != null } -> "Scheduled"
+        else -> ""
+    }
+    val extra = agents.sumOf { it.backgroundTasks.size }
+    val label = listOfNotNull(member?.let { "@$it" }, status.ifBlank { null },
+        if (extra > 0) "+$extra" else null).joinToString(" · ")
+    return label.ifBlank { project?.takeUnless { name == it || name.startsWith("$it ") }.orEmpty() }
+}
+
+internal fun isNearChatEnd(index: Int, count: Int, bottom: Int, viewportBottom: Int, tolerance: Int) =
+    index == count - 1 && bottom <= viewportBottom + tolerance

@@ -41,7 +41,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +60,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -228,7 +229,8 @@ internal fun ChatComposer(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .background(bloom.pane)
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     // `.ui-interrupts` floating cleanly above `.input-row` when busy (exact `WorkspaceUI.tsx:1487`!)
@@ -240,7 +242,7 @@ internal fun ChatComposer(
                             stops.forEach { stop ->
                                 Surface(
                                     onClick = { onStop(stop.agentId) },
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = BloomShape(16.dp),
                                     color = bloom.mix(bloom.error, bloom.pane, 0.14f),
                                 ) {
                                     Row(
@@ -280,7 +282,7 @@ internal fun ChatComposer(
                                 items(matches, key = { it.name }) { cmd ->
                                     Surface(
                                         onClick = { onDraftChange("/${cmd.name} ") },
-                                        shape = RoundedCornerShape(18.dp),
+                                        shape = BloomShape(18.dp),
                                         color = bloom.soft,
                                     ) {
                                         Text(
@@ -302,7 +304,7 @@ internal fun ChatComposer(
                             matchesMention.forEach { agent ->
                                 Surface(
                                     onClick = { onDraftChange(draft.take(at + 1) + agent.name + " ") },
-                                    shape = RoundedCornerShape(18.dp),
+                                    shape = BloomShape(18.dp),
                                     color = bloom.sel,
                                 ) {
                                     Text(
@@ -320,7 +322,7 @@ internal fun ChatComposer(
                     AnimatedVisibility(visible = quotedMessage != null) {
                         quotedMessage?.let { qm ->
                             Surface(
-                                shape = RoundedCornerShape(18.dp),
+                                shape = BloomShape(18.dp),
                                 color = bloom.soft,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -350,7 +352,7 @@ internal fun ChatComposer(
                     AnimatedVisibility(visible = attachments.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(attachments, key = { it.uri.toString() }) { att ->
-                                Surface(shape = RoundedCornerShape(16.dp), color = bloom.soft) {
+                                Surface(shape = BloomShape(16.dp), color = bloom.soft) {
                                     Row(
                                         modifier = Modifier.padding(start = 11.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -374,7 +376,7 @@ internal fun ChatComposer(
 
                     // Exact `.input-row`: `28dp` `--pane` capsule with `2dp` `--accent` focus ring
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
+                        shape = BloomShape(24.dp),
                         color = bloom.pane,
                         shadowElevation = 6.dp,
                         border = BorderStroke(
@@ -386,13 +388,13 @@ internal fun ChatComposer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                .heightIn(min = 54.dp)
+                                .padding(horizontal = 3.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.Bottom,
                         ) {
                             if (!workspace.task) {
-                                IconButton(onClick = onPickImages, modifier = Modifier.size(42.dp)) {
-                                    BloomArtIcon("attach", size = 21.dp, tint = bloom.dim)
+                                IconButton(onClick = onPickImages, modifier = Modifier.size(44.dp)) {
+                                    BloomArtIcon("attach", size = 24.dp, tint = bloom.dim)
                                 }
                             } else {
                                 Spacer(Modifier.width(10.dp))
@@ -400,7 +402,7 @@ internal fun ChatComposer(
 
                             if (memberAgent != null) {
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = BloomShape(12.dp),
                                     color = bloom.sel,
                                     modifier = Modifier.padding(end = 6.dp, bottom = 8.dp),
                                 ) {
@@ -417,8 +419,8 @@ internal fun ChatComposer(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 42.dp, max = 144.dp)
-                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    .heightIn(min = 44.dp, max = 144.dp)
+                                    .padding(vertical = 9.dp, horizontal = 4.dp),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
                                 if (draft.isEmpty()) {
@@ -427,12 +429,12 @@ internal fun ChatComposer(
                                         targetAgent != null -> "${if (busy) "To" else "Message"} ${targetAgent.name}"
                                         else -> "Message, or / for commands"
                                     }
-                                    Text(hint, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                                    Text(hint, maxLines = 1, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp), color = bloom.mute)
                                 }
                                 BasicTextField(
                                     value = draft,
                                     onValueChange = onDraftChange,
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink),
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontSize = 16.sp),
                                     cursorBrush = SolidColor(bloom.accent),
                                     maxLines = 6,
                                     modifier = Modifier
@@ -468,12 +470,12 @@ internal fun ChatComposer(
                             // Primary Send / Steer circle (`Art.tsx#send` with `bloom-sprout`)
                             val canSend = hasContent && !sending
                             val primaryScale by animateFloatAsState(
-                                targetValue = if (canSend) 1f else 0.86f,
+                                targetValue = if (canSend) 1f else 0.94f,
                                 animationSpec = tween(320, easing = BloomEase),
                                 label = "bloom_primary_scale",
                             )
                             val primaryRotate by animateFloatAsState(
-                                targetValue = if (canSend) 0f else -24f,
+                                targetValue = if (canSend) -8f else 0f,
                                 animationSpec = tween(320, easing = BloomEase),
                                 label = "bloom_primary_rot",
                             )
@@ -483,7 +485,7 @@ internal fun ChatComposer(
                                 enabled = canSend,
                                 interactionSource = sendInteraction,
                                 shape = CircleShape,
-                                color = if (canSend) bloom.accent else bloom.soft,
+                                color = if (canSend) bloom.accent else Color.Transparent,
                                 modifier = Modifier
                                     .size(44.dp)
                                     .graphicsLayer {
@@ -496,7 +498,7 @@ internal fun ChatComposer(
                                 Box(contentAlignment = Alignment.Center) {
                                     BloomArtIcon(
                                         name = "send",
-                                        size = 20.dp,
+                                        size = 24.dp,
                                         tint = if (canSend) bloom.on else bloom.mute,
                                     )
                                 }

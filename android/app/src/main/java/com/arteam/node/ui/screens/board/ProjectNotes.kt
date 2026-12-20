@@ -3,7 +3,7 @@ package com.arteam.node.ui.screens.board
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -91,7 +91,7 @@ private fun NoteBranch(
                 key(child) {
                     var expanded by remember { mutableStateOf(expandNoteFolder(child)) }
                     Surface(
-                        shape = RoundedCornerShape(14.dp), color = colors.pane, modifier = Modifier.fillMaxWidth(),
+                        shape = BloomShape(14.dp), color = colors.pane, modifier = Modifier.fillMaxWidth(),
                         onClick = { if (entry.isDir) expanded = !expanded else select(child) },
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,

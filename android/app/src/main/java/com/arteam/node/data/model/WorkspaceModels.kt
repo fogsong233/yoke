@@ -637,5 +637,8 @@ internal data class GitChangesResult(
     val against: String,
     val files: List<GitChangedFile>,
     val truncated: Boolean = false,
+    val top: String = "",
+    val branch: String? = null,
+    val base: String? = null,
 )
 

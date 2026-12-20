@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -206,6 +206,7 @@ internal fun BloomUnrollingUsageGauge(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BloomUsagePanel(
+    hostQuota: List<QuotaEntry> = emptyList(),
     status: SystemStatus?,
     activeMetrics: DeviceMetrics?,
     accounts: List<String>,
@@ -226,7 +227,7 @@ internal fun BloomUsagePanel(
         label = "usage_chev",
     )
 
-    val quota = status?.quota.orEmpty()
+    val quota = hostQuota.ifEmpty { status?.quota.orEmpty() }
     val limits = remember(quota) { orderedQuotaLimits(quota) }
     val peak = limits.firstOrNull()
     val remaining = remember(limits) { limits.drop(1) }
@@ -239,8 +240,8 @@ internal fun BloomUsagePanel(
     if (!hasMetrics && peak == null && accounts.isEmpty()) return
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = bloom.pane,
+        shape = BloomShape(24.dp),
+        color = if (expanded) bloom.pane else bloom.bg,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -248,9 +249,9 @@ internal fun BloomUsagePanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(BloomShape(24.dp))
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!expanded) {
@@ -276,7 +277,7 @@ internal fun BloomUsagePanel(
                         }
                         if (peak != null) {
                             CompactRingStat(
-                                label = "${peak.account.take(6)} ${peak.period}",
+                                label = peak.account,
                                 pct = (peak.utilization * 100f).roundToInt(),
                                 unroll = unroll,
                                 modifier = Modifier.weight(1.2f),
@@ -433,11 +434,10 @@ private fun CompactRingStat(
             modifier = Modifier.width(26.dp),
         )
         Column {
-            Text(label, fontSize = 10.5.sp, color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, fontSize = 12.sp, color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "$pct%",
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                fontSize = 14.sp, lineHeight = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = bloom.ink,
             )
@@ -461,8 +461,7 @@ private fun ExpandedUsageStatRow(
             }
             Text(
                 text = "$pct%",
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                fontSize = 14.sp, lineHeight = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = quotaColor(pct, bloom),
             )

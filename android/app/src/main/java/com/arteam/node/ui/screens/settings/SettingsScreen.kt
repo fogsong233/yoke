@@ -545,6 +545,12 @@ private fun AppearanceSettingsPage(
 
             SettingsSectionHeader("阅读与交互")
             SettingsGroupCard {
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Tune, title = "网页字体",
+                    summary = if (prefs.webFont) "Google Sans Flex · Bloom" else "系统字体",
+                    checked = prefs.webFont, onCheckedChange = { enabled -> onUpdate { it.copy(webFont = enabled) } },
+                )
+                SettingsDivider()
                 SettingsSliderRow(
                     icon = Icons.Rounded.Tune,
                     title = "阅读字号",

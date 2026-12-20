@@ -93,3 +93,9 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 | `node_sync_ack`                      | 已持久化的 `msgId`、`seq`                     | `result.acknowledged`                                                                  |
 
 Center 和同机网页都可在 `node_sync_available` 或重连时按序拉取 outbox。Center 持久化消息后按 `msgId`、`seq` 发送确认，未确认的记录会在下次拉取时重放。
+
+## Bloom 外观与渲染测试
+
+默认使用网页的 Google Sans Flex 拉丁字形，其他文字由系统字体回退。外观面板和设置页都可以切回系统字体。离线构建从 `google-sans-flex.txt` 生成 Android 字体资源，并校验网页字体的 SHA-256。网页字体更新后，在仓库根目录运行 `python -B android/prepare-font.py` 刷新该文件。仅刷新时需要 fontTools 和 Brotli。
+
+`BloomRenderTest` 使用 Robolectric 的原生图形模式，在 `android/app/build/reports/bloom/` 输出窄屏渲染图供检查。图片使用模拟数据，真机上的字体回退、系统栏和输入法还需单独验证。
