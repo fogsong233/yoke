@@ -8,6 +8,7 @@ import {
   type UsageStats,
 } from "../src";
 import { cursorWorker } from "../src/drivers/cursor-worker";
+import { asRecord } from "../src/rpc";
 
 const usage: UsageStats = {
   inputTokens: 11,
@@ -40,8 +41,29 @@ it("registers all native drivers with distinct capabilities and model catalogs",
     expect(driver.capabilities).toEqual(
       BUILTIN_CAPABILITIES[driver.id as keyof typeof BUILTIN_CAPABILITIES],
     );
+    expect(() =>
+      driver.open({ driver: driver.id, cwd: process.cwd(), policy: { network: "deny" } }),
+    ).toThrow("cannot enforce");
   }
   await yoke.dispose();
+});
+
+it("does not deliver a previous Cursor turn's late updates through the proxy worker", async () => {
+  const sdk = join(__dirname, "fixtures", "cursor.mjs");
+  const agent = await cursorWorker({ apiKey: "fixture" }, proxyEnv(false), undefined, sdk);
+  try {
+    const next: unknown[] = [];
+    await (await agent.send("first")).wait();
+    const second = await agent.send("second", {
+      onDelta: ({ update }) => {
+        next.push(asRecord(update).text);
+      },
+    });
+    await second.wait();
+    expect(next).toEqual(["second"]);
+  } finally {
+    await agent[Symbol.asyncDispose]();
+  }
 });
 
 it("loads each backend's persisted id and usage and round-trips private continuation state in opaque", async () => {

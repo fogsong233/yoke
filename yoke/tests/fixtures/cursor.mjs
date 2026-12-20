@@ -1,11 +1,17 @@
 export const Cursor = { configure() {} };
 
 function agent(agentId) {
+  let late;
   return {
     agentId,
     async send(input, options) {
+      late?.();
+      late = undefined;
+      if (input === "first") {
+        late = () => options.onDelta({ update: { type: "text-delta", text: "late first" } });
+      }
       options.onDelta({ update: { type: "text-delta", text: input } });
-      const tool = await options.local.customTools.echo.execute(
+      const tool = await options.local?.customTools?.echo?.execute(
         { text: input },
         { sessionId: agentId },
       );

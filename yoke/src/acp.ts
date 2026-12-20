@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { bridgeMcpServers, type McpBridge } from "./mcp";
+import { unsupportedPolicy } from "./policy";
 import { proxyEnv } from "./proxy";
 import { asRecord, errorMessage, JsonRpcClient, spawnJsonRpc, type Transport } from "./rpc";
 import { BaseTurnHandle, type Driver, type DriverLaunchOptions, type Session } from "./session";
@@ -123,6 +124,7 @@ async function attachmentContent(attachment: Attachment, signal: AbortSignal) {
 
 interface RunningTurn {
   handle: BaseTurnHandle;
+  spec: SessionSpec;
   startedAt: number;
   interrupted: boolean;
   prompting: boolean;
@@ -146,6 +148,9 @@ class AcpSession implements Session {
   private commandsList: CommandDescriptor[] = [];
   private startupCommands?: Record<string, unknown>;
   private context?: ContextUsage;
+  private configOptions: Record<string, unknown>[] = [];
+  private appliedSpec?: SessionSpec;
+  private imageSupported = false;
   private version?: string;
   private sessionId: string | null;
   private usage: UsageStats;
@@ -157,6 +162,8 @@ class AcpSession implements Session {
     private readonly launch: DriverLaunchOptions,
     snapshot?: SessionSnapshot,
   ) {
+    const policyError = unsupportedPolicy(spec.policy);
+    if (policyError) throw policyError;
     this.sessionId = snapshot?.sessionId ?? null;
     this.usage = snapshot?.usage ?? EMPTY_USAGE;
     this.opaque = snapshot?.opaque;
@@ -174,23 +181,23 @@ class AcpSession implements Session {
     return this.definition.capabilities;
   }
 
-  private start() {
+  private start(spec: SessionSpec) {
     const { command, args = [], env, connect } = this.definition;
     const options = {
       command: this.launch.executable ?? command,
       args,
-      cwd: this.spec.cwd,
-      env: proxyEnv(this.launch.proxy, { ...process.env, ...env, ...this.spec.env }),
+      cwd: spec.cwd,
+      env: proxyEnv(this.launch.proxy, { ...process.env, ...env, ...spec.env }),
     };
     return (
       connect?.(options) ?? spawnJsonRpc(options.command, args, { ...options, versioned: true })
     );
   }
 
-  private async connect(signal: AbortSignal): Promise<void> {
+  private async connect(signal: AbortSignal, spec: SessionSpec): Promise<void> {
     signal.throwIfAborted();
     this.startupCommands = undefined;
-    const transport = this.start();
+    const transport = this.start(spec);
     const rpc = new AcpConnection(transport, {
       notification: (method, params) => {
         if (this.rpc === rpc && method === "session/update") this.update(params);
@@ -216,10 +223,10 @@ class AcpSession implements Session {
       throw new Error("Unsupported ACP protocol version");
     this.version = init.agentInfo?.version;
     const advertised = init.agentCapabilities;
+    this.imageSupported = advertised?.promptCapabilities?.image === true;
     const supported = this.capabilities.mcp.filter(
       (item) => item === "stdio" || (item === "http" && advertised?.mcpCapabilities?.http === true),
     );
-    const spec = this.spec;
     this.bridge = await bridgeMcpServers(spec.mcpServers ?? {}, supported, { signal });
     const params = {
       cwd: spec.cwd,
@@ -231,7 +238,11 @@ class AcpSession implements Session {
       const method =
         this.definition.resumeMethod ??
         (advertised?.sessionCapabilities?.resume ? "session/resume" : "session/load");
-      if (method === "session/load" && advertised?.loadSession === false) {
+      if (
+        !this.definition.resumeMethod &&
+        method === "session/load" &&
+        advertised?.loadSession !== true
+      ) {
         throw new Error("ACP agent does not support session loading");
       }
       session = await rpc.request(method, { ...params, sessionId: this.sessionId }, request);
@@ -244,12 +255,27 @@ class AcpSession implements Session {
     }
     if (this.startupCommands) this.update(this.startupCommands);
     this.startupCommands = undefined;
-    const config = Array.isArray(session?.configOptions) ? session.configOptions.map(asRecord) : [];
+    this.configOptions = Array.isArray(session?.configOptions)
+      ? session.configOptions.map(asRecord)
+      : [];
+    this.appliedSpec = undefined;
+    await this.applyOptions(rpc, spec, signal);
+  }
+
+  private async applyOptions(
+    rpc: AcpConnection,
+    spec: SessionSpec,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (this.appliedSpec === spec) return;
+    const request = { signal, timeoutMs: this.definition.startupTimeoutMs ?? STARTUP_TIMEOUT };
     for (const [category, value] of [
       ["model", spec.model],
       ["thought_level", spec.effort],
     ]) {
-      const option = config.find((item) => item.category === category || item.id === category);
+      const option = this.configOptions.find(
+        (item) => item.category === category || item.id === category,
+      );
       if (value !== undefined && typeof option?.id === "string" && option.currentValue !== value) {
         await rpc.request(
           "session/set_config_option",
@@ -260,24 +286,30 @@ class AcpSession implements Session {
           },
           request,
         );
+        option.currentValue = value;
       }
     }
     signal.throwIfAborted();
+    this.appliedSpec = spec;
   }
 
   ready(): Promise<void> {
     if (this.ended) return Promise.reject(new Error("ACP session is closed"));
     if (this.opening) return this.opening;
-    if (this.rpc && !this.rpc.closed && !this.reconnect) return Promise.resolve();
-    this.reconnect = false;
+    const spec = this.turn?.spec ?? this.spec;
+    const connected =
+      this.rpc && !this.rpc.closed && (!this.reconnect || spec !== this.spec) ? this.rpc : null;
+    if (connected && this.appliedSpec === spec) return Promise.resolve();
+    if (!connected) this.reconnect = false;
     const start = async () => {
+      if (connected) return this.applyOptions(connected, spec, this.lifecycle.signal);
       if (this.rpc || this.stopping) await this.disconnect();
       if (this.ended || this.turn?.controller.signal.aborted)
         throw new Error("ACP session stopped");
       const controller = new AbortController();
       this.lifecycle = controller;
       try {
-        await this.connect(controller.signal);
+        await this.connect(controller.signal, spec);
       } catch (error) {
         await this.disconnect();
         throw error;
@@ -296,6 +328,7 @@ class AcpSession implements Session {
     this.lifecycle.abort(new Error("ACP connection stopped"));
     this.rpc?.close();
     this.rpc = undefined;
+    this.appliedSpec = undefined;
     this.process = undefined;
     this.bridge = undefined;
     this.stopping = Promise.allSettled([transport?.exited, bridge?.close()]).then(() => {
@@ -309,6 +342,7 @@ class AcpSession implements Session {
       throw new Error(this.ended ? "ACP session is closed" : "Session is busy");
     const turn: RunningTurn = {
       handle: new BaseTurnHandle(input.inputId ?? randomUUID()),
+      spec: this.spec,
       startedAt: Date.now(),
       interrupted: false,
       prompting: false,
@@ -327,7 +361,13 @@ class AcpSession implements Session {
       const signal = turn.controller.signal;
       signal.throwIfAborted();
       const attachments = input.attachments ?? [];
-      if (attachments.some((item) => !this.capabilities.attachments.includes(item.kind))) {
+      if (
+        attachments.some(
+          (item) =>
+            !this.capabilities.attachments.includes(item.kind) ||
+            (item.kind === "image" && !this.imageSupported),
+        )
+      ) {
         throw new Error("The ACP harness does not support this attachment type");
       }
       const prompt = [
@@ -353,7 +393,7 @@ class AcpSession implements Session {
         content: "",
         interrupted: turn.interrupted || result?.stopReason === "cancelled",
         context: this.context,
-        effort: this.spec.effort,
+        effort: turn.spec.effort,
       };
     } catch (error) {
       event = turn.interrupted
@@ -406,6 +446,9 @@ class AcpSession implements Session {
               ]
             : [],
         );
+    }
+    if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
+      this.configOptions = update.configOptions.map(asRecord);
     }
     if (!this.turn?.prompting || this.turn.controller.signal.aborted) return;
     const content = asRecord(update.content);
@@ -500,6 +543,8 @@ class AcpSession implements Session {
   }
 
   configure(patch: SessionPatch): ReturnType<Session["configure"]> {
+    const policyError = unsupportedPolicy(patch.policy);
+    if (policyError) return Promise.reject(policyError);
     const { goal, env, ...settings } = patch;
     this.spec = {
       ...this.spec,
@@ -507,7 +552,7 @@ class AcpSession implements Session {
       ...(goal !== undefined && { goal: goal ?? undefined }),
       ...(env !== undefined && { env: env ?? undefined }),
     };
-    this.reconnect = true;
+    if (env !== undefined || settings.systemPrompt !== undefined) this.reconnect = true;
     return Promise.resolve({ applied: "next_turn" });
   }
 

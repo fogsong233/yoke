@@ -2,6 +2,7 @@ import { Worker } from "node:worker_threads";
 import type { AgentOptions, Run, SDKAgent, SDKCustomTool, SDKJsonValue } from "@cursor/sdk";
 import type { CursorAgent, CursorRun } from "./cursor";
 import { errorMessage } from "../rpc";
+import { abortable } from "../lifetime";
 
 type SendOptions = NonNullable<Parameters<SDKAgent["send"]>[1]>;
 type Updates = Parameters<NonNullable<SendOptions["onDelta"]>>[0];
@@ -15,14 +16,14 @@ if (process.env.HTTPS_PROXY || process.env.https_proxy) {
   Cursor.configure({ local: { useHttp1ForAgent: true } });
 }
 let agent;
-let run;
+let active;
 let toolId = 0;
 const tools = new Map();
-function tool(name, args, context) {
+function tool(turn, name, args, context) {
   return new Promise((resolve, reject) => {
     const id = ++toolId;
     tools.set(id, { resolve, reject });
-    parentPort.postMessage({ tool: name, id, args, context });
+    parentPort.postMessage({ tool: name, turn, id, args, context });
   });
 }
 parentPort.on("message", async (message) => {
@@ -41,17 +42,22 @@ parentPort.on("message", async (message) => {
         value = agent.agentId;
         break;
       case "send": {
-        const options = payload.options;
+        const { options, turn } = payload;
         const customTools = options.local?.customTools;
         for (const [name, definition] of Object.entries(customTools ?? {})) {
-          definition.execute = (args, context) => tool(name, args, context);
+          definition.execute = (args, context) => tool(turn, name, args, context);
         }
-        options.onDelta = (delta) => parentPort.postMessage({ delta });
-        run = await agent.send(payload.input, options);
+        options.onDelta = (delta) => parentPort.postMessage({ turn, delta });
+        active = { turn, run: await agent.send(payload.input, options) };
         break;
       }
-      case "wait": value = await run.wait(); break;
-      case "cancel": await run.cancel(); break;
+      case "wait":
+      case "cancel": {
+        const run = active?.turn === payload.turn && active.run;
+        if (!run) throw new Error("Cursor turn is no longer active");
+        value = method === "wait" ? await run.wait() : await run.cancel();
+        break;
+      }
       case "close": await agent?.[Symbol.asyncDispose](); break;
     }
     parentPort.postMessage({ id, value });
@@ -65,6 +71,7 @@ parentPort.on("message", async (message) => {
 
 interface Reply {
   id?: number;
+  turn?: number;
   value?: unknown;
   error?: { message: string; name?: string; code?: string };
   delta?: Updates;
@@ -78,7 +85,9 @@ export async function cursorWorker(
   env: NodeJS.ProcessEnv,
   id?: string,
   sdk = require.resolve("@cursor/sdk"),
+  signal?: AbortSignal,
 ): Promise<CursorAgent> {
+  signal?.throwIfAborted();
   const worker = new Worker(WORKER, { eval: true, env, workerData: { sdk } });
   const pending = new Map<
     number,
@@ -86,8 +95,10 @@ export async function cursorWorker(
   >();
   let sequence = 0;
   let failure: Error | undefined;
-  let updates: SendOptions["onDelta"];
-  let tools: Record<string, SDKCustomTool> | undefined;
+  let nextTurn = 0;
+  let active:
+    | { id: number; updates?: SendOptions["onDelta"]; tools?: Record<string, SDKCustomTool> }
+    | undefined;
   const stopped = (error: Error) => {
     failure = error;
     for (const request of pending.values()) request.reject(error);
@@ -96,9 +107,11 @@ export async function cursorWorker(
   worker.on("error", stopped);
   worker.on("exit", (code) => stopped(new Error(`Cursor worker exited (${code})`)));
   worker.on("message", (message: Reply) => {
-    if (message.delta) void updates?.(message.delta);
+    const turn = active?.id === message.turn ? active : undefined;
+    if (message.delta) void turn?.updates?.(message.delta);
     if (message.id === undefined) return;
     if (message.tool) {
+      const tools = turn?.tools;
       const tool = tools && Object.hasOwn(tools, message.tool) ? tools[message.tool] : undefined;
       const run = async () => {
         if (!tool) throw new Error("Unknown Cursor tool");
@@ -139,13 +152,15 @@ export async function cursorWorker(
     });
   }
   try {
-    const agentId = await request<string>("open", { id, options });
+    const opening = request<string>("open", { id, options });
+    const agentId = await (signal ? abortable(opening, signal) : opening);
     return {
       agentId,
       async send(input, options): Promise<CursorRun> {
         const { onDelta, local, ...rest } = options ?? {};
-        updates = onDelta;
-        tools = local?.customTools;
+        if (active) throw new Error("Cursor already has an active turn");
+        const turn = ++nextTurn;
+        const tools = local?.customTools;
         const definitions =
           tools &&
           Object.fromEntries(
@@ -154,18 +169,28 @@ export async function cursorWorker(
               definition,
             ]),
           );
-        await request("send", {
-          input,
-          options: { ...rest, local: { ...local, customTools: definitions } },
-        });
+        const finish = () => {
+          if (active?.id === turn) active = undefined;
+        };
+        active = { id: turn, updates: onDelta, tools };
+        try {
+          await request("send", {
+            turn,
+            input,
+            options: { ...rest, local: { ...local, customTools: definitions } },
+          });
+        } catch (error) {
+          finish();
+          throw error;
+        }
         return {
-          wait: () => request<Awaited<ReturnType<Run["wait"]>>>("wait"),
-          cancel: () => request("cancel"),
+          wait: () => request<Awaited<ReturnType<Run["wait"]>>>("wait", { turn }).finally(finish),
+          cancel: () => request("cancel", { turn }),
         };
       },
       async [Symbol.asyncDispose]() {
         try {
-          await request("close");
+          await abortable(request("close"), AbortSignal.timeout(5_000));
         } finally {
           await worker.terminate();
         }

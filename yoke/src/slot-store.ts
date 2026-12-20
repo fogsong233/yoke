@@ -23,6 +23,7 @@ export interface SlotState {
   readonly current?: HarnessSlot;
   readonly previous?: HarnessSlot;
   readonly failures?: number;
+  readonly rejectedVersion?: string;
 }
 
 export function checkEntrypoint(value: string): void {
@@ -79,15 +80,16 @@ export class SlotStore {
     }
     const value: unknown = JSON.parse(file);
     if (!value || typeof value !== "object") throw new Error("Invalid harness slot metadata");
-    const { current, previous, failures } = value as SlotState;
+    const { current, previous, failures, rejectedVersion } = value as SlotState;
     if (
       (current !== undefined && !isSlot(current)) ||
       (previous !== undefined && !isSlot(previous)) ||
-      (failures !== undefined && (!Number.isSafeInteger(failures) || failures < 0))
+      (failures !== undefined && (!Number.isSafeInteger(failures) || failures < 0)) ||
+      (rejectedVersion !== undefined && typeof rejectedVersion !== "string")
     ) {
       throw new Error("Invalid harness slot metadata");
     }
-    return { current, previous, failures };
+    return { current, previous, failures, rejectedVersion };
   }
 
   save(driver: DriverId, state: SlotState): void {

@@ -45,7 +45,10 @@ export function spawnJsonRpc(
   command: string,
   args: readonly string[],
   options: ProcessOptions = {},
-): Transport {
+): Transport & { readonly exited: Promise<void> } {
+  if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command)) {
+    throw new Error("Use an executable or Node.js with its script entrypoint for Windows stdio");
+  }
   const child = spawn(command, args, {
     cwd: options.cwd,
     env: options.env,
@@ -93,10 +96,17 @@ export function spawnJsonRpc(
       resolve();
     });
   });
+  const detachOutput = () => {
+    child.stdout.destroy();
+    child.stderr.destroy();
+  };
   child.once("exit", () => {
-    if (stopping) {
-      child.stdout.destroy();
-      child.stderr.destroy();
+    if (stopping) detachOutput();
+    else {
+      // An independently running descendant may still have inherited a pipe.
+      const timer = setTimeout(detachOutput, 250);
+      timer.unref();
+      void exited.then(() => clearTimeout(timer));
     }
   });
   return {
@@ -119,7 +129,11 @@ export function spawnJsonRpc(
       if (stopping) return;
       stopping = true;
       child.stdin.end();
-      if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+      if (child.exitCode !== null || child.signalCode !== null) {
+        detachOutput();
+        return;
+      }
+      if (child.pid === undefined) return;
       child.kill("SIGTERM");
       const timer = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -138,6 +152,7 @@ interface RpcHandlers {
     signal: AbortSignal,
   ) => Promise<unknown>;
   close?: (reason: string) => void;
+  replyWhileClosing?: boolean;
 }
 
 interface RequestOptions {
@@ -160,8 +175,9 @@ export class JsonRpcClient {
     private readonly transport: Transport,
     handlers: RpcHandlers = {},
   ) {
+    let transportClosed = false;
     transport.onMessage((message) => {
-      if (this.closed !== null) return;
+      if (transportClosed || (this.closed !== null && !handlers.replyWhileClosing)) return;
       const { id, method } = message;
       if (typeof method === "string") {
         const params = asRecord(message.params);
@@ -182,6 +198,7 @@ export class JsonRpcClient {
       } else if (typeof id === "number") this.pending.get(id)?.(message);
     });
     transport.onClose((reason) => {
+      transportClosed = true;
       this.end(reason);
       handlers.close?.(reason);
     });

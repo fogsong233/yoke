@@ -141,41 +141,58 @@ function localEndpoint(name: string, source: InProcess): McpEndpoint {
 }
 
 function stdioEndpoint(source: Extract<McpServerSpec, { transport: "stdio" }>): McpEndpoint {
-  let process: ReturnType<typeof spawnJsonRpc> | undefined;
+  const processes = new Set<ReturnType<typeof spawnJsonRpc>>();
   let rpc: JsonRpcClient | undefined;
   let initialized: Promise<unknown> | undefined;
   const connect = () => {
-    process = spawnJsonRpc(source.command, source.args ?? [], {
+    const child = spawnJsonRpc(source.command, source.args ?? [], {
       cwd: source.cwd,
-      env: { ...globalThis.process.env, ...source.env },
+      env: { ...process.env, ...source.env },
       versioned: true,
     });
-    return new JsonRpcClient(process);
+    processes.add(child);
+    void child.exited.then(() => processes.delete(child));
+    return new JsonRpcClient(child);
   };
   return {
     async request(method, params, signal) {
       signal.throwIfAborted();
-      const client = (rpc ??= connect());
       if (method === "server/discover") return {};
       if (method === "initialize") {
-        initialized ??= client.request(method, params, { signal }).then((result) => {
-          client.notify("notifications/initialized");
-          return result;
-        });
+        if (rpc?.closed) {
+          rpc.close();
+          rpc = undefined;
+          initialized = undefined;
+        }
+        const client = (rpc ??= connect());
+        initialized ??= client
+          .request(method, { ...asRecord(params), capabilities: {} }, { signal })
+          .then((result) => {
+            client.notify("notifications/initialized");
+            return result;
+          })
+          .catch((error: unknown) => {
+            if (rpc === client) {
+              client.close();
+              rpc = undefined;
+              initialized = undefined;
+            }
+            throw error;
+          });
         return initialized;
       }
-      await abortable(
-        initialized ?? Promise.reject(new Error("MCP server is not initialized")),
-        signal,
-      );
+      const client = rpc;
+      if (!initialized || !client) throw new Error("MCP server is not initialized");
+      await abortable(initialized, signal);
       return client.request(method, params, {
         signal,
         cancel: (requestId) => client.notify("notifications/cancelled", { requestId }),
       });
     },
     async close() {
-      rpc?.close();
-      await process?.exited;
+      const children = [...processes];
+      for (const child of children) child.close();
+      await Promise.all(children.map((child) => child.exited));
     },
   };
 }
@@ -276,7 +293,17 @@ function httpEndpoint(source: Http): McpEndpoint {
   return {
     async request(method, params, signal) {
       if (method === "server/discover") return {};
-      if (method === "initialize") return (initialized ??= request(method, params, signal));
+      if (method === "initialize") {
+        initialized ??= request(method, { ...asRecord(params), capabilities: {} }, signal).catch(
+          (error: unknown) => {
+            initialized = undefined;
+            session = null;
+            version = undefined;
+            throw error;
+          },
+        );
+        return initialized;
+      }
       await abortable(
         initialized ?? Promise.reject(new Error("MCP server is not initialized")),
         signal,

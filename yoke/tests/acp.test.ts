@@ -149,6 +149,45 @@ it("bounds failed startup and rejects incompatible ACP handshakes", async () => 
   expect(await silent.probe()).toMatchObject({ available: false, reason: "initialize timed out" });
 });
 
+it("keeps a busy ACP turn on its original configuration and changes the next one without loading history", async () => {
+  const driver = createAcpDriver({
+    id: "fixture",
+    command: process.execPath,
+    args: [fixture],
+    env: { YOKE_FIXTURE_NO_LOAD: "1" },
+    capabilities,
+  });
+  const session = driver.open({ driver: driver.id, cwd: process.cwd(), effort: "low" });
+  cleanup.push(() => session.close());
+  const turn = session.send({ text: "hold" });
+  for await (const event of turn) if (event.kind === "text_delta") break;
+  expect(await session.configure({ effort: "high" })).toEqual({ applied: "next_turn" });
+  await session.ready?.();
+  expect(await session.interrupt()).toBe(true);
+  expect(await turn.result).toMatchObject({ interrupted: true, effort: "low" });
+  expect(await session.send({ text: "next" }).result).toMatchObject({
+    content: "default:next",
+    effort: "high",
+  });
+  const resumed = driver.resume(session.snapshot());
+  cleanup.push(() => resumed.close());
+  await expect(resumed.ready?.()).rejects.toThrow("does not support session loading");
+});
+
+it("keeps an explicit policy from silently becoming an unrestricted ACP session", async () => {
+  const driver = createAcpDriver({
+    id: "fixture",
+    command: process.execPath,
+    args: [fixture],
+    capabilities,
+  });
+  const spec = { driver: driver.id, cwd: process.cwd() };
+  expect(() => driver.open({ ...spec, policy: { filesystem: "deny" } })).toThrow("cannot enforce");
+  const session = driver.open(spec);
+  cleanup.push(() => session.close());
+  await expect(session.configure({ policy: { shell: "deny" } })).rejects.toThrow("cannot enforce");
+});
+
 it("applies defaults, per-harness overrides, and direct mode to isolated child environments", async () => {
   const drivers = ["default", "separate", "direct"].map((id) =>
     createAcpDriver({

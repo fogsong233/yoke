@@ -29,11 +29,22 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         reply(request, { protocolVersion: 99 });
         return;
       }
-      reply(request, {
-        protocolVersion: 1,
-        agentInfo: { version: release },
-        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
-      });
+      const initialize = () =>
+        reply(request, {
+          protocolVersion: 1,
+          agentInfo: { version: release },
+          agentCapabilities: {
+            ...(process.env.YOKE_FIXTURE_NO_LOAD ? {} : { loadSession: true }),
+            mcpCapabilities: { http: true },
+          },
+        });
+      if (process.env.YOKE_FIXTURE_START_GATE) {
+        const gate = setInterval(() => {
+          if (!fs.existsSync(process.env.YOKE_FIXTURE_START_GATE)) return;
+          clearInterval(gate);
+          initialize();
+        }, 15);
+      } else initialize();
       return;
     case "session/load":
       update("agent_message_chunk", { content: { type: "text", text: "past text" } });
@@ -51,6 +62,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     case "session/cancel":
       if (inFlight) {
         clearTimeout(timer);
+        clearInterval(timer);
         reply(inFlight, { stopReason: "cancelled" });
         inFlight = undefined;
       }
@@ -74,11 +86,14 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       update("tool_call_update", { toolCallId: "t", status: "completed", rawOutput: "read" });
       if (text === "hold" || text === "slow") {
         inFlight = request;
-        if (text === "slow")
-          timer = setTimeout(() => {
+        if (text === "slow") {
+          timer = setInterval(() => {
+            if (!fs.existsSync(process.env.YOKE_FIXTURE_GATE)) return;
+            clearInterval(timer);
             reply(request, { stopReason: "end_turn" });
             inFlight = undefined;
-          }, 1800);
+          }, 15);
+        }
         return;
       }
       reply(request, { stopReason: "end_turn", usage: { inputTokens: 4, outputTokens: 2 } });

@@ -18,6 +18,10 @@ export function spawnAppServer(opts: {
 }
 
 export class AppServerClient extends JsonRpcClient {
+  constructor(transport: Transport, handlers?: ConstructorParameters<typeof JsonRpcClient>[1]) {
+    super(transport, { ...handlers, replyWhileClosing: true });
+  }
+
   async initialize(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<void> {
     await this.request(
       "initialize",

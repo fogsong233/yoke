@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createReadStream, readFileSync } from "node:fs";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -35,13 +35,26 @@ afterEach(async () => {
   for (const dispose of cleanup.splice(0).reverse()) await dispose();
 });
 
-async function scenario() {
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+async function scenario(options: { smokeTimeoutMs?: number; stageTimeoutMs?: number } = {}) {
   const root = await mkdtemp(join(tmpdir(), "yoke-update-test-"));
   cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 4 }));
   const store = new SlotStore(join(root, "updates"));
   const id = "fixture";
   let version = "v1";
   let badHash = false;
+  const gate = join(root, "allow-turn-to-end");
+  const startGate = join(root, "allow-retry-to-start");
+  let retry: ReturnType<typeof deferred> | undefined;
   const smoke = vi.fn<SmokeProbe>(async ({ executable, cwd, env, signal }) => {
     expect(cwd).toContain("smoke");
     expect(env.HOME).toBe(join(cwd, "home"));
@@ -65,7 +78,8 @@ async function scenario() {
   const updater = createHarnessUpdater({
     store,
     failureThreshold: 2,
-    smokeTimeoutMs: 500,
+    smokeTimeoutMs: options.smokeTimeoutMs ?? 1_500,
+    stageTimeoutMs: options.stageTimeoutMs,
     harnesses: {
       [id]: {
         latest: () =>
@@ -89,13 +103,15 @@ async function scenario() {
     args: [fixture],
     capabilities,
     connect: ({ command, args, cwd, env }) => {
-      const settings =
-        command === process.execPath
-          ? env
-          : {
-              ...env,
-              YOKE_FIXTURE_VERSION: readFileSync(command, "utf8"),
-            };
+      const release = command === process.execPath ? undefined : readFileSync(command, "utf8");
+      const stalledRetry = release === "broken-in-session" ? retry : undefined;
+      stalledRetry?.resolve();
+      const settings = {
+        ...env,
+        YOKE_FIXTURE_GATE: gate,
+        ...(release && { YOKE_FIXTURE_VERSION: stalledRetry ? "retried" : release }),
+        ...(stalledRetry && { YOKE_FIXTURE_START_GATE: startGate }),
+      };
       return spawnJsonRpc(process.execPath, args, { cwd, env: settings, versioned: true });
     },
   });
@@ -112,6 +128,11 @@ async function scenario() {
     id,
     smoke,
     events,
+    gate,
+    pauseRetry: () => {
+      retry = deferred();
+      return { started: retry.promise, resume: () => writeFile(startGate, "open") };
+    },
     release: (next: string, corrupt = false) => {
       version = next;
       badHash = corrupt;
@@ -132,6 +153,49 @@ it("runs the default ACP smoke handshake with the staged executable and isolated
     signal: AbortSignal.timeout(2_000),
   };
   await expect(probe(context)).resolves.toBeUndefined();
+});
+
+it("starts the final version slot directly and keeps an explicit executable before the first install", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "yoke-executable-test-"));
+  cleanup.push(() => rm(cwd, { recursive: true, force: true, maxRetries: 4 }));
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(process.execPath) as AsyncIterable<Buffer>)
+    hash.update(chunk);
+  const digest = hash.digest("hex");
+  const updater = createHarnessUpdater({
+    store: new SlotStore(join(cwd, "updates")),
+    harnesses: {
+      fixture: {
+        latest: () =>
+          Promise.resolve({
+            version: "v1",
+            url: "https://fixture.invalid/standalone",
+            entrypoint: process.platform === "win32" ? "fixture.exe" : "fixture",
+            sha256: digest,
+          }),
+        download: (_, destination) => copyFile(process.execPath, destination),
+        smoke: createAcpSmokeProbe([fixture]),
+      },
+    },
+  });
+  cleanup.push(() => updater.stop());
+  const driver = createAcpDriver({
+    id: "fixture",
+    command: join(cwd, "nonexistent"),
+    args: [fixture],
+    capabilities,
+  });
+  const yoke = createYoke({ drivers: [driver], updater });
+  cleanup.push(() => yoke.dispose());
+  const session = yoke.open({ driver: driver.id, cwd }, { executable: process.execPath });
+  expect(await session.send({ text: "before" }).result).toMatchObject({
+    content: "default:before",
+  });
+  expect(await updater.apply(driver.id)).toMatchObject({ applied: true });
+  expect(
+    await yoke.open({ driver: driver.id, cwd }).send({ text: "installed" }).result,
+  ).toMatchObject({ content: "default:installed" });
+  expect(session.state().driverVersion).toBe("v1");
 });
 
 it("keeps durable slots intact on digest, smoke, and smoke-timeout failures", async () => {
@@ -191,6 +255,7 @@ it("swaps idle sessions immediately and drains a busy session while unrelated pr
   await vi.waitFor(() => expect(idle.state().driverVersion).toBe("v2"));
   expect(busy.state()).toMatchObject({ isRunning: true, driverVersion: "v1" });
   const queued = busy.send({ text: "after" });
+  await writeFile(test.gate, "complete");
   expect(await turn.result).toMatchObject({ content: "v1:slow", interrupted: false });
   expect(await update).toMatchObject({ applied: true, fromVersion: "v1", toVersion: "v2" });
   expect(await queued.result).toMatchObject({ content: "v2:after", interrupted: false });
@@ -241,4 +306,88 @@ it("rolls back persisted current after consecutive real session handshake failur
   expect(await second.send({ text: "safe" }).result).toMatchObject({ content: "v1:safe" });
   expect(new SlotStore(test.store.root).load(test.id).current?.version).toBe("v1");
   expect(await test.updater.check(test.id)).toMatchObject([{ updateAvailable: false }]);
+});
+
+it("rolls back the first managed release to the original executable after session handshakes fail", async () => {
+  const test = await scenario();
+  const first = test.open();
+  const second = test.open();
+  await Promise.all([first.ready?.(), second.ready?.()]);
+  test.release("broken-in-session");
+  expect(await test.updater.apply(test.id)).toMatchObject({ applied: false, rolledBack: true });
+  expect(test.updater.current(test.id)).toBeUndefined();
+  expect(await first.send({ text: "safe" }).result).toMatchObject({ content: "default:safe" });
+  expect(await second.send({ text: "safe" }).result).toMatchObject({ content: "default:safe" });
+  expect(await test.updater.check(test.id)).toMatchObject([{ updateAvailable: false }]);
+});
+
+it("finishes an update when an injected smoke probe ignores its deadline", async () => {
+  const test = await scenario({ smokeTimeoutMs: 30 });
+  let finish!: () => void;
+  test.smoke.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  try {
+    expect(await test.updater.apply(test.id)).toMatchObject({ applied: false });
+    expect(test.updater.current(test.id)).toBeUndefined();
+  } finally {
+    finish?.();
+  }
+});
+
+it("counts failed handshakes in their completion order", async () => {
+  const test = await scenario();
+  await test.updater.apply(test.id);
+  const first = deferred();
+  const second = deferred();
+  const third = deferred();
+  for (const pending of [second, first, third]) {
+    test.updater.track({ driver: test.id, switchVersion: () => pending.promise });
+  }
+  test.release("v2");
+  const result = test.updater.apply(test.id);
+  await vi.waitFor(() => expect(test.updater.status()[test.id]?.state).toBe("draining"));
+  first.reject(new Error("failed first"));
+  await Promise.resolve();
+  second.resolve();
+  await Promise.resolve();
+  third.reject(new Error("failed third"));
+  expect(await result).toMatchObject({ applied: true, toVersion: "v2" });
+  expect(test.store.load(test.id)).toMatchObject({ failures: 1 });
+});
+
+it("keeps a pending turn on the recovered slot when rollback races a v2 retry", async () => {
+  const test = await scenario();
+  await test.updater.apply(test.id);
+  const session = test.open();
+  await session.ready?.();
+  test.release("broken-in-session");
+  expect(await test.updater.apply(test.id)).toMatchObject({ applied: true });
+  expect(session.state().driverVersion).toBe("v1");
+  const retry = test.pauseRetry();
+  const turn = session.send({ text: "after rollback" });
+  await retry.started;
+  const rollback = test.updater.rollback(test.id);
+  await vi.waitFor(() => expect(test.updater.current(test.id)?.version).toBe("v1"));
+  await retry.resume();
+  await rollback;
+  expect(await turn.result).toMatchObject({ content: "v1:after rollback" });
+  expect(session.state().driverVersion).toBe("v1");
+});
+
+it("does not count a turn on an already connected session as a successful new handshake", async () => {
+  const test = await scenario();
+  await test.updater.apply(test.id);
+  test.release("v2");
+  await test.updater.apply(test.id);
+  const existing = test.open();
+  await existing.ready?.();
+  const slot = test.updater.current(test.id)!;
+  await test.updater.launchResult(test.id, slot, new Error("first failure"));
+  expect(await existing.send({ text: "cached" }).result).toMatchObject({ content: "v2:cached" });
+  await test.updater.launchResult(test.id, slot, new Error("second failure"));
+  expect(test.updater.current(test.id)?.version).toBe("v1");
 });

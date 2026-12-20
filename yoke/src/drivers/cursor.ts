@@ -124,6 +124,7 @@ export class CursorSession extends EventEmitter {
   private run: CursorRun | null = null;
   private launch?: NativeLaunch;
   private disposal?: Promise<void>;
+  private openingWorker?: AbortController;
   private busy = false;
   // The send whose updates and end still count; abort() clears it, and a
   // later send replaces it, so a stopped run's late deltas go nowhere.
@@ -224,6 +225,7 @@ export class CursorSession extends EventEmitter {
   abort(): void {
     this.turn = null;
     this.interruptRequested = false;
+    this.openingWorker?.abort(new Error("Cursor startup was stopped"));
     if (!this.busy) {
       this.closeAgent();
       return;
@@ -294,7 +296,13 @@ export class CursorSession extends EventEmitter {
         (this.launch?.proxy !== undefined || env.https_proxy || env.HTTPS_PROXY) &&
         !CursorSession.sdk
       ) {
-        return cursorWorker(options, env, id);
+        const controller = new AbortController();
+        this.openingWorker = controller;
+        try {
+          return await cursorWorker(options, env, id, undefined, controller.signal);
+        } finally {
+          if (this.openingWorker === controller) this.openingWorker = undefined;
+        }
       }
       const sdk = await loadSdk();
       return id ? sdk.Agent.resume(id, options) : sdk.Agent.create(options);

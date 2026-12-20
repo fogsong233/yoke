@@ -200,6 +200,7 @@ it("bridges stdio to HTTP and sends cancellation to the owned MCP subprocess", a
 
 it("bridges an HTTP MCP with streaming results to stdio and forwards its private headers", async () => {
   const methods: string[] = [];
+  let initializing = 0;
   const upstream = createServer((req, res) => {
     expect(req.headers.authorization).toBe("Bearer upstream");
     let body = "";
@@ -215,6 +216,10 @@ it("bridges an HTTP MCP with streaming results to stdio and forwards its private
         return;
       }
       if (method === "initialize") {
+        if (++initializing === 1) {
+          res.writeHead(503).end();
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" }).end(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -259,10 +264,13 @@ it("bridges an HTTP MCP with streaming results to stdio and forwards its private
   cleanup.push(() => bridge.close());
   const client = stdio(bridge.servers.remote);
   expect(await client.request("initialize")).toMatchObject({
+    error: { message: "MCP HTTP request failed (503)" },
+  });
+  expect(await client.request("initialize")).toMatchObject({
     result: { serverInfo: { name: "remote" } },
   });
   expect(await client.request("tools/call", { name: "echo" })).toMatchObject({
     result: { content: [{ text: "from HTTP" }] },
   });
-  expect(methods).toEqual(["initialize", "notifications/initialized", "tools/call"]);
+  expect(methods).toEqual(["initialize", "initialize", "notifications/initialized", "tools/call"]);
 });

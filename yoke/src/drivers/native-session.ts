@@ -3,6 +3,7 @@ import type { EventEmitter } from "node:events";
 import { z } from "zod";
 import { abortable } from "../lifetime";
 import { bridgeMcpServers, type McpBridge } from "../mcp";
+import { unsupportedPolicy } from "../policy";
 import { errorMessage } from "../rpc";
 import { BaseTurnHandle, type DriverLaunchOptions, type Session } from "../session";
 import type {
@@ -163,6 +164,7 @@ function publicEvent(event: StreamEvent): YokeEvent | undefined {
 interface NativeTurn {
   handle: BaseTurnHandle;
   signal: AbortSignal;
+  spec: SessionSpec;
 }
 
 export class NativeSession implements Session {
@@ -184,6 +186,8 @@ export class NativeSession implements Session {
     private readonly launch: DriverLaunchOptions,
     private readonly initial?: SessionSnapshot,
   ) {
+    const policyError = unsupportedPolicy(spec.policy);
+    if (policyError) throw policyError;
     this.spec = { ...spec, mcpServers: launch.mcpServers ?? spec.mcpServers };
     const restored = opaqueState.safeParse(initial?.opaque ?? {});
     if (!restored.success) throw new Error("Invalid harness state in session snapshot");
@@ -230,7 +234,8 @@ export class NativeSession implements Session {
 
   private prepare(): Promise<void> {
     if (this.closed) return Promise.reject(new Error("Session is closed"));
-    if (this.preparing && !this.reset) return this.preparing;
+    const spec = this.turn?.spec ?? this.spec;
+    if (this.preparing && (!this.reset || spec !== this.spec)) return this.preparing;
     const replace = this.reset;
     this.reset = false;
     const signal = this.lifetime.signal;
@@ -243,10 +248,10 @@ export class NativeSession implements Session {
         signal.throwIfAborted();
         this.backend = this.restore({
           ...state,
-          config: nativeConfig(this.spec, state.config.panelInstructions),
+          config: nativeConfig(spec, state.config.panelInstructions),
         });
       }
-      this.bridge = await bridgeMcpServers(this.spec.mcpServers ?? {}, this.capabilities.mcp, {
+      this.bridge = await bridgeMcpServers(spec.mcpServers ?? {}, this.capabilities.mcp, {
         signal,
       });
       signal.throwIfAborted();
@@ -254,7 +259,7 @@ export class NativeSession implements Session {
         ...this.launch,
         mcpServers: this.bridge.servers,
         startupTimeoutMs: 30_000,
-        runtimeEnv: this.spec.env,
+        runtimeEnv: spec.env,
       });
     })().catch((error: unknown) => {
       if (this.lifetime.signal === signal) this.preparing = undefined;
@@ -265,6 +270,7 @@ export class NativeSession implements Session {
 
   async ready(): Promise<void> {
     await this.prepare();
+    if (this.turn) return;
     const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30_000)]);
     signal.throwIfAborted();
     const startup = this.backend.ready?.();
@@ -281,7 +287,7 @@ export class NativeSession implements Session {
     if (this.closed || this.turn || this.backend.isRunning)
       throw new Error(this.closed ? "Session is closed" : "Session is busy");
     const handle = new BaseTurnHandle(input.inputId ?? randomUUID());
-    const turn = { handle, signal: this.lifetime.signal };
+    const turn = { handle, signal: this.lifetime.signal, spec: this.spec };
     this.turn = turn;
     const run = async () => {
       try {
@@ -341,6 +347,8 @@ export class NativeSession implements Session {
   }
 
   configure(patch: SessionPatch): ReturnType<Session["configure"]> {
+    const policyError = unsupportedPolicy(patch.policy);
+    if (policyError) return Promise.reject(policyError);
     const { env, goal, ...rest } = patch;
     this.spec = {
       ...this.spec,

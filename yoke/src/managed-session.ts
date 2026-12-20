@@ -31,6 +31,7 @@ export class ManagedSession implements Session, UpdateSession {
   private queued?: ActiveTurn;
   private switching?: Promise<void>;
   private readiness?: Promise<void>;
+  private verified?: Session;
   private closed = false;
 
   constructor(
@@ -70,12 +71,13 @@ export class ManagedSession implements Session, UpdateSession {
     if (this.switching) this.queued = turn;
     else {
       const target = this.updater.current(this.driver);
-      if (target && target.directory !== this.slot?.directory) {
+      if (target?.directory !== this.slot?.directory) {
         this.queued = turn;
         void this.switchVersion(target, 0)
           .then(
-            () => this.updater.launchResult(this.driver, target),
+            () => target && this.updater.launchResult(this.driver, target),
             (error: unknown) =>
+              target &&
               this.updater.launchResult(this.driver, target, new Error(errorMessage(error))),
           )
           .catch(() => {});
@@ -118,7 +120,8 @@ export class ManagedSession implements Session, UpdateSession {
   ready(): Promise<void> {
     if (this.readiness) return this.readiness;
     const slot = this.slot;
-    const ready = this.inner.ready?.();
+    const inner = this.inner;
+    const ready = inner.ready?.();
     if (!ready) {
       if (!slot) return Promise.resolve();
       return Promise.reject(new Error("Managed harness does not expose a startup handshake"));
@@ -126,12 +129,22 @@ export class ManagedSession implements Session, UpdateSession {
     this.readiness = ready
       .then(
         () => {
-          if (slot) void this.updater.launchResult(this.driver, slot).catch(() => {});
+          if (inner === this.inner && inner !== this.verified && !this.switching && !this.closed) {
+            this.verified = inner;
+            if (slot) void this.updater.launchResult(this.driver, slot).catch(() => {});
+          }
         },
         (reason: unknown) => {
           this.readiness = undefined;
           const error = new Error(errorMessage(reason));
-          if (slot && !this.closed && !this.active?.cancelled) {
+          if (this.verified === inner) this.verified = undefined;
+          if (
+            slot &&
+            inner === this.inner &&
+            !this.switching &&
+            !this.closed &&
+            !this.active?.cancelled
+          ) {
             void this.updater.launchResult(this.driver, slot, error).catch(() => {});
           }
           throw error;
@@ -144,13 +157,18 @@ export class ManagedSession implements Session, UpdateSession {
   }
 
   private launchFor(slot?: HarnessSlot): DriverLaunchOptions {
-    return { ...this.launch, executable: slot && this.updater.executable(this.driver, slot) };
+    return {
+      ...this.launch,
+      executable: slot ? this.updater.executable(this.driver, slot) : this.launch.executable,
+    };
   }
 
-  switchVersion(slot: HarnessSlot, drainTimeoutMs: number): Promise<void> {
-    if (this.closed || this.slot?.directory === slot.directory) return Promise.resolve();
-    if (this.switching) return this.switching.then(() => this.switchVersion(slot, drainTimeoutMs));
+  switchVersion(slot: HarnessSlot | undefined, drainTimeoutMs: number): Promise<void> {
+    const previous = this.switching;
+    const isTarget = () => this.updater.current(this.driver)?.directory === slot?.directory;
     const switcher = async () => {
+      await previous?.catch(() => {});
+      if (this.closed || this.slot?.directory === slot?.directory || !isTarget()) return;
       const deadline = Date.now() + Math.max(0, drainTimeoutMs);
       while (!this.closed && (this.active || this.inner.state().isRunning)) {
         if (Date.now() >= deadline) {
@@ -159,7 +177,7 @@ export class ManagedSession implements Session, UpdateSession {
         }
         await delay(Math.min(25, deadline - Date.now()));
       }
-      if (this.closed) return;
+      if (this.closed || !isTarget()) return;
       const old = this.inner;
       const saved = old.snapshot();
       this.unsubscribe?.();
@@ -174,7 +192,13 @@ export class ManagedSession implements Session, UpdateSession {
           throw new Error("Managed harness does not expose a startup handshake");
         await candidate.ready();
         if (this.closed) return;
-        this.slot = slot;
+        if (isTarget()) {
+          this.slot = slot;
+          this.verified = candidate;
+        } else {
+          await candidate.close();
+          if (!this.closed) this.inner = this.driverImpl.resume(saved, this.launchFor(this.slot));
+        }
       } catch (error) {
         await candidate?.close();
         if (this.closed) return;
@@ -184,13 +208,15 @@ export class ManagedSession implements Session, UpdateSession {
         if (!this.closed) this.subscribe();
       }
     };
-    this.switching = switcher().finally(() => {
+    const switching = switcher().finally(() => {
+      if (this.switching !== switching) return;
       this.switching = undefined;
       const next = this.queued;
       this.queued = undefined;
       if (next && !this.closed) this.start(next);
     });
-    return this.switching;
+    this.switching = switching;
+    return switching;
   }
 
   private subscribe(): void {
@@ -224,6 +250,7 @@ export class ManagedSession implements Session, UpdateSession {
     const active = this.active;
     if (active) active.cancelled = true;
     this.readiness = undefined;
+    this.verified = undefined;
     await this.inner.abort(reason);
     if (active) await active.handle.result;
   }

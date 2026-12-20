@@ -85,11 +85,21 @@ export class QoderSession extends EventEmitter {
   }
   async ready() {
     if (QoderSession.replay) return;
-    this.daemon ??= startQoderDaemon(this.launch);
+    const previous = this.daemon;
+    if (previous) {
+      const instance = await previous.catch(() => undefined);
+      if (instance?.state === "ready") return;
+      if (this.daemon === previous) {
+        this.daemon = undefined;
+        await instance?.stop().catch(() => {});
+      }
+    }
+    const next = (this.daemon ??= startQoderDaemon(this.launch));
     try {
-      await this.daemon;
+      const instance = await next;
+      if (instance.state !== "ready") throw new Error("Qoder daemon is not ready");
     } catch (error) {
-      this.daemon = undefined;
+      if (this.daemon === next) await this.stopped().catch(() => {});
       throw error;
     }
   }
@@ -143,6 +153,8 @@ export class QoderSession extends EventEmitter {
       }),
     );
 
+    if (abortController.signal.aborted) return;
+    if (this.daemon) await this.ready();
     if (abortController.signal.aborted) return;
     const retained = this.daemon;
     const daemon = await (retained ?? startQoderDaemon(this.launch));
