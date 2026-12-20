@@ -20,6 +20,8 @@ import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
+private class ImageSizeExceeded(limit: Int) : IOException("Response exceeds limit ($limit bytes)")
+
 internal const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
 
 /**
@@ -33,7 +35,7 @@ internal fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
         val read = stream.read(buf)
         if (read == -1) break
         total += read
-        if (total > maxBytes) throw IOException("Response exceeds limit ($maxBytes bytes)")
+        if (total > maxBytes) throw ImageSizeExceeded(maxBytes)
         out.write(buf, 0, read)
     }
     return out.toByteArray()
@@ -154,37 +156,47 @@ internal class ImageLoader(
         val gen = cacheGeneration.get()
         return withContext(Dispatchers.IO) {
             val diskFile = File(diskDir, hash(url))
-            val bytes = if (diskFile.isFile && diskFile.length() in 1..MAX_IMAGE_BYTES.toLong()) {
-                runCatching { diskFile.readBytes() }.getOrNull()
-            } else {
-                fetchAndCache(url, policy, diskFile, gen)
-            } ?: return@withContext null
+            val cached = if (diskFile.isFile && diskFile.length() in 1..MAX_IMAGE_BYTES.toLong()) {
+                runCatching { diskFile.readBytes() }.getOrNull()?.let { decodeDownsampled(it, maxDimPx) }
+            } else null
+            val bitmap = cached ?: fetchAndCache(url, policy, diskFile, gen, maxDimPx)
             if (cacheGeneration.get() != gen) return@withContext null
-            decodeDownsampled(bytes, maxDimPx)?.also {
-                if (cacheGeneration.get() == gen) memoryCache.put(cacheKey, it)
-            }
+            bitmap?.also { memoryCache.put(cacheKey, it) }
         }
     }
 
-    private fun fetchAndCache(url: String, policy: ImageFetchPolicy, diskFile: File, gen: Int): ByteArray? {
+    private suspend fun fetchAndCache(
+        url: String, policy: ImageFetchPolicy, diskFile: File, gen: Int, maxDimPx: Int,
+    ): Bitmap? {
         val origin = centerOrigin()
-        val client = if (policy == ImageFetchPolicy.CENTER_AUTH) httpClient() else publicHttpClient()
+        val authenticated = policy == ImageFetchPolicy.CENTER_AUTH
+        if (authenticated && CenterAddress.parse(url)?.origin != origin) return null
+        val client = if (authenticated) httpClient() else publicHttpClient()
         val req = Request.Builder().url(url).get().apply {
-            if (policy == ImageFetchPolicy.CENTER_AUTH && origin != null) header("Origin", origin)
+            if (authenticated && origin != null) header("Origin", origin)
         }.build()
-        return runCatching {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body ?: return@use null
-                val declared = body.contentLength()
-                if (declared > MAX_IMAGE_BYTES) return@use null
-                val bytes = readBoundedBytes(body.byteStream(), MAX_IMAGE_BYTES)
-                if (bytes.isNotEmpty() && cacheGeneration.get() == gen) {
-                    runCatching { diskFile.writeBytes(bytes) }
+        repeat(2) { attempt ->
+            if (attempt != 0) kotlinx.coroutines.delay(200)
+            if (cacheGeneration.get() != gen || (authenticated && origin != centerOrigin())) return null
+            val bytes = try {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return null
+                    val body = resp.body ?: return null
+                    if (body.contentLength() > MAX_IMAGE_BYTES) return null
+                    readBoundedBytes(body.byteStream(), MAX_IMAGE_BYTES)
                 }
-                bytes
+            } catch (failure: IOException) {
+                if (failure is javax.net.ssl.SSLException || failure is java.net.UnknownHostException ||
+                    failure is java.io.InterruptedIOException || failure is ImageSizeExceeded) return null
+                return@repeat
             }
-        }.getOrNull()
+            // A prematurely terminated chunked response may decode to null without an IO error.
+            val bitmap = decodeDownsampled(bytes, maxDimPx) ?: return@repeat
+            if (cacheGeneration.get() != gen) return null
+            runCatching { diskFile.writeBytes(bytes) }
+            return bitmap
+        }
+        return null
     }
 
     private fun decodeDownsampled(bytes: ByteArray, maxDimPx: Int): Bitmap? = runCatching {

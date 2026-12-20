@@ -242,10 +242,11 @@ internal class MainActivity : ComponentActivity() {
                             LaunchedEffect(activeWorkspaceId) {
                                 if (highlight?.messageFor(activeWorkspaceId) == null) highlight = null
                             }
-                            var sentOverlayOpen by remember { mutableStateOf(false) }
+                            var drawerGesturesBlocked by remember { mutableStateOf(false) }
                             BloomDrawer(
                                 drawerState = drawerState,
-                                gesturesEnabled = route == MainRoute.Chat && !sentOverlayOpen,
+                                gesturesEnabled = route == MainRoute.Chat && !drawerGesturesBlocked &&
+                                    !showLookSheet && !uiState.showNewChat && !uiState.showNewProject,
                                 drawerContent = {
                                     WorkspaceDrawerSheet(
                                         state = centerState,
@@ -379,7 +380,7 @@ internal class MainActivity : ComponentActivity() {
                                                     },
                                                     onSetReporting = centerClient::setReporting,
                                                     onPromoteTask = centerClient::promoteTask,
-                                                    onSentOverlayChange = { sentOverlayOpen = it },
+                                                    onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
                                                     onDownloadUrl = { url, name ->
                                                         runCatching {
                                                             downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())

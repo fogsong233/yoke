@@ -159,7 +159,7 @@ internal fun ChatScreen(
     onToggleArchive: (WorkspaceInfo) -> Unit,
     onSetReporting: (String, Boolean) -> Unit = { _, _ -> },
     onPromoteTask: (String, String) -> Unit = { _, _ -> },
-    onSentOverlayChange: (Boolean) -> Unit = {},
+    onDrawerGesturesBlocked: (Boolean) -> Unit = {},
     onDownloadUrl: (String, String?) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
@@ -226,11 +226,12 @@ internal fun ChatScreen(
         }
     }
 
-    LaunchedEffect(showSentView) {
-        onSentOverlayChange(showSentView)
-    }
-    DisposableEffect(Unit) {
-        onDispose { onSentOverlayChange(false) }
+    val drawerGesturesBlocked = showSentView || showAgentsSheet || actionTarget != null ||
+        showUpgradeSheet || (showSearchSheet && workspace?.task == true)
+    val notifyDrawer by androidx.compose.runtime.rememberUpdatedState(onDrawerGesturesBlocked)
+    DisposableEffect(drawerGesturesBlocked) {
+        notifyDrawer(drawerGesturesBlocked)
+        onDispose { if (drawerGesturesBlocked) notifyDrawer(false) }
     }
 
     val allMessages = workspace?.messages.orEmpty()

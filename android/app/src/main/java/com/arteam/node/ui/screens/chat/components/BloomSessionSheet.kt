@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -56,7 +58,10 @@ internal fun BloomSessionSheet(
     BackHandler { close() }
     Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
         Box(Modifier.matchParentSize().graphicsLayer { alpha = (1f - sheet.value - drag).coerceIn(0f, 1f) }
-            .background(Color(0x55111427)).clickable(remember { MutableInteractionSource() }, null) { close() })
+            .background(Color(0x55111427))
+            // Consume drags beyond touch slop so lifting a finger cannot dismiss the sheet.
+            .pointerInput(Unit) { detectDragGestures { change, _ -> change.consume() } }
+            .clickable(remember { MutableInteractionSource() }, null) { close() })
         Column(Modifier.fillMaxWidth().fillMaxHeight(.94f), verticalArrangement = Arrangement.Bottom) {
             Column(Modifier.fillMaxWidth().onSizeChanged { height = it.height.coerceAtLeast(1).toFloat() }
                 .offset { androidx.compose.ui.unit.IntOffset(0, ((sheet.value + drag) * height).toInt()) }

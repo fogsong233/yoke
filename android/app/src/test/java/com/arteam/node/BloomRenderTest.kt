@@ -99,6 +99,68 @@ class BloomRenderTest {
         }
     }
 
+    @Test fun portraitJpegPreservesBytesOrRotatesPixelsAfter415() = runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val file = File(context.cacheDir, "portrait.jpg")
+        val source = Bitmap.createBitmap(80, 40, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(source)
+        canvas.drawColor(android.graphics.Color.BLUE)
+        canvas.drawRect(0f, 0f, 40f, 40f, android.graphics.Paint().apply { color = android.graphics.Color.RED })
+        val encoded = java.io.ByteArrayOutputStream()
+        source.compress(Bitmap.CompressFormat.JPEG, 95, encoded)
+        val jpeg = encoded.toByteArray()
+        // APP1, big-endian TIFF with a single SHORT orientation entry.
+        val exif = byteArrayOf(-1, -31, 0, 34, 69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8,
+            0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0)
+        val original = jpeg.copyOfRange(0, 2) + exif + jpeg.copyOfRange(2, jpeg.size)
+        file.writeBytes(original)
+        MockWebServer().use { server ->
+            server.start()
+            val client = okhttp3.OkHttpClient()
+            val address = CenterAddress.parse(server.url("/").toString())
+            fun receipt() = MockResponse().setBody("""{"url":"uploads/a.jpg","name":"portrait.jpg"}""")
+            for (hosted in listOf(false, true)) {
+                val api = com.arteam.node.data.remote.CenterApiClient({ client }, { address }, { hosted })
+                if (hosted) server.enqueue(MockResponse().setResponseCode(415))
+                server.enqueue(receipt())
+                api.uploadImage(context, android.net.Uri.fromFile(file), file.name).getOrThrow()
+                assertArrayEquals(original, server.takeRequest().body.readByteArray())
+            }
+            val bytes = server.takeRequest().body.readByteArray()
+            val portrait = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)!!
+            assertEquals(40, portrait.width)
+            assertEquals(80, portrait.height)
+            assertTrue(android.graphics.Color.red(portrait.getPixel(20, 10)) > 200)
+            assertTrue(android.graphics.Color.blue(portrait.getPixel(20, 70)) > 200)
+        }
+    }
+
+    @Test fun previewRetriesTruncatedAndUndecodableImagesButNeverForbidden() = runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val encoded = java.io.ByteArrayOutputStream()
+        Bitmap.createBitmap(37, 23, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, encoded)
+        val bytes = encoded.toByteArray()
+        MockWebServer().use { server ->
+            server.start()
+            val client = okhttp3.OkHttpClient()
+            val loader = ImageLoader(context, { client }, { server.url("/").toString().trimEnd('/') })
+            fun png() = MockResponse().setBody(okio.Buffer().write(bytes))
+            server.enqueue(png().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            server.enqueue(png())
+            assertEquals(37, loader.load("/image.png")?.width)
+            assertEquals(2, server.requestCount)
+            server.enqueue(MockResponse().setBody(okio.Buffer().write(bytes, 0, 8)))
+            server.enqueue(png())
+            assertEquals(23, loader.load("/partial.png")?.height)
+            assertEquals(4, server.requestCount)
+            server.enqueue(MockResponse().setResponseCode(403))
+            server.enqueue(png())
+            assertNull(loader.load("/private.png"))
+            assertEquals(5, server.requestCount)
+            assertEquals(37, loader.load("/private.png")?.width)
+        }
+    }
+
     @Test fun compactDrawer() = draw("drawer") {
         BloomDrawer(androidx.compose.runtime.remember { BloomDrawerState().apply { drag(1f) } }, true, {
             WorkspaceDrawerSheet(state, "w", emptyList(), onSelectWorkspace = {}, onNewChat = {},
@@ -165,7 +227,8 @@ class BloomRenderTest {
             ChatMessage("first", "user", content = "Review the changes", timestamp = 12345),
             ChatMessage("reply", "agent", "a", content = "Use `git status` to check the tree."),
             ChatMessage("last", "user", content = "A second message with a longer line of text", timestamp = 12346)))
-        var opened = false
+        val drawer = BloomDrawerState()
+        val blocked = androidx.compose.runtime.mutableStateOf(false)
         draw(null, after = { view ->
             val looper = shadowOf(Looper.getMainLooper())
             fun settle() {
@@ -179,8 +242,8 @@ class BloomRenderTest {
                 }
             }
             var start = android.os.SystemClock.uptimeMillis()
-            fun touch(action: Int, x: Float) {
-                val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, x, 890f, 0)
+            fun touch(action: Int, x: Float, y: Float = 890f) {
+                val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, x, y, 0)
                 event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
                 assertTrue("Touch $action at $x in ${view.width}x${view.height}", view.dispatchTouchEvent(event))
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
@@ -193,29 +256,54 @@ class BloomRenderTest {
             touch(MotionEvent.ACTION_MOVE, 210f)
             touch(MotionEvent.ACTION_UP, 180f)
             settle()
-            assertTrue("Left pull should open sent messages", opened)
+            assertTrue("Left pull should open sent messages", blocked.value)
             start = android.os.SystemClock.uptimeMillis()
             touch(MotionEvent.ACTION_DOWN, 70f)
             touch(MotionEvent.ACTION_MOVE, 300f)
             touch(MotionEvent.ACTION_MOVE, 570f)
             touch(MotionEvent.ACTION_UP, 620f)
             settle()
-            assertFalse("Right pull should close sent messages", opened)
+            assertFalse("Right pull should close sent messages", blocked.value)
+            start = android.os.SystemClock.uptimeMillis()
+            touch(MotionEvent.ACTION_DOWN, 58f, 130f)
+            touch(MotionEvent.ACTION_UP, 58f, 130f)
+            settle()
+            assertTrue("Agent sheet blocks the drawer", blocked.value)
+            fun edgeSwipe() {
+                start = android.os.SystemClock.uptimeMillis()
+                touch(MotionEvent.ACTION_DOWN, 8f)
+                touch(MotionEvent.ACTION_MOVE, 210f)
+                touch(MotionEvent.ACTION_MOVE, 600f)
+                touch(MotionEvent.ACTION_UP, 640f)
+                settle()
+            }
+            edgeSwipe()
+            assertEquals(0f, drawer.fraction, 0f)
+            assertTrue(blocked.value)
+            start = android.os.SystemClock.uptimeMillis()
+            touch(MotionEvent.ACTION_DOWN, 350f, 420f)
+            touch(MotionEvent.ACTION_UP, 350f, 420f)
+            settle()
+            assertFalse(blocked.value)
+            edgeSwipe()
+            assertEquals(1f, drawer.fraction, .01f)
         }) {
             val loader = androidx.compose.runtime.remember {
                 ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
             }
-            ChatScreen(state, thread, AppearancePrefs(), loader, "", onDraftChange = {}, onOpenDrawer = {},
-                onOpenBoard = {}, onOpenFiles = { _, _, _ -> }, onNewChat = {}, onNewProject = {},
-                onLoadOlder = { _, _ -> }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
-                onLoadSubagentEvents = { _, _, _ -> }, onCancelSubagent = { _, _, _ -> },
-                onSendMessage = { _, _, _, _, _ -> true }, onForwardMessage = { _, _, _ -> },
-                onAddAgent = { _, _, _, _, _, _ -> }, onRemoveAgent = { _, _ -> }, onClearContext = { _, _ -> },
-                onGrantSearch = { _, _, _ -> }, onCancelSearch = {}, onRetrySearch = {}, onOpenShared = { _, _ -> },
-                onExtractImages = { _, _, _ -> }, onAgentCommand = { _, _, _ -> }, onRefreshModels = {},
-                onCancelWakeup = { _, _ -> }, onInterrupt = { _, _ -> }, onAbort = { _, _ -> },
-                onCancelQueued = { _, _ -> }, onToggleArchive = {}, onSentOverlayChange = { opened = it },
-                onDownloadUrl = { _, _ -> })
+            BloomDrawer(drawer, !blocked.value, {}) {
+                ChatScreen(state, thread, AppearancePrefs(), loader, "", onDraftChange = {}, onOpenDrawer = {},
+                    onOpenBoard = {}, onOpenFiles = { _, _, _ -> }, onNewChat = {}, onNewProject = {},
+                    onLoadOlder = { _, _ -> }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
+                    onLoadSubagentEvents = { _, _, _ -> }, onCancelSubagent = { _, _, _ -> },
+                    onSendMessage = { _, _, _, _, _ -> true }, onForwardMessage = { _, _, _ -> },
+                    onAddAgent = { _, _, _, _, _, _ -> }, onRemoveAgent = { _, _ -> }, onClearContext = { _, _ -> },
+                    onGrantSearch = { _, _, _ -> }, onCancelSearch = {}, onRetrySearch = {}, onOpenShared = { _, _ -> },
+                    onExtractImages = { _, _, _ -> }, onAgentCommand = { _, _, _ -> }, onRefreshModels = {},
+                    onCancelWakeup = { _, _ -> }, onInterrupt = { _, _ -> }, onAbort = { _, _ -> },
+                    onCancelQueued = { _, _ -> }, onToggleArchive = {}, onDrawerGesturesBlocked = { blocked.value = it },
+                    onDownloadUrl = { _, _ -> })
+            }
         }
     }
 

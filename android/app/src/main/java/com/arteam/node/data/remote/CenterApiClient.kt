@@ -6,6 +6,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.media.ExifInterface
+import android.graphics.Matrix
+import okhttp3.RequestBody
+import okio.BufferedSink
 import com.arteam.node.CenterAddress
 import com.arteam.node.data.media.readBoundedBytes
 import com.arteam.node.data.model.DirEntryItem
@@ -52,30 +56,49 @@ internal class CenterApiClient(
                 val target = address ?: error("未配置 Center 地址")
                 val hosted = hostedUploads()
                 fun stream() = context.contentResolver.openInputStream(uri) ?: error("Cannot open image")
-                val original = if (hosted) stream().use { input ->
-                    val max = 5 * 1024 * 1024
-                    val bytes = ByteArrayOutputStream()
-                    val buf = ByteArray(16384)
-                    while (bytes.size() <= max) {
-                        val count = input.read(buf)
-                        if (count < 0) return@use bytes.toByteArray()
-                        bytes.write(buf, 0, count)
+                // Probe content, not the filename. Count without buffering an entire camera photo.
+                val maxOriginal = (if (hosted) 5 else 50) * 1024 * 1024
+                val original = stream().buffered().use { input ->
+                    val header = ByteArray(12)
+                    java.io.DataInputStream(input).readFully(header)
+                    val mime = detectImageMime(header) ?: return@use null
+                    var size = header.size
+                    val buffer = ByteArray(16384)
+                    while (size <= maxOriginal) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        size += count
                     }
-                    null
-                } else null
+                    if (size > maxOriginal) return@use null
+                    object : RequestBody() {
+                        override fun contentLength() = size.toLong()
+                        override fun contentType() = mime.toMediaType()
+                        override fun writeTo(sink: BufferedSink) {
+                            stream().use { source ->
+                                var remaining = size
+                                while (remaining > 0) {
+                                    val count = source.read(buffer, 0, minOf(remaining, buffer.size))
+                                    if (count < 0) throw java.io.EOFException("Image changed during upload")
+                                    sink.write(buffer, 0, count)
+                                    remaining -= count
+                                }
+                            }
+                        }
+                    }
+                }
                 val name = displayName.substringAfterLast('/').substringAfterLast('\\')
                     .filterNot { it.isISOControl() }.takeIf { it.isNotBlank() && it.toByteArray().size <= 255 }
                     ?: "image.jpg"
                 val filename = if (!hosted && name.all { it.code in 32..126 }) name
                     else URLEncoder.encode(name, "UTF-8").replace("+", "%20")
                 val invalid = "Cannot read this image. Try a screenshot or export it as JPEG or PNG."
-                fun send(payload: ByteArray, mime: String): MessageImage? {
+                fun send(payload: RequestBody): MessageImage? {
                     check(address?.origin == target.origin) { "Center changed" }
                     val req = Request.Builder()
                         .url(target.origin + "/upload")
                         .header("Origin", target.origin)
                         .header("X-Filename", filename)
-                        .post(payload.toRequestBody(mime.toMediaType()))
+                        .post(payload)
                         .build()
                     return httpClient().newCall(req).execute().use { resp ->
                         if (resp.code == 415) return@use null
@@ -88,7 +111,7 @@ internal class CenterApiClient(
                     }
                 }
                 if (original != null) {
-                    send(original, detectImageMime(original) ?: "application/octet-stream")?.let { return@runCatching it }
+                    send(original)?.let { return@runCatching it }
                 }
                 // Decode large camera images at a reduced resolution before the final scale.
                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -100,9 +123,25 @@ internal class CenterApiClient(
                     options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
                 }
                 val bitmap = stream().use { BitmapFactory.decodeStream(it, null, options) } ?: error(invalid)
+                val orientation = try {
+                    stream().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
+                } catch (_: java.io.IOException) {
+                    ExifInterface.ORIENTATION_NORMAL
+                }
                 val ratio = minOf(1f, 1600f / maxOf(bitmap.width, bitmap.height))
-                val scaled = Bitmap.createScaledBitmap(bitmap, maxOf(1, Math.round(bitmap.width * ratio)),
-                    maxOf(1, Math.round(bitmap.height * ratio)), true)
+                val transform = Matrix().apply {
+                    when (orientation) {
+                        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+                        ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+                        ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+                        ExifInterface.ORIENTATION_TRANSPOSE -> { setRotate(90f); postScale(-1f, 1f) }
+                        ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+                        ExifInterface.ORIENTATION_TRANSVERSE -> { setRotate(90f); postScale(1f, -1f) }
+                        ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
+                    }
+                    postScale(ratio, ratio)
+                }
+                val scaled = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, transform, true)
                 if (scaled !== bitmap) bitmap.recycle()
                 val jpeg = ByteArrayOutputStream()
                 try {
@@ -110,7 +149,7 @@ internal class CenterApiClient(
                 } finally {
                     scaled.recycle()
                 }
-                send(jpeg.toByteArray(), "image/jpeg") ?: error(invalid)
+                send(jpeg.toByteArray().toRequestBody("image/jpeg".toMediaType())) ?: error(invalid)
             }
         }
 

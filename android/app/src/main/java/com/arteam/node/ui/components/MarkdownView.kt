@@ -851,10 +851,11 @@ internal fun MarkdownImageCard(
     val bloom = LocalBloomColors.current
     var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(url) { mutableStateOf(imageLoader != null) }
-    var zoomed by remember { mutableStateOf(false) }
+    var zoomed by remember(url) { mutableStateOf(false) }
+    var attempt by remember(url) { mutableStateOf(0) }
 
     if (imageLoader != null) {
-        LaunchedEffect(url) {
+        LaunchedEffect(url, imageLoader, attempt) {
             loading = true
             bitmap = imageLoader.load(url, maxDimPx = 1280)
             loading = false
@@ -868,7 +869,9 @@ internal fun MarkdownImageCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .clickable(enabled = bitmap != null) { zoomed = true },
+            .clickable(enabled = !loading && imageLoader != null) {
+                if (bitmap != null) zoomed = true else attempt++
+            },
     ) {
         when {
             bitmap != null -> {
@@ -918,6 +921,7 @@ internal fun MarkdownImageCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (imageLoader != null) Text("Retry", color = bloom.accent)
                     if (onDownloadUrl != null && imageLoader != null) {
                         IconButton(onClick = { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) }) {
                             Icon(Icons.Rounded.Download, contentDescription = "Download image", tint = bloom.strong)
