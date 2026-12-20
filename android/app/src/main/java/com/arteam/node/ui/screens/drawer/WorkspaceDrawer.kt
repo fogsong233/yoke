@@ -1,6 +1,7 @@
 package com.arteam.node.ui.screens.drawer
 
 import com.arteam.node.UiText
+import com.arteam.node.ui.components.bloomSheetScroll
 import com.arteam.node.ui.components.PendingRemoval
 import com.arteam.node.ui.components.RemovalConfirmation
 import com.arteam.node.data.model.drawerProjects
@@ -85,6 +86,7 @@ import com.arteam.node.ui.screens.chat.components.BloomStartEntryCard
 import com.arteam.node.ui.screens.chat.components.formatDate
 import com.arteam.node.ui.screens.chat.components.formatRelativeTime
 import com.arteam.node.ui.theme.BloomEase
+import com.arteam.node.ui.theme.BloomUnrollEase
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.bloomPressScale
 import com.arteam.node.ui.theme.bloomSplicedShape
@@ -314,8 +316,8 @@ internal fun WorkspaceDrawerSheet(
             // Expandable Bloom two-card Start chooser (`start.css` spliced cards with duotone `conversation` & `project`)
             AnimatedVisibility(
                 visible = showStartMenu,
-                enter = expandVertically(tween(260, easing = BloomEase)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = BloomUnrollEase), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
@@ -800,7 +802,7 @@ private fun BloomConversationPill(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BloomDrawerGroupCard(
+internal fun BloomDrawerGroupCard(
     title: String,
     iconName: String,
     branch: String?,
@@ -821,7 +823,7 @@ private fun BloomDrawerGroupCard(
     val hasContent = members.isNotEmpty() || archivedMembers.isNotEmpty()
     val outerRadius by animateDpAsState(
         targetValue = if (expanded && hasContent) 28.dp else 22.dp,
-        animationSpec = tween(260, easing = BloomEase),
+        animationSpec = tween(260, easing = BloomUnrollEase),
         label = "proj_outer_r",
     )
     val busyAgent = remember(members) {
@@ -880,8 +882,8 @@ private fun BloomDrawerGroupCard(
 
             AnimatedVisibility(
                 visible = expanded && hasContent,
-                enter = expandVertically(tween(260, easing = BloomEase)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = BloomUnrollEase), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
             ) {
                 Column(
                     modifier = Modifier.padding(start = 5.dp, end = 5.dp, bottom = 5.dp, top = 3.dp),
@@ -1060,13 +1062,14 @@ private fun DrawerWorkspaceActionSheet(
     val isLead = link?.role == "lead"
 
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth().bloomSheetScroll().padding(horizontal = 16.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(ws.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
@@ -1162,13 +1165,14 @@ private fun DrawerProjectActionSheet(
     var confirmingDelete by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth().bloomSheetScroll().padding(horizontal = 16.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(project.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)

@@ -1,6 +1,8 @@
 package com.arteam.node.ui.screens.chat.components
 
 import com.arteam.node.UiText
+import com.arteam.node.ui.components.bloomSheetScroll
+import com.arteam.node.ui.screens.chat.livePhase
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,7 +63,7 @@ import com.arteam.node.data.model.WorkspaceInfo
 import com.arteam.node.ui.components.BloomArtIcon
 import com.arteam.node.ui.components.BloomModelMeter
 import com.arteam.node.ui.components.BloomSprite
-import com.arteam.node.ui.components.resolveBloomPhase
+import com.arteam.node.ui.components.BloomPhase
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.bloomSplicedShape
 
@@ -91,13 +93,14 @@ internal fun MessageActionSheet(
     val targets = remember(agents, message.agentId) { agents.filter { it.id != message.agentId } }
 
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 26.dp),
+            modifier = Modifier.fillMaxWidth().bloomSheetScroll().padding(horizontal = 16.dp).padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -213,7 +216,7 @@ private fun AgentChoice(label: String, choices: List<Pair<String, String>>, sele
 }
 
 @Composable
-private fun AgentTab(agent: AgentInfo?, label: String, selected: Boolean, choose: () -> Unit) {
+private fun AgentTab(agent: AgentInfo?, label: String, selected: Boolean, phase: BloomPhase = BloomPhase.IDLE, choose: () -> Unit) {
     val bloom = LocalBloomColors.current
     Surface(
         onClick = choose, shape = CircleShape, color = if (selected) bloom.accent else bloom.pane,
@@ -221,7 +224,7 @@ private fun AgentTab(agent: AgentInfo?, label: String, selected: Boolean, choose
     ) {
         Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (agent != null) BloomSprite(agent.name, agent.avatar, resolveBloomPhase(agent), size = 15.dp)
+            if (agent != null) BloomSprite(agent.name, agent.avatar, phase, size = 15.dp)
             Text(label, color = if (selected) bloom.on else bloom.ink,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
         }
@@ -287,7 +290,7 @@ internal fun ManageAgentsSheet(
                     }
                 }
                 items(workspace.agents, key = { it.id }) { agent ->
-                    AgentTab(agent, agent.name, agent == focused) {
+                    AgentTab(agent, agent.name, agent == focused, workspace.livePhase(agent)) {
                         focusId = agent.id
                         onFilterAgent(agent.id)
                     }
@@ -297,7 +300,7 @@ internal fun ManageAgentsSheet(
         val body = rememberScrollState()
         LaunchedEffect(adding, focused?.id) { body.scrollTo(0) }
         Column(
-            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(body).padding(horizontal = 13.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).bloomSheetScroll(body).padding(horizontal = 13.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (!adding) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -310,7 +313,7 @@ internal fun ManageAgentsSheet(
                             verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                BloomSprite(ag.name, ag.avatar, resolveBloomPhase(ag), size = 32.dp)
+                                BloomSprite(ag.name, ag.avatar, workspace.livePhase(ag), size = 32.dp)
                                 Text(ag.name, modifier = Modifier.weight(1f).padding(start = 10.dp),
                                     fontSize = 16.sp, fontWeight = FontWeight.Bold, color = bloom.ink,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -464,13 +467,14 @@ internal fun UpgradeConversationSheet(
     val bloom = LocalBloomColors.current
     var projectName by remember(currentName) { mutableStateOf(currentName) }
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth().bloomSheetScroll().padding(horizontal = 18.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(UiText.upgrade_to_project, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)

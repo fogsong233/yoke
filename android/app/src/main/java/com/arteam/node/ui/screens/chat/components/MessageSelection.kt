@@ -5,7 +5,13 @@ import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.AnnotatedString
@@ -54,7 +60,24 @@ internal fun MessageSelection(
     }
     DisposableEffect(toolbar) { onDispose { toolbar.hide() } }
     CompositionLocalProvider(LocalClipboardManager provides clipboard, LocalTextToolbar provides toolbar) {
-        content()
+        // Observe even taps consumed by a link or the selection container. Leave
+        // long presses, scrolling and handle drags to their original recognizers.
+        Box(Modifier.pointerInput(toolbar, focus) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (!toolbar.hasSelection) return@awaitEachGesture
+                do {
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull()
+                        ?: return@awaitEachGesture
+                    if (change.id != down.id ||
+                        change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
+                        (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+                    ) return@awaitEachGesture
+                } while (change.pressed)
+                toolbar.hide()
+                focus.clearFocus()
+            }
+        }) { content() }
     }
 }
 
@@ -63,6 +86,9 @@ private class MessageToolbar(
     private val quote: (() -> Unit) -> Unit,
     private val copyAll: () -> Unit,
 ) : TextToolbar, ActionMode.Callback2() {
+    // ActionMode can be dismissed by the system while handles are still active.
+    var hasSelection = false
+        private set
     private var mode: ActionMode? = null
     private var bounds = Rect.Zero
     private var copy: (() -> Unit)? = null
@@ -73,6 +99,7 @@ private class MessageToolbar(
         rect: Rect, onCopyRequested: (() -> Unit)?, onPasteRequested: (() -> Unit)?,
         onCutRequested: (() -> Unit)?, onSelectAllRequested: (() -> Unit)?,
     ) {
+        hasSelection = true
         bounds = rect
         copy = onCopyRequested
         selectAll = onSelectAllRequested
@@ -84,6 +111,7 @@ private class MessageToolbar(
     }
 
     override fun hide() {
+        hasSelection = false
         mode?.finish()
         mode = null
     }

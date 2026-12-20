@@ -39,11 +39,12 @@ internal fun RemovalConfirmation(removal: PendingRemoval, dismiss: () -> Unit) {
         removal.resolve(confirmed)
     }
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = { finish(false) }, containerColor = colors.pane,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().bloomSheetScroll().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(removal.title, style = MaterialTheme.typography.titleLarge, color = colors.ink)
             Text(removal.message, color = colors.dim)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

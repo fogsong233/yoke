@@ -1,6 +1,7 @@
 package com.arteam.node.ui.screens.chat.components
 
 import com.arteam.node.UiText
+import com.arteam.node.ui.components.bloomSheetScroll
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -43,11 +44,12 @@ internal fun TaskSearchSheet(
     val picks = remember { mutableStateMapOf<String, SharedFolder>() }
     var selected by remember(search?.requestId) { mutableStateOf<Pair<String, SearchFile>?>(null) }
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss, containerColor = bloom.soft,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+        Column(Modifier.fillMaxWidth().bloomSheetScroll().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(UiText.file_search, style = MaterialTheme.typography.titleLarge, color = bloom.ink)
             if (search == null) {

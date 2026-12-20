@@ -834,40 +834,32 @@ internal class CenterClient(
                             for (s in surfaces) map["${s.hostId}/${s.id}"] = s
                             map.values.toList()
                         }
-                        cur.copy(surfaces = next, surfaceGeometryEpoch = epoch)
+                        val active = surfaces.firstOrNull { it.hostId == cur.activeSurfaceHostId && it.id == cur.activeSurfaceId }
+                        cur.copy(surfaces = next, surfaceGeometryEpoch = if (active != null) epoch else cur.surfaceGeometryEpoch)
                     }
                 }
             }
-            "surface_frame" -> {
-                val meta = msg.optJSONObject("meta") ?: return
-                val data = msg.optStringOrNull("data") ?: return
-                val bytes = runCatching { java.util.Base64.getDecoder().decode(data) }.getOrNull() ?: return
-                val epoch = msg.optLong("geometryEpoch", mutableState.value.surfaceGeometryEpoch)
-                mutableState.update {
-                    it.copy(
-                        surfaceFrameBytes = bytes,
-                        surfaceFrameSeq = meta.optLong("seq", it.surfaceFrameSeq + 1),
-                        surfaceFrameWidth = meta.optInt("width", it.surfaceFrameWidth),
-                        surfaceFrameHeight = meta.optInt("height", it.surfaceFrameHeight),
-                        surfaceFrameTier = meta.optString("tier", "server"),
-                        surfaceGeometryEpoch = epoch,
-                        surfaceError = null,
-                    )
+            "surface_frame", "surface_overlay" -> {
+                val host = msg.optString("hostId")
+                val id = msg.optJSONObject("meta")?.optString("surfaceId")
+                    ?: msg.optJSONObject("overlay")?.optString("surfaceId") ?: return
+                if (msg.optString("type") == "surface_frame") {
+                    if (pendingSnapshot != msg.optString("requestId") || host != state.value.activeSurfaceHostId ||
+                        id != state.value.activeSurfaceId) return
+                    pendingSnapshot = null
                 }
-            }
-            "surface_overlay" -> {
-                val overlay = SurfaceOverlayItem.parse(msg.optJSONObject("overlay")) ?: return
-                mutableState.update { cur ->
-                    val trimmed = (cur.surfaceOverlays + overlay).takeLast(12)
-                    cur.copy(surfaceOverlays = trimmed)
-                }
+                receiveSurfacePacket(host, id, msg, null)
             }
             "surface_error" -> {
-                val err = msg.optStringOrNull("message") ?: return
-                val op = msg.optStringOrNull("operation")
-                if (op != "surface_watch") {
-                    mutableState.update { it.copy(surfaceError = err, lastError = err) }
+                val cur = mutableState.value
+                if (msg.has("hostId") && cur.activeSurfaceHostId != msg.optString("hostId")) return
+                if (msg.has("surfaceId") && cur.activeSurfaceId != msg.optString("surfaceId")) return
+                if (msg.optString("operation") == "surface_snapshot") {
+                    if (pendingSnapshot != msg.optString("requestId")) return
+                    pendingSnapshot = null
                 }
+                val err = msg.optStringOrNull("message") ?: UiText.connection_failed
+                mutableState.update { it.copy(surfaceError = err, lastError = err) }
             }
             "task_search_status", "task_pdf_status" -> mutableState.update { cur ->
                 val search = cur.taskSearch ?: return@update cur
@@ -1213,24 +1205,54 @@ internal class CenterClient(
                 .apply { hostId?.let { put("hostId", it) } },
         )
 
+    private var pendingSnapshot: String? = null
+    private var snapshotStarted = 0L
+    private var peerBound = false
+
     fun watchSurface(hostId: String, surfaceId: String, tier: String = "server") {
         mutableState.update {
             it.copy(
-                activeSurfaceHostId = hostId,
-                activeSurfaceId = surfaceId,
-                surfaceFrameBytes = null,
-                surfaceOverlays = emptyList(),
-                surfaceError = null,
+                activeSurfaceHostId = hostId, activeSurfaceId = surfaceId,
+                surfaceFrameBytes = null, surfaceFrameSeq = 0, surfaceFrameTier = tier,
+                surfaceFrameWidth = 0, surfaceFrameHeight = 0, surfaceGeometryEpoch = 0,
+                surfaceOverlays = emptyList(), surfaceError = null,
             )
         }
-        sendJson(
-            JSONObject()
-                .put("type", "surface_watch")
-                .put("hostId", hostId)
-                .put("surfaceId", surfaceId)
-                .put("tier", tier),
-        )
-        requestSurfaceSnapshot(hostId, surfaceId)
+        bindSurface(hostId, surfaceId, tier)
+    }
+
+    fun bindSurface(hostId: String, surfaceId: String, tier: String, peer: JSONObject? = null) {
+        val cur = mutableState.value
+        if (!cur.connected || cur.activeSurfaceId != surfaceId || cur.activeSurfaceHostId != hostId) return
+        pendingSnapshot = null
+        peerBound = peer != null
+        sendJson(JSONObject().put("type", "surface_watch").put("hostId", hostId)
+            .put("surfaceId", surfaceId).put("tier", tier).put("peer", peer))
+    }
+
+    fun receiveSurfacePacket(host: String, id: String, msg: JSONObject, payload: ByteArray?) {
+        val cur = mutableState.value
+        if (!cur.connected || cur.activeSurfaceHostId != host || cur.activeSurfaceId != id ||
+            msg.optString("hostId") != host) return
+        if (msg.optString("type") == "surface_overlay") {
+            val body = msg.optJSONObject("overlay") ?: return
+            if (body.optString("surfaceId") != id) return
+            val item = SurfaceOverlayItem.parse(body) ?: return
+            mutableState.update { it.copy(surfaceOverlays = (it.surfaceOverlays + item).takeLast(12)) }
+            return
+        }
+        if (msg.optString("type") != "surface_frame") return
+        val meta = msg.optJSONObject("meta") ?: return
+        if (meta.optString("surfaceId") != id || (meta.optString("tier") == "server") == peerBound) return
+        val epoch = msg.optLong("geometryEpoch", cur.surfaceGeometryEpoch)
+        if (epoch < cur.surfaceGeometryEpoch) return
+        val bytes = payload ?: runCatching { java.util.Base64.getDecoder().decode(msg.getString("data")) }.getOrNull() ?: return
+        if (bytes.isEmpty() || meta.optInt("bytes", bytes.size) != bytes.size) return
+        mutableState.update {
+            it.copy(surfaceFrameBytes = bytes, surfaceFrameSeq = meta.optLong("seq", it.surfaceFrameSeq + 1),
+                surfaceFrameWidth = meta.optInt("width"), surfaceFrameHeight = meta.optInt("height"),
+                surfaceFrameTier = meta.optString("tier"), surfaceGeometryEpoch = epoch, surfaceError = null)
+        }
     }
 
     fun unwatchSurface(hostId: String, surfaceId: String) {
@@ -1242,14 +1264,19 @@ internal class CenterClient(
         }
     }
 
-    fun requestSurfaceSnapshot(hostId: String, surfaceId: String) =
-        sendJson(
-            JSONObject()
-                .put("type", "surface_snapshot")
-                .put("requestId", "snap-${++surfaceRequestCounter}")
-                .put("hostId", hostId)
-                .put("surfaceId", surfaceId),
-        )
+    fun requestSurfaceSnapshot(hostId: String, surfaceId: String) {
+        val cur = mutableState.value
+        if (!cur.connected || !foreground || peerBound ||
+            cur.activeSurfaceHostId != hostId || cur.activeSurfaceId != surfaceId) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (pendingSnapshot != null && now - snapshotStarted < 12_000L) return
+        val request = "snap-" + ++surfaceRequestCounter
+        if (sendJson(JSONObject().put("type", "surface_snapshot").put("requestId", request)
+                .put("hostId", hostId).put("surfaceId", surfaceId))) {
+            pendingSnapshot = request
+            snapshotStarted = now
+        }
+    }
 
     fun grantSurfaceLease(hostId: String, surfaceId: String, holder: String = "human", ttlMs: Long = 120_000L) =
         sendJson(

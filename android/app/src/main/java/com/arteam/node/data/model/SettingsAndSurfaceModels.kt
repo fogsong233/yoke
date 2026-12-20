@@ -85,6 +85,7 @@ internal data class RemoteSurfaceInfo(
     val leaseHolder: String? = null,
     val leaseId: String? = null,
     val leaseExpiresAt: Long? = null,
+    val projection: String? = null,
 ) {
     companion object {
         fun parse(obj: JSONObject?): RemoteSurfaceInfo? {
@@ -99,6 +100,7 @@ internal data class RemoteSurfaceInfo(
                 width = obj.optInt("width", 0),
                 height = obj.optInt("height", 0),
                 available = obj.optBoolean("available", false),
+                projection = obj.optStringOrNull("projection"),
                 controlMode = obj.optString("controlMode", "idle"),
                 leaseHolder = lease?.optStringOrNull("holder") ?: obj.optStringOrNull("leaseHolder"),
                 leaseId = lease?.optStringOrNull("leaseId"),

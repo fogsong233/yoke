@@ -250,6 +250,7 @@ internal fun NewChatDialog(
     androidx.compose.runtime.SideEffect { drafts[key] = selectedModelId to selectedEffort }
 
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
@@ -257,8 +258,7 @@ internal fun NewChatDialog(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .fillMaxWidth().bloomSheetScroll()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -385,6 +385,7 @@ internal fun NewProjectDialog(
     }
 
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
@@ -392,8 +393,7 @@ internal fun NewProjectDialog(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .fillMaxWidth().bloomSheetScroll()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -529,13 +529,14 @@ internal fun BloomLookSheet(
 ) {
     val bloom = LocalBloomColors.current
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = bloom.soft,
         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth().bloomSheetScroll().padding(horizontal = 18.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

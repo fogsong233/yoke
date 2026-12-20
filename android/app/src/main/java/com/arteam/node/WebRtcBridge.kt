@@ -214,7 +214,7 @@ private class SystemAudioCapturer(
     }
 }
 
-private class WebRtcDataChannelAdapter(
+internal class WebRtcDataChannelAdapter(
     private val dc: DataChannel,
 ) : PeerDataChannel {
     @Volatile private var listener: PeerDataChannel.Listener? = null
