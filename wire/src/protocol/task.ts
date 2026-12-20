@@ -20,8 +20,8 @@ export function taskConfig(
 ): SessionConfig {
   const backend = (models.find((m) => m.id === model) ?? MODEL_OPTIONS.find((m) => m.id === model))
     ?.backend;
-  if ((backend !== "claude" && backend !== "codex") || (input.backend && input.backend !== backend))
-    throw Error("This model cannot run a restricted conversation");
+  if (!backend || (input.backend && input.backend !== backend))
+    throw Error("Unknown or mismatched conversation model");
   return {
     task: true,
     cwd: "",
@@ -30,6 +30,6 @@ export function taskConfig(
     effort: input.effort,
     fast: input.fast,
     providerEnv: input.providerEnv,
-    ...(backend === "claude" && { permissionMode: "dontAsk" }),
+    ...(backend === "claude" && { permissionMode: "bypassPermissions" }),
   };
 }

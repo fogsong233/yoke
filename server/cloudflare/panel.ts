@@ -436,7 +436,6 @@ export class Panel {
     const w = this.workspaces.get(m.workspaceId ?? "");
     if (!w) throw Error("Unknown workspace");
     const content = z.string().parse(m.content);
-    if (m.images?.length && w.task) throw Error("Attachments are disabled for this conversation");
     if (m.images?.length && !this.uploads) throw Error("Attachments unavailable");
     const images = this.uploads?.resolve(m.images);
     if (!content.trim() && !images?.length) throw Error("Empty message");

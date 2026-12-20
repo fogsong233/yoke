@@ -17,7 +17,7 @@ type Completion = { query: string; index: number } | null;
 export type ComposerController = ReturnType<typeof useComposerController>;
 
 export function useComposerController(
-  { server, nav, activeWs, device, missingDevice, notify }: WorkspaceContext,
+  { server, nav, activeWs, device, missingDevice }: WorkspaceContext,
   drafts: Drafts,
   { member, openWorkspace, agentActions }: SessionController,
   { boardLead, closeBoard, revealDraft }: InspectorController,
@@ -163,7 +163,7 @@ export function useComposerController(
   );
   const addImages = useCallback(
     (files: File[]) => {
-      if (!activeWsId || activeWsRef.current?.id !== activeWsId || activeWsRef.current.task) return;
+      if (!activeWsId || activeWsRef.current?.id !== activeWsId) return;
       const images = files
         .filter(imageCandidate)
         .map((file) => ({ file, preview: URL.createObjectURL(file) }));
@@ -178,7 +178,6 @@ export function useComposerController(
   useEffect(() => installMacTextKeys(), []);
   const pasteImages = useCallback(
     (data: DataTransfer | null) => {
-      if (activeWsRef.current?.task) return false;
       const files = extractImageFiles(data);
       if (!files.length) return false;
       addImages(files);
@@ -292,10 +291,6 @@ export function useComposerController(
         restoringImages
       )
         return false;
-      if (ws.task && pendingImages.length) {
-        notify("Remove attachments before sending in a conversation without file access.");
-        return false;
-      }
       const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
       const content = recipient ? ("@" + recipient + " " + text).trim() : text;
       if (recipient && (server.managedCenter || ws.portable)) {
@@ -366,7 +361,6 @@ export function useComposerController(
       textareaRef,
       confirmSend,
       clearCompletions,
-      notify,
     ],
   );
 
@@ -401,7 +395,7 @@ export function useComposerController(
     removeQuote,
     pendingImages,
     restoringImages,
-    canAttach: !!activeWs && !activeWs.task && hasAgents,
+    canAttach: !!activeWs && hasAgents,
     addImages,
     pasteImages,
     removePendingImage,

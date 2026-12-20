@@ -957,7 +957,9 @@ export class Workspace {
       throw Error("Update this device to use conversations");
     const session = host.createSession(
       id,
-      this.task ? taskConfig(model, config) : { cwd: this.cwd, model, ...config },
+      this.task
+        ? taskConfig(model, config, this.hostModels())
+        : { cwd: this.cwd, model, ...config },
       account,
       this.id,
     );
@@ -1327,7 +1329,6 @@ export class Workspace {
     beforePublish?: (message: Message) => void,
     delivery: MessageDelivery = "steer",
   ): Promise<void> {
-    if (this.task && images?.length) throw Error("Attachments are disabled for this conversation");
     if (this.task && !this.online) throw Error("Conversation device unavailable");
     let resolvedTarget = target;
     let cleanContent = content;
@@ -2170,7 +2171,9 @@ export class Workspace {
       if (!!stored.config.task !== !!ws.task) throw Error("Inconsistent task session");
       const session = host.restoreSession(
         agentState.id,
-        ws.task ? { ...stored, config: taskConfig(agentState.model, stored.config) } : stored,
+        ws.task
+          ? { ...stored, config: taskConfig(agentState.model, stored.config, ws.hostModels()) }
+          : stored,
         agentState.account,
         ws.id,
       );

@@ -25,10 +25,7 @@ export function modelsForDevice(
 ) {
   const base = device?.models?.length ? device.models : models;
   if (device?.codexOnly) return base.filter((model) => model.backend === "codex");
-  if (!task) return base;
-  return base.filter(
-    (model) => model.backend === "claude" || (device?.taskChat && model.backend === "codex"),
-  );
+  return task && !device?.taskChat ? [] : base;
 }
 
 export function workspaceConversation(workspace: Workspace) {

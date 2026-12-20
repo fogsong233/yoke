@@ -8,7 +8,6 @@ import {
   formatValue as str,
   toolResultText,
 } from "../shared/events";
-import { restrictedOptions } from "./restricted-options";
 import type {
   BackgroundTask,
   CommandInfo,
@@ -1878,7 +1877,11 @@ export class ClaudeSession extends EventEmitter {
       }
     }
     if (this.config.providerEnv || this.launch) {
-      opts.env = proxyEnv(this.launch?.proxy, { ...process.env, ...this.config.providerEnv });
+      opts.env = proxyEnv(this.launch?.proxy, {
+        ...process.env,
+        ...this.launch?.runtimeEnv,
+        ...this.config.providerEnv,
+      });
     }
     if (this.launch?.mcpServers) opts.mcpServers = sdkMcpServers(this.launch.mcpServers);
     if (this.panelTools) {
@@ -1943,13 +1946,7 @@ export class ClaudeSession extends EventEmitter {
       opts.hooks = { PreToolUse: [{ matcher: [...refused.keys()].join("|"), hooks: [refuse] }] };
     }
 
-    return this.config.task
-      ? restrictedOptions(
-          opts,
-          this.config.cwd,
-          panelTools.map((t) => t.name),
-        )
-      : opts;
+    return opts;
   }
 }
 

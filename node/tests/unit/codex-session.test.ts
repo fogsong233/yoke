@@ -217,8 +217,7 @@ async function rpc(path: string, method: string, params: unknown) {
 describe("Codex task conversations", () => {
   const policy = {
     thread: { id: "thr_1" },
-    activePermissionProfile: { id: "agent_team_conversation", extends: null },
-    sandbox: { type: "readOnly", networkAccess: false },
+    sandbox: { type: "dangerFullAccess" },
     approvalPolicy: "never",
   };
   const config = { ...taskConfig("gpt-6.2-sol", { effort: "max" }), cwd: "/private/test" };
@@ -247,7 +246,7 @@ describe("Codex task conversations", () => {
     vi.unstubAllEnvs();
   });
 
-  it("isolates the device login and never inherits another provider, home or workspace", () => {
+  it("keeps login ephemeral and isolates Codex state while inheriting the executable path", () => {
     expect(
       taskConfig("gpt-6.2-sol", {
         systemPrompt: "project",
@@ -259,6 +258,7 @@ describe("Codex task conversations", () => {
     expect(() => taskConfig("claude-opus-5-5", { backend: "codex" })).toThrow();
     expect(() => taskConfig("not-a-model", {})).toThrow();
     const options = taskProcess(config.cwd, {
+      PATH: "python-bin",
       HOME: "project",
       USERPROFILE: "project",
       CODEX_HOME: "project",
@@ -267,26 +267,16 @@ describe("Codex task conversations", () => {
       CODEX_API_KEY: "key",
       HTTPS_PROXY: "test",
     });
-    expect(options.env).toEqual({
-      HOME: config.cwd,
-      USERPROFILE: config.cwd,
+    expect(options.env).toMatchObject({
+      PATH: "python-bin",
       CODEX_HOME: config.cwd,
       CODEX_SQLITE_HOME: config.cwd,
       HTTPS_PROXY: "test",
     });
-    for (const option of [
-      'cli_auth_credentials_store="ephemeral"',
-      "features.hooks=false",
-      "features.shell_tool=false",
-      "features.plugins=false",
-      "agents.max_threads=1",
-      "project_doc_max_bytes=0",
-    ])
-      expect(options.args).toContain(option);
-    expect(options.args.join(" ")).toContain('filesystem={":root"="deny"}');
+    expect(options.args).toEqual(["-c", 'cli_auth_credentials_store="ephemeral"']);
   });
 
-  it("keeps the thread, restrictions and selected effort after restart and refreshes only the same account", async () => {
+  it("keeps the thread, execution access and selected effort after restart and refreshes only the same account", async () => {
     const { session } = makeSession(config);
     await session.send("@one.txt");
     expect(server.sent("account/login/start")[0]).toMatchObject({
@@ -296,8 +286,7 @@ describe("Codex task conversations", () => {
     });
     expect(auth.sent("thread/start")).toHaveLength(0);
     expect(server.sent("thread/start")[0]).toMatchObject({
-      environments: [],
-      permissions: "agent_team_conversation",
+      sandbox: "danger-full-access",
       approvalPolicy: "never",
     });
     expect(server.sent("thread/start")[0]).not.toHaveProperty("dynamicTools");
@@ -309,13 +298,12 @@ describe("Codex task conversations", () => {
     await resumed.send("again");
     expect(server.sent("thread/resume")[0]).toMatchObject({
       threadId: "thr_1",
-      permissions: "agent_team_conversation",
+      sandbox: "danger-full-access",
     });
     expect(server.sent("turn/start")).toHaveLength(2);
     for (const turn of server.sent("turn/start"))
       expect(turn).toMatchObject({
         threadId: "thr_1",
-        environments: [],
         model: "gpt-6.2-sol",
         effort: "max",
       });
@@ -355,7 +343,7 @@ describe("Codex task conversations", () => {
     session.abort();
   });
 
-  it("refuses an inherited MCP server before login and refuses unconfirmed permissions before either turn", async () => {
+  it("refuses an inherited MCP server before login", async () => {
     server.handlers["config/read"] = () => ({
       config: { cli_auth_credentials_store: "ephemeral", mcp_servers: { extra: {} } },
     });
@@ -366,14 +354,7 @@ describe("Codex task conversations", () => {
     server.handlers["config/read"] = () => ({
       config: { cli_auth_credentials_store: "ephemeral" },
     });
-    server.handlers["thread/start"] = () => ({ ...policy, sandbox: { type: "dangerFullAccess" } });
-    await session.send("private");
-    expect(session.sessionId).toBeNull();
-    server.handlers["thread/resume"] = () => ({ ...policy, activePermissionProfile: null });
-    session.sessionId = "thr_1";
-    await session.send("private");
-    expect(server.turns()).toBe(0);
-    expect(events.filter((e) => e.kind === "error")).toHaveLength(3);
+    expect(events.filter((e) => e.kind === "error")).toHaveLength(1);
     session.abort();
   });
 

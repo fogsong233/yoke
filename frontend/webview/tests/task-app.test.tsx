@@ -415,11 +415,11 @@ describe("temporary conversations", () => {
     }
   });
 
-  it("keep a task to pure chat and upgrade it to a project by name", () => {
+  it("allow task attachments and upgrade it to a project by name", () => {
     const t = task("t1", { git: { branch: "main", dirty: 1, ahead: 0, behind: 0 } });
     const { sock, recv } = boot([t], [], "t1");
     expect(document.querySelector(".rail-btn")).toBeNull();
-    expect(document.querySelector(".btn-attach")).toBeNull();
+    expect(document.querySelector(".btn-attach")).not.toBeNull();
     expect(document.querySelector(".ws-info-item")).toBeNull();
     expect(document.querySelector(".folder-activity")).toBeNull();
     expect(document.querySelector(".panel-title")?.textContent).toBe("t1");
@@ -574,7 +574,7 @@ describe("temporary conversations", () => {
     });
   });
 
-  it("offers only Claude and Codex models when adding an agent to a task", async () => {
+  it("offers all device models when adding an agent to a task", async () => {
     const original = location.href;
     history.replaceState(null, "", "#/workspace/t1/add-agent");
     try {
@@ -583,7 +583,7 @@ describe("temporary conversations", () => {
       await act(async () => {});
       expect(document.querySelector('.model-picker-group[data-backend="claude"]')).not.toBeNull();
       expect(document.querySelector('.model-picker-group[data-backend="codex"]')).not.toBeNull();
-      expect(document.querySelector('.model-picker-group[data-backend="cursor"]')).toBeNull();
+      expect(document.querySelector('.model-picker-group[data-backend="cursor"]')).not.toBeNull();
     } finally {
       history.replaceState(null, "", original);
     }

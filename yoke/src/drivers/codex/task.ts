@@ -1,62 +1,16 @@
 ﻿import { tmpdir } from "node:os";
 import { AppServerClient, spawnAppServer, type Transport } from "./app-server";
-import { z } from "zod";
-
-export const taskProfile = "agent_team_conversation";
 
 export function taskProcess(cwd: string, source: NodeJS.ProcessEnv) {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (
-      /^(PATH|PATHEXT|SystemRoot|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG|LC_ALL|TZ|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|CODEX_CA_CERTIFICATE|OPENAI_BASE_URL)$/i.test(
-        key,
-      )
-    )
-      env[key] = value;
-  }
-  Object.assign(env, { HOME: cwd, USERPROFILE: cwd, CODEX_HOME: cwd, CODEX_SQLITE_HOME: cwd });
-  const args = [
-    'cli_auth_credentials_store="ephemeral"',
-    'approval_policy="never"',
-    `permissions={${taskProfile}={filesystem={":root"="deny"},network={enabled=false}}}`,
-    `default_permissions="${taskProfile}"`,
-    "project_doc_max_bytes=0",
-    'web_search="disabled"',
-    "agents.max_depth=0",
-    "agents.max_threads=1",
-    "features.skip_host_skill_discovery=true",
-    "suppress_unstable_features_warning=true",
-    ...[
-      "shell_tool",
-      "unified_exec",
-      "shell_snapshot",
-      "view_image",
-      "hooks",
-      "plugins",
-      "remote_plugin",
-      "apps",
-      "image_generation",
-      "memories",
-      "goals",
-      "skill_mcp_dependency_install",
-      "multi_agent",
-      "multi_agent_v2",
-    ].map((name) => "features." + name + "=false"),
-  ].flatMap((value) => ["-c", value]);
-  return { cwd, env, args };
-}
-
-const threadPolicy = z.object({
-  approvalPolicy: z.literal("never"),
-  activePermissionProfile: z.object({ id: z.literal(taskProfile), extends: z.null() }),
-  sandbox: z.object({ type: z.literal("readOnly"), networkAccess: z.literal(false) }),
-});
-
-export function checkTaskPolicy(response: unknown) {
-  if (!threadPolicy.safeParse(response).success)
-    throw Error(
-      "Codex did not confirm the restricted conversation permissions. Update Codex on this device.",
-    );
+  const env: NodeJS.ProcessEnv = { ...source, CODEX_HOME: cwd, CODEX_SQLITE_HOME: cwd };
+  for (const key of [
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+  ])
+    delete env[key];
+  return { cwd, env, args: ["-c", 'cli_auth_credentials_store="ephemeral"'] };
 }
 
 type Login =

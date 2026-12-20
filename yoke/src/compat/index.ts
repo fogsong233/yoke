@@ -9,7 +9,6 @@ export * from "../drivers/agy/acp";
 export { findSubagentConversation } from "../drivers/agy/store";
 export * from "../drivers/agy/tasks";
 export { ClaudeSession, MCP_TEXT_LIMIT, WAKEUP_NOTE } from "../drivers/claude/session";
-export { restrictedOptions, type ClaudeOptions } from "../drivers/claude/restricted-options";
 export { CodexSession, readCodexRateLimits } from "../drivers/codex/session";
 export * from "../drivers/codex/app-server";
 export * from "../drivers/codex/task";
