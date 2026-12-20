@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.UiText
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,19 +104,19 @@ internal fun MessageActionSheet(
                 BloomSheetActionRow(
                     shape = bloomSplicedShape(0, 2, outer = 22.dp, inner = 5.dp),
                     iconName = "checklist",
-                    label = "复制 Markdown 原文",
+                    label = UiText.copy_markdown_source,
                     onClick = { onCopy(); onDismiss() },
                 )
                 BloomSheetActionRow(
                     shape = bloomSplicedShape(1, 2, outer = 22.dp, inner = 5.dp),
                     iconName = "reply",
-                    label = "引用并回复",
+                    label = UiText.quote_and_reply,
                     onClick = { onQuote(); onDismiss() },
                 )
             }
             if (targets.isNotEmpty()) {
                 Text(
-                    text = "转发给其他 Agent",
+                    text = UiText.forward_to_another_agent,
                     style = MaterialTheme.typography.labelLarge,
                     color = bloom.accent,
                     modifier = Modifier.padding(start = 6.dp),
@@ -266,7 +267,7 @@ internal fun ManageAgentsSheet(
     BloomSessionSheet(onDismiss) { close ->
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("Session activity", Modifier.weight(1f), color = bloom.ink, fontSize = 18.sp,
+            Text(UiText.session_activity, Modifier.weight(1f), color = bloom.ink, fontSize = 18.sp,
                 fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
             IconButton(onClick = close, modifier = Modifier.size(44.dp)) {
                 BloomArtIcon("close", size = 24.dp, tint = bloom.ink)
@@ -280,7 +281,7 @@ internal fun ManageAgentsSheet(
             LazyRow(state = tabs, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
-                    AgentTab(null, "All · ${workspace.agents.size}", focused == null) {
+                    AgentTab(null, UiText.all(workspace.agents.size), focused == null) {
                         focusId = null
                         onFilterAgent(null)
                     }
@@ -300,7 +301,7 @@ internal fun ManageAgentsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (!adding) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (shown.isEmpty()) Text("No agents in this session.", color = bloom.dim)
+                if (shown.isEmpty()) Text(UiText.no_agents_in_this_session, color = bloom.dim)
                 shown.forEachIndexed { idx, ag ->
                     val shape = bloomSplicedShape(idx, shown.size, outer = 22.dp, inner = 5.dp)
                     Surface(shape = shape, color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
@@ -318,8 +319,8 @@ internal fun ManageAgentsSheet(
                                         BloomArtIcon("refresh", size = 22.dp, tint = bloom.dim)
                                     }
                                     IconButton(onClick = {
-                                        removal = PendingRemoval("Remove ${ag.name}?",
-                                            "Remove this agent from ${workspace.name}? This cannot be undone.") {
+                                        removal = PendingRemoval(UiText.remove(ag.name),
+                                            UiText.remove_this_agent_from_this_cannot_be(workspace.name)) {
                                             if (focused == ag) onFilterAgent(null)
                                             onRemoveAgent(ag.id)
                                         }
@@ -338,8 +339,8 @@ internal fun ManageAgentsSheet(
                                 }
                                 val levels = ag.effortLevels.ifEmpty { current?.effortLevels.orEmpty() }
                                 if (levels.isNotEmpty() || ag.effort != null) {
-                                    AgentChoice(ag.effort ?: current?.defaultEffort ?: "Auto",
-                                        if (editable) levels.map { it to it } else emptyList(), ag.effort.orEmpty()) {
+                                    AgentChoice(UiText.state(ag.effort ?: current?.defaultEffort ?: UiText.auto_label),
+                                        if (editable) levels.map { it to UiText.state(it) } else emptyList(), ag.effort.orEmpty()) {
                                         onCommand(ag.id, "/effort $it")
                                     }
                                 }
@@ -352,7 +353,7 @@ internal fun ManageAgentsSheet(
                                     BloomModelMeter(null, usage.tokens, usage.window)
                                 }
                                 if (editable || ag.fast) {
-                                    Text("⚡ Fast", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                    Text(UiText.fast, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                                         color = if (ag.fast) bloom.strong else bloom.dim,
                                         modifier = Modifier.clip(BloomShape(12.dp)).clickable(enabled = editable) {
                                             onCommand(ag.id, if (ag.fast) "/fast off" else "/fast on")
@@ -361,20 +362,20 @@ internal fun ManageAgentsSheet(
                             }
                             if (!workspace.isArchived && (ag.backgroundTasks.isNotEmpty() || ag.wake != null)) {
                                 val count = ag.backgroundTasks.size + if (ag.wake != null) 1 else 0
-                                Text(if (ag.backgroundTasks.isEmpty()) "Scheduled" else "Background · $count",
+                                Text(if (ag.backgroundTasks.isEmpty()) UiText.scheduled else UiText.background_label(count),
                                     color = bloom.dim, fontSize = 12.sp)
                                 ag.backgroundTasks.forEach { task ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(task.description.ifBlank { task.type }, color = bloom.dim,
                                             modifier = Modifier.weight(1f), fontSize = 13.sp)
-                                        if (editable) BloomSelectPill("Stop", false) { onCancelTask(ag.id, task.id) }
+                                        if (editable) BloomSelectPill(UiText.stop, false) { onCancelTask(ag.id, task.id) }
                                     }
                                 }
                                 ag.wake?.let { wake ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(java.text.DateFormat.getTimeInstance().format(java.util.Date(wake.at)) +
                                             " · " + wake.reason, color = bloom.dim, modifier = Modifier.weight(1f))
-                                        if (editable) BloomSelectPill("Cancel wake-up", false) { onCancelWakeup(ag.id) }
+                                        if (editable) BloomSelectPill(UiText.cancel_wake_up, false) { onCancelWakeup(ag.id) }
                                     }
                                 }
                             }
@@ -389,7 +390,7 @@ internal fun ManageAgentsSheet(
                         OutlinedTextField(
                             value = name,
                             onValueChange = { name = it },
-                            label = { Text("Name") },
+                            label = { Text(UiText.name) },
                             singleLine = true,
                             shape = BloomShape(16.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -415,7 +416,7 @@ internal fun ManageAgentsSheet(
                                 adding = false
                             },
                             modifier = Modifier.fillMaxWidth().height(46.dp),
-                        ) { Text("Add to session") }
+                        ) { Text(UiText.add_to_session) }
                     }
                 }
             }
@@ -427,11 +428,11 @@ internal fun ManageAgentsSheet(
                     .clickable { adding = !adding }, horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically) {
                     BloomArtIcon(if (adding) "close" else "add", size = 23.dp, tint = bloom.on)
-                    Text(if (adding) "Cancel" else "Add agent", color = bloom.on,
+                    Text(if (adding) UiText.cancel else UiText.add_agent, color = bloom.on,
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
                 val refreshing = workspace.hostId in state.refreshingModels
-                Text(if (refreshing) "Refreshing…" else "Refresh models",
+                Text(if (refreshing) UiText.refreshing else UiText.refresh_models,
                     Modifier.clip(BloomShape(18.dp)).clickable(enabled = !refreshing) { onRefresh() }
                         .padding(horizontal = 6.dp, vertical = 12.dp),
                     fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = bloom.dim)
@@ -439,15 +440,15 @@ internal fun ManageAgentsSheet(
             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (focused != null && !adding) {
-                    BloomSelectPill("Message ${focused.name}", false) {
+                    BloomSelectPill(UiText.message_label(focused.name), false) {
                         onMessageAgent(focused)
                         close()
                     }
                 }
                 if (workspace.agents.any { it.backgroundTasks.isNotEmpty() || it.wake != null }) {
-                    BloomSelectPill("Stop everything", false, onStopAll)
+                    BloomSelectPill(UiText.stop_everything, false, onStopAll)
                 }
-                if (workspace.isBusy) BloomSelectPill("Stop turns", false, onInterruptAll)
+                if (workspace.isBusy) BloomSelectPill(UiText.stop_turns, false, onInterruptAll)
             }
         }
     }
@@ -472,11 +473,11 @@ internal fun UpgradeConversationSheet(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("升级为项目", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
-            Text("将该独立对话升级为完整项目，自动拥有任务看板与多 Worker 协作。", style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+            Text(UiText.upgrade_to_project, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
+            Text(UiText.add_a_shared_board_and_collaborate_with, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
             Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    if (projectName.isEmpty()) Text("项目名称", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                    if (projectName.isEmpty()) Text(UiText.project_name, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
                         value = projectName,
                         onValueChange = { projectName = it },
@@ -489,7 +490,7 @@ internal fun UpgradeConversationSheet(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Surface(onClick = onDismiss, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(46.dp)) {
-                    Box(contentAlignment = Alignment.Center) { Text("取消", color = bloom.dim) }
+                    Box(contentAlignment = Alignment.Center) { Text(UiText.cancel, color = bloom.dim) }
                 }
                 Button(
                     enabled = projectName.isNotBlank(),
@@ -497,7 +498,7 @@ internal fun UpgradeConversationSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                     onClick = { onUpgrade(projectName.trim()); onDismiss() },
                     modifier = Modifier.weight(1.3f).height(46.dp),
-                ) { Text("升级为项目", fontWeight = FontWeight.SemiBold) }
+                ) { Text(UiText.upgrade_to_project, fontWeight = FontWeight.SemiBold) }
             }
         }
     }

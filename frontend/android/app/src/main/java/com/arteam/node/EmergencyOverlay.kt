@@ -24,8 +24,8 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
         val density = context.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).roundToInt()
         val button = Button(context).apply {
-            text = "■  AI 急停"
-            contentDescription = "立即停止 AI 控制和屏幕共享"
+            text = UiText.stop_ai
+            contentDescription = UiText.stop_ai_control_and_screen_sharing_now
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             textSize = 15f
             isAllCaps = false

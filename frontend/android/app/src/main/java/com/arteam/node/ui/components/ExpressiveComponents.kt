@@ -1,17 +1,17 @@
 package com.arteam.node.ui.components
 
+import com.arteam.node.UiText
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
+import com.arteam.node.ui.theme.BloomUnrollEase
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -170,7 +170,7 @@ internal fun ContextRingMeter(
     val clamped = ratio.coerceIn(0f, 1f)
     val animatedSweep by animateFloatAsState(
         targetValue = clamped * 360f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(320, easing = BloomUnrollEase),
         label = "context_sweep",
     )
     val semantic = LocalSemanticColors.current
@@ -280,7 +280,7 @@ internal fun QuotaProgressBar(
     val clamped = utilization.coerceIn(0f, 1f)
     val animated by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(320, easing = BloomUnrollEase),
         label = "quota_bar",
     )
     val semantic = LocalSemanticColors.current
@@ -310,7 +310,7 @@ internal fun QuotaProgressBar(
 }
 
 /**
- * Tactile spring-scaled press container for expressive quick-action cards.
+ * Tactile press-scaled press container for expressive quick-action cards.
  */
 @Composable
 internal fun BouncySurfaceCard(
@@ -324,7 +324,7 @@ internal fun BouncySurfaceCard(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = tween(320, easing = BloomUnrollEase),
         label = "bouncy_scale",
     )
     Surface(
@@ -371,7 +371,7 @@ internal fun MorphingComposerButton(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.9f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = tween(320, easing = BloomUnrollEase),
         label = "composer_btn_scale",
     )
 
@@ -409,10 +409,10 @@ internal fun MorphingComposerButton(
                     else -> Icons.AutoMirrored.Rounded.Send
                 }
                 val desc = when (target) {
-                    ComposerActionMode.SEND -> "发送"
-                    ComposerActionMode.STEER -> "实时插话"
-                    ComposerActionMode.STOP -> "停止"
-                    ComposerActionMode.DISABLED -> "发送"
+                    ComposerActionMode.SEND -> UiText.send
+                    ComposerActionMode.STEER -> UiText.steer
+                    ComposerActionMode.STOP -> UiText.stop
+                    ComposerActionMode.DISABLED -> UiText.send
                 }
                 Icon(icon, contentDescription = desc, tint = fg, modifier = Modifier.size(20.dp))
             }

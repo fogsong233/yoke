@@ -292,7 +292,7 @@ internal class CodexAccounts(
     }
 
     fun start(id: String, mode: LoginMode, key: String?) {
-        check(status.login == null) { "请先完成或取消当前登录" }
+        check(status.login == null) { UiText.finish_or_cancel_the_current_sign_in }
         lastDiagnostics.clear()
         val operation = Operation(AccountLoginFlow(id, mode), lastDiagnostics)
         update(status.copy(login = operation.flow.prompt, error = null, diagnostics = emptyList()))
@@ -314,7 +314,7 @@ internal class CodexAccounts(
                 }
                 if (active === operation) operation.timeout = worker.schedule({
                     operation.log.record("login", "timeout after 15 minutes")
-                    finish(operation, "登录已超时，请重新开始")
+                    finish(operation, UiText.sign_in_timed_out_start_again)
                 }, 15, TimeUnit.MINUTES)
             } catch (error: Exception) {
                 val detail = sanitizeDiagnostic(error.message ?: error.javaClass.simpleName)
@@ -338,7 +338,7 @@ internal class CodexAccounts(
         }, {
             launch {
                 operation.log.record("codex", "app-server exited during OAuth login")
-                finish(operation, failure(LoginMode.CHATGPT, "Codex 进程提前退出", operation.log.snapshot()))
+                finish(operation, failure(LoginMode.CHATGPT, UiText.codex_exited_early, operation.log.snapshot()))
             }
         }, { line ->
             operation.log.record("stderr", line)
@@ -386,8 +386,8 @@ internal class CodexAccounts(
             }
             val detail = when {
                 success -> null
-                caught.isFailure -> sanitizeDiagnostic(caught.exceptionOrNull()?.message ?: "进程读取异常")
-                else -> lastMeaningfulLine ?: "退出码 $exitCode"
+                caught.isFailure -> sanitizeDiagnostic(caught.exceptionOrNull()?.message ?: UiText.error_reading_process_output)
+                else -> lastMeaningfulLine ?: UiText.exit_code(exitCode)
             }
             launch {
                 finish(operation, if (success) null else failure(LoginMode.DEVICE, detail, operation.log.snapshot()))
@@ -425,7 +425,7 @@ internal class CodexAccounts(
                     LoginMode.API_KEY -> data.account?.type == "apiKey"
                     LoginMode.LOGOUT -> data.account == null
                 }
-                check(verified) { "登录完成但账号状态未更新" }
+                check(verified) { UiText.signed_in_but_account_status_did_not }
             }
             data
         }
@@ -471,8 +471,8 @@ internal class CodexAccounts(
         val error = if (data == null) {
             val cause = sanitizeDiagnostic(result.exceptionOrNull()?.message ?: "")
             val hint = summarizeCause(cause, diagnostics)
-            if (hint.isNotEmpty()) "无法读取 Codex 状态：$hint"
-            else "无法读取 Codex 状态，请检查运行时和网络后重试"
+            if (hint.isNotEmpty()) UiText.could_not_read_codex_status(hint)
+            else UiText.check_the_runtime_and_network_then_retry
         } else null
         update(status.copy(
             checked = true,
@@ -483,15 +483,15 @@ internal class CodexAccounts(
     }
 
     private fun failure(mode: LoginMode, detail: String?, diagnostics: List<String>): String {
-        if (!paths.binary.isFile || !paths.binary.canExecute()) return "本机缺少可执行的 Codex ARM64 运行时"
+        if (!paths.binary.isFile || !paths.binary.canExecute()) return UiText.the_executable_codex_arm64_runtime_is_missing
         val base = when (mode) {
-            LoginMode.DEVICE -> "设备码登录失败"
-            LoginMode.CHATGPT -> "ChatGPT 订阅登录失败"
-            LoginMode.API_KEY -> "API Key 登录失败"
-            LoginMode.LOGOUT -> "退出 Codex 登录失败"
+            LoginMode.DEVICE -> UiText.device_code_sign_in_failed
+            LoginMode.CHATGPT -> UiText.chatgpt_subscription_sign_in_failed
+            LoginMode.API_KEY -> UiText.api_key_sign_in_failed
+            LoginMode.LOGOUT -> UiText.could_not_sign_out_of_codex
         }
         val hint = summarizeCause(detail, diagnostics)
-        return if (hint.isNotEmpty()) "$base：$hint" else "$base，请展开诊断日志查看详情"
+        return if (hint.isNotEmpty()) "$base：$hint" else UiText.expand_diagnostics_for_details(base)
     }
 
     private fun summarizeCause(detail: String?, diagnostics: List<String>): String {

@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.settings
 
+import com.arteam.node.UiText
 import androidx.lifecycle.ViewModel
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.logic.CenterClient
@@ -7,15 +8,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class SettingsPage(val title: String) {
-    ROOT("设置"),
-    APPEARANCE("外观与显示"),
-    CENTER_GENERAL("Center 与工作区"),
-    LOCAL_NODE("本机节点与 Codex"),
-    DEVICES("设备管理与注册"),
-    PERMISSIONS("屏幕共享与权限"),
-    DOWNLOADS("下载管理"),
-    ADVANCED("诊断与高级"),
+internal enum class SettingsPage(private val display: () -> String) {
+    ROOT({ UiText.settings }),
+    APPEARANCE({ UiText.appearance }),
+    CENTER_GENERAL({ UiText.center_and_workspaces }),
+    LOCAL_NODE({ UiText.local_node_and_codex }),
+    DEVICES({ UiText.device_management }),
+    PERMISSIONS({ UiText.screen_sharing_and_permissions }),
+    DOWNLOADS({ UiText.downloads }),
+    ADVANCED({ UiText.diagnostics_and_advanced_settings });
+
+    val title get() = display()
 }
 
 /**

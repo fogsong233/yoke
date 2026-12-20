@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.downloads
 
+import com.arteam.node.UiText
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,11 +72,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class DownloadFilter(val label: String) {
-    ALL("全部"),
-    ACTIVE("下载中"),
-    DONE("已完成"),
-    FAILED("待处理"),
+private enum class DownloadFilter(private val display: () -> String) {
+    ALL({ UiText.all_label }),
+    ACTIVE({ UiText.downloading }),
+    DONE({ UiText.completed }),
+    FAILED({ UiText.pending_label });
+
+    val label get() = display()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -111,14 +114,14 @@ internal fun DownloadsScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = UiText.back)
                     }
                 },
-                title = { Text("下载管理", fontWeight = FontWeight.SemiBold) },
+                title = { Text(UiText.downloads, fontWeight = FontWeight.SemiBold) },
                 actions = {
                     if (entries.any { !it.isActive }) {
                         IconButton(onClick = { confirmClear = true }) {
-                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "清理记录")
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = UiText.clear_history)
                         }
                     }
                 },
@@ -148,12 +151,12 @@ internal fun DownloadsScreen(
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "${entries.size} 项记录" + if (activeCount > 0) " · $activeCount 项进行中" else "",
+                            text = UiText.entries(entries.size) + if (activeCount > 0) UiText.active(activeCount) else "",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "已完成占用 ${DownloadFileHelper.formatBytes(completedBytes)} · 导出至 Downloads/Arteam",
+                            text = UiText.completed_files_use_downloads_arteam(DownloadFileHelper.formatBytes(completedBytes)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -184,7 +187,7 @@ internal fun DownloadsScreen(
                             modifier = Modifier.size(48.dp),
                         )
                         Text(
-                            text = if (entries.isEmpty()) "暂无下载记录" else "当前筛选下没有记录",
+                            text = if (entries.isEmpty()) UiText.no_downloads_yet else UiText.no_entries_match_this_filter,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -205,10 +208,10 @@ internal fun DownloadsScreen(
                                 val intent = store.buildOpenIntent(entry)
                                 if (intent != null) {
                                     runCatching { context.startActivity(intent) }.onFailure {
-                                        Toast.makeText(context, "没有可打开该文件的应用", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, UiText.no_app_can_open_this_file, Toast.LENGTH_SHORT).show()
                                     }
                                 } else {
-                                    Toast.makeText(context, "文件不存在或已移动", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, UiText.file_missing_or_moved, Toast.LENGTH_SHORT).show()
                                 }
                             },
                             onShare = {
@@ -228,16 +231,16 @@ internal fun DownloadsScreen(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("清理已结束的下载记录？") },
-            text = { Text("仅清理历史列表，已保存到系统的文件不会被删除。") },
+            title = { Text(UiText.clear_finished_downloads) },
+            text = { Text(UiText.saved_files_will_stay_on_your_device) },
             confirmButton = {
                 TextButton(onClick = {
                     store.clearFinished(deleteFiles = false)
                     confirmClear = false
-                }) { Text("清理记录") }
+                }) { Text(UiText.clear_history) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                TextButton(onClick = { confirmClear = false }) { Text(UiText.cancel) }
             },
         )
     }
@@ -245,21 +248,21 @@ internal fun DownloadsScreen(
     pendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除下载项") },
-            text = { Text("要同时删除本地文件「${target.fileName}」吗？") },
+            title = { Text(UiText.remove_download) },
+            text = { Text(UiText.also_delete_the_local_file(target.fileName)) },
             confirmButton = {
                 TextButton(onClick = {
                     store.delete(target.id, deleteFile = true)
                     pendingDelete = null
-                }) { Text("删除记录和文件", color = MaterialTheme.colorScheme.error) }
+                }) { Text(UiText.remove_entry_and_file, color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
                         store.delete(target.id, deleteFile = false)
                         pendingDelete = null
-                    }) { Text("仅删记录") }
-                    TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+                    }) { Text(UiText.remove_entry_only) }
+                    TextButton(onClick = { pendingDelete = null }) { Text(UiText.cancel) }
                 }
             },
         )
@@ -344,28 +347,28 @@ private fun DownloadItemCard(
             ) {
                 when (entry.status) {
                     DownloadStatus.DOWNLOADING -> {
-                        IconButton(onClick = onPause) { Icon(Icons.Rounded.Pause, contentDescription = "暂停") }
-                        IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, contentDescription = "取消") }
+                        IconButton(onClick = onPause) { Icon(Icons.Rounded.Pause, contentDescription = UiText.pause) }
+                        IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, contentDescription = UiText.cancel) }
                     }
                     DownloadStatus.QUEUED -> {
-                        IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, contentDescription = "取消") }
+                        IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, contentDescription = UiText.cancel) }
                     }
                     DownloadStatus.PAUSED -> {
                         if (!entry.url.startsWith("local://")) {
-                            IconButton(onClick = onResumeOrRetry) { Icon(Icons.Rounded.PlayArrow, contentDescription = "继续") }
+                            IconButton(onClick = onResumeOrRetry) { Icon(Icons.Rounded.PlayArrow, contentDescription = UiText.resume) }
                         }
-                        IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, contentDescription = "删除") }
+                        IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, contentDescription = UiText.delete) }
                     }
                     DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
                         if (!entry.url.startsWith("local://")) {
-                            IconButton(onClick = onResumeOrRetry) { Icon(Icons.Rounded.Refresh, contentDescription = "重试") }
+                            IconButton(onClick = onResumeOrRetry) { Icon(Icons.Rounded.Refresh, contentDescription = UiText.retry) }
                         }
-                        IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, contentDescription = "删除") }
+                        IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, contentDescription = UiText.delete) }
                     }
                     DownloadStatus.COMPLETED -> {
-                        IconButton(onClick = onOpen) { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "打开") }
-                        IconButton(onClick = onShare) { Icon(Icons.Rounded.Share, contentDescription = "分享") }
-                        IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, contentDescription = "删除") }
+                        IconButton(onClick = onOpen) { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = UiText.label_open) }
+                        IconButton(onClick = onShare) { Icon(Icons.Rounded.Share, contentDescription = UiText.share) }
+                        IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, contentDescription = UiText.delete) }
                     }
                 }
             }

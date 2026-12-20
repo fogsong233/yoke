@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.AgentInfo
 import com.arteam.node.data.model.MessageStatus
 import com.arteam.node.data.model.RunState
@@ -15,8 +16,8 @@ internal fun WorkspaceInfo.stopActions(target: AgentInfo?): List<StopTurn> {
     val queued = messages.filter { it.status == MessageStatus.QUEUED }.mapNotNull { it.queuedFor }.toSet()
     val running = agents.filter { it.busy || it.state == RunState.WORKING || it.id in queued }
     return buildList {
-        if (running.any { it.id != target?.id }) add(StopTurn(null, "Stop all"))
-        if (target != null && target in running) add(StopTurn(target.id, "Stop ${target.name}"))
+        if (running.any { it.id != target?.id }) add(StopTurn(null, UiText.stop_all))
+        if (target != null && target in running) add(StopTurn(target.id, UiText.stop_label(target.name)))
     }
 }
 
@@ -29,27 +30,35 @@ internal sealed interface SearchLanding {
 
 internal fun WorkspaceInfo.searchLanding(id: String, lastRequested: Long?): SearchLanding {
     val index = messages.indexOfFirst { it.id == id }
-    if (index >= 0) return SearchLanding.Found(index + if (hasMore) 1 else 0)
+    if (index >= 0) return SearchLanding.Found(messages.lastIndex - index)
     if (!messagesLoaded || loadingOlder) return SearchLanding.Waiting
     val before = messages.firstOrNull()?.timestamp
     if (!hasMore || before == null || (lastRequested != null && before >= lastRequested)) return SearchLanding.Missing
     return SearchLanding.Earlier(before)
 }
 
-internal fun WorkspaceInfo.presenceLabel(member: String?, connected: Boolean): String {
-    val status = when {
-        agents.isEmpty() -> "No agents"
-        !connected -> "Offline"
-        isBusy -> "Working"
-        agents.any { it.state == RunState.WAITING } -> "Waiting"
-        agents.any { it.wake != null } -> "Scheduled"
-        else -> ""
+internal fun WorkspaceInfo.presenceLabels(member: String?, connected: Boolean): List<String> {
+    if (agents.isEmpty()) return listOf(UiText.no_agents)
+    val model = (agents.find { it.name == member } ?: defaultAgent)?.model.orEmpty()
+    return buildList {
+        if (!member.isNullOrBlank()) add("@$member")
+        if (!connected) add(UiText.offline)
+        else {
+            val working = agents.count { it.busy || it.state == RunState.WORKING }
+            val waiting = agents.count { it.state == RunState.WAITING }
+            val scheduled = agents.count { it.wake != null || it.state == RunState.SLEEPING }
+            val tasks = agents.sumOf { it.backgroundTasks.size }
+            if (working > 0) add(if (working == 1) UiText.working else UiText.working_label(working))
+            if (waiting > 0) add(if (waiting == 1) UiText.waiting else UiText.waiting_label(waiting))
+            if (scheduled > 0) add(if (scheduled == 1) UiText.scheduled else UiText.scheduled_label(scheduled))
+            if (tasks > 0) add(UiText.background(tasks))
+        }
+        if (model.isNotBlank()) add(model)
+        if (isEmpty()) add(UiText.idle)
     }
-    val extra = agents.sumOf { it.backgroundTasks.size }
-    val label = listOfNotNull(member?.let { "@$it" }, status.ifBlank { null },
-        if (extra > 0) "+$extra" else null).joinToString(" · ")
-    return label.ifBlank { project?.takeUnless { name == it || name.startsWith("$it ") }.orEmpty() }
 }
 
-internal fun isNearChatEnd(index: Int, count: Int, bottom: Int, viewportBottom: Int, tolerance: Int) =
-    index == count - 1 && bottom <= viewportBottom + tolerance
+internal fun WorkspaceInfo.presenceAgents(): List<AgentInfo> =
+    agents.filter { it.busy || it.state == RunState.WORKING }.ifEmpty { agents }.take(3)
+
+internal fun WorkspaceInfo.additionalAgents() = (agents.size - 3).coerceAtLeast(0)

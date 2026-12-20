@@ -208,7 +208,7 @@ internal class MainActivity : ComponentActivity() {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         CircularProgressIndicator(strokeWidth = 3.dp)
                                         Spacer(Modifier.height(14.dp))
-                                        Text("正在启动 Arteam…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(UiText.starting_arteam, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
@@ -219,7 +219,7 @@ internal class MainActivity : ComponentActivity() {
                                 initialName = deviceName,
                                 onSaveCenter = { payload ->
                                     if (!send(NodeIpc.SETTINGS_SAVE_CENTER) { putString("text", payload.toString()) }) {
-                                        toast("本机节点正在启动，请稍候重试")
+                                        toast(UiText.starting_local_node_try_again_shortly)
                                     }
                                 },
                                 onOpenSettings = { openSettings() },
@@ -348,7 +348,7 @@ internal class MainActivity : ComponentActivity() {
                                                         for (att in atts) {
                                                             val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
                                                             val img = res.getOrNull() ?: run {
-                                                                toast(res.exceptionOrNull()?.message ?: "图片上传失败")
+                                                                toast(res.exceptionOrNull()?.message ?: UiText.image_upload_failed)
                                                                 return@ChatScreen false
                                                             }
                                                             uploaded.add(img)
@@ -378,14 +378,13 @@ internal class MainActivity : ComponentActivity() {
                                                         if (ws.isArchived) centerClient.unarchiveWorkspace(ws.id)
                                                         else centerClient.archiveWorkspace(ws.id)
                                                     },
-                                                    onSetReporting = centerClient::setReporting,
                                                     onPromoteTask = centerClient::promoteTask,
                                                     onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
                                                     onDownloadUrl = { url, name ->
                                                         runCatching {
                                                             downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())
-                                                            toast("已加入下载管理")
-                                                        }.onFailure { toast(it.message ?: "无法下载该链接") }
+                                                            toast(UiText.added_to_downloads)
+                                                        }.onFailure { toast(it.message ?: UiText.cannot_download_this_link) }
                                                     },
                                                 )
                                                 is MainRoute.Board -> {
@@ -420,7 +419,7 @@ internal class MainActivity : ComponentActivity() {
                                                             imageLoader = imageLoader,
                                                             onDownloadUrl = { url, name ->
                                                                 runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
-                                                                    .onFailure { toast(it.message ?: "无法下载该文件") }
+                                                                    .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
                                                             },
                                                             onBack = { viewModel.navigate(if (current.isProject) MainRoute.Board(current.workspaceId) else MainRoute.Chat) },
                                                         )
@@ -428,7 +427,14 @@ internal class MainActivity : ComponentActivity() {
                                                         viewModel.navigate(MainRoute.Chat)
                                                     }
                                                 }
-                                                MainRoute.Surfaces -> SurfaceScreen(state = centerState, client = centerClient, onBack = { viewModel.navigate(MainRoute.Chat) })
+                                                MainRoute.Surfaces -> SurfaceScreen(
+                                                    state = centerState, client = centerClient, imageLoader = imageLoader,
+                                                    onDownload = { url, name, label ->
+                                                        runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
+                                                            .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
+                                                    },
+                                                    onBack = { viewModel.navigate(MainRoute.Chat) },
+                                                )
                                             }
                                         }
                                         SnackbarHost(
@@ -504,8 +510,15 @@ internal class MainActivity : ComponentActivity() {
         }
     }
 
+    private var displayLanguage = java.util.Locale.getDefault().language
+
     override fun onResume() {
         super.onResume()
+        if (displayLanguage != java.util.Locale.getDefault().language) {
+            displayLanguage = java.util.Locale.getDefault().language
+            recreate()
+            return
+        }
         resumed = true
         send(NodeIpc.DESCRIBE)
     }
@@ -639,7 +652,7 @@ internal class MainActivity : ComponentActivity() {
 
     private fun startNode(action: String) {
         val intent = Intent(this, AndroidNodeService::class.java).setAction(action)
-        runCatching { startForegroundService(intent) }.onFailure { toast("无法启动本机节点") }
+        runCatching { startForegroundService(intent) }.onFailure { toast(UiText.could_not_start_the_local_node) }
     }
 
     private fun bindNode() {
@@ -703,12 +716,12 @@ private fun NativeSetupScreen(
                 Text("Arteam", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "保存后，启动时将直接进入原生工作台。",
+                    UiText.after_saving_the_app_will_open_directly,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(20.dp))
-                SectionCard(title = "连接你的 Center", subtitle = PAIRING_HINT, icon = Icons.Rounded.Hub) {
+                SectionCard(title = UiText.connect_to_your_center, subtitle = PAIRING_HINT, icon = Icons.Rounded.Hub) {
                     CenterFormFields(
                         url = url, onUrlChange = { url = it },
                         deviceName = deviceName, onDeviceNameChange = { deviceName = it },
@@ -722,7 +735,7 @@ private fun NativeSetupScreen(
                         },
                         enabled = hostId != null,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("保存并进入工作台") }
+                    ) { Text(UiText.save_and_open_workspace) }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = onOpenSettings,
@@ -730,7 +743,7 @@ private fun NativeSetupScreen(
                     ) {
                         Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(8.dp))
-                        Text("打开设置")
+                        Text(UiText.open_settings)
                     }
                 }
             }

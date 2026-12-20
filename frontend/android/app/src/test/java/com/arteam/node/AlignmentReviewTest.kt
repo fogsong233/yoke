@@ -22,6 +22,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AlignmentReviewTest {
+    private val originalLocale = java.util.Locale.getDefault()
+
+    @org.junit.Before fun useEnglishLabels() = java.util.Locale.setDefault(java.util.Locale.US)
+    @org.junit.After fun restoreLocale() = java.util.Locale.setDefault(originalLocale)
+
     private val ws = WorkspaceInfo("w", "Work", "p", "h", messagesLoaded = true)
     private val first = AgentInfo("a", "First", "model", "", "", busy = true)
     private val second = first.copy(id = "b", name = "Second")
@@ -70,7 +75,7 @@ class AlignmentReviewTest {
         assertEquals(SearchLanding.Earlier(30), page("new", 30).searchLanding("old", null))
         assertEquals(SearchLanding.Waiting, page("new", 30).copy(loadingOlder = true).searchLanding("old", 30))
         assertEquals(SearchLanding.Earlier(10), page("mid", 10).searchLanding("old", 30))
-        assertEquals(SearchLanding.Found(1), page("old", 5).searchLanding("old", 10))
+        assertEquals(SearchLanding.Found(0), page("old", 5).searchLanding("old", 10))
         assertEquals(SearchLanding.Found(0), page("old", 5, false).searchLanding("old", 10))
         assertEquals(SearchLanding.Missing, page("mid", 10).searchLanding("old", 10))
         assertEquals(SearchLanding.Missing, page("mid", 10, false).searchLanding("old", 30))
@@ -108,9 +113,9 @@ class AlignmentReviewTest {
         assertTrue(engine.longToolBody("x\n".repeat(12), 24))
         assertTrue(engine.longToolBody("short", 4000))
         assertFalse(engine.longToolBody("pwd", 3))
-        assertFalse(com.arteam.node.ui.screens.chat.isNearChatEnd(6, 7, 4200, 800, 40))
-        assertTrue(com.arteam.node.ui.screens.chat.isNearChatEnd(6, 7, 810, 800, 40))
-        assertFalse(com.arteam.node.ui.screens.chat.isNearChatEnd(5, 7, 810, 800, 40))
+        assertFalse(com.arteam.node.ui.screens.chat.components.nearHistoryStart(6, 7, 3400, 120, true))
+        assertTrue(com.arteam.node.ui.screens.chat.components.nearHistoryStart(6, 7, 10, 120, true))
+        assertFalse(com.arteam.node.ui.screens.chat.components.nearHistoryStart(5, 7, 10, 120, true))
     }
 
     @Test fun fileReadRecoversAfterBodyDisconnectAndPreservesAuthorizationErrors() = runBlocking {

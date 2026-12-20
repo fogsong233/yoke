@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.settings
 
+import com.arteam.node.UiText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,7 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -146,7 +147,7 @@ internal fun RemoteSettingsEditor(
             .onSuccess { snapshot = it }
             .onFailure {
                 snapshot = null
-                error = it.message ?: "无法读取设置"
+                error = it.message ?: UiText.cannot_read_settings
             }
         loading = false
     }
@@ -203,9 +204,9 @@ internal fun RemoteSettingsEditor(
                     edits.clear()
                     deletions.clear()
                     additions.clear()
-                    savedBanner = "已保存"
+                    savedBanner = UiText.saved
                 }
-                .onFailure { error = it.message ?: "保存失败，请刷新后重试" }
+                .onFailure { error = it.message ?: UiText.could_not_save_refresh_and_retry }
             saving = false
         }
     }
@@ -213,7 +214,7 @@ internal fun RemoteSettingsEditor(
     // Target selector chips (Center + online nodes)
     val onlineHosts = remember(centerState.hosts) { centerState.hosts.filter { it.connected } }
     if (onlineHosts.isNotEmpty()) {
-        SettingsSectionHeader("配置目标")
+        SettingsSectionHeader(UiText.configuration_target)
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -243,7 +244,7 @@ internal fun RemoteSettingsEditor(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = { reloadTick++ }) { Text("重试") }
+            TextButton(onClick = { reloadTick++ }) { Text(UiText.retry) }
         }
     }
     savedBanner?.let {
@@ -254,10 +255,10 @@ internal fun RemoteSettingsEditor(
 
     // Center-scoped fields
     if (selectedHostId == null) {
-        SettingsSectionHeader("工作区与存储")
+        SettingsSectionHeader(UiText.workspaces_and_storage)
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = BloomShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -267,7 +268,7 @@ internal fun RemoteSettingsEditor(
                         val v = raw.filter { it.isDigit() }
                         putEdit("workspace", "archive_after_days", v.toIntOrNull())
                     },
-                    label = { Text("自动归档天数（0 表示禁用）") },
+                    label = { Text(UiText.auto_archive_after_days_0_disables) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -275,7 +276,7 @@ internal fun RemoteSettingsEditor(
                 OutlinedTextField(
                     value = currentString("server", "remote_uploads_url"),
                     onValueChange = { putEdit("server", "remote_uploads_url", it.ifBlank { null }) },
-                    label = { Text("Remote Uploads URL（可选）") },
+                    label = { Text(UiText.remote_uploads_url_optional) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -290,10 +291,10 @@ internal fun RemoteSettingsEditor(
         val selectedModel = models.firstOrNull { it.id == selectedModelId }
         val selectedEffort = currentString("projects", "effort")
 
-        SettingsSectionHeader("项目默认模型")
+        SettingsSectionHeader(UiText.default_project_model)
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = BloomShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -302,7 +303,7 @@ internal fun RemoteSettingsEditor(
                     TextButton(onClick = { centerClient.refreshModels(selectedHostId) }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("刷新模型")
+                        Text(UiText.refresh_models)
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -312,7 +313,7 @@ internal fun RemoteSettingsEditor(
                             putEdit("projects", "model", null)
                             putEdit("projects", "effort", null)
                         },
-                        label = { Text("系统默认") },
+                        label = { Text(UiText.system_default) },
                     )
                     models.take(16).forEach { m ->
                         FilterChip(
@@ -327,18 +328,18 @@ internal fun RemoteSettingsEditor(
                 }
                 val efforts = selectedModel?.effortLevels.orEmpty()
                 if (efforts.isNotEmpty() || selectedEffort.isNotEmpty()) {
-                    Text("推理强度", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(UiText.reasoning_effort, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = selectedEffort.isEmpty(),
                             onClick = { putEdit("projects", "effort", null) },
-                            label = { Text("模型默认") },
+                            label = { Text(UiText.model_default) },
                         )
                         (efforts + listOfNotNull(selectedEffort.takeIf { it.isNotEmpty() })).distinct().forEach { eff ->
                             FilterChip(
                                 selected = selectedEffort == eff,
                                 onClick = { putEdit("projects", "effort", eff) },
-                                label = { Text(eff) },
+                                label = { Text(UiText.state(eff)) },
                             )
                         }
                     }
@@ -348,18 +349,18 @@ internal fun RemoteSettingsEditor(
 
         // Non-codexOnly nodes also expose Accounts, Providers & Browser settings
         if (selectedHost?.codexOnly != true) {
-            SettingsSectionHeader("Cursor 与自定义提供商")
+            SettingsSectionHeader(UiText.cursor_and_custom_providers)
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = BloomShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = currentString("cursor", "api_key"),
                         onValueChange = { putEdit("cursor", "api_key", it.ifBlank { null }) },
-                        label = { Text("Cursor API Key") },
-                        placeholder = { Text(if (isConfiguredSecret("cursor", "api_key")) "已配置 · 留空保持不变" else "未配置") },
+                        label = { Text(UiText.cursor_api_key) },
+                        placeholder = { Text(if (isConfiguredSecret("cursor", "api_key")) UiText.configured_leave_blank_to_keep else UiText.not_configured) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -383,20 +384,20 @@ internal fun RemoteSettingsEditor(
                                         } else {
                                             deletions[pk] = true
                                         }
-                                    }) { Icon(Icons.Rounded.Delete, contentDescription = "移除提供商", tint = MaterialTheme.colorScheme.error) }
+                                    }) { Icon(Icons.Rounded.Delete, contentDescription = UiText.remove_provider, tint = MaterialTheme.colorScheme.error) }
                                 }
                                 OutlinedTextField(
                                     value = currentString("providers", "base_url", name),
                                     onValueChange = { putEdit("providers", "base_url", it.ifBlank { null }, name) },
-                                    label = { Text("Base URL") },
+                                    label = { Text(UiText.base_url) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 OutlinedTextField(
                                     value = currentString("providers", "api_key", name),
                                     onValueChange = { putEdit("providers", "api_key", it.ifBlank { null }, name) },
-                                    label = { Text("API Key") },
-                                    placeholder = { Text(if (isConfiguredSecret("providers", "api_key", name)) "已配置 · 留空保持" else "") },
+                                    label = { Text(UiText.api_key) },
+                                    placeholder = { Text(if (isConfiguredSecret("providers", "api_key", name)) UiText.configured_leave_blank_to_keep_label else "") },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
@@ -409,7 +410,7 @@ internal fun RemoteSettingsEditor(
                         OutlinedTextField(
                             value = newProvider,
                             onValueChange = { newProvider = it },
-                            placeholder = { Text("新增 Provider 名称") },
+                            placeholder = { Text(UiText.new_provider_name) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -420,15 +421,15 @@ internal fun RemoteSettingsEditor(
                                 additions[groupKey("providers", n)] = n
                                 newProvider = ""
                             },
-                        ) { Icon(Icons.Rounded.Add, contentDescription = "添加 Provider") }
+                        ) { Icon(Icons.Rounded.Add, contentDescription = UiText.add_provider) }
                     }
                 }
             }
 
-            SettingsSectionHeader("Claude 账号")
+            SettingsSectionHeader(UiText.claude_accounts)
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = BloomShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -444,8 +445,8 @@ internal fun RemoteSettingsEditor(
                                 OutlinedTextField(
                                     value = currentString("accounts", "oauth_token", name),
                                     onValueChange = { putEdit("accounts", "oauth_token", it.ifBlank { null }, name) },
-                                    label = { Text("$name · OAuth Token") },
-                                    placeholder = { Text(if (isConfiguredSecret("accounts", "oauth_token", name)) "已配置 · 留空保持" else "") },
+                                    label = { Text(UiText.oauth_token(name)) },
+                                    placeholder = { Text(if (isConfiguredSecret("accounts", "oauth_token", name)) UiText.configured_leave_blank_to_keep_label else "") },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
@@ -457,7 +458,7 @@ internal fun RemoteSettingsEditor(
                                     } else {
                                         deletions[ak] = true
                                     }
-                                }) { Icon(Icons.Rounded.Delete, contentDescription = "移除账号", tint = MaterialTheme.colorScheme.error) }
+                                }) { Icon(Icons.Rounded.Delete, contentDescription = UiText.remove_account, tint = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
@@ -466,7 +467,7 @@ internal fun RemoteSettingsEditor(
                         OutlinedTextField(
                             value = newAcc,
                             onValueChange = { newAcc = it },
-                            placeholder = { Text("新增账号名") },
+                            placeholder = { Text(UiText.new_account_name) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -477,23 +478,23 @@ internal fun RemoteSettingsEditor(
                                 additions[groupKey("accounts", n)] = n
                                 newAcc = ""
                             },
-                        ) { Icon(Icons.Rounded.Add, contentDescription = "添加账号") }
+                        ) { Icon(Icons.Rounded.Add, contentDescription = UiText.add_account) }
                     }
                 }
             }
 
-            SettingsSectionHeader("浏览器控制（Remote Browser）")
+            SettingsSectionHeader(UiText.remote_browser)
             val browserExists = snap.group("browser") != null
             val browserDeleted = deletions[groupKey("browser")] == true
             val browserActive = (browserExists || additions.containsKey(groupKey("browser"))) && !browserDeleted
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = BloomShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("启用浏览器连接配置", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Text(UiText.enable_browser_connection, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                         Switch(
                             checked = browserActive,
                             onCheckedChange = { enable ->
@@ -513,22 +514,22 @@ internal fun RemoteSettingsEditor(
                         OutlinedTextField(
                             value = currentString("browser", "user_data_dir"),
                             onValueChange = { putEdit("browser", "user_data_dir", it.ifBlank { null }) },
-                            label = { Text("User Data Directory") },
+                            label = { Text(UiText.user_data_directory) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
                             value = currentString("browser", "socket"),
                             onValueChange = { putEdit("browser", "socket", it.ifBlank { null }) },
-                            label = { Text("Forwarded Socket") },
+                            label = { Text(UiText.forwarded_socket) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
                             value = currentString("browser", "ws_endpoint"),
                             onValueChange = { putEdit("browser", "ws_endpoint", it.ifBlank { null }) },
-                            label = { Text("WebSocket Endpoint") },
-                            placeholder = { Text(if (isConfiguredSecret("browser", "ws_endpoint")) "已配置 · 留空保持" else "ws:// or wss://") },
+                            label = { Text(UiText.websocket_endpoint) },
+                            placeholder = { Text(if (isConfiguredSecret("browser", "ws_endpoint")) UiText.configured_leave_blank_to_keep_label else UiText.ws_or_wss) },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -536,20 +537,20 @@ internal fun RemoteSettingsEditor(
                         OutlinedTextField(
                             value = currentString("browser", "idle_timeout"),
                             onValueChange = { putEdit("browser", "idle_timeout", it.ifBlank { null }) },
-                            label = { Text("Idle Timeout") },
+                            label = { Text(UiText.idle_timeout) },
                             placeholder = { Text("30m") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("后台打开新页面", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text(UiText.open_new_pages_in_background, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Switch(
                                 checked = currentBool("browser", "background_new_pages", default = true),
                                 onCheckedChange = { putEdit("browser", "background_new_pages", it) },
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("网络请求头脱敏", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text(UiText.redact_request_headers, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Switch(
                                 checked = currentBool("browser", "redact_network_headers", default = true),
                                 onCheckedChange = { putEdit("browser", "redact_network_headers", it) },
@@ -574,7 +575,7 @@ internal fun RemoteSettingsEditor(
                     additions.clear()
                 },
                 modifier = Modifier.weight(1f),
-            ) { Text("放弃修改") }
+            ) { Text(UiText.discard_changes) }
             Button(
                 enabled = !saving,
                 onClick = ::save,
@@ -582,7 +583,7 @@ internal fun RemoteSettingsEditor(
             ) {
                 Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (saving) "保存中…" else "保存更改")
+                Text(if (saving) UiText.saving else UiText.save_changes)
             }
         }
     }

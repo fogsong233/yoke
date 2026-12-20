@@ -1,5 +1,6 @@
 package com.arteam.node.ui.components
 
+import com.arteam.node.UiText
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -359,7 +360,7 @@ private fun AnnotatedString.Builder.appendInlines(
             }
             is MdInline.Image -> {
                 withStyle(SpanStyle(color = muted, fontStyle = FontStyle.Italic)) {
-                    append("[Image: ${node.alt.ifBlank { node.url }}]")
+                    append(UiText.imageAlt(node.alt.ifBlank { node.url }))
                 }
             }
             MdInline.HardBreak -> append('\n')
@@ -412,9 +413,9 @@ internal fun BloomCodeBlockCard(
     val radius = if (inToolCall) 14.dp else 20.dp
     val shape = BloomShape(radius)
     val copyAction: () -> Unit = {
-        copyToClipboard(context, "Code", block.code)
+        copyToClipboard(context, UiText.code, block.code)
         copied = true
-        onHoldCopy?.invoke("Copied")
+        onHoldCopy?.invoke(UiText.copied_label)
     }
 
     Surface(
@@ -496,7 +497,7 @@ internal fun BloomCodeBlockCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (copied) "Copied" else "Copy",
+                        text = if (copied) UiText.copied_label else UiText.copy,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (copied) bloom.selink else bloom.strong,
@@ -547,13 +548,13 @@ private fun MathBlockCard(latex: String, onHoldCopy: ((String) -> Unit)?) {
             Surface(
                 onClick = {
                     copyToClipboard(context, "LaTeX", latex)
-                    onHoldCopy?.invoke("Copied LaTeX") ?: Toast.makeText(context, "Copied LaTeX", Toast.LENGTH_SHORT).show()
+                    onHoldCopy?.invoke(UiText.copied_latex) ?: Toast.makeText(context, UiText.copied_latex, Toast.LENGTH_SHORT).show()
                 },
                 shape = BloomShape(14.dp),
                 color = bloom.pane,
             ) {
                 Text(
-                    text = "Copy",
+                    text = UiText.copy,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = bloom.strong,
@@ -878,7 +879,7 @@ internal fun MarkdownImageCard(
                 Box {
                     Image(
                         bitmap = bitmap!!.asImageBitmap(),
-                        contentDescription = alt.ifBlank { "Image" },
+                        contentDescription = alt.ifBlank { UiText.image },
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -895,7 +896,7 @@ internal fun MarkdownImageCard(
                                 .size(36.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Download, contentDescription = "Save to Downloads", tint = bloom.ink, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Download, contentDescription = UiText.save_to_downloads, tint = bloom.ink, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -921,10 +922,10 @@ internal fun MarkdownImageCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (imageLoader != null) Text("Retry", color = bloom.accent)
+                    if (imageLoader != null) Text(UiText.retry, color = bloom.accent)
                     if (onDownloadUrl != null && imageLoader != null) {
                         IconButton(onClick = { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) }) {
-                            Icon(Icons.Rounded.Download, contentDescription = "Download image", tint = bloom.strong)
+                            Icon(Icons.Rounded.Download, contentDescription = UiText.download_image, tint = bloom.strong)
                         }
                     }
                 }
@@ -935,7 +936,7 @@ internal fun MarkdownImageCard(
     if (zoomed && bitmap != null) {
         ImageLightboxDialog(
             bitmap = bitmap!!,
-            title = alt.ifBlank { "Image preview" },
+            title = alt.ifBlank { UiText.image_preview },
             onDownload = if (onDownloadUrl != null && imageLoader != null) {
                 { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) }
             } else null,
@@ -1001,7 +1002,7 @@ internal fun ImageLightboxDialog(
                 )
                 if (onDownload != null) {
                     IconButton(onClick = onDownload) {
-                        Icon(Icons.Rounded.Download, contentDescription = "Download", tint = Color.White)
+                        Icon(Icons.Rounded.Download, contentDescription = UiText.download, tint = Color.White)
                     }
                 }
             }
@@ -1020,6 +1021,6 @@ internal fun openExternalUrl(context: Context, url: String) {
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
     }.onFailure {
-        Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, UiText.unable_to_open_link, Toast.LENGTH_SHORT).show()
     }
 }

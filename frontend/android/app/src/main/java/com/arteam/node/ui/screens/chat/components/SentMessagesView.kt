@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.UiText
 import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -155,6 +156,7 @@ internal fun SentMessagesView(
     workspaceName: String,
     memberName: String?,
     sentMessages: List<ChatMessage>,
+    cursor: Long?,
     hasMore: Boolean,
     loadingOlder: Boolean,
     connected: Boolean,
@@ -167,6 +169,8 @@ internal fun SentMessagesView(
     onRefresh: () -> Unit,
     onAlignChatForJump: suspend (msgId: String, anchorScreenY: Float) -> Unit,
     onDismiss: () -> Unit,
+    inputTransition: Modifier = Modifier,
+    onLanded: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val bloom = LocalBloomColors.current
@@ -181,7 +185,7 @@ internal fun SentMessagesView(
     var listBounds by remember { mutableStateOf(Rect.Zero) }
     val cardRects = remember { mutableStateMapOf<String, Rect>() }
 
-    // Only unpaired rows slide in. Matched messages use the shared overlay.
+    // Unmatched rows stay at their measured position.
     val openProgress = remember { Animatable(if (portal != null) 0f else 1f) }
     val bgAlpha = remember { Animatable(0f) }
     val headerProgress = remember { Animatable(0f) }
@@ -209,40 +213,37 @@ internal fun SentMessagesView(
         }
     }
 
-    // Dynamic top/bottom landing padding so even first/last card lands right under the finger!
-    var landingTopDp by remember { mutableStateOf(4.dp) }
-    var landingBottomDp by remember { mutableStateOf(96.dp) }
-
-    val anchorId = remember(portal, sentMessages) {
-        if (portal == null) null
-        else SentPortalMath.findAnchorMessageId(sentMessages.map { it.id }, portal.originRects, portal.fingerY)
+    // Reserve enough room for the first and last cards to reach the viewport center.
+    val anchorId = remember(portal) {
+        portal?.let { SentPortalMath.findAnchorMessageId(sentMessages.map { it.id }, it.originRects, it.fingerY) }
     }
-
-    // Align measured root coordinates, including list padding and pagination.
+    var pinned by remember { mutableStateOf(anchorId != null) }
+    val half = with(density) { (listBounds.height / 2f).toDp() }
+    val landingTopDp = if (anchorId != null) half else 4.dp
+    val landingBottomDp = if (anchorId != null) maxOf(96.dp, half) else 96.dp
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { event ->
+            if (event is androidx.compose.foundation.interaction.DragInteraction.Start) pinned = false
+        }
+    }
+    // Use the list's measured item, never coordinates transformed by the shared overlay.
+    fun anchorDelta(): Float? {
+        val layout = listState.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.key == anchorId } ?: return null
+        return item.offset + item.size / 2f - (layout.viewportStartOffset + layout.viewportEndOffset) / 2f
+    }
     LaunchedEffect(Unit) {
-        val itemOffset = if (hasMore) 1 else 0
-        if (portal != null && anchorId != null) {
-            val idx = sentMessages.indexOfFirst { it.id == anchorId }
-            val origin = portal.originRects[anchorId]
-            if (idx >= 0 && origin != null) {
+        val idx = sentMessages.indexOfFirst { it.id == anchorId }
+        if (idx >= 0) {
+            withFrameNanos {}
+            withFrameNanos {}
+            listState.scrollToItem(idx)
+            repeat(2) {
                 withFrameNanos {}
-                val y = origin.top - listBounds.top
-                if (idx == 0) landingTopDp = with(density) { y.coerceAtLeast(0f).toDp() }
-                if (idx == sentMessages.lastIndex) {
-                    landingBottomDp = with(density) {
-                        (listBounds.bottom - origin.bottom).coerceAtLeast(0f).toDp()
-                    }.coerceAtLeast(96.dp)
-                }
-                withFrameNanos {}
-                val padding = with(density) { landingTopDp.toPx() }
-                listState.scrollToItem(idx + itemOffset, (padding - y).toInt())
-                repeat(2) {
-                    withFrameNanos {}
-                    cardRects[anchorId]?.let { listState.scrollBy(it.top - origin.top) }
-                }
+                anchorDelta()?.let { listState.scrollBy(it) }
             }
         } else if (sentMessages.isNotEmpty()) {
-            listState.scrollToItem(sentMessages.lastIndex + itemOffset)
+            listState.scrollToItem(sentMessages.lastIndex)
         }
         withFrameNanos {}
         ready = true
@@ -252,6 +253,19 @@ internal fun SentMessagesView(
         launch { fabProgress.animateTo(1f, tween(420, easing = BloomEase)) }
         if (portal != null) {
             openProgress.animateTo(1f, tween(460, easing = SentFlipOpenEase))
+            if (returningId == null && !dismissingRight) onLanded()
+        }
+    }
+
+    // Image loads and prepends may remeasure the card after the shared animation.
+    LaunchedEffect(ready, pinned, query, returningId, dismissingRight) {
+        if (!ready || !pinned || query.isNotEmpty() || returningId != null || dismissingRight) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            if (listState.isScrollInProgress) null else anchorDelta()
+        }.collect { delta ->
+            if (delta != null && kotlin.math.abs(delta) > 1f && !listState.isScrollInProgress) {
+                listState.scrollBy(delta)
+            }
         }
     }
 
@@ -436,7 +450,7 @@ internal fun SentMessagesView(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "My messages",
+                        text = UiText.my_messages,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.3).sp,
@@ -469,7 +483,7 @@ internal fun SentMessagesView(
             if (filtered.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (query.isBlank()) "还没有已发送消息" else "没有匹配「$query」的消息",
+                        text = if (query.isBlank()) UiText.no_sent_messages_yet else UiText.no_messages_matching(query),
                         style = MaterialTheme.typography.bodyMedium,
                         color = bloom.dim,
                     )
@@ -488,45 +502,17 @@ internal fun SentMessagesView(
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (hasMore) {
-                        item(key = "sent_earlier") {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                                Surface(
-                                    onClick = { if (connected && !loadingOlder) onLoadEarlier() },
-                                    shape = CircleShape,
-                                    color = bloom.soft,
-                                ) {
-                                    Text(
-                                        text = when {
-                                            !connected -> "重连后加载更早消息"
-                                            loadingOlder -> "正在加载更早消息…"
-                                            else -> "加载更早消息"
-                                        },
-                                        fontSize = 12.sp,
-                                        color = bloom.dim,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     itemsIndexed(filtered, key = { _, it -> it.id }) { idx, msg ->
                         DisposableEffect(msg.id) {
                             onDispose { cardRects.remove(msg.id) }
                         }
                         val departing = isReturning && returningId != msg.id
-                        val matched = portal?.originRects?.containsKey(msg.id) == true
+                        val matched = msg.id == anchorId
                         Box(Modifier.fillMaxWidth().graphicsLayer {
-                            val slide = when {
-                                departing -> retP * 0.28f
-                                !matched -> (openProgress.value - 1f) * 0.55f
-                                else -> 0f
-                            }
-                            translationX = viewWidthPx * slide
                             alpha = when {
                                 !ready -> 0f
                                 departing -> 1f - retP
+                                !matched && portal != null -> openProgress.value.coerceIn(0f, 1f)
                                 else -> 1f
                             }
                         }) {
@@ -534,7 +520,7 @@ internal fun SentMessagesView(
                             UserMessageBubble(
                                 message = msg, agents = agents, imageLoader = imageLoader,
                                 onCancelQueued = {}, onDownloadUrl = { _, _ -> }, onCopied = {},
-                                onLongPressActions = {}, sentQuery = query,
+                                sentQuery = query,
                                 bottomEndRadius = (tail + (24f - tail) * openProgress.value).dp,
                                 onBubbleBounds = { cardRects[msg.id] = it },
                                 bubbleModifier = transition(msg.id),
@@ -549,6 +535,10 @@ internal fun SentMessagesView(
             }
         }
 
+        HistoryPager(listState, cursor, false, loadingOlder, connected,
+            ready && hasMore && returningId == null && !dismissingRight && (!pinned || !listState.canScrollForward),
+            Modifier.align(Alignment.TopCenter).padding(top = 68.dp), onLoadEarlier)
+
         // Exact `sent.css` `.sent-search`: clip-path expanding search pill + `56dp` Search FAB (long-press refreshes!)
         Box(
             modifier = Modifier
@@ -557,8 +547,8 @@ internal fun SentMessagesView(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp)
-                .height(56.dp)
-                .graphicsLayer { alpha = (1f - retP).coerceIn(0f, 1f) },
+                .then(inputTransition)
+                .height(56.dp),
             contentAlignment = Alignment.CenterEnd,
         ) {
             // Horizontal right-to-left clip-reveal `.sent-field` (`clip-path: inset(0 0 0 calc(100% - 56px) round 28px)`)
@@ -586,7 +576,7 @@ internal fun SentMessagesView(
                         BloomArtIcon("search", size = 20.dp, tint = bloom.strong)
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (query.isEmpty()) {
-                                Text("Filter messages…", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                                Text(UiText.filter_messages, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                             }
                             BasicTextField(
                                 value = query,

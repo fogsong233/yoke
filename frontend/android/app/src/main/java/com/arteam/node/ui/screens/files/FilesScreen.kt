@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.files
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.SharedFile
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -213,6 +214,7 @@ internal fun FilesScreen(
     imageLoader: ImageLoader,
     onDownloadUrl: (String, String?) -> Unit,
     onBack: () -> Unit,
+    deviceBrowser: Boolean = false,
 ) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
@@ -221,6 +223,9 @@ internal fun FilesScreen(
         FilesViewModel(rootId, initialPath, client, initialTab, isProject, shared)
     }
     val ui by viewModel.state.collectAsState()
+    androidx.activity.compose.BackHandler {
+        if (!viewModel.navigateUp()) onBack()
+    }
     val tab = ui.tab
     val currentPath = ui.currentPath
     val fileResult = ui.fileResult
@@ -253,21 +258,21 @@ internal fun FilesScreen(
     Column(modifier = Modifier.fillMaxSize().background(bloom.bg).navigationBarsPadding()) {
         var menu by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.weight(1f)) {
                 Column(Modifier.clip(BloomShape(12.dp)).clickable { menu = true }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (tab == 0) "Files" else "Changes", fontSize = 21.sp,
+                        Text(if (tab == 0) UiText.files else UiText.changes, fontSize = 21.sp,
                             fontWeight = FontWeight.Bold, letterSpacing = (-0.35).sp, color = bloom.ink)
                         BloomArtIcon("expand_more", size = 18.dp, tint = bloom.dim)
                     }
                     Text(rootName, fontSize = 14.sp, color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 DropdownMenu(menu, { menu = false }, shape = BloomShape(18.dp), containerColor = bloom.pane) {
-                    if (!isProject && shared == null) DropdownMenuItem(
-                        text = { Text(if (tab == 0) "Changes" else "Files", color = bloom.ink) },
+                    if (!deviceBrowser && !isProject && shared == null) DropdownMenuItem(
+                        text = { Text(if (tab == 0) UiText.changes else UiText.files, color = bloom.ink) },
                         onClick = { menu = false; viewModel.selectTab(1 - tab) })
-                    DropdownMenuItem(text = { Text("Refresh", color = bloom.ink) },
+                    DropdownMenuItem(text = { Text(UiText.refresh, color = bloom.ink) },
                         onClick = { menu = false; viewModel.refresh() })
                 }
             }
@@ -289,14 +294,14 @@ internal fun FilesScreen(
             Surface(
                 shape = BloomShape(22.dp),
                 color = bloom.pane,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (shared == null && currentPath != ".") {
+                    if (shared == null && fileParent(currentPath) != null) {
                         Surface(
                             onClick = { viewModel.navigateUp() },
                             shape = BloomShape(18.dp),
@@ -308,7 +313,27 @@ internal fun FilesScreen(
                             }
                         }
                     }
-                    Text(
+                    if (deviceBrowser) {
+                        var entry by remember(currentPath) { mutableStateOf(currentPath) }
+                        val focus = androidx.compose.ui.platform.LocalFocusManager.current
+                        fun go() {
+                            focus.clearFocus()
+                            val path = devicePath(entry)
+                            if (path == currentPath) viewModel.refresh() else viewModel.openPath(path)
+                        }
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = entry, onValueChange = { entry = it }, singleLine = true,
+                            modifier = Modifier.weight(1f).padding(8.dp),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = bloom.ink),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(bloom.accent),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { go() }),
+                        )
+                        Surface(onClick = { go() }, color = bloom.sel, shape = BloomShape(18.dp)) {
+                            Text(UiText.go, fontSize = 13.sp, color = bloom.selink, modifier = Modifier.padding(10.dp))
+                        }
+                    } else Text(
                         text = if (currentPath == ".") "/" else currentPath,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -324,7 +349,7 @@ internal fun FilesScreen(
                             color = if (markdownSourceMode) bloom.sel else bloom.soft,
                         ) {
                             Text(
-                                text = if (markdownSourceMode) "Preview" else "Source",
+                                text = if (markdownSourceMode) UiText.preview else UiText.source,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (markdownSourceMode) bloom.selink else bloom.strong,
@@ -336,13 +361,13 @@ internal fun FilesScreen(
                         Surface(
                             onClick = {
                                 copyToClipboard(context, currentPath, fileResult.content)
-                                Toast.makeText(context, "已复制文件内容", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, UiText.file_contents_copied, Toast.LENGTH_SHORT).show()
                             },
                             shape = BloomShape(18.dp),
                             color = bloom.soft,
                         ) {
                             Text(
-                                text = "Copy",
+                                text = UiText.copy,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = bloom.strong,
@@ -355,7 +380,7 @@ internal fun FilesScreen(
                             Surface(
                                 onClick = {
                                     onDownloadUrl(rawUrl, currentPath.substringAfterLast('/'))
-                                    Toast.makeText(context, "已加入下载管理", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, UiText.added_to_downloads, Toast.LENGTH_SHORT).show()
                                 },
                                 shape = BloomShape(18.dp),
                                 color = bloom.soft,
@@ -374,7 +399,7 @@ internal fun FilesScreen(
             }
 
             val parts = remember(currentPath) {
-                if (currentPath == ".") emptyList() else currentPath.split('/').filter { it.isNotBlank() }
+                pathTrail(currentPath)
             }
             if (shared == null && parts.isNotEmpty()) {
                 LazyRow(
@@ -382,15 +407,15 @@ internal fun FilesScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     item {
-                        Surface(onClick = { viewModel.openPath(".") }, shape = CircleShape, color = bloom.pane) {
-                            Text("/", style = MaterialTheme.typography.labelMedium, color = bloom.dim, modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp))
+                        Surface(onClick = { viewModel.openPath(if (deviceBrowser) "~" else ".") }, shape = CircleShape, color = bloom.pane) {
+                            Text(if (deviceBrowser) UiText.home else UiText.workspace_label, style = MaterialTheme.typography.labelMedium, color = bloom.dim, modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp))
                         }
                     }
                     items(parts.indices.toList()) { idx ->
-                        val target = parts.take(idx + 1).joinToString("/")
+                        val target = parts[idx]
                         val last = idx == parts.lastIndex
                         Surface(onClick = { viewModel.openPath(target) }, shape = CircleShape, color = if (last) bloom.sel else bloom.pane) {
-                            Text(parts[idx], style = MaterialTheme.typography.labelMedium, color = if (last) bloom.selink else bloom.ink, modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp))
+                            Text(target.substringAfterLast('/').ifEmpty { target }, style = MaterialTheme.typography.labelMedium, color = if (last) bloom.selink else bloom.ink, modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp))
                         }
                     }
                 }
@@ -402,7 +427,7 @@ internal fun FilesScreen(
                 isPdfPath && pdfError != null -> FileReadFailure(pdfError, viewModel::refresh)
                 isPdfPath && pdfBytes != null -> PdfViewerPane(
                     pdfBytes = pdfBytes,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                 )
                 res?.error != null -> FileReadFailure(res.error, viewModel::refresh)
                 res?.isDirectory == true -> {
@@ -411,7 +436,7 @@ internal fun FilesScreen(
                     }
                     if (sorted.isEmpty()) {
                         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                            Text("Empty folder", color = bloom.dim)
+                            Text(UiText.empty_folder, color = bloom.dim)
                         }
                     } else {
                         LazyColumn(
@@ -422,7 +447,7 @@ internal fun FilesScreen(
                                 val interaction = remember { MutableInteractionSource() }
                                 Surface(
                                     onClick = {
-                                        viewModel.openPath(if (currentPath == ".") entry.name else "$currentPath/${entry.name}")
+                                        viewModel.openPath(childPath(currentPath, entry.name))
                                     },
                                     interactionSource = interaction,
                                     shape = bloomSplicedShape(idx, sorted.size, outer = 18.dp, inner = 4.dp),
@@ -490,7 +515,7 @@ internal fun FilesScreen(
                 }
                 else -> {
                     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text("Binary file — tap ↓ above to download.", color = bloom.dim)
+                        Text(UiText.binary_file_tap_above_to_download, color = bloom.dim)
                     }
                 }
             }
@@ -504,7 +529,7 @@ internal fun FilesScreen(
                     Surface(
                         shape = BloomShape(22.dp),
                         color = bloom.pane,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(6.dp),
@@ -551,7 +576,7 @@ internal fun FilesScreen(
                                     color = bloom.soft,
                                 ) {
                                     Text(
-                                        "File",
+                                        UiText.label_file,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = bloom.strong,
@@ -569,7 +594,7 @@ internal fun FilesScreen(
                     )
                 }
                 diffFiles.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No changes", color = bloom.dim)
+                    Text(UiText.no_changes, color = bloom.dim)
                 }
                 else -> {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)
@@ -586,10 +611,10 @@ internal fun FilesScreen(
                     Text(buildAnnotatedString {
                         val base = ui.diffBase
                         if (base != null) {
-                            append("against ")
+                            append(UiText.against)
                             withStyle(SpanStyle(color = bloom.strong, fontWeight = FontWeight.Bold)) { append(base) }
-                        } else append("not committed")
-                        append(" · ${diffFiles.size} ${if (diffFiles.size == 1) "file" else "files"}")
+                        } else append(UiText.not_committed)
+                        append(if (diffFiles.size == 1) UiText.diff_file else UiText.diff_files(diffFiles.size))
                     }, Modifier.padding(horizontal = 18.dp, vertical = 11.dp), fontSize = 15.sp,
                         fontWeight = FontWeight.Medium, color = bloom.dim)
                     // Compact Collapsible Directory Tree (`ChangesView.tsx#ChangesList` + `panels.css` spliced rows!)
@@ -690,7 +715,7 @@ internal fun FilesScreen(
                                             )
                                             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                                 if (f.added == null && f.removed == null) {
-                                                    Text("binary", fontSize = 11.sp, color = bloom.mute)
+                                                    Text(UiText.binary, fontSize = 11.sp, color = bloom.mute)
                                                 } else {
                                                     f.added?.takeIf { it > 0 }?.let {
                                                         Text("+$it", color = semantic.diffAddText, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -776,7 +801,7 @@ private fun BloomUnifiedDiffView(diffText: String, extension: String, isDark: Bo
 
     if (rows.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text("No text changes", color = bloom.dim)
+            Text(UiText.no_text_changes, color = bloom.dim)
         }
         return
     }
@@ -897,7 +922,7 @@ private fun FileReadFailure(reason: String, retry: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
     ) {
         Text(reason, color = bloom.error)
-        Text("Retry", color = bloom.on, modifier = Modifier.clip(BloomShape(22.dp))
+        Text(UiText.retry, color = bloom.on, modifier = Modifier.clip(BloomShape(22.dp))
             .background(bloom.accent).clickable(onClick = retry).padding(horizontal = 24.dp, vertical = 12.dp))
     }
 }

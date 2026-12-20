@@ -68,15 +68,14 @@ internal fun BloomDrawer(
         val swipe = Modifier.draggable(drag, Orientation.Horizontal, enabled = gesturesEnabled,
             onDragStopped = { velocity ->
                 val flick = with(density) { 350.dp.toPx() }
-                if (velocity > flick || (velocity > -flick && drawerState.fraction >= .45f))
+                if (velocity > flick || (velocity > -flick && drawerState.fraction >= .28f))
                     drawerState.open() else drawerState.close()
             })
-        // Observe the edge on the parent so taps still reach menu and list controls.
+        // Observe after children so horizontal code blocks can consume their own drags.
         Box(Modifier.fillMaxSize().pointerInput(gesturesEnabled, px) {
             if (!gesturesEnabled) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                if (down.position.x > 22.dp.toPx()) return@awaitEachGesture
                 val velocity = VelocityTracker()
                 velocity.addPosition(down.uptimeMillis, down.position)
                 val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, dx ->
@@ -85,6 +84,7 @@ internal fun BloomDrawer(
                         drawerState.drag(dx / px)
                     }
                 } ?: return@awaitEachGesture
+                velocity.addPosition(start.uptimeMillis, start.position)
                 val ended = horizontalDrag(start.id) { change ->
                     velocity.addPosition(change.uptimeMillis, change.position)
                     drawerState.drag(change.positionChange().x / px)

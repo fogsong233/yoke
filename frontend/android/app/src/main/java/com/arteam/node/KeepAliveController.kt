@@ -17,7 +17,7 @@ internal class KeepAliveController(
     private val power = service.getSystemService(PowerManager::class.java)
     private var wake: PowerManager.WakeLock? = null
     private var foregroundTypes = -1
-    private var status = "等待本地任务"
+    private var status = UiText.waiting_for_local_tasks
     private var active = false
     private var control: LeaseHolder? = null
     private var center = CenterPhase.UNCONFIGURED
@@ -86,15 +86,15 @@ internal class KeepAliveController(
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(0, 0, active)
-            .addAction(Notification.Action.Builder(null, "急停", stop).build())
+            .addAction(Notification.Action.Builder(null, UiText.emergency_stop, stop).build())
             .apply {
                 if (sharing) {
                     val stopSharing = PendingIntent.getService(service, 3,
                         Intent(service, AndroidNodeService::class.java).setAction(NodeIpc.STOP_PROJECTION), flags)
-                    addAction(Notification.Action.Builder(null, "停止共享", stopSharing).build())
+                    addAction(Notification.Action.Builder(null, UiText.stop_sharing, stopSharing).build())
                 }
             }
-            .addAction(Notification.Action.Builder(null, "本机设置", settings).build())
+            .addAction(Notification.Action.Builder(null, UiText.local_settings, settings).build())
             .build()
     }
 
@@ -114,9 +114,9 @@ internal class KeepAliveController(
 internal fun nodeNotificationTitle(sharing: Boolean, holder: LeaseHolder?): String = listOfNotNull(
     "Arteam",
     when (holder) {
-        LeaseHolder.AI -> "AI 控制中"
-        LeaseHolder.HUMAN -> "远程接管中"
+        LeaseHolder.AI -> UiText.ai_in_control
+        LeaseHolder.HUMAN -> UiText.under_remote_control
         null -> null
     },
-    if (sharing) "屏幕共享中" else null,
+    if (sharing) UiText.sharing_screen else null,
 ).joinToString(" · ")

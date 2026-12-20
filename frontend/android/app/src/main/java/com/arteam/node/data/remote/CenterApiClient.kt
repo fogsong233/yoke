@@ -1,5 +1,6 @@
 package com.arteam.node.data.remote
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.SharedFile
 import com.arteam.node.data.model.FileDiff
 import android.content.Context
@@ -55,16 +56,16 @@ internal class CenterApiClient(
     suspend fun uploadImage(context: Context, uri: Uri, displayName: String): Result<MessageImage> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val target = address ?: error("未配置 Center 地址")
+                val target = address ?: error(UiText.center_address_not_configured)
                 val hosted = hostedUploads()
                 val name = displayName.substringAfterLast('/').substringAfterLast('\\')
                     .filterNot { it.isISOControl() }.takeIf { it.isNotBlank() && it.toByteArray().size <= 255 }
                     ?: "image.jpg"
                 val filename = if (!hosted && name.all { it.code in 32..126 }) name
                     else URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-                val invalid = "Cannot read this image. Try a screenshot or export it as JPEG or PNG."
+                val invalid = UiText.invalidImage
                 fun send(payload: RequestBody): MessageImage? {
-                    check(address?.origin == target.origin) { "Center changed" }
+                    check(address?.origin == target.origin) { UiText.centerChanged }
                     val req = Request.Builder()
                         .url(target.origin + "/upload")
                         .header("Origin", target.origin)
@@ -76,13 +77,13 @@ internal class CenterApiClient(
                         val body = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
                             val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                            error(err?.takeIf { it.isNotBlank() } ?: "Upload failed (HTTP ${resp.code})")
+                            error(err?.takeIf { it.isNotBlank() } ?: UiText.uploadFailure(resp.code))
                         }
-                        MessageImage.parse(JSONObject(body)) ?: error("Invalid upload receipt")
+                        MessageImage.parse(JSONObject(body)) ?: error(UiText.invalidReceipt)
                     }
                 }
                 withImageSnapshot(context.cacheDir, {
-                    context.contentResolver.openInputStream(uri) ?: error("Cannot open image")
+                    context.contentResolver.openInputStream(uri) ?: error(UiText.cannotOpenImage)
                 }) { file ->
                     val maxOriginal = if (hosted) 5 * 1024 * 1024 else MAX_IMAGE_BYTES
                     if (file.length() in 12L..maxOriginal.toLong()) {
@@ -177,7 +178,7 @@ internal class CenterApiClient(
 
     suspend fun fetchFile(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): FileViewResult =
         withContext(Dispatchers.IO) {
-            val target = address ?: return@withContext FileViewResult(path, kind = "error", isDirectory = false, error = "未配置 Center 地址")
+            val target = address ?: return@withContext FileViewResult(path, kind = "error", isDirectory = false, error = UiText.center_address_not_configured)
             val key = if (isProject) "project" else "ws"
             val encId = URLEncoder.encode(workspaceId, "UTF-8")
             val encPath = URLEncoder.encode(path, "UTF-8")
@@ -233,7 +234,7 @@ internal class CenterApiClient(
                         )
                     }
                 }
-            }.getOrElse { FileViewResult(path, kind = "error", isDirectory = false, error = it.message ?: "读取失败") }
+            }.getOrElse { FileViewResult(path, kind = "error", isDirectory = false, error = it.message ?: UiText.could_not_read) }
         }
 
     fun rawFileUrl(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): String? {
@@ -248,15 +249,15 @@ internal class CenterApiClient(
     suspend fun fetchRawBytes(url: String, maxBytes: Int = 24 * 1024 * 1024): Result<ByteArray> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val target = address ?: error("未配置 Center 地址")
-                val parsed = CenterAddress.parse(url) ?: error("无效地址")
-                require(parsed.origin == target.origin) { "仅允许读取当前 Center 同源资源" }
+                val target = address ?: error(UiText.center_address_not_configured)
+                val parsed = CenterAddress.parse(url) ?: error(UiText.invalid_address)
+                require(parsed.origin == target.origin) { UiText.only_resources_from_the_current_center_are }
                 val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
                 readFileResponse(req) { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                    val body = resp.body ?: error("空响应体")
+                    val body = resp.body ?: error(UiText.empty_response)
                     val declared = body.contentLength()
-                    require(declared <= maxBytes) { "文件过大，请直接下载查看" }
+                    require(declared <= maxBytes) { UiText.file_too_large_download_to_view }
                     readBoundedBytes(body.byteStream(), maxBytes)
                 }
             }
@@ -264,7 +265,7 @@ internal class CenterApiClient(
 
     suspend fun fetchDiffList(workspaceId: String): Result<GitChangesResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val target = address ?: error("未配置 Center 地址")
+            val target = address ?: error(UiText.center_address_not_configured)
             val url = "${target.origin}/api/diff?ws=${URLEncoder.encode(workspaceId, "UTF-8")}"
             val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
             readFileResponse(req) { resp ->
@@ -289,8 +290,8 @@ internal class CenterApiClient(
     suspend fun fetchFileDiff(workspaceId: String, file: GitChangedFile, against: String): Result<FileDiff> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val target = address ?: error("未配置 Center 地址")
-                require(against.isNotBlank()) { "缺少 git diff 基线参数" }
+                val target = address ?: error(UiText.center_address_not_configured)
+                require(against.isNotBlank()) { UiText.missing_git_diff_base }
                 val url = buildString {
                     append("${target.origin}/api/diff/file")
                     append("?ws=${URLEncoder.encode(workspaceId, "UTF-8")}")
@@ -318,7 +319,7 @@ internal class CenterApiClient(
 
     suspend fun fetchRemoteSettings(hostId: String?): Result<RemoteSettingsSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
-            val target = address ?: error("未配置 Center 地址")
+            val target = address ?: error(UiText.center_address_not_configured)
             val query = if (hostId.isNullOrBlank()) "" else "?host=${URLEncoder.encode(hostId, "UTF-8")}"
             val req = Request.Builder()
                 .url("${target.origin}/api/settings$query")
@@ -340,7 +341,7 @@ internal class CenterApiClient(
     suspend fun patchRemoteSettings(hostId: String?, version: String, changes: JSONArray): Result<RemoteSettingsSnapshot> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val target = address ?: error("未配置 Center 地址")
+                val target = address ?: error(UiText.center_address_not_configured)
                 val query = if (hostId.isNullOrBlank()) "" else "?host=${URLEncoder.encode(hostId, "UTF-8")}"
                 val payload = JSONObject().put("version", version).put("changes", changes)
                 val req = Request.Builder()
@@ -362,7 +363,7 @@ internal class CenterApiClient(
 
     suspend fun listRegisteredNodes(): Result<List<RegisteredNode>?> = withContext(Dispatchers.IO) {
         runCatching {
-            val target = address ?: error("未配置 Center 地址")
+            val target = address ?: error(UiText.center_address_not_configured)
             val req = Request.Builder()
                 .url("${target.origin}/api/registered-nodes")
                 .header("Origin", target.origin)
@@ -381,7 +382,7 @@ internal class CenterApiClient(
 
     suspend fun registerNode(id: String, label: String?): Result<IssuedNodeCredentials> = withContext(Dispatchers.IO) {
         runCatching {
-            val target = address ?: error("未配置 Center 地址")
+            val target = address ?: error(UiText.center_address_not_configured)
             val payload = JSONObject().put("id", id).apply {
                 if (!label.isNullOrBlank()) put("label", label.trim())
             }
@@ -394,7 +395,7 @@ internal class CenterApiClient(
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                    error(err?.takeIf { it.isNotBlank() } ?: "添加失败 (HTTP ${resp.code})")
+                    error(err?.takeIf { it.isNotBlank() } ?: UiText.could_not_add_http(resp.code))
                 }
                 val json = JSONObject(body)
                 IssuedNodeCredentials(
@@ -409,7 +410,7 @@ internal class CenterApiClient(
 
     suspend fun revokeNode(id: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val target = address ?: error("未配置 Center 地址")
+            val target = address ?: error(UiText.center_address_not_configured)
             val enc = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
             val req = Request.Builder()
                 .url("${target.origin}/api/registered-nodes/$enc")
@@ -420,7 +421,7 @@ internal class CenterApiClient(
                 if (!resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty()
                     val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                    error(err?.takeIf { it.isNotBlank() } ?: "吊销失败 (HTTP ${resp.code})")
+                    error(err?.takeIf { it.isNotBlank() } ?: UiText.could_not_revoke_http(resp.code))
                 }
             }
         }

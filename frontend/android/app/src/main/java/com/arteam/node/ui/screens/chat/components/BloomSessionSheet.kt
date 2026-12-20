@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.UiText
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -67,7 +68,7 @@ internal fun BloomSessionSheet(
                 .offset { androidx.compose.ui.unit.IntOffset(0, ((sheet.value + drag) * height).toInt()) }
                 .clip(BloomShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(LocalBloomColors.current.bg).navigationBarsPadding()
-                .semantics { paneTitle = "Session activity" }) {
+                .semantics { paneTitle = UiText.session_activity }) {
                 Box(Modifier.fillMaxWidth().draggable(
                     state = rememberDraggableState { delta -> drag = (drag + delta / height).coerceIn(0f, 1f) },
                     orientation = Orientation.Vertical, enabled = !closing,

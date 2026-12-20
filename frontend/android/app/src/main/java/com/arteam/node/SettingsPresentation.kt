@@ -28,21 +28,21 @@ internal class PairingDraft : ViewModel() {
 }
 
 internal val DevicePermissions.sharingLabel get() = when {
-    projection -> "共享中"
-    projectionPending -> "等待本机确认"
-    else -> "待命 · 按需启动"
+    projection -> UiText.sharing
+    projectionPending -> UiText.waiting_for_local_confirmation
+    else -> UiText.ready_starts_on_demand
 }
 
 internal val CodexStatus.accountLabel get() = when (val account = catalog.account) {
     null -> when {
-        login != null -> "登录中"
-        checked -> "未登录"
-        error != null -> "读取失败"
-        else -> "读取中"
+        login != null -> UiText.signing_in
+        checked -> UiText.signed_out
+        error != null -> UiText.could_not_read
+        else -> UiText.loading
     }
     else -> when (account.type) {
-        "chatgpt" -> account.plan?.replaceFirstChar(Char::uppercase)?.let { "ChatGPT · $it" } ?: "ChatGPT 订阅"
-        "apiKey" -> "API Key"
+        "chatgpt" -> account.plan?.replaceFirstChar(Char::uppercase)?.let { "ChatGPT · $it" } ?: UiText.chatgpt_subscription
+        "apiKey" -> UiText.api_key
         else -> account.type
     }
 }
@@ -53,9 +53,9 @@ internal fun CodexCatalog.switchTo(name: String?, previous: CodexSelection): Cod
 }
 
 internal fun CodexCatalog.modelLabel(selection: CodexSelection): String {
-    val model = selectedModel(selection) ?: return selection.model ?: "跟随 Codex 默认"
+    val model = selectedModel(selection) ?: return selection.model ?: UiText.use_codex_default
     return when {
-        model.name != selection.baseModel -> "自动 · ${model.label}"
+        model.name != selection.baseModel -> UiText.auto(model.label)
         selection.model != selection.baseModel -> "${model.label} · 1M"
         else -> model.label
     }

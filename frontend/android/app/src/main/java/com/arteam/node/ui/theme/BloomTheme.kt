@@ -43,6 +43,7 @@ import com.arteam.node.data.auth.BloomTone
 import com.arteam.node.data.auth.ThemeMode
 
 // Exact Bloom motion curves from frontend/webview/src/themes/bloom/styles.css & drawer.css
+internal val BloomUnrollEase = CubicBezierEasing(.22f, .72f, .18f, 1f)
 internal val BloomEase = CubicBezierEasing(0.19f, 0.86f, 0.24f, 1.18f)
 internal val BloomDrawerEase = CubicBezierEasing(0.23f, 0.58f, 0.24f, 1.065f)
 internal val BloomSnappyEase = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
@@ -453,7 +454,11 @@ private val webFamily by lazy {
         androidx.compose.ui.text.font.Font(com.arteam.node.R.font.google_sans_flex,
             weight = FontWeight(weight),
             variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
-                androidx.compose.ui.text.font.FontVariation.weight(weight)))
+                androidx.compose.ui.text.font.FontVariation.weight(when (weight) {
+                    400 -> 470
+                    500 -> 540
+                    else -> weight
+                })))
     })
 }
 

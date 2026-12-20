@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.surface
 
+import com.arteam.node.UiText
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -61,6 +62,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -85,11 +87,33 @@ import com.arteam.node.ui.theme.StatusPill
 import com.arteam.node.ui.theme.bloomSplicedShape
 import org.json.JSONObject
 
+internal data class DeviceRoot(val id: String, val name: String, val path: String, val project: Boolean, val device: Boolean = false)
+
+internal fun CenterUiState.deviceRoots(host: String): List<DeviceRoot> {
+    if (!connected || hostById(host)?.connected != true) return emptyList()
+    val roots = buildList {
+        projects.filter { it.hostId == host && !it.taskProject && it.root.isNotBlank() && !it.isArchived }
+            .forEach { add(DeviceRoot(it.id, it.name, it.root, true)) }
+        workspaces.filter { it.hostId == host && !it.task && !it.isArchived }
+            .forEach { add(DeviceRoot(it.id, it.name, it.cwd, false)) }
+    }
+    val workspace = roots.firstOrNull { !it.project }
+    val shortcuts = if (workspace == null) emptyList() else buildList {
+        add(DeviceRoot(workspace.id, UiText.device_home, "~", false, true))
+        val drives = roots.map { it.path.replace('\\', '/') }.filter { it.matches(Regex("[A-Za-z]:/.*")) }
+            .map { it.take(2).uppercase() + "/" }.distinct().sorted()
+        for (path in drives.ifEmpty { listOf("/") }) add(DeviceRoot(workspace.id, path, path, false, true))
+    }
+    return shortcuts + roots.distinctBy { it.path.ifBlank { it.id } }.sortedBy { it.name.lowercase() }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SurfaceScreen(
     state: CenterUiState,
     client: CenterClient,
+    imageLoader: com.arteam.node.data.media.ImageLoader,
+    onDownload: (String, String?, String) -> Unit,
     onBack: () -> Unit,
 ) {
     val viewModel = remember(client) { SurfaceViewModel(client) }
@@ -116,6 +140,23 @@ internal fun SurfaceScreen(
         }
     }
 
+    var deviceId by remember { mutableStateOf<String?>(null) }
+    var selectedRoot by remember { mutableStateOf<DeviceRoot?>(null) }
+    val host = state.hostById(deviceId)
+    val roots = deviceId?.let { state.deviceRoots(it) }.orEmpty()
+    if (deviceId != null) {
+        androidx.activity.compose.BackHandler { selectedRoot = null; deviceId = null }
+        val root = selectedRoot
+        if (root != null && root in roots) {
+            com.arteam.node.ui.screens.files.FilesScreen(
+                root.id, root.name, root.project, null, root.path.takeIf { root.device }, 0, client, imageLoader,
+                deviceBrowser = root.device,
+                onDownloadUrl = { url, name -> onDownload(url, name, root.name) },
+                onBack = { selectedRoot = null },
+            )
+            return
+        }
+    }
     val bloom = LocalBloomColors.current
     Column(modifier = Modifier.fillMaxSize().background(bloom.bg).navigationBarsPadding().imePadding()) {
         Row(
@@ -125,7 +166,10 @@ internal fun SurfaceScreen(
         ) {
             Surface(
                 onClick = {
-                    if (activeSurface != null) {
+                    if (deviceId != null) {
+                        selectedRoot = null
+                        deviceId = null
+                    } else if (activeSurface != null) {
                         viewModel.unwatch(activeSurface.hostId, activeSurface.id)
                     } else {
                         onBack()
@@ -140,7 +184,7 @@ internal fun SurfaceScreen(
                 }
             }
             Text(
-                text = activeSurface?.title ?: "设备与屏幕",
+                text = if (deviceId != null) host?.label ?: UiText.device_files else activeSurface?.title ?: UiText.devices_and_screens,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = bloom.ink,
@@ -166,7 +210,32 @@ internal fun SurfaceScreen(
             }
         }
 
-        if (activeSurface != null) {
+        if (deviceId != null) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                item {
+                    val hint = when {
+                        host?.connected != true || !state.connected -> UiText.device_is_offline
+                        roots.isEmpty() -> UiText.this_device_has_no_projects_or_folder
+                        roots.none { it.device } -> UiText.a_folder_workspace_on_this_device_is
+                        else -> UiText.open_a_device_folder_to_enter_an
+                    }
+                    Text(hint, color = bloom.dim, modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp))
+                }
+                itemsIndexed(roots, key = { _, root -> root.project.toString() + root.id + ":" + root.device + ":" + root.path }) { idx, root ->
+                    Row(Modifier.fillMaxWidth().clip(bloomSplicedShape(idx, roots.size, outer = 22.dp, inner = 5.dp))
+                        .background(bloom.pane).clickable { selectedRoot = root }.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BloomArtIcon("folder_open", size = 22.dp, tint = bloom.accent)
+                        Column(Modifier.weight(1f)) {
+                            Text(root.name, color = bloom.ink, fontWeight = FontWeight.Medium)
+                            if (root.path.isNotBlank()) Text(root.path, style = MaterialTheme.typography.bodySmall,
+                                color = bloom.dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        } else if (activeSurface != null) {
             LiveViewportPane(
                 surface = activeSurface,
                 state = state,
@@ -176,6 +245,7 @@ internal fun SurfaceScreen(
         } else {
             SurfaceDeviceList(
                 state = state,
+                onBrowse = { deviceId = it },
                 onSelect = { s -> viewModel.watch(s.hostId, s.id, tier = "server") },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -186,6 +256,7 @@ internal fun SurfaceScreen(
 @Composable
 private fun SurfaceDeviceList(
     state: CenterUiState,
+    onBrowse: (String) -> Unit,
     onSelect: (RemoteSurfaceInfo) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -198,7 +269,7 @@ private fun SurfaceDeviceList(
     ) {
         item {
             Text(
-                text = "在线设备",
+                text = UiText.online_devices,
                 style = MaterialTheme.typography.titleSmall,
                 color = bloom.accent,
                 fontWeight = FontWeight.SemiBold,
@@ -209,7 +280,7 @@ private fun SurfaceDeviceList(
             Surface(
                 shape = bloomSplicedShape(idx, state.hosts.size, outer = 22.dp, inner = 5.dp),
                 color = bloom.pane,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().clickable(enabled = state.connected && host.connected) { onBrowse(host.id) },
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),
@@ -218,8 +289,8 @@ private fun SurfaceDeviceList(
                 ) {
                     SettingsIconBadge(
                         if (host.codexOnly) Icons.Rounded.PhoneAndroid else Icons.Rounded.Computer,
-                        containerColor = if (host.connected) bloom.sel else bloom.soft,
-                        contentColor = if (host.connected) bloom.selink else bloom.dim,
+                        containerColor = if (state.connected && host.connected) bloom.sel else bloom.soft,
+                        contentColor = if (state.connected && host.connected) bloom.selink else bloom.dim,
                     )
                     Column(Modifier.weight(1f)) {
                         Text(host.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = bloom.ink)
@@ -234,10 +305,11 @@ private fun SurfaceDeviceList(
                         }.joinToString(" · ")
                         Text(meta, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
                     }
+                    if (host.connected && state.connected) BloomArtIcon("folder_open", size = 21.dp, tint = bloom.strong)
                     StatusPill(
-                        if (host.connected) "在线" else "离线",
-                        if (host.connected) semantic.successContainer else bloom.soft,
-                        if (host.connected) bloom.ok else bloom.dim,
+                        if (host.connected && state.connected) UiText.online_label else UiText.offline,
+                        if (state.connected && host.connected) semantic.successContainer else bloom.soft,
+                        if (state.connected && host.connected) bloom.ok else bloom.dim,
                     )
                 }
             }
@@ -246,7 +318,7 @@ private fun SurfaceDeviceList(
         item {
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "可观看屏幕 (${state.surfaces.size})",
+                text = UiText.available_screens(state.surfaces.size),
                 style = MaterialTheme.typography.titleSmall,
                 color = bloom.accent,
                 fontWeight = FontWeight.SemiBold,
@@ -257,7 +329,7 @@ private fun SurfaceDeviceList(
         if (state.surfaces.isEmpty()) {
             item {
                 Text(
-                    text = "暂无可用的远程屏幕或浏览器视口。请确保目标设备在线并开启屏幕共享。",
+                    text = UiText.no_remote_screens_or_browser_views_check,
                     style = MaterialTheme.typography.bodyMedium,
                     color = bloom.dim,
                     modifier = Modifier.padding(horizontal = 6.dp),
@@ -329,15 +401,15 @@ private fun LiveViewportPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StatusPill(
-                label = if (state.surfaceFrameTier == "server") "快照模式" else state.surfaceFrameTier,
+                label = if (state.surfaceFrameTier == "server") UiText.snapshot_mode else state.surfaceFrameTier,
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             )
             StatusPill(
                 label = when (surface.controlMode) {
-                    "human" -> "人工接管"
-                    "ai" -> "AI 控制中"
-                    else -> "仅观看"
+                    "human" -> UiText.manual_control
+                    "ai" -> UiText.ai_in_control
+                    else -> UiText.view_only
                 },
                 containerColor = when (surface.controlMode) {
                     "human" -> semantic.successContainer
@@ -355,7 +427,7 @@ private fun LiveViewportPane(
                 FilledTonalButton(onClick = { client.grantSurfaceLease(surface.hostId, surface.id, "human") }) {
                     Icon(Icons.Rounded.PanTool, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("接管")
+                    Text(UiText.take_control)
                 }
             } else {
                 Button(
@@ -367,7 +439,7 @@ private fun LiveViewportPane(
                 ) {
                     Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("释放")
+                    Text(UiText.release)
                 }
             }
         }
@@ -387,7 +459,7 @@ private fun LiveViewportPane(
             if (bitmap == null) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
-                    Text("正在等待画面首帧…", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
+                    Text(UiText.waiting_for_the_first_frame, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
                 }
             } else {
                 val coordW = if (surface.width > 0) surface.width else if (state.surfaceFrameWidth > 0) state.surfaceFrameWidth else bitmap.width
@@ -502,14 +574,14 @@ private fun LiveViewportPane(
             ) {
                 FilledTonalIconButton(onClick = {
                     client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "nav").put("action", "back"), geometryEpoch = state.surfaceGeometryEpoch)
-                }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回") }
+                }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = UiText.back) }
                 FilledTonalIconButton(onClick = {
                     client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "nav").put("action", "home"), geometryEpoch = state.surfaceGeometryEpoch)
-                }) { Icon(Icons.Rounded.Home, contentDescription = "主页") }
+                }) { Icon(Icons.Rounded.Home, contentDescription = UiText.home_label) }
                 OutlinedTextField(
                     value = textInput,
                     onValueChange = { textInput = it },
-                    placeholder = { Text("发送文字") },
+                    placeholder = { Text(UiText.send_text) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
@@ -520,7 +592,7 @@ private fun LiveViewportPane(
                         textInput = ""
                         client.requestSurfaceSnapshot(surface.hostId, surface.id)
                     },
-                ) { Text("输入") }
+                ) { Text(UiText.type) }
             }
         }
     }

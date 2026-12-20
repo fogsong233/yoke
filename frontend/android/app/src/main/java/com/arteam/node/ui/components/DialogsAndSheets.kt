@@ -1,5 +1,6 @@
 package com.arteam.node.ui.components
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.taskModels
 import com.arteam.node.data.model.taskHosts
 import com.arteam.node.data.model.parentFolder
@@ -105,7 +106,7 @@ internal fun CenterLoginScreen(
         ) {
             BloomMarkIcon(size = 58.dp, tint = bloom.accent)
             Text(
-                text = "登录 Arteam",
+                text = UiText.sign_in_to_arteam,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = (-0.3).sp,
@@ -130,7 +131,7 @@ internal fun CenterLoginScreen(
                         OutlinedTextField(
                             value = username,
                             onValueChange = { username = it },
-                            label = { Text("用户名（自托管模式）") },
+                            label = { Text(UiText.username_self_hosted) },
                             singleLine = true,
                             shape = BloomShape(18.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -139,7 +140,7 @@ internal fun CenterLoginScreen(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text(if (showUsername) "密码" else "Panel 访问密码") },
+                        label = { Text(if (showUsername) UiText.password else UiText.panel_password) },
                         leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -165,19 +166,19 @@ internal fun CenterLoginScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                         }
-                        Text("登录并进入工作台", fontWeight = FontWeight.SemiBold)
+                        Text(UiText.sign_in_and_open_workspace, fontWeight = FontWeight.SemiBold)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         TextButton(onClick = { showUsername = !showUsername }) {
-                            Text(if (showUsername) "仅密码登录" else "自托管账号密码", color = bloom.dim)
+                            Text(if (showUsername) UiText.password_only else UiText.self_hosted_account, color = bloom.dim)
                         }
                         TextButton(onClick = onOpenSettings) {
                             Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp), tint = bloom.accent)
                             Spacer(Modifier.width(4.dp))
-                            Text("本机设置", color = bloom.accent)
+                            Text(UiText.local_settings, color = bloom.accent)
                         }
                     }
                 }
@@ -263,14 +264,14 @@ internal fun NewChatDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = if (defaultProjectId != null) "New worker" else "New conversation",
+                text = if (defaultProjectId != null) UiText.new_worker else UiText.new_conversation,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = bloom.ink,
             )
             Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    if (name.isEmpty()) Text("Title (optional)", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                    if (name.isEmpty()) Text(UiText.title_optional, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -282,7 +283,7 @@ internal fun NewChatDialog(
                 }
             }
             if (onlineHosts.isNotEmpty()) {
-                Text("Device", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                Text(UiText.device, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     onlineHosts.forEach { h ->
                         BloomSelectPill(label = h.label, selected = h.id == selectedHostId, onClick = { selectedHostId = h.id })
@@ -290,19 +291,19 @@ internal fun NewChatDialog(
                 }
             }
             when {
-                !state.connected -> Text("Disconnected", color = bloom.error)
-                onlineHosts.isEmpty() -> Text("No online device supports temporary conversations.", color = bloom.error)
-                selectedHost == null -> Text("Select a device", color = bloom.dim)
+                !state.connected -> Text(UiText.disconnected, color = bloom.error)
+                onlineHosts.isEmpty() -> Text(UiText.no_online_device_supports_temporary_conversations, color = bloom.error)
+                selectedHost == null -> Text(UiText.select_a_device, color = bloom.dim)
                 else -> {
                     val refreshing = selectedHostId in state.refreshingModels
-                    BloomSelectPill(if (refreshing) "Refreshing…" else "Refresh models", false) {
+                    BloomSelectPill(if (refreshing) UiText.refreshing else UiText.refresh_models, false) {
                         if (!refreshing) onRefresh(selectedHostId)
                     }
-                    if (models.isEmpty()) Text("No compatible model available.", color = bloom.error)
+                    if (models.isEmpty()) Text(UiText.no_compatible_model_available, color = bloom.error)
                 }
             }
             if (models.isNotEmpty()) {
-                Text("Model", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                Text(UiText.model, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     models.forEach { m ->
                         BloomSelectPill(label = m.label, selected = m.id == selectedModelId, onClick = { selectedModelId = m.id })
@@ -311,11 +312,11 @@ internal fun NewChatDialog(
             }
             val efforts = selectedModel?.effortLevels.orEmpty()
             if (efforts.isNotEmpty()) {
-                Text("Reasoning effort", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                Text(UiText.reasoning_effort, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BloomSelectPill("Model default", selectedEffort == null) { selectedEffort = null }
+                    BloomSelectPill(UiText.model_default, selectedEffort == null) { selectedEffort = null }
                     efforts.forEach { eff ->
-                        BloomSelectPill(label = eff, selected = eff == selectedEffort, onClick = { selectedEffort = eff })
+                        BloomSelectPill(label = UiText.state(eff), selected = eff == selectedEffort, onClick = { selectedEffort = eff })
                     }
                 }
             }
@@ -330,7 +331,7 @@ internal fun NewChatDialog(
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text("Cancel", style = MaterialTheme.typography.labelLarge, color = bloom.dim)
+                        Text(UiText.cancel, style = MaterialTheme.typography.labelLarge, color = bloom.dim)
                     }
                 }
                 Button(
@@ -339,7 +340,7 @@ internal fun NewChatDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                     onClick = {
                         if (onCreate(
-                            name.trim().ifEmpty { if (project == null) "Temporary conversation" else "Worker" },
+                            name.trim().ifEmpty { if (project == null) UiText.temporary_conversation else UiText.worker },
                             selectedHostId,
                             selectedModelId,
                             defaultProjectId,
@@ -353,7 +354,7 @@ internal fun NewChatDialog(
                         }
                     },
                     modifier = Modifier.weight(1.4f).height(48.dp),
-                ) { Text("Start", fontWeight = FontWeight.SemiBold) }
+                ) { Text(UiText.start, fontWeight = FontWeight.SemiBold) }
             }
         }
     }
@@ -397,10 +398,10 @@ internal fun NewProjectDialog(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(if (folder == null) "New project" else "New workspace", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
+            Text(if (folder == null) UiText.new_project else UiText.new_workspace, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
             Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    if (name.isEmpty()) Text(if (folder == null) "Project name" else "Workspace name (optional)", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                    if (name.isEmpty()) Text(if (folder == null) UiText.project_name else UiText.workspace_name_optional, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -412,7 +413,7 @@ internal fun NewProjectDialog(
                 }
             }
             if (onlineHosts.isNotEmpty()) {
-                Text("Device", style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                Text(UiText.device, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     onlineHosts.forEach { h ->
                         BloomSelectPill(label = h.label, selected = h.id == hostId, onClick = { if (hostId != h.id) path = "~/"; hostId = h.id })
@@ -421,7 +422,7 @@ internal fun NewProjectDialog(
             }
             Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    if (path.isEmpty()) Text("Folder path", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                    if (path.isEmpty()) Text(UiText.folder_path, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                     BasicTextField(
                         value = path,
                         onValueChange = { path = it },
@@ -432,7 +433,7 @@ internal fun NewProjectDialog(
                     )
                 }
             }
-            if (!online) Text("Select an online device", color = bloom.error)
+            if (!online) Text(UiText.select_an_online_device, color = bloom.error)
             val parent = parentFolder(path)
             if (parent != path) BloomSelectPill("↑ $parent", false) { path = parent }
             val normalized = path.trim().replace('\\', '/').trimEnd('/')
@@ -446,7 +447,7 @@ internal fun NewProjectDialog(
             if (newProject) {
                 Surface(shape = BloomShape(18.dp), color = bloom.pane) {
                     Box(Modifier.fillMaxWidth().padding(14.dp)) {
-                        if (projectName.isEmpty()) Text("New project name (optional)", color = bloom.mute)
+                        if (projectName.isEmpty()) Text(UiText.new_project_name_optional, color = bloom.mute)
                         BasicTextField(projectName, { projectName = it }, singleLine = true,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink),
                             modifier = Modifier.fillMaxWidth())
@@ -454,10 +455,10 @@ internal fun NewProjectDialog(
                 }
             }
             if (online && state.dirHostId == hostId && state.dirPrefix == path) {
-                if (state.dirLoading) Text("Loading folders…", color = bloom.dim)
+                if (state.dirLoading) Text(UiText.loading_folders, color = bloom.dim)
                 state.dirError?.let { error ->
                     Text(error, color = bloom.error)
-                    BloomSelectPill("Retry", false) { onListDirs(path, hostId) }
+                    BloomSelectPill(UiText.retry, false) { onListDirs(path, hostId) }
                 }
             }
             if (online && (state.dirHostId == null || state.dirHostId == hostId) &&
@@ -500,7 +501,7 @@ internal fun NewProjectDialog(
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text("Cancel", style = MaterialTheme.typography.labelLarge, color = bloom.dim)
+                        Text(UiText.cancel, style = MaterialTheme.typography.labelLarge, color = bloom.dim)
                     }
                 }
                 Button(
@@ -512,7 +513,7 @@ internal fun NewProjectDialog(
                         if (onCreate(title, path.trim(), hostId, projectName.trim().takeIf { newProject })) onDismiss()
                     },
                     modifier = Modifier.weight(1.4f).height(48.dp),
-                ) { Text(if (folder == null) "Create project" else "Create workspace", fontWeight = FontWeight.SemiBold) }
+                ) { Text(if (folder == null) UiText.create_project else UiText.create_workspace, fontWeight = FontWeight.SemiBold) }
             }
         }
     }
@@ -539,15 +540,15 @@ internal fun BloomLookSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BloomArtIcon("palette", size = 24.dp)
-                Text("Bloom 外观", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink, modifier = Modifier.weight(1f))
+                Text(UiText.bloom_appearance, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink, modifier = Modifier.weight(1f))
                 Surface(onClick = { onDismiss(); onOpenFullAppearanceSettings() }, shape = CircleShape, color = bloom.pane) {
-                    Text("更多设置", style = MaterialTheme.typography.labelMedium, color = bloom.accent, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                    Text(UiText.more_settings, style = MaterialTheme.typography.labelMedium, color = bloom.accent, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BloomSelectPill("Google Sans Flex", prefs.webFont) { onUpdatePrefs { it.copy(webFont = true) } }
-                BloomSelectPill("系统字体", !prefs.webFont) { onUpdatePrefs { it.copy(webFont = false) } }
+                BloomSelectPill(UiText.system_font, !prefs.webFont) { onUpdatePrefs { it.copy(webFont = false) } }
             }
             Surface(shape = BloomShape(24.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -602,7 +603,7 @@ internal fun BloomLookSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Mode", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = bloom.ink, modifier = Modifier.weight(1f))
+                    Text(UiText.mode, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = bloom.ink, modifier = Modifier.weight(1f))
                     Surface(
                         onClick = { onUpdatePrefs { it.copy(themeMode = ThemeMode.SYSTEM) } },
                         shape = CircleShape,

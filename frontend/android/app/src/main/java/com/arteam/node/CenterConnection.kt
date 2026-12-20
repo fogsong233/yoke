@@ -68,17 +68,17 @@ internal data class CenterConfig(val address: CenterAddress?, val id: String, va
             val id = value.string("id").orEmpty().trim()
             val name = value.string("name").orEmpty().trim()
             val token = value.string("token").orEmpty().trim()
-            require(url.length <= 2_048) { "Center 地址过长" }
+            require(url.length <= 2_048) { UiText.center_address_is_too_long }
             val address = if (url.isEmpty()) null else requireNotNull(CenterAddress.parse(url)) {
-                "请输入 HTTPS 地址或本机回环 HTTP 地址"
+                UiText.use_https_or_a_local_loopback_http
             }
-            require(deviceId.matches(id) && id !in reservedIds) { "设备 ID 需使用 1 至 64 位字母、数字、下划线或短横线" }
-            require(name.isNotEmpty() && name.length <= 80 && name.none(Char::isISOControl)) { "请输入本机设备名称" }
-            require(token.isEmpty() || deviceToken.matches(token)) { "请输入 Center 为该设备签发的节点 Token" }
-            require(address != null || token.isEmpty()) { "请填写节点 Token 对应的 Center 地址" }
+            require(deviceId.matches(id) && id !in reservedIds) { UiText.use_1_64_letters_digits_underscores_or }
+            require(name.isNotEmpty() && name.length <= 80 && name.none(Char::isISOControl)) { UiText.enter_this_device_s_name }
+            require(token.isEmpty() || deviceToken.matches(token)) { UiText.enter_the_node_token_issued_for_this }
+            require(address != null || token.isEmpty()) { UiText.enter_the_center_address_for_this_token }
             if (previous != null && token.isNotEmpty() && token == previous.token) {
                 require(address?.origin == previous.address?.origin && id == previous.id) {
-                    "更换 Center 或设备 ID 时，请填写对应的新节点 Token"
+                    UiText.enter_a_new_token_when_changing_the
                 }
             }
             return CenterConfig(address, id, name, token)
@@ -86,8 +86,10 @@ internal data class CenterConfig(val address: CenterAddress?, val id: String, va
     }
 }
 
-internal enum class CenterPhase(val label: String) {
-    UNCONFIGURED("未配置"), CONNECTING("连接中"), ONLINE("已在线"), ERROR("连接失败"),
+internal enum class CenterPhase(private val display: () -> String) {
+    UNCONFIGURED({ UiText.not_configured }), CONNECTING({ UiText.connecting }), ONLINE({ UiText.online }), ERROR({ UiText.connection_failed });
+
+    val label get() = display()
 }
 
 internal data class CenterStatus(val phase: CenterPhase = CenterPhase.UNCONFIGURED, val detail: String? = null) {
@@ -293,12 +295,12 @@ internal class CenterConnection(
     private val retry = Runnable(::connect)
     private val deadline = Runnable {
         if (channel.windowFull) channel = CenterChannel()
-        failed("Center 未确认节点注册")
+        failed(UiText.center_did_not_confirm_registration)
     }
     private var lastReceived = 0L
     private var probeSeq: Long? = null
     private val heartbeat = Runnable { checkIdleConnection() }
-    private val probeDeadline = Runnable { failed("Center 未确认连接，正在重连") }
+    private val probeDeadline = Runnable { failed(UiText.connection_unconfirmed_reconnecting) }
     private var status = CenterStatus()
 
     val isLinkAlive: Boolean
@@ -319,7 +321,7 @@ internal class CenterConnection(
         if (config?.configured != true || config?.address?.isLoopback == true) return
         if (!available) {
             resetSocket()
-            change(CenterStatus(CenterPhase.ERROR, "网络不可用，等待恢复"))
+            change(CenterStatus(CenterPhase.ERROR, UiText.waiting_for_network))
         } else if (active == null) {
             consecutiveFailures = 0
             connect()
@@ -344,7 +346,7 @@ internal class CenterConnection(
         if (lastCapabilities == text) return
         lastCapabilities = text
         runCatching { transmit(ws, channel.settings(data)) }
-            .onFailure { failed("Center 能力上报失败，正在重连") }
+            .onFailure { failed(UiText.could_not_report_capabilities_reconnecting) }
     }
 
     fun notify(method: String, payload: JSONObject, delivered: (() -> Unit)? = null) {
@@ -355,13 +357,13 @@ internal class CenterConnection(
             val packet = channel.notify(method, payload)
             if (delivered != null) receipts[packet.getLong("seq")] = delivered
             transmit(ws, packet)
-        }.onFailure { failed("Center 消息发送失败，正在重连") }
+        }.onFailure { failed(UiText.could_not_send_message_reconnecting) }
     }
 
     // Keep room for control and RPC responses while Codex streams small deltas.
     fun event(payload: JSONObject) {
         if (!isLinkAlive || !channel.registered) return
-        if (events.size >= 2048) return failed("Center 消息积压，正在重连")
+        if (events.size >= 2048) return failed(UiText.message_backlog_reconnecting)
         events.addLast(payload)
         flushEvents()
     }
@@ -387,13 +389,13 @@ internal class CenterConnection(
             main.postDelayed(timeout, if (method == "surface_lease_ended") 3_000 else 60_000)
             result.whenComplete { _, _ -> main.post { main.removeCallbacks(timeout); calls.remove(id) } }
             runCatching { transmit(ws, channel.call(id, method, payload)) }
-                .onFailure { failed("Center 工具调用失败，正在重连") }
+                .onFailure { failed(UiText.tool_call_failed_reconnecting) }
         }
         return result
     }
 
     fun resetControl() {
-        if (active != null && status.phase == CenterPhase.ONLINE) failed("正在重新建立 Center 控制连接")
+        if (active != null && status.phase == CenterPhase.ONLINE) failed(UiText.reconnecting_to_center)
     }
 
     private fun connect() {
@@ -403,7 +405,7 @@ internal class CenterConnection(
         failedAt = null
         val local = next.address?.isLoopback == true
         if (!local && !networkAvailable) {
-            change(CenterStatus(CenterPhase.ERROR, "网络不可用，等待恢复"))
+            change(CenterStatus(CenterPhase.ERROR, UiText.waiting_for_network))
             return
         }
         change(CenterStatus(CenterPhase.CONNECTING))
@@ -422,7 +424,7 @@ internal class CenterConnection(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (text.length > 16 * 1024 * 1024 || holder.queuedChars.addAndGet(text.length) > 24 * 1024 * 1024) {
                     markSocketDead(holder)
-                    return handleTeardown(holder) { failed("Center 消息过大，正在重连") }
+                    return handleTeardown(holder) { failed(UiText.message_too_large_reconnecting) }
                 }
                 val packet = runCatching { JSONObject(text) }.getOrNull()
                 handleLive(holder) {
@@ -464,21 +466,21 @@ internal class CenterConnection(
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = handleLive(holder) {
-                failed("Center 返回了不支持的消息")
+                failed(UiText.unsupported_center_message)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 // Synchronously block any already-queued input before posting teardown to main.
                 markSocketDead(holder)
                 handleTeardown(holder) {
-                    failed("Center 已断开，正在重连")
+                    failed(UiText.disconnected_reconnecting)
                 }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 markSocketDead(holder)
                 handleTeardown(holder) {
-                    failed("Center 已断开，正在重连")
+                    failed(UiText.disconnected_reconnecting)
                 }
             }
 
@@ -486,10 +488,10 @@ internal class CenterConnection(
                 // Synchronously block any already-queued input before posting teardown to main.
                 markSocketDead(holder)
                 val reason = when (response?.code) {
-                    401, 403 -> "Center 拒绝此设备，请核对已登记的设备 ID 和节点 Token"
-                    503 -> "Center 暂不可用，请检查设备注册配置"
-                    null -> "暂时无法连接 Center，正在重连"
-                    else -> "Center 握手失败（HTTP ${response.code}）"
+                    401, 403 -> UiText.access_denied_check_your_device_id_and
+                    503 -> UiText.center_unavailable_check_the_device_registration
+                    null -> UiText.cannot_connect_to_center_retrying
+                    else -> UiText.center_handshake_failed_http(response.code)
                 }
                 handleTeardown(holder) {
                     failed(reason)
@@ -497,7 +499,7 @@ internal class CenterConnection(
             }
         })
         } catch (_: Exception) {
-            if (active === holder) failed("暂时无法连接 Center，正在重连")
+            if (active === holder) failed(UiText.cannot_connect_to_center_retrying)
         }
     }
 
@@ -515,7 +517,7 @@ internal class CenterConnection(
             if (answered || active !== source || !source.alive.get()) return
             answered = true
             runCatching { transmit(ws, channel.reply(id, value, error)) }
-                .onFailure { failed("Center 响应发送失败，正在重连") }
+                .onFailure { failed(UiText.could_not_send_response_reconnecting) }
         }
         try {
             // A send reply must never overtake its initial "working" snapshot.
@@ -532,14 +534,14 @@ internal class CenterConnection(
     private fun handleLive(source: ActiveSocket, action: () -> Unit) {
         main.post {
             if (active !== source || !source.alive.get()) return@post
-            runCatching(action).onFailure { failed("Center 节点协议中断，正在重连") }
+            runCatching(action).onFailure { failed(UiText.node_protocol_interrupted_reconnecting) }
         }
     }
 
     private fun handleTeardown(source: ActiveSocket, action: () -> Unit) {
         main.post {
             if (active !== source) return@post
-            runCatching(action).onFailure { failed("Center 节点协议中断，正在重连") }
+            runCatching(action).onFailure { failed(UiText.node_protocol_interrupted_reconnecting) }
         }
     }
 
@@ -549,7 +551,7 @@ internal class CenterConnection(
             if (!socket.alive.get()) return@execute
             runCatching { check(target.send(message.toString())) }.onFailure {
                 markSocketDead(socket)
-                handleTeardown(socket) { failed("Center 消息发送失败，正在重连") }
+                handleTeardown(socket) { failed(UiText.could_not_send_message_reconnecting) }
             }
         }
     }
@@ -595,7 +597,7 @@ internal class CenterConnection(
             transmit(ws, packet)
             probeSeq = packet.getLong("seq")
             main.postDelayed(probeDeadline, 12_000)
-        }.onFailure { failed("Center 无法确认连接，正在重连") }
+        }.onFailure { failed(UiText.connection_unconfirmed_retrying) }
     }
 
     private fun change(next: CenterStatus) {

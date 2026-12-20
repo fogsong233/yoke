@@ -1,5 +1,6 @@
 package com.arteam.node.logic
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.ChatMessage
 import com.arteam.node.data.model.MessageOrigin
 import com.arteam.node.data.model.MessageStatus
@@ -82,8 +83,8 @@ internal object TimelineEngine {
         return name.takeIf { it in PANEL_ACTIONS }
     }
 
-    fun actionLabel(action: String): String = ACTION_LABELS[action] ?: action
-    fun bannerLabel(level: String): String? = BANNER_LABELS[level]
+    fun actionLabel(action: String): String = ACTION_LABELS[action]?.let(UiText::state) ?: action
+    fun bannerLabel(level: String): String? = BANNER_LABELS[level]?.let(UiText::state)
 
     fun bannerLevelOf(ev: StreamEvent): String = when (ev.kind) {
         "compact" -> "compact"
@@ -167,8 +168,7 @@ internal object TimelineEngine {
         return VIEW_IMAGE_PATH_REGEX.find(ev.content)?.groupValues?.get(1)
     }
 
-    fun formatCharCount(len: Int): String =
-        if (len > 1000) "${Math.round(len / 1000.0)}k chars" else "$len chars"
+    fun formatCharCount(len: Int): String = UiText.characters(len)
 
     fun formatRunTime(ms: Long): String = when {
         ms < 1000L -> "${ms}ms"
@@ -188,13 +188,13 @@ internal object TimelineEngine {
         val resultCount = regular.count { it.kind == "tool_result" }
         val errorCount = regular.count { it.kind == "error" }
         val parts = ArrayList<String>(4)
-        if (thinkingCount > 0) parts.add("$thinkingCount thinking")
-        if (toolCount > 0) parts.add("$toolCount tool call${if (toolCount == 1) "" else "s"}")
-        if (resultCount > 0) parts.add("$resultCount result${if (resultCount == 1) "" else "s"}")
-        if (errorCount > 0) parts.add("$errorCount error${if (errorCount == 1) "" else "s"}")
+        if (thinkingCount > 0) parts.add(UiText.thinking_label(thinkingCount))
+        if (toolCount > 0) parts.add(UiText.toolCalls(toolCount))
+        if (resultCount > 0) parts.add(UiText.results(resultCount))
+        if (errorCount > 0) parts.add(UiText.errors(errorCount))
         val other = regular.size - thinkingCount - toolCount - resultCount - errorCount
-        if (other > 0) parts.add("$other other")
-        if (parts.isEmpty()) parts.add("${regular.size} event${if (regular.size == 1) "" else "s"}")
+        if (other > 0) parts.add(UiText.otherEvents(other))
+        if (parts.isEmpty()) parts.add(UiText.events(regular.size))
         return parts.joinToString(" · ")
     }
 

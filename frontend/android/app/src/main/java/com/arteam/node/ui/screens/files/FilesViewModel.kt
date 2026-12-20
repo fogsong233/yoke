@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.files
 
+import com.arteam.node.UiText
 import com.arteam.node.data.model.SharedFile
 import androidx.lifecycle.ViewModel
 import com.arteam.node.data.model.FileViewResult
@@ -9,6 +10,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+internal fun devicePath(value: String): String {
+    val path = value.trim().replace('\\', '/')
+    if (path.matches(Regex("[A-Za-z]:/*"))) return path.take(2) + "/"
+    return path.trimEnd('/').ifEmpty { if (path.startsWith('/')) "/" else "~" }
+}
+
+internal fun fileParent(path: String): String? {
+    if (path == "." || path == "/" || path == "~" || path.matches(Regex("[A-Za-z]:/"))) return null
+    val parent = path.substringBeforeLast('/', ".")
+    return if (parent.isEmpty()) "/" else devicePath(parent)
+}
+
+internal fun childPath(parent: String, name: String) =
+    if (parent == ".") name else parent.trimEnd('/') + "/" + name
+
+internal fun pathTrail(path: String): List<String> =
+    generateSequence(path) { fileParent(it) }.takeWhile { it != "." }.toList().asReversed()
 
 internal data class FilesUiState(
     val tab: Int = 0,
@@ -31,10 +50,10 @@ internal data class FilesUiState(
     val reloadTick: Int = 0,
 ) {
     val truncationNotice: String? get() = when {
-        tab == 1 && selectedDiffFile != null && diffTruncated -> "Only the first part of the diff is shown."
-        tab == 1 && selectedDiffFile == null && changesTruncated -> "Only the first files are listed."
+        tab == 1 && selectedDiffFile != null && diffTruncated -> UiText.only_the_first_part_of_the_diff
+        tab == 1 && selectedDiffFile == null && changesTruncated -> UiText.only_the_first_files_are_listed
         tab == 0 && !isPdfPath && fileResult?.truncated == true ->
-            if (fileResult.isDirectory) "Only the first entries are listed." else "Only the first part of the file is shown."
+            if (fileResult.isDirectory) UiText.only_the_first_entries_are_listed else UiText.only_the_first_part_of_the_file
         else -> null
     }
     val isPdfPath: Boolean get() = currentPath.endsWith(".pdf", ignoreCase = true)
@@ -73,12 +92,8 @@ internal class FilesViewModel(
                 mutableState.update { it.copy(selectedDiffFile = null, diffContent = null) }
                 true
             }
-            cur.tab == 0 && cur.currentPath != "." && '/' in cur.currentPath -> {
-                openPath(cur.currentPath.substringBeforeLast('/').ifEmpty { "." })
-                true
-            }
-            cur.tab == 0 && cur.currentPath != "." -> {
-                openPath(".")
+            cur.tab == 0 -> {
+                openPath(fileParent(cur.currentPath) ?: return false)
                 true
             }
             else -> false
@@ -101,9 +116,9 @@ internal class FilesViewModel(
             if (url != null) {
                 client.fetchRawBytes(url)
                     .onSuccess { bytes -> mutableState.update { it.copy(pdfBytes = bytes, loadingFile = false) } }
-                    .onFailure { err -> mutableState.update { it.copy(pdfError = err.message ?: "无法加载 PDF", loadingFile = false) } }
+                    .onFailure { err -> mutableState.update { it.copy(pdfError = err.message ?: UiText.cannot_load_pdf, loadingFile = false) } }
             } else {
-                mutableState.update { it.copy(pdfError = "未配置 Center 地址", loadingFile = false) }
+                mutableState.update { it.copy(pdfError = UiText.center_address_not_configured, loadingFile = false) }
             }
         } else {
             mutableState.update { it.copy(loadingFile = true) }
@@ -118,7 +133,7 @@ internal class FilesViewModel(
             mutableState.update { it.copy(diffAgainst = res.against, diffFiles = res.files,
                 diffTop = res.top, diffBranch = res.branch, diffBase = res.base, changesTruncated = res.truncated) }
         }.onFailure { err ->
-            mutableState.update { it.copy(diffError = err.message ?: "Cannot load changes") }
+            mutableState.update { it.copy(diffError = err.message ?: UiText.cannot_load_changes) }
         }
         mutableState.update { it.copy(loadingDiff = false) }
     }
@@ -131,7 +146,7 @@ internal class FilesViewModel(
         mutableState.update {
             if (it.selectedDiffFile != file) it
             else it.copy(diffContent = diff.getOrNull()?.text, diffTruncated = diff.getOrNull()?.truncated == true, loadingDiff = false,
-                diffError = diff.exceptionOrNull()?.let { err -> err.message ?: "Cannot load diff" })
+                diffError = diff.exceptionOrNull()?.let { err -> err.message ?: UiText.cannot_load_diff })
         }
     }
 }

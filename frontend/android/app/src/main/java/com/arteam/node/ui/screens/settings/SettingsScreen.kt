@@ -1,5 +1,8 @@
 package com.arteam.node.ui.screens.settings
 
+import com.arteam.node.UiText
+import com.arteam.node.languageTag
+import com.arteam.node.switchLanguage
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -56,7 +59,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -238,7 +241,7 @@ internal fun SettingsRootScreen(
                 onStartLogin = onStartLogin,
                 onCancelLogin = onCancelLogin,
                 onOpenBrowser = onOpenBrowser,
-                onCopyCode = { onCopyText("Codex 设备码", it) },
+                onCopyCode = { onCopyText(UiText.codex_device_code, it) },
                 onSaveModel = onSaveModel,
             )
             SettingsPage.DEVICES -> DevicesSettingsPage(centerClient, onCopyText, onBack)
@@ -293,15 +296,15 @@ private fun RootSettingsPage(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             LargeTopAppBar(
-                title = { Text("设置", fontWeight = FontWeight.Medium) },
+                title = { Text(UiText.settings, fontWeight = FontWeight.Medium) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = UiText.back)
                     }
                 },
                 actions = {
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新状态")
+                        Icon(Icons.Rounded.Refresh, contentDescription = UiText.refresh_status)
                     }
                 },
                 scrollBehavior = scrollBehavior,
@@ -321,24 +324,24 @@ private fun RootSettingsPage(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp),
         ) {
-            SettingsSectionHeader("个性化")
+            SettingsSectionHeader(UiText.personalization)
             SettingsGroupCard {
                 SettingsNavRow(
                     icon = Icons.Rounded.Palette,
-                    title = "外观与显示",
+                    title = UiText.appearance,
                     summary = "${prefs.tone.label} · ${prefs.themeMode.label} · ${prefs.readingSizeSp.toInt()}sp",
                     onClick = { onNavigate(SettingsPage.APPEARANCE) },
                 )
             }
 
-            SettingsSectionHeader("连接与账号")
+            SettingsSectionHeader(UiText.connections_and_accounts)
             SettingsGroupCard {
                 val nodeSummary = nodeState?.let {
                     "${it.center.phase.label} · ${it.codex.accountLabel}"
-                } ?: "正在连接本机节点…"
+                } ?: UiText.connecting_to_local_node
                 SettingsNavRow(
                     icon = Icons.Rounded.AccountCircle,
-                    title = "本机节点与 Codex",
+                    title = UiText.local_node_and_codex,
                     summary = nodeSummary,
                     trailingBadge = {
                         nodeState?.let {
@@ -355,32 +358,32 @@ private fun RootSettingsPage(
                 SettingsDivider()
                 SettingsNavRow(
                     icon = Icons.Rounded.Hub,
-                    title = "Center 与工作区",
-                    summary = centerState.centerOrigin ?: "默认模型、归档与登录会话",
+                    title = UiText.center_and_workspaces,
+                    summary = centerState.centerOrigin ?: UiText.default_model_archiving_and_sign_in_sessions,
                     onClick = { onNavigate(SettingsPage.CENTER_GENERAL) },
                 )
                 SettingsDivider()
                 val onlineHosts = centerState.hosts.count { it.connected }
                 SettingsNavRow(
                     icon = Icons.Rounded.Devices,
-                    title = "设备管理与注册",
-                    summary = if (centerState.hosts.isNotEmpty()) "$onlineHosts/${centerState.hosts.size} 台设备在线 · 注册与吊销" else "管理设备令牌与 P2P 状态",
+                    title = UiText.device_management,
+                    summary = if (centerState.hosts.isNotEmpty()) UiText.devices_online_register_or_revoke(onlineHosts, centerState.hosts.size) else UiText.manage_device_tokens_and_p2p_status,
                     onClick = { onNavigate(SettingsPage.DEVICES) },
                 )
             }
 
-            SettingsSectionHeader("系统与存储")
+            SettingsSectionHeader(UiText.system_and_storage)
             SettingsGroupCard {
                 val permSummary = nodeState?.permissions?.let { p ->
                     when {
-                        p.projection -> "屏幕共享中"
-                        p.accessibility && p.overlay -> "无障碍与悬浮条已就绪"
-                        else -> "点击配置屏幕共享与系统权限"
+                        p.projection -> UiText.sharing_screen
+                        p.accessibility && p.overlay -> UiText.accessibility_and_floating_controls_are_ready
+                        else -> UiText.set_up_screen_sharing_and_permissions
                     }
-                } ?: "无障碍、悬浮急停条、文件访问"
+                } ?: UiText.accessibility_emergency_stop_and_file_access
                 SettingsNavRow(
                     icon = Icons.Rounded.Security,
-                    title = "屏幕共享与权限",
+                    title = UiText.screen_sharing_and_permissions,
                     summary = permSummary,
                     onClick = { onNavigate(SettingsPage.PERMISSIONS) },
                 )
@@ -388,18 +391,18 @@ private fun RootSettingsPage(
                 val dlSize = remember(downloads) { DownloadFileHelper.formatBytes(downloadStore.totalCompletedBytes()) }
                 SettingsNavRow(
                     icon = Icons.Rounded.Download,
-                    title = "下载管理",
-                    summary = "${downloads.size} 项记录" + if (dlSize.isNotBlank()) " · $dlSize" else "",
+                    title = UiText.downloads,
+                    summary = UiText.entries(downloads.size) + if (dlSize.isNotBlank()) " · $dlSize" else "",
                     onClick = { onNavigate(SettingsPage.DOWNLOADS) },
                 )
             }
 
-            SettingsSectionHeader("高级")
+            SettingsSectionHeader(UiText.advanced)
             SettingsGroupCard {
                 SettingsNavRow(
                     icon = Icons.Rounded.Tune,
-                    title = "诊断与高级",
-                    summary = "脱敏日志、缓存清理、API Key 与后台保活",
+                    title = UiText.diagnostics_and_advanced_settings,
+                    summary = UiText.redacted_logs_cache_api_key_and_background,
                     onClick = { onNavigate(SettingsPage.ADVANCED) },
                 )
             }
@@ -423,8 +426,30 @@ private fun AppearanceSettingsPage(
         rippleColor = bloom.accent,
         modifier = Modifier.fillMaxSize(),
     ) {
-        SettingsSubScaffold("外观与显示", onBack) {
-            SettingsSectionHeader("主题模式")
+        SettingsSubScaffold(UiText.appearance, onBack) {
+            val activity = androidx.compose.ui.platform.LocalContext.current.hostActivity()
+            if (activity != null) {
+                val tag = activity.languageTag()
+                SettingsSectionHeader(UiText.language)
+                SettingsGroupCard {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("" to UiText.system, "en" to "English", "zh-Hans" to "简体中文").forEach { (language, title) ->
+                            val selected = tag.substringBefore('-') == language.substringBefore('-')
+                            Surface(
+                                onClick = { if (!selected) activity.switchLanguage(language) },
+                                shape = BloomShape(18.dp),
+                                color = if (selected) bloom.sel else bloom.soft,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                                    Text(title, color = if (selected) bloom.selink else bloom.ink, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SettingsSectionHeader(UiText.theme)
             SettingsGroupCard {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
@@ -438,7 +463,7 @@ private fun AppearanceSettingsPage(
                                 revealOrigin = centerOffset
                                 onUpdate { it.copy(themeMode = mode) }
                             },
-                            shape = RoundedCornerShape(18.dp),
+                            shape = BloomShape(18.dp),
                             color = if (selected) bloom.sel else bloom.soft,
                             modifier = Modifier
                                 .weight(1f)
@@ -469,7 +494,7 @@ private fun AppearanceSettingsPage(
                 }
             }
 
-            SettingsSectionHeader("Bloom 色板")
+            SettingsSectionHeader(UiText.bloom_palette)
             SettingsGroupCard {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
@@ -535,25 +560,25 @@ private fun AppearanceSettingsPage(
                     SettingsDivider()
                     SettingsSwitchRow(
                         icon = Icons.Rounded.AutoAwesome,
-                        title = "Material You 动态取色",
-                        summary = "从系统壁纸提取配色（Android 12+）",
+                        title = UiText.material_you_dynamic_colors,
+                        summary = UiText.use_wallpaper_colors_on_android_12_and,
                         checked = prefs.dynamicColor,
                         onCheckedChange = { checked -> onUpdate { it.copy(dynamicColor = checked) } },
                     )
                 }
             }
 
-            SettingsSectionHeader("阅读与交互")
+            SettingsSectionHeader(UiText.reading_and_interaction)
             SettingsGroupCard {
                 SettingsSwitchRow(
-                    icon = Icons.Rounded.Tune, title = "网页字体",
-                    summary = if (prefs.webFont) "Google Sans Flex · Bloom" else "系统字体",
+                    icon = Icons.Rounded.Tune, title = UiText.web_font,
+                    summary = if (prefs.webFont) "Google Sans Flex · Bloom" else UiText.system_font,
                     checked = prefs.webFont, onCheckedChange = { enabled -> onUpdate { it.copy(webFont = enabled) } },
                 )
                 SettingsDivider()
                 SettingsSliderRow(
                     icon = Icons.Rounded.Tune,
-                    title = "阅读字号",
+                    title = UiText.reading_size,
                     valueLabel = "${prefs.readingSizeSp.toInt()}sp",
                     value = prefs.readingSizeSp,
                     valueRange = 13f..18f,
@@ -563,25 +588,25 @@ private fun AppearanceSettingsPage(
                 SettingsDivider()
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Layers,
-                    title = "紧凑消息间距",
-                    summary = "在同屏展示更多对话内容",
+                    title = UiText.compact_spacing,
+                    summary = UiText.show_more_messages_on_screen,
                     checked = prefs.compactMode,
                     onCheckedChange = { c -> onUpdate { it.copy(compactMode = c) } },
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Download,
-                    title = "流式输出自动滚底",
-                    summary = "处于底部时跟随最新回复滚动",
+                    title = UiText.follow_streaming_output,
+                    summary = UiText.follow_new_replies_when_at_the_bottom,
                     checked = prefs.autoScroll,
                     onCheckedChange = { c -> onUpdate { it.copy(autoScroll = c) } },
                 )
             }
 
-            SettingsSectionHeader("Bloom 实时预览")
+            SettingsSectionHeader(UiText.live_bloom_preview)
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                shape = RoundedCornerShape(28.dp),
+                shape = BloomShape(28.dp),
                 color = bloom.pane,
             ) {
                 Column(
@@ -590,11 +615,11 @@ private fun AppearanceSettingsPage(
                 ) {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                         Surface(
-                            shape = RoundedCornerShape(topStart = 25.dp, topEnd = 25.dp, bottomStart = 25.dp, bottomEnd = 7.dp),
+                            shape = BloomShape(topStart = 25.dp, topEnd = 25.dp, bottomStart = 25.dp, bottomEnd = 7.dp),
                             color = bloom.sel,
                         ) {
                             Text(
-                                text = "帮我把这套 Bloom 风格做到原生端！",
+                                text = UiText.bring_the_bloom_style_to_android,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = bloom.selink,
                                 modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
@@ -609,7 +634,7 @@ private fun AppearanceSettingsPage(
                         }
                     }
                     MarkdownView(
-                        markdown = "**Bloom 原生渲染**：支持 `inline code`、**中文加粗** 与数学公式 \$E = mc^2\$。",
+                        markdown = UiText.web_demo,
                         selectable = false,
                     )
                 }
@@ -628,13 +653,13 @@ private fun CenterGeneralSettingsPage(
     val scope = rememberCoroutineScope()
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
-    SettingsSubScaffold("Center 与工作区", onBack) {
-        SettingsSectionHeader("当前连接")
+    SettingsSubScaffold(UiText.center_and_workspaces, onBack) {
+        SettingsSectionHeader(UiText.current_connection)
         SettingsGroupCard {
-            val origin = centerState.centerOrigin ?: nodeState?.config?.address?.origin ?: "未配置"
+            val origin = centerState.centerOrigin ?: nodeState?.config?.address?.origin ?: UiText.not_configured
             SettingsNavRow(
                 icon = Icons.Rounded.Hub,
-                title = "Center 地址",
+                title = UiText.center_address,
                 summary = origin,
                 enabled = false,
                 onClick = {},
@@ -651,27 +676,27 @@ private fun CenterGeneralSettingsPage(
             Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
         }
 
-        SettingsSectionHeader("会话与全局操作")
+        SettingsSectionHeader(UiText.session_and_global_actions)
         SettingsGroupCard {
             SettingsNavRow(
                 icon = Icons.Rounded.Refresh,
-                title = "刷新全局模型目录",
-                summary = "让在线节点重新发现最新可用模型",
+                title = UiText.refresh_model_catalog,
+                summary = UiText.discover_available_models_on_online_nodes,
                 onClick = {
-                    if (centerClient.refreshModels()) statusMsg = "已向在线节点发送刷新请求"
+                    if (centerClient.refreshModels()) statusMsg = UiText.refresh_requested_on_online_nodes
                 },
             )
             SettingsDivider()
             SettingsNavRow(
                 icon = Icons.AutoMirrored.Rounded.Logout,
-                title = "退出 Center 登录",
-                summary = "清除本机保存的会话 Cookie，不影响节点配对",
+                title = UiText.sign_out_of_center,
+                summary = UiText.clear_the_session_cookie_on_this_device,
                 iconBg = MaterialTheme.colorScheme.errorContainer,
                 iconTint = MaterialTheme.colorScheme.onErrorContainer,
                 onClick = {
                     scope.launch {
                         centerClient.logout()
-                        statusMsg = "已退出 Center 登录"
+                        statusMsg = UiText.signed_out_of_center
                     }
                 },
             )
@@ -692,9 +717,9 @@ private fun LocalNodeSettingsPage(
     onCopyCode: (String) -> Unit,
     onSaveModel: (CodexSelection) -> Unit,
 ) {
-    SettingsSubScaffold("本机节点与 Codex", onBack, trailing = {
+    SettingsSubScaffold(UiText.local_node_and_codex, onBack, trailing = {
         IconButton(onClick = onRefresh, enabled = state != null) {
-            Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
+            Icon(Icons.Rounded.Refresh, contentDescription = UiText.refresh)
         }
     }) {
         if (state == null) {
@@ -702,10 +727,10 @@ private fun LocalNodeSettingsPage(
             return@SettingsSubScaffold
         }
         val focus = LocalFocusManager.current
-        SettingsSectionHeader("Center 配对")
+        SettingsSectionHeader(UiText.center_pairing)
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = BloomShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -722,11 +747,11 @@ private fun LocalNodeSettingsPage(
                 Button(
                     onClick = { focus.clearFocus(); onSaveCenter(pairing.wire()) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) { Text("保存并重连") }
+                ) { Text(UiText.save_and_reconnect) }
             }
         }
 
-        SettingsSectionHeader("Codex 账号与默认模型")
+        SettingsSectionHeader(UiText.codex_account_and_default_model)
         val codex = state.codex
         val catalog = codex.catalog
         val selection = state.selection
@@ -735,7 +760,7 @@ private fun LocalNodeSettingsPage(
 
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = BloomShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -751,44 +776,44 @@ private fun LocalNodeSettingsPage(
                                 Text(login.code, color = MaterialTheme.colorScheme.primary, fontSize = 26.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilledTonalButton(onClick = { onCopyCode(login.code) }) { Text("复制设备码") }
-                                Button(onClick = { onOpenBrowser(login.url ?: DeviceAuthOutput.VERIFICATION_URL) }) { Text("打开激活页") }
+                                FilledTonalButton(onClick = { onCopyCode(login.code) }) { Text(UiText.copy_device_code) }
+                                Button(onClick = { onOpenBrowser(login.url ?: DeviceAuthOutput.VERIFICATION_URL) }) { Text(UiText.open_activation_page) }
                             }
                         } else {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
-                            login.url?.let { Button(onClick = { onOpenBrowser(it) }) { Text("打开浏览器完成授权") } }
+                            login.url?.let { Button(onClick = { onOpenBrowser(it) }) { Text(UiText.open_browser_to_authorize) } }
                         }
-                        TextButton(onClick = onCancelLogin) { Text("取消登录") }
+                        TextButton(onClick = onCancelLogin) { Text(UiText.cancel_sign_in) }
                     }
                     catalog.account != null -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(catalog.account.email ?: "已登录", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = { onStartLogin(LoginMode.LOGOUT, null) }, enabled = !state.busy) { Text("退出登录") }
+                            Text(catalog.account.email ?: UiText.signed_in, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = { onStartLogin(LoginMode.LOGOUT, null) }, enabled = !state.busy) { Text(UiText.sign_out) }
                         }
                     }
                     else -> {
                         Button(onClick = { onStartLogin(LoginMode.CHATGPT, null) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
-                            Text("ChatGPT 订阅登录")
+                            Text(UiText.sign_in_with_chatgpt_subscription)
                             Spacer(Modifier.width(6.dp))
                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                         FilledTonalButton(onClick = { onStartLogin(LoginMode.DEVICE, null) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
-                            Text("设备码登录")
+                            Text(UiText.sign_in_with_device_code)
                         }
                     }
                 }
                 HorizontalDivider()
                 SettingsNavRow(
                     icon = Icons.Rounded.Memory,
-                    title = "默认模型",
+                    title = UiText.default_model,
                     summary = catalog.modelLabel(selection),
                     enabled = catalog.models.isNotEmpty(),
                     onClick = { picker = "model" },
                 )
                 SettingsNavRow(
                     icon = Icons.Rounded.Psychology,
-                    title = "推理档位",
-                    summary = selection.effort ?: model?.defaultEffort?.let { "自动 · $it" } ?: "跟随模型默认",
+                    title = UiText.reasoning_effort_label,
+                    summary = selection.effort?.let(UiText::state) ?: model?.defaultEffort?.let { UiText.auto(UiText.state(it)) } ?: UiText.use_model_default,
                     enabled = !model?.efforts.isNullOrEmpty(),
                     onClick = { picker = "effort" },
                 )
@@ -797,17 +822,17 @@ private fun LocalNodeSettingsPage(
 
         when (picker) {
             "model" -> SelectionBottomSheet(
-                title = "默认模型",
-                options = listOf(SheetOption<String?>(null, "跟随 Codex 默认", catalog.defaultModel()?.label)) +
+                title = UiText.default_model,
+                options = listOf(SheetOption<String?>(null, UiText.use_codex_default, catalog.defaultModel()?.label)) +
                     catalog.models.map { SheetOption(it.name, it.label, it.name.takeIf { n -> n != it.label }) },
                 selected = selection.model,
                 onSelect = { onSaveModel(catalog.switchTo(it, selection)) },
                 onDismiss = { picker = null },
             )
             "effort" -> SelectionBottomSheet(
-                title = "推理档位",
-                options = listOf(SheetOption<String?>(null, "跟随模型默认", model?.defaultEffort)) +
-                    model?.efforts.orEmpty().map { SheetOption(it, it) },
+                title = UiText.reasoning_effort_label,
+                options = listOf(SheetOption<String?>(null, UiText.use_model_default, model?.defaultEffort)) +
+                    model?.efforts.orEmpty().map { SheetOption(it, UiText.state(it)) },
                 selected = selection.effort,
                 onSelect = { onSaveModel(catalog.changeEffort(selection, it)) },
                 onDismiss = { picker = null },
@@ -848,13 +873,13 @@ private fun DevicesSettingsPage(
 
     LaunchedEffect(Unit) { reload() }
 
-    SettingsSubScaffold("设备管理与注册", onBack, trailing = {
-        IconButton(onClick = ::reload) { Icon(Icons.Rounded.Refresh, contentDescription = "刷新") }
+    SettingsSubScaffold(UiText.device_management, onBack, trailing = {
+        IconButton(onClick = ::reload) { Icon(Icons.Rounded.Refresh, contentDescription = UiText.refresh) }
     }) {
-        SettingsSectionHeader("在线节点 (${centerState.hosts.size})")
+        SettingsSectionHeader(UiText.online_nodes(centerState.hosts.size))
         SettingsGroupCard {
             if (centerState.hosts.isEmpty()) {
-                Text("暂无设备连接到当前 Center。", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(UiText.no_devices_connected_to_this_center, modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 centerState.hosts.forEachIndexed { i, h ->
                     if (i > 0) SettingsDivider()
@@ -864,7 +889,7 @@ private fun DevicesSettingsPage(
                         summary = h.id + (h.metrics?.let { " · CPU ${it.cpuUsage.toInt()}%" } ?: ""),
                         trailingBadge = {
                             StatusPill(
-                                if (h.connected) "在线" else "离线",
+                                if (h.connected) UiText.online_label else UiText.offline,
                                 if (h.connected) semantic.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                                 if (h.connected) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -877,24 +902,24 @@ private fun DevicesSettingsPage(
         }
 
         if (!unsupported) {
-            SettingsSectionHeader("注册新设备令牌")
+            SettingsSectionHeader(UiText.register_a_device_token)
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = BloomShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = newId,
                         onValueChange = { newId = it },
-                        label = { Text("设备 ID（字母/数字/_/-）") },
+                        label = { Text(UiText.device_id_letters_digits_or) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = newLabel,
                         onValueChange = { newLabel = it },
-                        label = { Text("显示名称（可选）") },
+                        label = { Text(UiText.display_name_optional) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -917,16 +942,16 @@ private fun DevicesSettingsPage(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("生成设备凭证")
+                        Text(UiText.generate_credentials)
                     }
                     issued?.let { creds ->
-                        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Surface(shape = BloomShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("已签发凭证（仅展示一次）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text("ID: ${creds.id}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                Text(UiText.credentials_issued_shown_only_once, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text(UiText.id(creds.id), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton(onClick = { onCopy("设备 ID", creds.id) }) { Text("复制 ID") }
-                                    FilledTonalButton(onClick = { onCopy("节点 Token", creds.token) }) { Text("复制 Token") }
+                                    FilledTonalButton(onClick = { onCopy(UiText.device_id, creds.id) }) { Text(UiText.copy_id) }
+                                    FilledTonalButton(onClick = { onCopy(UiText.node_token, creds.token) }) { Text(UiText.copy_token) }
                                 }
                             }
                         }
@@ -935,7 +960,7 @@ private fun DevicesSettingsPage(
             }
 
             nodes?.takeIf { it.isNotEmpty() }?.let { list ->
-                SettingsSectionHeader("已注册凭证 (${list.size})")
+                SettingsSectionHeader(UiText.registered_credentials(list.size))
                 SettingsGroupCard {
                     list.forEachIndexed { idx, node ->
                         if (idx > 0) SettingsDivider()
@@ -951,7 +976,7 @@ private fun DevicesSettingsPage(
                             }
                             if (node.source == "dynamic") {
                                 IconButton(onClick = { confirmRevoke = node.id }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "吊销", tint = MaterialTheme.colorScheme.error)
+                                    Icon(Icons.Rounded.Delete, contentDescription = UiText.revoke, tint = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -964,17 +989,17 @@ private fun DevicesSettingsPage(
     confirmRevoke?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmRevoke = null },
-            title = { Text("吊销设备「$target」？") },
-            text = { Text("吊销后该设备 Token 将立即失效，需重新注册才可连接。") },
+            title = { Text(UiText.revoke_label(target)) },
+            text = { Text(UiText.the_token_will_stop_working_immediately_register) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRevoke = null
                     scope.launch {
                         centerClient.revokeNode(target).onSuccess { reload() }.onFailure { error = it.message }
                     }
-                }) { Text("确认吊销", color = MaterialTheme.colorScheme.error) }
+                }) { Text(UiText.confirm_revocation, color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text(UiText.cancel) } },
         )
     }
 }
@@ -996,16 +1021,16 @@ private fun PermissionsSettingsPage(
 ) {
     val permissions = state?.permissions
     val audioSupported = Build.VERSION.SDK_INT >= 29
-    SettingsSubScaffold("屏幕共享与权限", onBack) {
+    SettingsSubScaffold(UiText.screen_sharing_and_permissions, onBack) {
         if (permissions == null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             return@SettingsSubScaffold
         }
-        SettingsSectionHeader("实时控制")
+        SettingsSectionHeader(UiText.live_control)
         SettingsGroupCard {
             SettingsNavRow(
                 icon = Icons.Rounded.Cast,
-                title = "屏幕共享",
+                title = UiText.screen_sharing,
                 summary = permissions.sharingLabel,
                 trailingBadge = if (permissions.projection) {
                     {
@@ -1013,7 +1038,7 @@ private fun PermissionsSettingsPage(
                             onClick = onStopProjection,
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) { Text("停止") }
+                        ) { Text(UiText.stop) }
                     }
                 } else null,
                 enabled = false,
@@ -1022,23 +1047,23 @@ private fun PermissionsSettingsPage(
             SettingsDivider()
             SettingsSwitchRow(
                 icon = Icons.Rounded.VerifiedUser,
-                title = "允许当前已配对 Center 直接远程接管",
+                title = UiText.allow_direct_remote_control_from_the_paired,
                 summary = if (state.trustCenterControl)
-                    "已开启：已登录网页可直接操控手机，无需弹窗（仍保留锁屏撤权、AI 独立确认与急停）"
+                    UiText.signed_in_web_users_can_control_this
                 else
-                    "默认关闭；开启后可免除远程接管 30 秒确认弹窗，便于流畅远程操控",
+                    UiText.off_by_default_enable_to_skip_the,
                 checked = state.trustCenterControl,
                 onCheckedChange = onToggleTrustControl,
             )
             SettingsDivider()
             SettingsSwitchRow(
                 icon = Icons.Rounded.Mic,
-                title = "共享系统音频",
+                title = UiText.share_system_audio,
                 summary = when {
-                    !audioSupported -> "需要 Android 10 或更高版本，当前仅推视频轨"
-                    state.shareSystemAudio && permissions.audioCapture -> "已开启，通过 WebRTC 发送设备播放音频（不打开麦克风）"
-                    state.shareSystemAudio -> "未授予音频权限，已自动降级为纯视频"
-                    else -> "默认关闭；开启后仅共享设备播放音频，不打开麦克风"
+                    !audioSupported -> UiText.requires_android_10_or_later_sending_video
+                    state.shareSystemAudio && permissions.audioCapture -> UiText.sending_playback_audio_over_webrtc_the_microphone
+                    state.shareSystemAudio -> UiText.audio_permission_denied_sharing_video_only_label
+                    else -> UiText.off_by_default_only_playback_audio_is
                 },
                 checked = audioSupported && state.shareSystemAudio,
                 enabled = audioSupported,
@@ -1047,49 +1072,49 @@ private fun PermissionsSettingsPage(
             SettingsDivider()
             SettingsNavRow(
                 icon = Icons.Rounded.AccessibilityNew,
-                title = "无障碍服务",
-                summary = if (permissions.accessibility) "已开启" else "未开启",
+                title = UiText.accessibility_service,
+                summary = if (permissions.accessibility) UiText.enabled else UiText.disabled,
                 onClick = onAccessibility,
             )
             SettingsDivider()
             SettingsNavRow(
                 icon = Icons.Rounded.Layers,
-                title = "悬浮急停条",
-                summary = if (permissions.overlay) "已开启" else "未开启",
+                title = UiText.floating_emergency_stop,
+                summary = if (permissions.overlay) UiText.enabled else UiText.disabled,
                 onClick = onOverlay,
             )
         }
-        SettingsSectionHeader("文件、通知与后台")
+        SettingsSectionHeader(UiText.files_notifications_and_background)
         SettingsGroupCard {
             SettingsNavRow(
                 icon = Icons.Rounded.FolderOpen,
-                title = "所有文件访问权限",
-                summary = if (permissions.allFilesAccess) "已开启" else "未开启",
+                title = UiText.all_files_access,
+                summary = if (permissions.allFilesAccess) UiText.enabled else UiText.disabled,
                 onClick = onAllFilesAccess,
             )
             SettingsDivider()
             SettingsNavRow(
                 icon = Icons.Rounded.Notifications,
-                title = "通知权限",
-                summary = if (permissions.notifications) "已开启" else "未开启",
+                title = UiText.notification_permission,
+                summary = if (permissions.notifications) UiText.enabled else UiText.disabled,
                 onClick = onNotifications,
             )
             SettingsDivider()
             SettingsNavRow(
                 icon = Icons.Rounded.BatteryChargingFull,
-                title = "电池优化白名单",
-                summary = if (permissions.batteryExempt) "已加入白名单" else "未加入",
+                title = UiText.battery_optimization_exemption,
+                summary = if (permissions.batteryExempt) UiText.exempt else UiText.not_exempt,
                 onClick = onBattery,
             )
             if (developerHint != null) {
                 SettingsDivider()
                 SettingsNavRow(
                     icon = Icons.Rounded.DeveloperMode,
-                    title = "停用子进程限制",
+                    title = UiText.disable_child_process_restrictions,
                     summary = when (permissions.childProcessUnrestricted) {
-                        true -> "已停用限制"
-                        false -> "仍受限制"
-                        null -> "前往开发者选项确认"
+                        true -> UiText.restrictions_disabled
+                        false -> UiText.restricted
+                        null -> UiText.check_in_developer_options
                     },
                     onClick = onDeveloperOptions,
                 )
@@ -1109,27 +1134,27 @@ private fun AdvancedSettingsPage(
     onBattery: () -> Unit,
     onDeveloperOptions: () -> Unit,
 ) {
-    SettingsSubScaffold("诊断与高级", onBack) {
-        SettingsSectionHeader("存储与维护")
+    SettingsSubScaffold(UiText.diagnostics_and_advanced_settings, onBack) {
+        SettingsSectionHeader(UiText.storage_and_maintenance)
         SettingsGroupCard {
             SettingsNavRow(
                 icon = Icons.Rounded.CleaningServices,
-                title = "清理图片缓存",
-                summary = "移除本地缓存的聊天缩略图与原图",
+                title = UiText.clear_image_cache,
+                summary = UiText.remove_cached_thumbnails_and_original_images,
                 onClick = onClearImageCache,
             )
             SettingsDivider()
             SettingsNavRow(
                 icon = Icons.Rounded.BatteryChargingFull,
-                title = "电池优化设置",
-                summary = "降低后台被系统回收的概率",
+                title = UiText.battery_optimization,
+                summary = UiText.reduce_background_service_interruptions,
                 onClick = onBattery,
             )
             if (developerHint != null) {
                 SettingsDivider()
                 SettingsNavRow(
                     icon = Icons.Rounded.DeveloperMode,
-                    title = "开发者选项",
+                    title = UiText.developer_options,
                     summary = developerHint,
                     onClick = onDeveloperOptions,
                 )
@@ -1138,25 +1163,25 @@ private fun AdvancedSettingsPage(
 
         if (state != null) {
             val lines = remember(state) { state.diagnosticLines() }
-            SettingsSectionHeader("诊断日志 · 已脱敏")
+            SettingsSectionHeader(UiText.redacted_diagnostics)
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = BloomShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (lines.isEmpty()) "暂无日志" else "${lines.size} 条记录", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                        Text(if (lines.isEmpty()) UiText.no_logs_yet else UiText.entries_label(lines.size), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                         if (lines.isNotEmpty()) {
                             TextButton(onClick = { onCopyDiagnostics(lines) }) {
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("复制")
+                                Text(UiText.copy)
                             }
                         }
                     }
                     if (lines.isNotEmpty()) {
-                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                        Surface(shape = BloomShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                             Text(
                                 lines.joinToString("\n"),
                                 modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
@@ -1169,15 +1194,15 @@ private fun AdvancedSettingsPage(
                 }
             }
 
-            SettingsSectionHeader("OpenAI API Key 登录")
+            SettingsSectionHeader(UiText.openai_api_key_sign_in)
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = BloomShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     var apiKey by remember { mutableStateOf("") }
-                    SecretField("OpenAI API Key", apiKey) { apiKey = it }
+                    SecretField(UiText.openai_api_key, apiKey) { apiKey = it }
                     FilledTonalButton(
                         onClick = {
                             onStartLogin(LoginMode.API_KEY, apiKey.trim())
@@ -1185,7 +1210,7 @@ private fun AdvancedSettingsPage(
                         },
                         enabled = apiKey.isNotBlank() && !state.busy && state.codex.login == null,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("使用 API Key 登录") }
+                    ) { Text(UiText.sign_in_with_api_key) }
                 }
             }
         }
@@ -1208,7 +1233,7 @@ private fun SettingsSubScaffold(
                 title = { Text(title, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = UiText.back)
                     }
                 },
                 actions = { trailing?.invoke() },

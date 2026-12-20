@@ -1,5 +1,6 @@
 package com.arteam.node.logic
 
+import com.arteam.node.UiText
 import android.os.Handler
 
 // Center echoes the key but no request id. Serialize duplicates on one
@@ -25,7 +26,7 @@ internal class LookupQueue<K : Any>(
     private fun dispatch(key: K): Boolean {
         if (!send(key)) {
             latest = null
-            failed("Disconnected. Request was not sent.")
+            failed(UiText.notSent)
             return false
         }
         val timeout = Runnable { onTimeout() }

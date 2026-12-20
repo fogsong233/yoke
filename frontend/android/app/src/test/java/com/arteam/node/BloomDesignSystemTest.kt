@@ -39,6 +39,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BloomDesignSystemTest {
+    private val originalLocale = java.util.Locale.getDefault()
+
+    @org.junit.Before fun useEnglishLabels() = java.util.Locale.setDefault(java.util.Locale.US)
+    @org.junit.After fun restoreLocale() = java.util.Locale.setDefault(originalLocale)
+
 
     @Test
     fun allFourBloomPalettesMatchWebTokensAndSeparateBgFromPane() {

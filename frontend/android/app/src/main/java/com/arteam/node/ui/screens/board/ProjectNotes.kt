@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.board
 
+import com.arteam.node.UiText
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -58,8 +59,8 @@ internal fun ProjectNotes(
     BackHandler(path != null) { selected = null }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (path != null) BloomSelectPill("All notes", false) { selected = null }
-            BloomSelectPill("Refresh", false) { revision++ }
+            if (path != null) BloomSelectPill(UiText.all_notes, false) { selected = null }
+            BloomSelectPill(UiText.refresh, false) { revision++ }
         }
         key(projectId, path, revision) {
             val scroll = if (path == null) listScroll else rememberScrollState()
@@ -82,10 +83,10 @@ private fun NoteBranch(
     val result by produceState<FileViewResult?>(null, path) { value = load(path) }
     val view = result
     when {
-        view == null -> Text("Loading…", color = colors.dim)
+        view == null -> Text(UiText.loading_label, color = colors.dim)
         view.error != null -> Text(view.error, color = colors.error)
         view.isDirectory -> {
-            if (view.entries.isEmpty()) Text("No notes yet.", color = colors.dim)
+            if (view.entries.isEmpty()) Text(UiText.no_notes_yet, color = colors.dim)
             view.entries.forEach { entry ->
                 val child = noteChild(path, entry) ?: return@forEach
                 key(child) {
@@ -114,7 +115,7 @@ private fun NoteBranch(
                 if (target.startsWith("notes/")) select(target) else openFile(target)
             }
         })
-        else -> BloomSelectPill("Open file", false) { openFile(path) }
+        else -> BloomSelectPill(UiText.open_file, false) { openFile(path) }
     }
-    if (view?.truncated == true) Text("Only the first part is shown.", color = colors.dim)
+    if (view?.truncated == true) Text(UiText.only_the_first_part_is_shown, color = colors.dim)
 }

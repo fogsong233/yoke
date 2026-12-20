@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.drawer
 
+import com.arteam.node.UiText
 import com.arteam.node.ui.components.PendingRemoval
 import com.arteam.node.ui.components.RemovalConfirmation
 import com.arteam.node.data.model.drawerProjects
@@ -213,7 +214,7 @@ internal fun WorkspaceDrawerSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "Workspaces",
+                        text = UiText.workspaces,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.35).sp,
@@ -224,7 +225,7 @@ internal fun WorkspaceDrawerSheet(
                     if (!state.connected) {
                         Surface(shape = CircleShape, color = bloom.mix(bloom.error, bloom.bg, 0.16f)) {
                             Text(
-                                "offline",
+                                UiText.offline,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = bloom.error,
@@ -233,9 +234,9 @@ internal fun WorkspaceDrawerSheet(
                         }
                     }
                 }
-                DrawerHeaderAction("devices", "设备与屏幕", onClick = onOpenSurfaces)
+                DrawerHeaderAction("devices", UiText.devices_and_screens, onClick = onOpenSurfaces)
                 Box {
-                    DrawerHeaderAction("settings", "设置与下载", onClick = onOpenSettings)
+                    DrawerHeaderAction("settings", UiText.settings_and_downloads, onClick = onOpenSettings)
                     if (activeDownloads > 0) {
                         Box(
                             modifier = Modifier
@@ -247,7 +248,7 @@ internal fun WorkspaceDrawerSheet(
                         )
                     }
                 }
-                DrawerHeaderAction("close", "关闭侧栏", onClick = onCloseDrawer)
+                DrawerHeaderAction("close", UiText.close_drawer, onClick = onCloseDrawer)
             }
 
             // 2. Exact `.search-bar` (live inline BasicTextField) + `.drawer-create` (`46dp` `17dp`-radius `--accent` `+`)
@@ -271,7 +272,7 @@ internal fun WorkspaceDrawerSheet(
                         BloomArtIcon("search", size = 19.dp, tint = bloom.dim)
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (searchQuery.isEmpty()) {
-                                Text("Search messages…", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                                Text(UiText.search_messages, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                             }
                             BasicTextField(
                                 value = searchQuery,
@@ -323,22 +324,22 @@ internal fun WorkspaceDrawerSheet(
                     BloomStartEntryCard(
                         shape = BloomShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
                         iconName = "conversation",
-                        title = "New conversation",
-                        subtitle = "Chat without a folder",
+                        title = UiText.new_conversation,
+                        subtitle = UiText.chat_without_a_folder,
                         onClick = { showStartMenu = false; onNewChat(null) },
                     )
                     BloomStartEntryCard(
                         shape = BloomShape(6.dp),
                         iconName = "folder_open",
-                        title = "New workspace",
-                        subtitle = "Work in a folder on a device",
+                        title = UiText.new_workspace,
+                        subtitle = UiText.work_in_a_folder_on_a_device,
                         onClick = { showStartMenu = false; onNewFolder(FolderStart()) },
                     )
                     BloomStartEntryCard(
                         shape = BloomShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
                         iconName = "project",
-                        title = "New project",
-                        subtitle = "Share a board and notes across sessions",
+                        title = UiText.new_project,
+                        subtitle = UiText.share_a_board_and_notes_across_sessions,
                         onClick = { showStartMenu = false; onNewProject() },
                     )
                 }
@@ -356,9 +357,9 @@ internal fun WorkspaceDrawerSheet(
                         item {
                             Text(
                                 text = when {
-                                    !state.connected -> "Disconnected"
-                                    state.searchQuery != searchQuery.trim() || state.searchLoading -> "Searching…"
-                                    else -> state.searchError ?: "No results"
+                                    !state.connected -> UiText.disconnected
+                                    state.searchQuery != searchQuery.trim() || state.searchLoading -> UiText.searching
+                                    else -> state.searchError ?: UiText.no_results
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = bloom.dim,
@@ -428,7 +429,7 @@ internal fun WorkspaceDrawerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text("Temporary chats", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = bloom.accent)
+                                    Text(UiText.temporary_chats, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = bloom.accent)
                                     BloomArtIcon("expand_more", size = 16.dp, tint = bloom.accent,
                                         modifier = Modifier.rotate(if (showConversations) 0f else -90f))
                                     if (!showConversations) {
@@ -443,7 +444,7 @@ internal fun WorkspaceDrawerSheet(
                         if (showConversations) {
                             items(conversations, key = { "conv_${it.id}" }) { ws ->
                                 val host = state.hostById(ws.hostId)
-                                val subtitle = (host?.label ?: ws.hostId) + if (!state.connected || host?.connected == false) " · offline" else ""
+                                val subtitle = (host?.label ?: ws.hostId) + if (!state.connected || host?.connected == false) UiText.offline_label else ""
                                 BloomConversationPill(
                                     ws = ws,
                                     subtitle = subtitle,
@@ -463,7 +464,7 @@ internal fun WorkspaceDrawerSheet(
                         item(key = "hdr_proj") {
                             if (conversations.isNotEmpty()) HorizontalDivider(color = bloom.rule)
                             Text(
-                                text = "Projects",
+                                text = UiText.projects,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = bloom.accent,
@@ -517,7 +518,7 @@ internal fun WorkspaceDrawerSheet(
                     if (folderGroups.isNotEmpty()) {
                         item(key = "hdr_folders") {
                             Text(
-                                text = "Folders",
+                                text = UiText.folders,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = bloom.accent,
@@ -555,7 +556,7 @@ internal fun WorkspaceDrawerSheet(
                     if (conversations.isEmpty() && activeProjects.isEmpty() && folderGroups.isEmpty()) {
                         item(key = "empty") {
                             Text(
-                                text = if (state.initialized) "No workspaces yet" else "正在同步工作区…",
+                                text = if (state.initialized) UiText.no_workspaces_yet else UiText.syncing_workspaces,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = bloom.dim,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 24.dp),
@@ -567,7 +568,7 @@ internal fun WorkspaceDrawerSheet(
                     if (shelvedProjects.isNotEmpty()) {
                         item(key = "shelved_hdr") {
                             DrawerFoldRow(
-                                label = "Archived projects",
+                                label = UiText.archived_projects,
                                 count = shelvedProjects.size,
                                 expanded = showShelved,
                                 onToggle = { showShelved = !showShelved },
@@ -605,7 +606,7 @@ internal fun WorkspaceDrawerSheet(
                     if (standaloneArchived.isNotEmpty()) {
                         item(key = "arch_hdr") {
                             DrawerFoldRow(
-                                label = "Archived",
+                                label = UiText.archived,
                                 count = standaloneArchived.size,
                                 expanded = showArchived,
                                 onToggle = { showArchived = !showArchived },
@@ -836,16 +837,15 @@ private fun BloomDrawerGroupCard(
         color = containerColor,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(5.dp)) {
+        Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(BloomShape(24.dp))
                     .combinedClickable(
                         onClick = onToggle,
                         onLongClick = onLongClickHeader,
                     )
-                    .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    .padding(start = 15.dp, end = 9.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
@@ -884,7 +884,7 @@ private fun BloomDrawerGroupCard(
                 exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
             ) {
                 Column(
-                    modifier = Modifier.padding(top = 3.dp),
+                    modifier = Modifier.padding(start = 5.dp, end = 5.dp, bottom = 5.dp, top = 3.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     val totalVisible = members.size + if (archivedMembers.isNotEmpty()) 1 else 0
@@ -955,7 +955,7 @@ private fun BloomDrawerGroupCard(
                     if (archivedMembers.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             DrawerFoldRow(
-                                label = "Archived",
+                                label = UiText.archived,
                                 count = archivedMembers.size,
                                 expanded = archivedExpanded,
                                 onToggle = onToggleArchived,
@@ -1032,7 +1032,7 @@ private fun DrawerFoldRow(
         if (onClear != null) {
             Surface(onClick = onClear, shape = CircleShape, color = bloom.mix(bloom.error, bloom.bg, 0.14f)) {
                 Text(
-                    "Clear",
+                    UiText.clear,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = bloom.error,
@@ -1086,8 +1086,8 @@ private fun DrawerWorkspaceActionSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("向项目 Lead 汇报", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = bloom.ink)
-                            Text("关闭后该会话独立运行，不回传进度", style = MaterialTheme.typography.labelSmall, color = bloom.dim)
+                            Text(UiText.report_to_project_lead, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = bloom.ink)
+                            Text(UiText.when_off_this_session_runs_independently_and, style = MaterialTheme.typography.labelSmall, color = bloom.dim)
                         }
                         Switch(checked = !link.unreported, onCheckedChange = onToggleReporting)
                     }
@@ -1097,17 +1097,17 @@ private fun DrawerWorkspaceActionSheet(
             if (confirmingDelete) {
                 Surface(shape = BloomShape(22.dp), color = bloom.mix(bloom.error, bloom.pane, 0.14f), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("确定永久删除「${ws.name}」及其历史记录？", style = MaterialTheme.typography.bodyMedium, color = bloom.error, fontWeight = FontWeight.SemiBold)
+                        Text(UiText.permanently_delete_and_its_history(ws.name), style = MaterialTheme.typography.bodyMedium, color = bloom.error, fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Surface(onClick = { confirmingDelete = false }, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(42.dp)) {
-                                Box(contentAlignment = Alignment.Center) { Text("取消", color = bloom.dim) }
+                                Box(contentAlignment = Alignment.Center) { Text(UiText.cancel, color = bloom.dim) }
                             }
                             Button(
                                 onClick = { onDelete(); onDismiss() },
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(containerColor = bloom.error, contentColor = Color.White),
                                 modifier = Modifier.weight(1f).height(42.dp),
-                            ) { Text("删除") }
+                            ) { Text(UiText.delete) }
                         }
                     }
                 }
@@ -1115,9 +1115,9 @@ private fun DrawerWorkspaceActionSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     val actions = buildList<Triple<String, String, () -> Unit>> {
                         if (!isLead) {
-                            if (ws.isArchived) add(Triple("unarchive", "恢复会话", { onRestore(); onDismiss() }))
-                            else if (!ws.isBusy) add(Triple("archive", "归档会话", { onArchive(); onDismiss() }))
-                            add(Triple("delete", "删除会话", { confirmingDelete = true }))
+                            if (ws.isArchived) add(Triple("unarchive", UiText.restore_session, { onRestore(); onDismiss() }))
+                            else if (!ws.isBusy) add(Triple("archive", UiText.archive_session, { onArchive(); onDismiss() }))
+                            add(Triple("delete", UiText.delete_session, { confirmingDelete = true }))
                         }
                     }
                     actions.forEachIndexed { idx, (icon, label, click) ->
@@ -1197,7 +1197,7 @@ private fun DrawerProjectActionSheet(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(onClick = { renaming = false }, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(44.dp)) {
-                            Box(contentAlignment = Alignment.Center) { Text("取消", color = bloom.dim) }
+                            Box(contentAlignment = Alignment.Center) { Text(UiText.cancel, color = bloom.dim) }
                         }
                         Button(
                             enabled = renameText.isNotBlank(),
@@ -1205,34 +1205,34 @@ private fun DrawerProjectActionSheet(
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                             modifier = Modifier.weight(1.3f).height(44.dp),
-                        ) { Text("保存名称") }
+                        ) { Text(UiText.save_name) }
                     }
                 }
                 confirmingDelete -> {
                     Surface(shape = BloomShape(22.dp), color = bloom.mix(bloom.error, bloom.pane, 0.14f), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("确定删除项目「${project.name}」及其所有会话？", style = MaterialTheme.typography.bodyMedium, color = bloom.error, fontWeight = FontWeight.SemiBold)
+                            Text(UiText.delete_project_and_all_its_sessions(project.name), style = MaterialTheme.typography.bodyMedium, color = bloom.error, fontWeight = FontWeight.SemiBold)
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Surface(onClick = { confirmingDelete = false }, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(42.dp)) {
-                                    Box(contentAlignment = Alignment.Center) { Text("取消", color = bloom.dim) }
+                                    Box(contentAlignment = Alignment.Center) { Text(UiText.cancel, color = bloom.dim) }
                                 }
                                 Button(
                                     onClick = { onDelete(); onDismiss() },
                                     shape = CircleShape,
                                     colors = ButtonDefaults.buttonColors(containerColor = bloom.error, contentColor = Color.White),
                                     modifier = Modifier.weight(1f).height(42.dp),
-                                ) { Text("删除项目") }
+                                ) { Text(UiText.delete_project) }
                             }
                         }
                     }
                 }
                 else -> {
                     val actions = listOf(
-                        Triple("view_kanban", "打开项目看板") { onOpenBoard(); onDismiss() },
-                        Triple("edit", "重命名项目") { renaming = true },
-                        if (project.isArchived) Triple("unarchive", "恢复项目") { onRestore(); onDismiss() }
-                        else Triple("archive", "归档项目") { onArchive(); onDismiss() },
-                        Triple("delete", "删除项目") { confirmingDelete = true },
+                        Triple("view_kanban", UiText.open_project_board) { onOpenBoard(); onDismiss() },
+                        Triple("edit", UiText.rename_project) { renaming = true },
+                        if (project.isArchived) Triple("unarchive", UiText.restore_project) { onRestore(); onDismiss() }
+                        else Triple("archive", UiText.archive_project) { onArchive(); onDismiss() },
+                        Triple("delete", UiText.delete_project) { confirmingDelete = true },
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         actions.forEachIndexed { idx, (icon, label, click) ->
@@ -1276,5 +1276,5 @@ private fun DrawerStatusDot(busy: Boolean, selected: Boolean) {
 
 private fun drawerTime(timestamp: Long): String {
     val time = formatRelativeTime(timestamp)
-    return if (time.lastOrNull() in listOf('m', 'h', 'd')) "$time ago" else time
+    return if (time.lastOrNull() in listOf('m', 'h', 'd')) UiText.ago(time) else time
 }

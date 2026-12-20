@@ -4,6 +4,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsPresentationTest {
+    private val previousLocale = java.util.Locale.getDefault()
+
+    @org.junit.Before fun chineseLabels() = java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
+    @org.junit.After fun restoreLocale() = java.util.Locale.setDefault(previousLocale)
+
+    @Test fun toolCountsUseTheCurrentLanguageAndPlural() {
+        val tool = com.arteam.node.data.model.StreamEvent("tool_use", toolName = "Read")
+        val events = listOf(tool, tool.copy(kind = "tool_result"), tool.copy(kind = "error"))
+        val timeline = com.arteam.node.logic.TimelineEngine
+        assertEquals("1 次工具调用 · 1 个结果 · 1 个错误", timeline.stepSummary(events))
+        assertEquals("1 个字符", timeline.formatCharCount(1))
+        java.util.Locale.setDefault(java.util.Locale.US)
+        assertEquals("1 tool call · 1 result · 1 error", timeline.stepSummary(events))
+        assertEquals("2 tool calls", timeline.stepSummary(listOf(tool, tool)))
+        assertEquals("0 events", timeline.stepSummary(emptyList()))
+        assertEquals("2k chars", timeline.formatCharCount(2000))
+    }
+
+    @Test fun switchingLanguageUpdatesMenusAndCachedEnums() {
+        assertEquals(listOf("复制", "引用", "全选", "复制全部"),
+            listOf(UiText.copy, UiText.quote, UiText.select_all, UiText.copy_all))
+        assertEquals("已在线", CenterPhase.ONLINE.label)
+        java.util.Locale.setDefault(java.util.Locale.US)
+        assertEquals(listOf("Copy", "Quote", "Select all", "Copy all"),
+            listOf(UiText.copy, UiText.quote, UiText.select_all, UiText.copy_all))
+        assertEquals("Online", CenterPhase.ONLINE.label)
+        assertEquals("Auto · 用户模型", UiText.auto("用户模型"))
+    }
+
     private val catalog = CodexCatalog(
         CodexAccount("chatgpt", "test@example.org", "plus"),
         listOf(
