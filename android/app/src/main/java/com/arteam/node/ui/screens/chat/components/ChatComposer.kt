@@ -1,6 +1,7 @@
 package com.arteam.node.ui.screens.chat.components
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,8 +18,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,12 +42,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FormatQuote
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -58,34 +54,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.arteam.node.data.model.AgentInfo
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.data.model.ChatMessage
 import com.arteam.node.data.model.WorkspaceInfo
-import com.arteam.node.ui.components.BloomAttachIcon
-import com.arteam.node.ui.components.BloomQueueIcon
-import com.arteam.node.ui.components.BloomSendIcon
-import com.arteam.node.ui.components.BloomStopAllIcon
+import com.arteam.node.ui.components.BloomArtIcon
 import com.arteam.node.ui.screens.chat.PendingAttachment
 import com.arteam.node.ui.theme.BloomEase
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.bloomPressScale
 
 /**
- * Exact Web Bloom floating Idle FAB <-> `28dp` `--pane` Composer Capsule:
- * - Reading state (`!expanded` & empty draft/attachments/quote): floating `56dp` circular accent FAB at bottom-end,
- *   plus a `bloom-split` `44dp` red Stop circle to its left when busy.
- * - Composing state: floating `28dp` `--pane` capsule with `bloom-rise` entrance, `2dp` `--accent` focus ring,
- *   attach button, optional Queue button when busy, and primary Send/Steer/Stop button with `bloom-sprout` animation.
+ * Exact Web Bloom `.input-area` (`WorkspaceUI.tsx` + `styles.css`):
+ * - Idle (`ui-idle`): `56dp` circular `--accent` FAB (`Art.tsx#edit`), tap opens composer,
+ *   **LONG-PRESS triggers Refresh/Reload**! When busy, a red `stop_all` pill splits to its left.
+ * - Expanded (`!floating`): `.ui-interrupts` Stop pill floats cleanly ABOVE `.input-row`;
+ *   `.input-row` has exact `attach`, optional `@member` auto-mention tag, `BasicTextField`,
+ *   optional `queue` button when busy, and primary `send` button!
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatComposer(
     workspace: WorkspaceInfo,
@@ -93,9 +92,11 @@ internal fun ChatComposer(
     draft: String,
     attachments: List<PendingAttachment>,
     quotedMessage: ChatMessage?,
+    memberAgent: AgentInfo? = null,
     sending: Boolean,
-    expanded: Boolean = true,
+    expanded: Boolean = false,
     onExpandedChange: (Boolean) -> Unit = {},
+    onRefreshFab: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onClearQuote: () -> Unit,
     onPickImages: () -> Unit,
@@ -107,11 +108,17 @@ internal fun ChatComposer(
     modifier: Modifier = Modifier,
 ) {
     val bloom = LocalBloomColors.current
+    val haptic = LocalHapticFeedback.current
     val busy = workspace.isBusy
+    val targetAgent = memberAgent ?: workspace.defaultAgent
     val hasContent = draft.isNotBlank() || attachments.isNotEmpty()
     val forceExpanded = expanded || hasContent || quotedMessage != null
     val focusRequester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = expanded && !hasContent && quotedMessage == null) {
+        onExpandedChange(false)
+    }
 
     LaunchedEffect(forceExpanded) {
         if (forceExpanded && expanded && draft.isEmpty() && attachments.isEmpty()) {
@@ -142,7 +149,7 @@ internal fun ChatComposer(
             label = "bloom_composer_morph",
         ) { isExpanded ->
             if (!isExpanded) {
-                // Bloom Reading / Idle State (`ui-idle`): Stop split button + 56dp floating Write FAB
+                // Bloom `ui-idle`: Stop pill split left + `56dp` circular Write FAB (long-press refreshes!)
                 Row(
                     modifier = Modifier.padding(end = 16.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -169,35 +176,38 @@ internal fun ChatComposer(
                                 .bloomPressScale(stopInteraction, 0.90f),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                BloomStopAllIcon(size = 20.dp, tint = bloom.error)
+                                BloomArtIcon(
+                                    name = if (workspace.agents.count { it.busy } > 1) "stop_all" else "stop",
+                                    size = 21.dp,
+                                    tint = bloom.error,
+                                )
                             }
                         }
                     }
 
                     val fabInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = { onExpandedChange(true) },
-                        interactionSource = fabInteraction,
-                        shape = CircleShape,
-                        color = bloom.accent,
-                        contentColor = bloom.on,
-                        shadowElevation = 6.dp,
+                    Box(
                         modifier = Modifier
                             .size(56.dp)
-                            .bloomPressScale(fabInteraction, 0.91f),
+                            .bloomPressScale(fabInteraction, 0.91f)
+                            .clip(CircleShape)
+                            .background(bloom.accent)
+                            .combinedClickable(
+                                interactionSource = fabInteraction,
+                                indication = null,
+                                onClick = { onExpandedChange(true) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onRefreshFab()
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.Edit,
-                                contentDescription = "写消息",
-                                tint = bloom.on,
-                                modifier = Modifier.size(23.dp),
-                            )
-                        }
+                        BloomArtIcon("edit", size = 26.dp, tint = bloom.on)
                     }
                 }
             } else {
-                // Bloom Expanded Floating `28dp` `--pane` Composer Capsule
+                // Expanded Bloom Composer: `.ui-interrupts` ABOVE `.input-row`, NO artificial down-arrow button!
                 val showSlash = draft.startsWith("/") && ' ' !in draft && state.commands.isNotEmpty()
                 val showMention = draft.endsWith("@") && workspace.agents.size > 1
 
@@ -207,7 +217,39 @@ internal fun ChatComposer(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    // Slash command suggestions in Bloom `18dp` `--soft` pills
+                    // `.ui-interrupts` floating cleanly above `.input-row` when busy (exact `WorkspaceUI.tsx:1487`!)
+                    AnimatedVisibility(visible = busy) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Surface(
+                                onClick = onStop,
+                                shape = RoundedCornerShape(16.dp),
+                                color = bloom.mix(bloom.error, bloom.pane, 0.14f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    BloomArtIcon(
+                                        name = if (workspace.agents.count { it.busy } > 1) "stop_all" else "stop",
+                                        size = 16.dp,
+                                        tint = bloom.error,
+                                    )
+                                    Text(
+                                        text = if (workspace.agents.count { it.busy } > 1) "Stop all" else "Stop ${targetAgent?.name ?: ""}".trim(),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = bloom.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Slash commands
                     AnimatedVisibility(
                         visible = showSlash,
                         enter = expandVertically(tween(220, easing = BloomEase)) + fadeIn(tween(150)),
@@ -238,7 +280,7 @@ internal fun ChatComposer(
                         }
                     }
 
-                    // @mention pills
+                    // @mention popup
                     AnimatedVisibility(visible = showMention) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             workspace.agents.forEach { agent ->
@@ -258,7 +300,7 @@ internal fun ChatComposer(
                         }
                     }
 
-                    // Quoted message preview strip
+                    // Quote preview bar
                     AnimatedVisibility(visible = quotedMessage != null) {
                         quotedMessage?.let { qm ->
                             Surface(
@@ -270,7 +312,7 @@ internal fun ChatComposer(
                                     modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(Icons.Rounded.FormatQuote, contentDescription = null, modifier = Modifier.size(16.dp), tint = bloom.accent)
+                                    BloomArtIcon("reply", size = 16.dp, tint = bloom.accent)
                                     Spacer(Modifier.width(7.dp))
                                     Text(
                                         text = qm.content.replace('\n', ' '),
@@ -281,14 +323,14 @@ internal fun ChatComposer(
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(onClick = onClearQuote, modifier = Modifier.size(26.dp)) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "取消引用", tint = bloom.dim, modifier = Modifier.size(14.dp))
+                                        BloomArtIcon("close", size = 15.dp, tint = bloom.dim)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Attachment preview chips
+                    // Attachments strip
                     AnimatedVisibility(visible = attachments.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(attachments, key = { it.uri.toString() }) { att ->
@@ -306,7 +348,7 @@ internal fun ChatComposer(
                                             modifier = Modifier.widthIn(max = 140.dp),
                                         )
                                         IconButton(onClick = { onRemoveAttachment(att) }, modifier = Modifier.size(22.dp)) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "移除附件", tint = bloom.dim, modifier = Modifier.size(14.dp))
+                                            BloomArtIcon("close", size = 13.dp, tint = bloom.dim)
                                         }
                                     }
                                 }
@@ -314,7 +356,7 @@ internal fun ChatComposer(
                         }
                     }
 
-                    // Main floating `28dp` `--pane` capsule with Bloom `2dp` `--accent` focus ring
+                    // Exact `.input-row`: `28dp` `--pane` capsule with `2dp` `--accent` focus ring
                     Surface(
                         shape = RoundedCornerShape(28.dp),
                         color = bloom.pane,
@@ -329,15 +371,31 @@ internal fun ChatComposer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
-                                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.Bottom,
                         ) {
                             if (!workspace.task) {
                                 IconButton(onClick = onPickImages, modifier = Modifier.size(42.dp)) {
-                                    BloomAttachIcon(size = 20.dp, tint = bloom.dim)
+                                    BloomArtIcon("attach", size = 21.dp, tint = bloom.dim)
                                 }
                             } else {
                                 Spacer(Modifier.width(10.dp))
+                            }
+
+                            if (memberAgent != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = bloom.sel,
+                                    modifier = Modifier.padding(end = 6.dp, bottom = 8.dp),
+                                ) {
+                                    Text(
+                                        text = "@${memberAgent.name}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = bloom.selink,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
 
                             Box(
@@ -348,11 +406,12 @@ internal fun ChatComposer(
                                 contentAlignment = Alignment.CenterStart,
                             ) {
                                 if (draft.isEmpty()) {
-                                    Text(
-                                        text = if (busy) "输入内容，可插话或排队…" else "发消息，输入 / 使用命令",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = bloom.mute,
-                                    )
+                                    val hint = when {
+                                        memberAgent != null -> "Message"
+                                        targetAgent != null -> "${if (busy) "To" else "Message"} ${targetAgent.name}"
+                                        else -> "Message, or / for commands"
+                                    }
+                                    Text(hint, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                                 }
                                 BasicTextField(
                                     value = draft,
@@ -367,22 +426,7 @@ internal fun ChatComposer(
                                 )
                             }
 
-                            // Collapse chevron when empty and idle (lets user fold straight back to reading FAB)
-                            if (!hasContent && !busy && quotedMessage == null) {
-                                IconButton(
-                                    onClick = { onExpandedChange(false) },
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = "收起输入框",
-                                        tint = bloom.mute,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
-                            }
-
-                            // Queue button when busy & has content (exact Web Bloom `queue` button!)
+                            // Queue button when busy & has content (`Art.tsx#queue`)
                             AnimatedVisibility(
                                 visible = busy && hasContent && !sending,
                                 enter = scaleIn(tween(280, easing = BloomEase), initialScale = 0.55f) + fadeIn(tween(160)),
@@ -400,41 +444,30 @@ internal fun ChatComposer(
                                         .bloomPressScale(queueInteraction, 0.90f),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        BloomQueueIcon(size = 18.dp, tint = bloom.ink)
+                                        BloomArtIcon("queue", size = 19.dp, tint = bloom.ink)
                                     }
                                 }
                             }
 
-                            // Primary action circle (Send / Steer / Stop) with `bloom-sprout` animation
-                            val showStop = busy && !hasContent && !sending
+                            // Primary Send / Steer circle (`Art.tsx#send` with `bloom-sprout`)
                             val canSend = hasContent && !sending
                             val primaryScale by animateFloatAsState(
-                                targetValue = if (canSend || showStop) 1f else 0.86f,
+                                targetValue = if (canSend) 1f else 0.86f,
                                 animationSpec = tween(320, easing = BloomEase),
                                 label = "bloom_primary_scale",
                             )
                             val primaryRotate by animateFloatAsState(
-                                targetValue = if (canSend || showStop) 0f else -24f,
+                                targetValue = if (canSend) 0f else -24f,
                                 animationSpec = tween(320, easing = BloomEase),
                                 label = "bloom_primary_rot",
                             )
                             val sendInteraction = remember { MutableInteractionSource() }
                             Surface(
-                                onClick = {
-                                    when {
-                                        showStop -> onStop()
-                                        busy && canSend -> onSteer()
-                                        canSend -> onSend()
-                                    }
-                                },
-                                enabled = showStop || canSend,
+                                onClick = { if (busy) onSteer() else onSend() },
+                                enabled = canSend,
                                 interactionSource = sendInteraction,
                                 shape = CircleShape,
-                                color = when {
-                                    showStop -> bloom.mix(bloom.error, bloom.pane, 0.16f)
-                                    canSend -> bloom.accent
-                                    else -> bloom.soft
-                                },
+                                color = if (canSend) bloom.accent else bloom.soft,
                                 modifier = Modifier
                                     .size(44.dp)
                                     .graphicsLayer {
@@ -445,14 +478,11 @@ internal fun ChatComposer(
                                     .bloomPressScale(sendInteraction, 0.90f),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    if (showStop) {
-                                        BloomStopAllIcon(size = 20.dp, tint = bloom.error)
-                                    } else {
-                                        BloomSendIcon(
-                                            size = 20.dp,
-                                            tint = if (canSend) bloom.on else bloom.mute,
-                                        )
-                                    }
+                                    BloomArtIcon(
+                                        name = "send",
+                                        size = 20.dp,
+                                        tint = if (canSend) bloom.on else bloom.mute,
+                                    )
                                 }
                             }
                         }

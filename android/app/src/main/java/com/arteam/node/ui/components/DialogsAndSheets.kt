@@ -49,10 +49,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,10 +65,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.arteam.node.data.auth.AppearancePrefs
+import com.arteam.node.data.auth.BloomTone
+import com.arteam.node.data.auth.ThemeMode
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.data.model.HostInfo
 import com.arteam.node.data.model.SearchHit
 import com.arteam.node.ui.screens.chat.components.BloomSheetDragHandle
+import com.arteam.node.ui.theme.BloomEase
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.bloomSplicedShape
 
@@ -525,12 +534,135 @@ internal fun SearchMessagesSheet(
                                 modifier = Modifier.size(36.dp).clip(CircleShape).background(bloom.sel),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.Hub, contentDescription = null, tint = bloom.selink, modifier = Modifier.size(18.dp))
+                                BloomArtIcon("conversation", size = 18.dp, tint = bloom.selink)
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(hit.workspaceName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(hit.snippet, style = MaterialTheme.typography.bodySmall, color = bloom.dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Exact Web Bloom `LookSheet` + `Controls.tsx` (`BloomOptions`):
+ * Opened directly from the Drawer's Clover brand mark — 4 scalloped tone badges + reset,
+ * Light / Dark / System mode buttons with `Art.tsx#light_mode` & `Art.tsx#dark_mode` + reset,
+ * plus shortcut into unified native Settings!
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BloomLookSheet(
+    prefs: AppearancePrefs,
+    onUpdatePrefs: ((AppearancePrefs) -> AppearancePrefs) -> Unit,
+    onOpenFullAppearanceSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val bloom = LocalBloomColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = bloom.soft,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BloomSheetDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BloomArtIcon("palette", size = 24.dp)
+                Text("Bloom 外观", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink, modifier = Modifier.weight(1f))
+                Surface(onClick = { onDismiss(); onOpenFullAppearanceSettings() }, shape = CircleShape, color = bloom.pane) {
+                    Text("更多设置", style = MaterialTheme.typography.labelMedium, color = bloom.accent, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+            }
+
+            Surface(shape = RoundedCornerShape(24.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BloomTone.entries.forEach { tone ->
+                            val selected = prefs.tone == tone && !prefs.dynamicColor
+                            val sc by animateFloatAsState(if (selected) 1.08f else 0.92f, tween(300, easing = BloomEase), label = "lk_sc")
+                            val rot by animateFloatAsState(if (selected) 15f else 0f, tween(340, easing = BloomEase), label = "lk_rot")
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .graphicsLayer { scaleX = sc; scaleY = sc }
+                                    .clickable { onUpdatePrefs { it.copy(tone = tone, dynamicColor = false) } },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (selected) 42.dp else 36.dp)
+                                        .rotate(rot)
+                                        .clip(if (selected) BloomScallopedBadgeShape else CircleShape)
+                                        .background(Color(tone.swatchHex)),
+                                )
+                                if (selected) {
+                                    BloomArtIcon("check", size = 18.dp, tint = Color.White)
+                                }
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(prefs.tone.label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = bloom.dim)
+                        Surface(
+                            onClick = { onUpdatePrefs { it.copy(tone = BloomTone.IRIS, dynamicColor = false) } },
+                            shape = CircleShape,
+                            color = bloom.soft,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                BloomArtIcon("refresh", size = 16.dp, tint = bloom.dim)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(shape = RoundedCornerShape(24.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Mode", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = bloom.ink, modifier = Modifier.weight(1f))
+                    Surface(
+                        onClick = { onUpdatePrefs { it.copy(themeMode = ThemeMode.SYSTEM) } },
+                        shape = CircleShape,
+                        color = if (prefs.themeMode == ThemeMode.SYSTEM) bloom.sel else bloom.soft,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            BloomArtIcon("refresh", size = 17.dp, tint = if (prefs.themeMode == ThemeMode.SYSTEM) bloom.selink else bloom.dim)
+                        }
+                    }
+                    Surface(
+                        onClick = { onUpdatePrefs { it.copy(themeMode = ThemeMode.LIGHT) } },
+                        shape = CircleShape,
+                        color = if (prefs.themeMode == ThemeMode.LIGHT) bloom.sel else bloom.soft,
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            BloomArtIcon("light_mode", size = 20.dp)
+                        }
+                    }
+                    Surface(
+                        onClick = { onUpdatePrefs { it.copy(themeMode = ThemeMode.DARK) } },
+                        shape = CircleShape,
+                        color = if (prefs.themeMode == ThemeMode.DARK) bloom.sel else bloom.soft,
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            BloomArtIcon("dark_mode", size = 20.dp, tint = if (prefs.themeMode == ThemeMode.DARK) bloom.selink else bloom.accent)
                         }
                     }
                 }

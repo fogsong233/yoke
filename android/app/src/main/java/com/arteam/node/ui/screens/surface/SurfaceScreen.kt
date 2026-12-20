@@ -76,6 +76,8 @@ import androidx.compose.ui.unit.dp
 import com.arteam.node.logic.CenterClient
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.data.model.RemoteSurfaceInfo
+import androidx.compose.ui.draw.rotate
+import com.arteam.node.ui.components.BloomArtIcon
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.LocalSemanticColors
 import com.arteam.node.ui.theme.SettingsIconBadge
@@ -134,7 +136,7 @@ internal fun SurfaceScreen(
                 modifier = Modifier.size(44.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = bloom.ink, modifier = Modifier.size(20.dp))
+                    BloomArtIcon("expand_more", size = 20.dp, tint = bloom.ink, modifier = Modifier.rotate(90f))
                 }
             }
             Text(
@@ -159,7 +161,7 @@ internal fun SurfaceScreen(
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = bloom.ink, modifier = Modifier.size(19.dp))
+                    BloomArtIcon("refresh", size = 19.dp, tint = bloom.ink)
                 }
             }
         }

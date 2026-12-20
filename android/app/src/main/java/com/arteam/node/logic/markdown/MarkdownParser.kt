@@ -55,6 +55,11 @@ internal sealed interface MdBlock {
         val alignments: List<TableAlign>,
         val rows: List<List<List<MdInline>>>,
     ) : MdBlock
+    data class Details(
+        val summary: String,
+        val blocks: List<MdBlock>,
+        val defaultOpen: Boolean = false,
+    ) : MdBlock
     data class StandaloneImage(val alt: String, val url: String) : MdBlock
     data object ThematicBreak : MdBlock
 }
@@ -130,6 +135,10 @@ internal object MarkdownParser {
     private val STANDALONE_IMAGE = Regex("""^\s*!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     private val TABLE_SEP_CELL = Regex("""^:?-+:?$""")
     private val AUTOLINK = Regex("""https?://[^\s<>)\]]+""")
+    private val DETAILS_OPEN = Regex("""^\s*<details(\s+open)?\s*>(.*)$""", RegexOption.IGNORE_CASE)
+    private val DETAILS_CLOSE = Regex("""^\s*</details\s*>\s*$""", RegexOption.IGNORE_CASE)
+    private val SUMMARY_INLINE = Regex("""<summary>([\s\S]*?)</summary>""", RegexOption.IGNORE_CASE)
+    private val HTML_BR = Regex("""^<br\s*/?>""", RegexOption.IGNORE_CASE)
 
     fun parse(source: String): List<MdBlock> {
         if (source.isEmpty()) return emptyList()
@@ -197,6 +206,62 @@ internal object MarkdownParser {
                     i++
                 }
                 blocks.add(MdBlock.MathBlock(mathLines.joinToString("\n").trim()))
+                continue
+            }
+
+            // <details><summary>...</summary>...</details> collapsible block (matching markdown.tsx#remarkDetails)
+            val detailsMatch = DETAILS_OPEN.find(line)
+            if (detailsMatch != null) {
+                val defaultOpen = detailsMatch.groupValues[1].isNotBlank()
+                var summary = "Details"
+                val inner = ArrayList<String>()
+                var remainder = detailsMatch.groupValues[2].trim()
+                if (remainder.isNotEmpty()) {
+                    val sm = SUMMARY_INLINE.find(remainder)
+                    if (sm != null) {
+                        summary = sm.groupValues[1].trim().ifEmpty { "Details" }
+                        remainder = remainder.removeRange(sm.range).trim()
+                    }
+                    if (remainder.endsWith("</details>", ignoreCase = true)) {
+                        val beforeClose = remainder.dropLast("</details>".length).trim()
+                        if (beforeClose.isNotEmpty()) inner.add(beforeClose)
+                        blocks.add(MdBlock.Details(summary, parseBlocks(inner), defaultOpen))
+                        i++
+                        continue
+                    }
+                    if (remainder.isNotEmpty()) inner.add(remainder)
+                }
+                i++
+                var depth = 1
+                while (i < lines.size && depth > 0) {
+                    val cur = lines[i]
+                    if (DETAILS_OPEN.matches(cur)) {
+                        depth++
+                        inner.add(cur)
+                        i++
+                        continue
+                    }
+                    if (DETAILS_CLOSE.matches(cur)) {
+                        depth--
+                        i++
+                        if (depth == 0) break
+                        inner.add(cur)
+                        continue
+                    }
+                    if (inner.isEmpty() && summary == "Details") {
+                        val sm = SUMMARY_INLINE.find(cur)
+                        if (sm != null) {
+                            summary = sm.groupValues[1].trim().ifEmpty { "Details" }
+                            val after = cur.removeRange(sm.range).trim()
+                            if (after.isNotEmpty()) inner.add(after)
+                            i++
+                            continue
+                        }
+                    }
+                    inner.add(cur)
+                    i++
+                }
+                blocks.add(MdBlock.Details(summary, parseBlocks(inner), defaultOpen))
                 continue
             }
 
@@ -301,6 +366,7 @@ internal object MarkdownParser {
     private fun isBlockStarter(lines: List<String>, i: Int): Boolean {
         val line = lines[i]
         return FENCE_OPEN.matches(line) ||
+            DETAILS_OPEN.matches(line) ||
             line.trimStart().startsWith("$$") ||
             (ATX_HEADING.matches(line.trimStart()) && line.indexOf('#') <= 3) ||
             THEMATIC_BREAK.matches(line) ||
@@ -442,12 +508,21 @@ internal object MarkdownParser {
         while (i < input.length) {
             val ch = input[i]
 
-            // Hard break on newline
+            // Hard break on newline or <br> / <br/>
             if (ch == '\n') {
                 flushText()
                 out.add(MdInline.HardBreak)
                 i++
                 continue
+            }
+            if (ch == '<') {
+                val br = HTML_BR.find(input.substring(i))
+                if (br != null) {
+                    flushText()
+                    out.add(MdInline.HardBreak)
+                    i += br.value.length
+                    continue
+                }
             }
 
             // Backslash escape

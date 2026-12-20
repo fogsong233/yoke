@@ -8,8 +8,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -28,29 +31,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +57,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,20 +71,28 @@ import com.arteam.node.data.model.ProjectInfo
 import com.arteam.node.data.model.RunState
 import com.arteam.node.data.model.WorkspaceInfo
 import com.arteam.node.ui.components.BloomActivityGlyph
-import com.arteam.node.ui.components.BloomMarkIcon
-import com.arteam.node.ui.components.QuotaProgressBar
+import com.arteam.node.ui.components.BloomArtIcon
+import com.arteam.node.ui.components.BloomUsagePanel
 import com.arteam.node.ui.components.classifyActivityPhase
+import com.arteam.node.ui.screens.chat.components.BloomSheetDragHandle
+import com.arteam.node.ui.screens.chat.components.BloomStartEntryCard
+import com.arteam.node.ui.screens.chat.components.formatDate
+import com.arteam.node.ui.screens.chat.components.formatRelativeTime
 import com.arteam.node.ui.theme.BloomEase
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.bloomPressScale
+import com.arteam.node.ui.theme.bloomSplicedShape
+import kotlinx.coroutines.delay
 
 /**
- * Exact Web Bloom Drawer (`webview/src/themes/bloom/drawer.css`):
- * - `28dp` right-rounded `--bg` sheet (no harsh divider lines)
- * - Rotating clover brand mark + Arteam title + circular Devices & Settings buttons (NO Downloads row!)
- * - `46dp` `--pane` pill search bar + `46dp` `17dp`-radius `--accent` `+` create button
- * - `22dp` pill conversation rows with `BloomActivityGlyph`
- * - Expandable `.drawer-group` project cards (`28dp` -> `34dp` outer, `5dp` inset, `20/4/29dp` spliced child rows!)
+ * Exact Web Bloom Drawer (`Sidebar.tsx` + `DrawerGroup.tsx` + `drawer.css`):
+ * - Clover `mark` button (opens quick Bloom `LookSheet`!), "Workspaces" title, `devices`, `settings`, `close`
+ * - Live inline Search bar (`BasicTextField`) + `46dp` `17dp`-radius `--accent` `+` Start button
+ * - Live search results right inside the drawer (tap jumps straight to workspace + messageId!)
+ * - Conversations (`temporary`), Projects (`view_kanban` mark, Lead + Workers + per-project folded Archived),
+ *   Folders (`folder_open` mark), Shelved/Archived projects, Standalone Archived + Clear
+ * - Long-press Bloom `ActionSheet` on Projects, Folders & Workspaces (Rename, Archive/Restore, Delete, Report)
+ * - Unrolling Ring-to-Bar CPU / Mem / Quota `BloomUsagePanel` at bottom!
  */
 @Composable
 internal fun WorkspaceDrawerSheet(
@@ -92,44 +100,89 @@ internal fun WorkspaceDrawerSheet(
     activeWorkspaceId: String?,
     downloads: List<DownloadEntry>,
     onSelectWorkspace: (String) -> Unit,
+    onJumpToMessage: (String, String) -> Unit = { wsId, _ -> onSelectWorkspace(wsId) },
     onNewChat: (String?) -> Unit,
     onNewProject: () -> Unit,
+    onSearchServer: (String) -> Unit = {},
     onOpenSearch: () -> Unit,
+    onOpenAppearance: () -> Unit = {},
+    onCloseDrawer: () -> Unit = {},
     onOpenSurfaces: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenBoard: (String) -> Unit,
     onPurgeArchived: (String?) -> Unit,
+    onRenameProject: (String, String) -> Unit = { _, _ -> },
+    onArchiveProject: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteProject: (String) -> Unit = {},
+    onArchiveWorkspace: (String) -> Unit = {},
+    onRestoreWorkspace: (String) -> Unit = {},
+    onDeleteWorkspace: (String) -> Unit = {},
+    onSetReporting: (String, Boolean) -> Unit = { _, _ -> },
+    onSetDefaultAccount: (String?) -> Unit = {},
 ) {
     val bloom = LocalBloomColors.current
+    val haptic = LocalHapticFeedback.current
+
+    var searchQuery by remember { mutableStateOf("") }
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isNotEmpty()) {
+            delay(220L)
+            onSearchServer(q)
+        }
+    }
+
     val activeProjects = remember(state.projects) { state.projects.filter { !it.isArchived && !it.taskProject } }
+    val shelvedProjects = remember(state.projects) { state.projects.filter { it.isArchived && !it.taskProject } }
     val activeWorkspaces = remember(state.workspaces) { state.workspaces.filter { !it.isArchived } }
     val archivedWorkspaces = remember(state.workspaces) { state.workspaces.filter { it.isArchived } }
-    val independentChats = remember(activeWorkspaces) {
-        activeWorkspaces
-            .filter { it.projectLink == null }
-            .sortedByDescending { it.sortTimestamp }
+
+    val conversations = remember(activeWorkspaces) {
+        activeWorkspaces.filter { it.projectLink == null && it.task }.sortedByDescending { it.sortTimestamp }
     }
-    val expandedProjects = remember { mutableStateMapOf<String, Boolean>() }
+    val folderGroups = remember(activeWorkspaces) {
+        activeWorkspaces
+            .filter { it.projectLink == null && !it.task }
+            .groupBy { "${it.hostId}:${it.cwd}" }
+            .values
+            .map { list -> list.sortedByDescending { it.sortTimestamp } }
+            .sortedByDescending { it.firstOrNull()?.sortTimestamp ?: 0L }
+    }
+    val standaloneArchived = remember(archivedWorkspaces) {
+        archivedWorkspaces.filter { it.projectLink == null }.sortedByDescending { it.sortTimestamp }
+    }
+
+    val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedProjectArchives = remember { mutableStateMapOf<String, Boolean>() }
+    var showConversations by remember { mutableStateOf(true) }
+    var showShelved by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
-    var showCreateMenu by remember { mutableStateOf(false) }
+    var showStartMenu by remember { mutableStateOf(false) }
+
+    var workspaceMenuTarget by remember { mutableStateOf<WorkspaceInfo?>(null) }
+    var projectMenuTarget by remember { mutableStateOf<ProjectInfo?>(null) }
+
     val activeDownloads = remember(downloads) { downloads.count { it.isActive } }
-    val onlineHosts = remember(state.hosts) { state.hosts.count { it.connected } }
+    val activeWs = remember(state.workspaces, activeWorkspaceId) { state.workspaces.firstOrNull { it.id == activeWorkspaceId } }
+    val activeHostMetrics = remember(state.hosts, activeWs?.hostId) {
+        state.hostById(activeWs?.hostId)?.metrics ?: state.hosts.firstOrNull { it.connected && it.metrics != null }?.metrics
+    }
 
     ModalDrawerSheet(
-        modifier = Modifier.fillMaxHeight().widthIn(max = 360.dp),
+        modifier = Modifier.fillMaxHeight().widthIn(max = 368.dp),
         drawerContainerColor = bloom.bg,
         drawerContentColor = bloom.ink,
         drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
     ) {
         Column(modifier = Modifier.fillMaxHeight()) {
-            // 1. Bloom Drawer Header (rotating clover mark + title + Devices + Settings)
+            // 1. Exact Web Bloom `.sidebar-header`: Clover mark (opens LookSheet!) + "Workspaces" + devices + settings + close
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                    .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val markInteraction = remember { MutableInteractionSource() }
                 val markPressed by markInteraction.collectIsPressedAsState()
@@ -140,81 +193,62 @@ internal fun WorkspaceDrawerSheet(
                 )
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .clickable(interactionSource = markInteraction, indication = null) { showCreateMenu = false },
+                        .clickable(interactionSource = markInteraction, indication = null) { onOpenAppearance() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    BloomMarkIcon(
-                        size = 32.dp,
+                    BloomArtIcon(
+                        name = "mark",
+                        size = 30.dp,
                         tint = bloom.accent,
                         modifier = Modifier.rotate(markRotate),
                     )
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "Arteam",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.4).sp,
-                        color = bloom.ink,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (state.connected) bloom.ok else bloom.error),
-                        )
-                        Text(
-                            text = if (state.connected) {
-                                if (state.hosts.isNotEmpty()) "$onlineHosts/${state.hosts.size} 设备在线" else "已连接"
-                            } else "重连中…",
-                            fontSize = 11.5.sp,
-                            color = bloom.dim,
-                        )
-                    }
-                }
-                // Devices / Live Screens ghost button
-                val devInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = onOpenSurfaces,
-                    interactionSource = devInteraction,
-                    shape = CircleShape,
-                    color = bloom.soft,
-                    modifier = Modifier.size(40.dp).bloomPressScale(devInteraction, 0.90f),
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Devices, contentDescription = "设备与屏幕", tint = bloom.ink, modifier = Modifier.size(20.dp))
-                    }
-                }
-                // Unified Native Settings button (also hosts Downloads inside Settings!)
-                val setInteraction = remember { MutableInteractionSource() }
-                Box {
-                    Surface(
-                        onClick = onOpenSettings,
-                        interactionSource = setInteraction,
-                        shape = CircleShape,
-                        color = bloom.soft,
-                        modifier = Modifier.size(40.dp).bloomPressScale(setInteraction, 0.90f),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "设置与下载", tint = bloom.ink, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "Workspaces",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.35).sp,
+                        color = bloom.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!state.connected) {
+                        Surface(shape = CircleShape, color = bloom.mix(bloom.error, bloom.bg, 0.16f)) {
+                            Text(
+                                "offline",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = bloom.error,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
                         }
                     }
+                }
+                DrawerHeaderAction("devices", "设备与屏幕", onClick = onOpenSurfaces)
+                Box {
+                    DrawerHeaderAction("settings", "设置与下载", onClick = onOpenSettings)
                     if (activeDownloads > 0) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .size(10.dp)
+                                .padding(top = 4.dp, end = 4.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
                                 .background(bloom.accent),
                         )
                     }
                 }
+                DrawerHeaderAction("close", "关闭侧栏", onClick = onCloseDrawer)
             }
 
-            // 2. Bloom Search Bar (`46dp` `32dp`-radius `--pane`) + Create Button (`46dp` `17dp`-radius `--accent`)
+            // 2. Exact `.search-bar` (live inline BasicTextField) + `.drawer-create` (`46dp` `17dp`-radius `--accent` `+`)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -222,57 +256,61 @@ internal fun WorkspaceDrawerSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val searchInteraction = remember { MutableInteractionSource() }
                 Surface(
-                    onClick = onOpenSearch,
-                    interactionSource = searchInteraction,
                     shape = RoundedCornerShape(32.dp),
                     color = bloom.pane,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp)
-                        .bloomPressScale(searchInteraction, 0.97f),
+                    modifier = Modifier.weight(1f).height(46.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 15.dp),
+                        modifier = Modifier.fillMaxSize().padding(start = 14.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Rounded.Search, contentDescription = null, tint = bloom.dim, modifier = Modifier.size(19.dp))
-                        Text("搜索消息…", style = MaterialTheme.typography.bodyMedium, color = bloom.mute)
+                        BloomArtIcon("search", size = 19.dp, tint = bloom.dim)
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (searchQuery.isEmpty()) {
+                                Text("Search messages…", style = MaterialTheme.typography.bodyMedium, color = bloom.mute)
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = bloom.ink),
+                                cursorBrush = SolidColor(bloom.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(32.dp)) {
+                                BloomArtIcon("close", size = 16.dp, tint = bloom.dim)
+                            }
+                        }
                     }
                 }
 
                 val createInteraction = remember { MutableInteractionSource() }
                 val plusRotate by animateFloatAsState(
-                    targetValue = if (showCreateMenu) 45f else 0f,
+                    targetValue = if (showStartMenu) 45f else 0f,
                     animationSpec = tween(260, easing = BloomEase),
                     label = "create_rot",
                 )
                 Surface(
-                    onClick = { showCreateMenu = !showCreateMenu },
+                    onClick = { showStartMenu = !showStartMenu },
                     interactionSource = createInteraction,
                     shape = RoundedCornerShape(17.dp),
                     color = bloom.accent,
                     contentColor = bloom.on,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .bloomPressScale(createInteraction, 0.90f),
+                    modifier = Modifier.size(46.dp).bloomPressScale(createInteraction, 0.90f),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.Add,
-                            contentDescription = "新建",
-                            tint = bloom.on,
-                            modifier = Modifier.size(23.dp).rotate(plusRotate),
-                        )
+                        BloomArtIcon("add", size = 23.dp, tint = bloom.on, modifier = Modifier.rotate(plusRotate))
                     }
                 }
             }
 
-            // Expandable Bloom two-card Start chooser (exact `start.css` spliced radii)
+            // Expandable Bloom two-card Start chooser (`start.css` spliced cards with duotone `conversation` & `project`)
             AnimatedVisibility(
-                visible = showCreateMenu,
+                visible = showStartMenu,
                 enter = expandVertically(tween(260, easing = BloomEase)) + fadeIn(tween(180)),
                 exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
             ) {
@@ -280,260 +318,450 @@ internal fun WorkspaceDrawerSheet(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    DrawerStartOption(
+                    BloomStartEntryCard(
                         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
-                        icon = Icons.Rounded.ChatBubbleOutline,
-                        title = "新建独立对话",
+                        iconName = "conversation",
+                        title = "New conversation",
                         subtitle = "任意在线设备快速开聊",
-                        onClick = { showCreateMenu = false; onNewChat(null) },
+                        onClick = { showStartMenu = false; onNewChat(null) },
                     )
-                    DrawerStartOption(
+                    BloomStartEntryCard(
                         shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
-                        icon = Icons.Rounded.CreateNewFolder,
-                        title = "新建项目",
+                        iconName = "project",
+                        title = "New project",
                         subtitle = "目录、看板与多会话协作",
-                        onClick = { showCreateMenu = false; onNewProject() },
+                        onClick = { showStartMenu = false; onNewProject() },
                     )
                 }
             }
 
-            // 3. Scrollable conversations & Bloom `.drawer-group` projects
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (independentChats.isNotEmpty()) {
-                    item(key = "hdr_chats") {
-                        DrawerSectionLabel("对话", count = independentChats.size)
-                    }
-                    items(independentChats, key = { "ws_${it.id}" }) { ws ->
-                        BloomConversationPill(
-                            ws = ws,
-                            selected = ws.id == activeWorkspaceId,
-                            onClick = { onSelectWorkspace(ws.id) },
-                        )
-                    }
-                }
-
-                if (activeProjects.isNotEmpty()) {
-                    item(key = "hdr_projects") {
-                        DrawerSectionLabel("项目", count = activeProjects.size)
-                    }
-                    items(activeProjects, key = { "proj_${it.id}" }) { project ->
-                        val members = activeWorkspaces
-                            .filter { it.projectLink?.projectId == project.id }
-                            .sortedWith(
-                                compareByDescending<WorkspaceInfo> { it.projectLink?.role == "lead" }
-                                    .thenByDescending { it.sortTimestamp },
-                            )
-                        val expanded = expandedProjects[project.id]
-                            ?: (members.any { it.id == activeWorkspaceId } || activeProjects.size <= 3)
-                        BloomProjectGroupCard(
-                            project = project,
-                            members = members,
-                            activeWorkspaceId = activeWorkspaceId,
-                            expanded = expanded,
-                            onToggle = { expandedProjects[project.id] = !expanded },
-                            onSelectWorkspace = onSelectWorkspace,
-                            onOpenBoard = { onOpenBoard(project.id) },
-                            onNewTask = { onNewChat(project.id) },
-                        )
-                    }
-                }
-
-                if (independentChats.isEmpty() && activeProjects.isEmpty()) {
-                    item(key = "empty") {
-                        Text(
-                            text = if (state.initialized) "还没有会话，点击上方 + 按钮开始。" else "正在同步工作区…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = bloom.dim,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 24.dp),
-                        )
-                    }
-                }
-
-                if (archivedWorkspaces.isNotEmpty()) {
-                    item(key = "archived_hdr") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable { showArchived = !showArchived }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp), tint = bloom.dim)
-                            Spacer(Modifier.width(8.dp))
+            // 3. Inline Search Results OR Workspace Tree
+            if (searchQuery.trim().isNotEmpty()) {
+                val hits = state.searchResults
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (hits.isEmpty()) {
+                        item {
                             Text(
-                                text = "已归档 (${archivedWorkspaces.size})",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = if (state.searchQuery.equals(searchQuery.trim(), ignoreCase = true)) "No results" else "Searching…",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = bloom.dim,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.padding(16.dp),
                             )
-                            if (showArchived) {
-                                TextButton(onClick = { onPurgeArchived(null) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = bloom.error, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("清理", style = MaterialTheme.typography.labelSmall, color = bloom.error)
+                        }
+                    } else {
+                        itemsIndexed(hits, key = { _, it -> "${it.workspaceId}_${it.messageId}" }) { idx, hit ->
+                            Surface(
+                                onClick = {
+                                    searchQuery = ""
+                                    onJumpToMessage(hit.workspaceId, hit.messageId)
+                                },
+                                shape = bloomSplicedShape(idx, hits.size, outer = 22.dp, inner = 5.dp),
+                                color = bloom.pane,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = hit.workspaceName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = bloom.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (hit.timestamp > 0L) {
+                                            Text(formatDate(hit.timestamp), fontSize = 10.5.sp, color = bloom.mute)
+                                        }
+                                    }
+                                    Text(
+                                        text = hit.snippet,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = bloom.dim,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            Icon(
-                                Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                                tint = bloom.dim,
-                                modifier = Modifier.size(18.dp).rotate(if (showArchived) 180f else 0f),
-                            )
-                        }
-                    }
-                    if (showArchived) {
-                        items(archivedWorkspaces, key = { "arch_${it.id}" }) { ws ->
-                            BloomConversationPill(
-                                ws = ws,
-                                selected = ws.id == activeWorkspaceId,
-                                onClick = { onSelectWorkspace(ws.id) },
-                            )
                         }
                     }
                 }
-            }
-
-            // 4. Compact Bloom Quota Card (only when available)
-            val quota = state.systemStatus?.quota?.firstOrNull()
-            if (quota != null) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = bloom.pane,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = quota.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = bloom.dim,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            quota.fiveHour?.let {
-                                Text(
-                                    text = "5h ${(it.utilization * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = bloom.accent,
-                                    fontWeight = FontWeight.SemiBold,
+                    // Conversations (`temporary-chats`)
+                    if (conversations.isNotEmpty()) {
+                        item(key = "hdr_conv") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(CircleShape)
+                                        .clickable { showConversations = !showConversations }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("Conversations", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = bloom.accent)
+                                    if (!showConversations) {
+                                        Text("${conversations.size}", fontSize = 11.sp, color = bloom.dim)
+                                    }
+                                }
+                                IconButton(onClick = { onNewChat(null) }, modifier = Modifier.size(30.dp)) {
+                                    BloomArtIcon("add", size = 18.dp, tint = bloom.dim)
+                                }
+                            }
+                        }
+                        if (showConversations) {
+                            items(conversations, key = { "conv_${it.id}" }) { ws ->
+                                val host = state.hostById(ws.hostId)
+                                val subtitle = (host?.label ?: ws.hostId) + if (!state.connected || host?.connected == false) " · offline" else ""
+                                BloomConversationPill(
+                                    ws = ws,
+                                    subtitle = subtitle,
+                                    selected = ws.id == activeWorkspaceId,
+                                    onClick = { onSelectWorkspace(ws.id) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        workspaceMenuTarget = ws
+                                    },
                                 )
                             }
                         }
-                        quota.fiveHour?.let {
-                            QuotaProgressBar(utilization = it.utilization.toFloat())
+                    }
+
+                    // Projects (`DrawerGroup` with `view_kanban` mark!)
+                    if (activeProjects.isNotEmpty()) {
+                        item(key = "hdr_proj") {
+                            Text(
+                                text = "Projects",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = bloom.accent,
+                                modifier = Modifier.padding(start = 10.dp, top = 6.dp),
+                            )
+                        }
+                        items(activeProjects, key = { "proj_${it.id}" }) { project ->
+                            val liveMembers = activeWorkspaces
+                                .filter { it.projectLink?.projectId == project.id }
+                                .sortedWith(
+                                    compareByDescending<WorkspaceInfo> { it.projectLink?.role == "lead" }
+                                        .thenByDescending { it.sortTimestamp },
+                                )
+                            val pastMembers = archivedWorkspaces
+                                .filter { it.projectLink?.projectId == project.id && it.projectLink.role != "lead" }
+                                .sortedByDescending { it.sortTimestamp }
+                            val expanded = expandedGroups["p:${project.id}"]
+                                ?: (liveMembers.any { it.id == activeWorkspaceId } || pastMembers.any { it.id == activeWorkspaceId } || activeProjects.size <= 3)
+                            val archExpanded = expandedProjectArchives[project.id]
+                                ?: pastMembers.any { it.id == activeWorkspaceId }
+                            BloomDrawerGroupCard(
+                                title = project.name,
+                                iconName = "view_kanban",
+                                branch = liveMembers.firstOrNull()?.git?.branch,
+                                members = liveMembers,
+                                archivedMembers = pastMembers,
+                                activeWorkspaceId = activeWorkspaceId,
+                                expanded = expanded,
+                                archivedExpanded = archExpanded,
+                                onToggle = { expandedGroups["p:${project.id}"] = !expanded },
+                                onToggleArchived = { expandedProjectArchives[project.id] = !archExpanded },
+                                onPurgeArchived = { onPurgeArchived(project.id) },
+                                onLongClickHeader = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    projectMenuTarget = project
+                                },
+                                onSelectWorkspace = onSelectWorkspace,
+                                onLongClickWorkspace = { ws ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    workspaceMenuTarget = ws
+                                },
+                                onNewTask = { onNewChat(project.id) },
+                            )
+                        }
+                    }
+
+                    // Folders (non-project directory groups with `folder_open` mark!)
+                    if (folderGroups.isNotEmpty()) {
+                        item(key = "hdr_folders") {
+                            Text(
+                                text = "Folders",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = bloom.accent,
+                                modifier = Modifier.padding(start = 10.dp, top = 6.dp),
+                            )
+                        }
+                        items(folderGroups, key = { "fld_${it.first().hostId}:${it.first().cwd}" }) { list ->
+                            val first = list.first()
+                            val key = "f:${first.hostId}:${first.cwd}"
+                            val label = first.cwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { first.cwd }
+                            val expanded = expandedGroups[key] ?: list.any { it.id == activeWorkspaceId }
+                            BloomDrawerGroupCard(
+                                title = label,
+                                iconName = "folder_open",
+                                branch = first.git?.branch,
+                                members = list,
+                                archivedMembers = emptyList(),
+                                activeWorkspaceId = activeWorkspaceId,
+                                expanded = expanded,
+                                archivedExpanded = false,
+                                onToggle = { expandedGroups[key] = !expanded },
+                                onToggleArchived = {},
+                                onPurgeArchived = {},
+                                onLongClickHeader = {},
+                                onSelectWorkspace = onSelectWorkspace,
+                                onLongClickWorkspace = { ws ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    workspaceMenuTarget = ws
+                                },
+                                onNewTask = { onNewChat(null) },
+                            )
+                        }
+                    }
+
+                    if (conversations.isEmpty() && activeProjects.isEmpty() && folderGroups.isEmpty()) {
+                        item(key = "empty") {
+                            Text(
+                                text = if (state.initialized) "No workspaces yet" else "正在同步工作区…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = bloom.dim,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 24.dp),
+                            )
+                        }
+                    }
+
+                    // Archived Projects (`Shelved`)
+                    if (shelvedProjects.isNotEmpty()) {
+                        item(key = "shelved_hdr") {
+                            DrawerFoldRow(
+                                label = "Archived projects",
+                                count = shelvedProjects.size,
+                                expanded = showShelved,
+                                onToggle = { showShelved = !showShelved },
+                            )
+                        }
+                        if (showShelved) {
+                            items(shelvedProjects, key = { "sh_${it.id}" }) { proj ->
+                                val members = state.workspaces.filter { it.projectLink?.projectId == proj.id }
+                                val expanded = expandedGroups["sh:${proj.id}"] ?: false
+                                BloomDrawerGroupCard(
+                                    title = proj.name,
+                                    iconName = "view_kanban",
+                                    branch = null,
+                                    members = members,
+                                    archivedMembers = emptyList(),
+                                    activeWorkspaceId = activeWorkspaceId,
+                                    expanded = expanded,
+                                    archivedExpanded = false,
+                                    onToggle = { expandedGroups["sh:${proj.id}"] = !expanded },
+                                    onToggleArchived = {},
+                                    onPurgeArchived = {},
+                                    onLongClickHeader = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        projectMenuTarget = proj
+                                    },
+                                    onSelectWorkspace = onSelectWorkspace,
+                                    onLongClickWorkspace = { ws -> workspaceMenuTarget = ws },
+                                    onNewTask = { onNewChat(proj.id) },
+                                )
+                            }
+                        }
+                    }
+
+                    // Standalone Archived workspaces
+                    if (standaloneArchived.isNotEmpty()) {
+                        item(key = "arch_hdr") {
+                            DrawerFoldRow(
+                                label = "Archived",
+                                count = standaloneArchived.size,
+                                expanded = showArchived,
+                                onToggle = { showArchived = !showArchived },
+                                onClear = if (showArchived) {
+                                    { onPurgeArchived(null) }
+                                } else null,
+                            )
+                        }
+                        if (showArchived) {
+                            items(standaloneArchived, key = { "arch_${it.id}" }) { ws ->
+                                BloomConversationPill(
+                                    ws = ws,
+                                    subtitle = ws.project,
+                                    selected = ws.id == activeWorkspaceId,
+                                    dimmed = true,
+                                    onClick = { onSelectWorkspace(ws.id) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        workspaceMenuTarget = ws
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
+
+            // 4. Exact Unrolling Ring-to-Bar CPU / Mem / Quota `BloomUsagePanel`!
+            BloomUsagePanel(
+                status = state.systemStatus,
+                activeMetrics = activeHostMetrics,
+                accounts = state.accounts,
+                defaultAccount = state.defaultAccount,
+                onSetDefaultAccount = onSetDefaultAccount,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            )
         }
+    }
+
+    // Long-press Workspace ActionSheet (`DrawerGroup.tsx#WorkspaceRow`)
+    workspaceMenuTarget?.let { ws ->
+        DrawerWorkspaceActionSheet(
+            ws = ws,
+            deviceLabel = state.hostById(ws.hostId)?.label ?: ws.hostId,
+            onToggleReporting = { reports -> onSetReporting(ws.id, reports) },
+            onArchive = { onArchiveWorkspace(ws.id) },
+            onRestore = { onRestoreWorkspace(ws.id) },
+            onDelete = { onDeleteWorkspace(ws.id) },
+            onDismiss = { workspaceMenuTarget = null },
+        )
+    }
+
+    // Long-press Project ActionSheet (`DrawerGroup.tsx#DrawerGroup`)
+    projectMenuTarget?.let { proj ->
+        DrawerProjectActionSheet(
+            project = proj,
+            deviceLabel = proj.hostId?.let { id -> state.hostById(id)?.label ?: id },
+            onOpenBoard = { onOpenBoard(proj.id) },
+            onRename = { newName -> onRenameProject(proj.id, newName) },
+            onArchive = { onArchiveProject(proj.id, true) },
+            onRestore = { onArchiveProject(proj.id, false) },
+            onDelete = { onDeleteProject(proj.id) },
+            onDismiss = { projectMenuTarget = null },
+        )
     }
 }
 
 @Composable
-private fun DrawerStartOption(
-    shape: RoundedCornerShape,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
+private fun DrawerHeaderAction(iconName: String, contentDescription: String, onClick: () -> Unit) {
     val bloom = LocalBloomColors.current
     val interaction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         interactionSource = interaction,
-        shape = shape,
-        color = bloom.pane,
-        modifier = Modifier.fillMaxWidth().bloomPressScale(interaction, 0.96f),
+        shape = CircleShape,
+        color = Color.Transparent,
+        modifier = Modifier.size(38.dp).bloomPressScale(interaction, 0.90f),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier.size(38.dp).clip(CircleShape).background(bloom.sel),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, contentDescription = null, tint = bloom.selink, modifier = Modifier.size(19.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = bloom.ink)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = bloom.dim)
-            }
+        Box(contentAlignment = Alignment.Center) {
+            BloomArtIcon(iconName, size = 20.dp, tint = bloom.dim)
         }
     }
 }
 
 @Composable
-private fun DrawerSectionLabel(title: String, count: Int) {
+private fun DrawerNoticeBadge(unread: Int, awaits: Boolean, onSelected: Boolean) {
     val bloom = LocalBloomColors.current
-    Text(
-        text = "$title · $count",
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = bloom.accent,
-        modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 2.dp),
-    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (unread > 0) {
+            Surface(shape = CircleShape, color = bloom.accent) {
+                Text(
+                    text = if (unread > 99) "99+" else "$unread",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = bloom.on,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                )
+            }
+        }
+        if (awaits) {
+            Surface(shape = CircleShape, color = bloom.mix(bloom.warning, bloom.pane, 0.22f)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "your turn",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (onSelected) bloom.selink else bloom.warning,
+                    )
+                    BloomArtIcon(
+                        "drawer_reply",
+                        size = 11.dp,
+                        tint = if (onSelected) bloom.selink else bloom.warning,
+                    )
+                }
+            }
+        }
+    }
 }
 
-/**
- * Exact Bloom `22dp` conversation pill row (`minHeight = 52dp`), active in `--sel`/`--selink`,
- * live `BloomActivityGlyph` when busy, unread badge & `awaitsUser` dot.
- */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BloomConversationPill(
     ws: WorkspaceInfo,
+    subtitle: String?,
     selected: Boolean,
+    dimmed: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     val interaction = remember { MutableInteractionSource() }
     val activeAgent = remember(ws.agents) {
         ws.agents.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING }
     }
+    val shape = RoundedCornerShape(22.dp)
     Surface(
-        onClick = onClick,
-        interactionSource = interaction,
-        shape = RoundedCornerShape(22.dp),
+        shape = shape,
         color = if (selected) bloom.sel else Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp)
-            .bloomPressScale(interaction, 0.97f),
+            .bloomPressScale(interaction, 0.97f)
+            .clip(shape)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = ws.name,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) bloom.selink else bloom.ink,
+                    color = when {
+                        selected -> bloom.selink
+                        dimmed -> bloom.dim
+                        else -> bloom.ink
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val sub = buildList {
-                    ws.git?.branch?.let { add("⎇ $it") }
-                    ws.defaultAgent?.model?.substringAfterLast('/')?.takeIf { it.isNotBlank() }?.let(::add)
-                }.joinToString(" · ")
-                if (sub.isNotEmpty()) {
+                if (!subtitle.isNullOrBlank()) {
                     Text(
-                        text = sub,
+                        text = subtitle,
                         fontSize = 11.sp,
                         color = if (selected) bloom.selink.copy(alpha = 0.72f) else bloom.dim,
                         maxLines = 1,
@@ -547,59 +775,53 @@ private fun BloomConversationPill(
                     size = 19.dp,
                     tint = if (selected) bloom.selink else bloom.accent,
                 )
-            } else if (ws.awaitsUser) {
-                Box(
-                    modifier = Modifier.size(9.dp).clip(CircleShape).background(bloom.warning),
-                )
-            }
-            if (ws.unread > 0) {
-                Surface(shape = CircleShape, color = bloom.accent) {
-                    Text(
-                        text = if (ws.unread > 99) "99+" else "${ws.unread}",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = bloom.on,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
+            } else {
+                val showNotice = ws.unread > 0 || (ws.awaitsUser && !selected)
+                if (showNotice) {
+                    DrawerNoticeBadge(ws.unread, ws.awaitsUser && !selected, selected)
+                } else {
+                    val rel = formatRelativeTime(ws.sortTimestamp)
+                    if (rel.isNotEmpty()) {
+                        Text(rel, fontSize = 11.sp, color = if (selected) bloom.selink.copy(alpha = 0.65f) else bloom.mute)
+                    }
                 }
             }
         }
     }
 }
 
-/**
- * Exact Bloom `.drawer-group` expandable project container (`drawer.css`):
- * - Collapsed: `28dp` container (`accent 6% over bg`)
- * - Expanded: `34dp` outer container (`accent 12% over bg`, `5dp` inset) wrapping spliced child rows
- *   (`20dp` top corners, `4dp` middle, `29dp` bottom corners, `3dp` gap!, `accent 4% over pane`, active `--sel`)!
- */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BloomProjectGroupCard(
-    project: ProjectInfo,
+private fun BloomDrawerGroupCard(
+    title: String,
+    iconName: String,
+    branch: String?,
     members: List<WorkspaceInfo>,
+    archivedMembers: List<WorkspaceInfo>,
     activeWorkspaceId: String?,
     expanded: Boolean,
+    archivedExpanded: Boolean,
     onToggle: () -> Unit,
+    onToggleArchived: () -> Unit,
+    onPurgeArchived: () -> Unit,
+    onLongClickHeader: () -> Unit,
     onSelectWorkspace: (String) -> Unit,
-    onOpenBoard: () -> Unit,
+    onLongClickWorkspace: (WorkspaceInfo) -> Unit,
     onNewTask: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
+    val hasContent = members.isNotEmpty() || archivedMembers.isNotEmpty()
     val outerRadius by animateDpAsState(
-        targetValue = if (expanded && members.isNotEmpty()) 34.dp else 28.dp,
+        targetValue = if (expanded && hasContent) 34.dp else 28.dp,
         animationSpec = tween(260, easing = BloomEase),
         label = "proj_outer_r",
-    )
-    val chevronRot by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(260, easing = BloomEase),
-        label = "proj_chev",
     )
     val busyAgent = remember(members) {
         members.firstNotNullOfOrNull { ws ->
             ws.agents.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING }
         }
     }
+    val workerCount = remember(members) { members.count { it.projectLink?.role != "lead" } }
     val containerColor = bloom.mix(bloom.accent, bloom.bg, if (expanded) 0.12f else 0.06f)
 
     Surface(
@@ -612,45 +834,45 @@ private fun BloomProjectGroupCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
-                    .clickable(onClick = onToggle)
+                    .combinedClickable(
+                        onClick = onToggle,
+                        onLongClick = onLongClickHeader,
+                    )
                     .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                Icon(
-                    Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = bloom.dim,
-                    modifier = Modifier.size(18.dp).rotate(chevronRot),
-                )
+                // Exact `DrawerGroup` mark (`view_kanban` for projects, `folder_open` for folders!)
+                BloomArtIcon(iconName, size = 19.dp, tint = bloom.strong)
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = project.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = bloom.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${members.size} 个会话",
-                        fontSize = 11.sp,
-                        color = bloom.dim,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = bloom.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!expanded && workerCount > 0) {
+                            Text("$workerCount", fontSize = 11.sp, color = bloom.dim)
+                        }
+                    }
+                    if (!branch.isNullOrBlank()) {
+                        Text(branch, fontSize = 11.sp, color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 if (busyAgent != null && !expanded) {
                     BloomActivityGlyph(phase = classifyActivityPhase(busyAgent), size = 18.dp, tint = bloom.accent)
                 }
-                IconButton(onClick = onOpenBoard, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Dashboard, contentDescription = "项目看板", tint = bloom.dim, modifier = Modifier.size(17.dp))
-                }
                 IconButton(onClick = onNewTask, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Add, contentDescription = "新建项目会话", tint = bloom.accent, modifier = Modifier.size(19.dp))
+                    BloomArtIcon("add", size = 19.dp, tint = bloom.accent)
                 }
             }
 
             AnimatedVisibility(
-                visible = expanded && members.isNotEmpty(),
+                visible = expanded && hasContent,
                 enter = expandVertically(tween(260, easing = BloomEase)) + fadeIn(tween(180)),
                 exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
             ) {
@@ -658,25 +880,32 @@ private fun BloomProjectGroupCard(
                     modifier = Modifier.padding(top = 3.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
+                    val totalVisible = members.size + if (archivedMembers.isNotEmpty()) 1 else 0
                     members.forEachIndexed { idx, ws ->
                         val selected = ws.id == activeWorkspaceId
+                        val isLead = ws.projectLink?.role == "lead"
                         val rowShape = when {
-                            members.size == 1 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
+                            totalVisible == 1 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
                             idx == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
-                            idx == members.lastIndex -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
+                            idx == members.lastIndex && archivedMembers.isEmpty() -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
                             else -> RoundedCornerShape(4.dp)
                         }
                         val activeAgent = ws.agents.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING }
                         val rowInteraction = remember { MutableInteractionSource() }
                         Surface(
-                            onClick = { onSelectWorkspace(ws.id) },
-                            interactionSource = rowInteraction,
                             shape = rowShape,
                             color = if (selected) bloom.sel else bloom.mix(bloom.accent, bloom.pane, 0.04f),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 46.dp)
-                                .bloomPressScale(rowInteraction, 0.97f),
+                                .bloomPressScale(rowInteraction, 0.97f)
+                                .clip(rowShape)
+                                .combinedClickable(
+                                    interactionSource = rowInteraction,
+                                    indication = null,
+                                    onClick = { onSelectWorkspace(ws.id) },
+                                    onLongClick = { onLongClickWorkspace(ws) },
+                                ),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -684,9 +913,9 @@ private fun BloomProjectGroupCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = if (ws.projectLink?.role == "lead") "★ ${ws.name}" else ws.name,
+                                    text = ws.name,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontWeight = if (selected || isLead) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (selected) bloom.selink else bloom.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -698,19 +927,320 @@ private fun BloomProjectGroupCard(
                                         size = 18.dp,
                                         tint = if (selected) bloom.selink else bloom.accent,
                                     )
-                                } else if (ws.awaitsUser) {
-                                    Box(Modifier.size(8.dp).clip(CircleShape).background(bloom.warning))
-                                }
-                                if (ws.unread > 0) {
-                                    Surface(shape = CircleShape, color = bloom.accent) {
-                                        Text(
-                                            text = "${ws.unread}",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = bloom.on,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
+                                } else {
+                                    val showNotice = ws.unread > 0 || (ws.awaitsUser && !selected)
+                                    if (showNotice) {
+                                        DrawerNoticeBadge(ws.unread, ws.awaitsUser && !selected, selected)
+                                    } else {
+                                        val rel = formatRelativeTime(ws.sortTimestamp)
+                                        if (rel.isNotEmpty()) {
+                                            Text(rel, fontSize = 10.5.sp, color = if (selected) bloom.selink.copy(alpha = 0.65f) else bloom.mute)
+                                        }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // Per-project folded Archived sessions (`Sidebar.tsx#archiveList`)
+                    if (archivedMembers.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            DrawerFoldRow(
+                                label = "Archived",
+                                count = archivedMembers.size,
+                                expanded = archivedExpanded,
+                                onToggle = onToggleArchived,
+                                onClear = if (archivedExpanded) onPurgeArchived else null,
+                            )
+                            if (archivedExpanded) {
+                                archivedMembers.forEachIndexed { aIdx, ws ->
+                                    val selected = ws.id == activeWorkspaceId
+                                    val shape = if (aIdx == archivedMembers.lastIndex) {
+                                        RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 29.dp, bottomEnd = 29.dp)
+                                    } else RoundedCornerShape(4.dp)
+                                    Surface(
+                                        shape = shape,
+                                        color = if (selected) bloom.sel else bloom.mix(bloom.accent, bloom.pane, 0.02f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(shape)
+                                            .combinedClickable(
+                                                onClick = { onSelectWorkspace(ws.id) },
+                                                onLongClick = { onLongClickWorkspace(ws) },
+                                            ),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                ws.name,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (selected) bloom.selink else bloom.dim,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(formatRelativeTime(ws.sortTimestamp), fontSize = 10.sp, color = bloom.mute)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerFoldRow(
+    label: String,
+    count: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onClear: (() -> Unit)? = null,
+) {
+    val bloom = LocalBloomColors.current
+    val arrowRot by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(220, easing = BloomEase),
+        label = "fold_rot",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        BloomArtIcon("drawer_arrow", size = 14.dp, tint = bloom.dim, modifier = Modifier.rotate(arrowRot))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = bloom.dim, modifier = Modifier.weight(1f))
+        Text("$count", fontSize = 11.sp, color = bloom.mute)
+        if (onClear != null) {
+            Surface(onClick = onClear, shape = CircleShape, color = bloom.mix(bloom.error, bloom.bg, 0.14f)) {
+                Text(
+                    "Clear",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = bloom.error,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DrawerWorkspaceActionSheet(
+    ws: WorkspaceInfo,
+    deviceLabel: String,
+    onToggleReporting: (Boolean) -> Unit,
+    onArchive: () -> Unit,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val bloom = LocalBloomColors.current
+    var confirmingDelete by remember { mutableStateOf(false) }
+    val link = ws.projectLink
+    val isLead = link?.role == "lead"
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = bloom.soft,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BloomSheetDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(ws.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
+            Text(
+                text = listOfNotNull(deviceLabel.takeIf { it.isNotBlank() }, ws.cwd.takeIf { it.isNotBlank() }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = bloom.dim,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (link?.role == "worker") {
+                Surface(shape = RoundedCornerShape(20.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("向项目 Lead 汇报", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = bloom.ink)
+                            Text("关闭后该会话独立运行，不回传进度", style = MaterialTheme.typography.labelSmall, color = bloom.dim)
+                        }
+                        Switch(checked = !link.unreported, onCheckedChange = onToggleReporting)
+                    }
+                }
+            }
+
+            if (confirmingDelete) {
+                Surface(shape = RoundedCornerShape(22.dp), color = bloom.mix(bloom.error, bloom.pane, 0.14f), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("确定永久删除「${ws.name}」及其历史记录？", style = MaterialTheme.typography.bodyMedium, color = bloom.error, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(onClick = { confirmingDelete = false }, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(42.dp)) {
+                                Box(contentAlignment = Alignment.Center) { Text("取消", color = bloom.dim) }
+                            }
+                            Button(
+                                onClick = { onDelete(); onDismiss() },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = bloom.error, contentColor = Color.White),
+                                modifier = Modifier.weight(1f).height(42.dp),
+                            ) { Text("删除") }
+                        }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val actions = buildList<Triple<String, String, () -> Unit>> {
+                        if (!isLead) {
+                            if (ws.isArchived) add(Triple("unarchive", "恢复会话", { onRestore(); onDismiss() }))
+                            else if (!ws.isBusy) add(Triple("archive", "归档会话", { onArchive(); onDismiss() }))
+                            add(Triple("delete", "删除会话", { confirmingDelete = true }))
+                        }
+                    }
+                    actions.forEachIndexed { idx, (icon, label, click) ->
+                        val danger = icon == "delete"
+                        Surface(
+                            onClick = click,
+                            shape = bloomSplicedShape(idx, actions.size, outer = 22.dp, inner = 5.dp),
+                            color = bloom.pane,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                BloomArtIcon(icon, size = 20.dp, tint = if (danger) bloom.error else bloom.accent)
+                                Text(label, style = MaterialTheme.typography.bodyLarge, color = if (danger) bloom.error else bloom.ink)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DrawerProjectActionSheet(
+    project: ProjectInfo,
+    deviceLabel: String?,
+    onOpenBoard: () -> Unit,
+    onRename: (String) -> Unit,
+    onArchive: () -> Unit,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val bloom = LocalBloomColors.current
+    var renaming by remember { mutableStateOf(false) }
+    var renameText by remember(project.name) { mutableStateOf(project.name) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = bloom.soft,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BloomSheetDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(project.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
+            Text(
+                text = listOfNotNull(deviceLabel, project.root.takeIf { it.isNotBlank() }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = bloom.dim,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            when {
+                renaming -> {
+                    Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                        Box(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+                            BasicTextField(
+                                value = renameText,
+                                onValueChange = { renameText = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink),
+                                cursorBrush = SolidColor(bloom.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(onClick = { renaming = false }, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(44.dp)) {
+                            Box(contentAlignment = Alignment.Center) { Text("取消", color = bloom.dim) }
+                        }
+                        Button(
+                            enabled = renameText.isNotBlank(),
+                            onClick = { onRename(renameText.trim()); onDismiss() },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
+                            modifier = Modifier.weight(1.3f).height(44.dp),
+                        ) { Text("保存名称") }
+                    }
+                }
+                confirmingDelete -> {
+                    Surface(shape = RoundedCornerShape(22.dp), color = bloom.mix(bloom.error, bloom.pane, 0.14f), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("确定删除项目「${project.name}」及其所有会话？", style = MaterialTheme.typography.bodyMedium, color = bloom.error, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Surface(onClick = { confirmingDelete = false }, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(42.dp)) {
+                                    Box(contentAlignment = Alignment.Center) { Text("取消", color = bloom.dim) }
+                                }
+                                Button(
+                                    onClick = { onDelete(); onDismiss() },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = bloom.error, contentColor = Color.White),
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                ) { Text("删除项目") }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    val actions = listOf(
+                        Triple("view_kanban", "打开项目看板") { onOpenBoard(); onDismiss() },
+                        Triple("edit", "重命名项目") { renaming = true },
+                        if (project.isArchived) Triple("unarchive", "恢复项目") { onRestore(); onDismiss() }
+                        else Triple("archive", "归档项目") { onArchive(); onDismiss() },
+                        Triple("delete", "删除项目") { confirmingDelete = true },
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        actions.forEachIndexed { idx, (icon, label, click) ->
+                            val danger = icon == "delete"
+                            Surface(
+                                onClick = click,
+                                shape = bloomSplicedShape(idx, actions.size, outer = 22.dp, inner = 5.dp),
+                                color = bloom.pane,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    BloomArtIcon(icon, size = 20.dp, tint = if (danger) bloom.error else bloom.accent)
+                                    Text(label, style = MaterialTheme.typography.bodyLarge, color = if (danger) bloom.error else bloom.ink)
                                 }
                             }
                         }

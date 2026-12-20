@@ -7,13 +7,25 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,22 +42,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Functions
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.PriorityHigh
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,7 +55,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,12 +65,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -88,16 +96,17 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.arteam.node.data.media.ImageLoader
-import com.arteam.node.ui.theme.LocalBloomColors
-import com.arteam.node.ui.theme.LocalReadingSizeSp
-import com.arteam.node.ui.theme.LocalSemanticColors
-import kotlinx.coroutines.delay
 import com.arteam.node.logic.markdown.AlertKind
 import com.arteam.node.logic.markdown.MarkdownParser
 import com.arteam.node.logic.markdown.MdBlock
 import com.arteam.node.logic.markdown.MdInline
 import com.arteam.node.logic.markdown.SyntaxHighlighter
 import com.arteam.node.logic.markdown.TableAlign
+import com.arteam.node.ui.theme.BloomEase
+import com.arteam.node.ui.theme.LocalBloomColors
+import com.arteam.node.ui.theme.LocalReadingSizeSp
+import com.arteam.node.ui.theme.LocalSemanticColors
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun MarkdownView(
@@ -106,13 +115,15 @@ internal fun MarkdownView(
     imageLoader: ImageLoader? = null,
     onOpenFile: ((String) -> Unit)? = null,
     onDownloadUrl: ((String, String?) -> Unit)? = null,
+    onHoldCopy: ((String) -> Unit)? = null,
     selectable: Boolean = true,
+    inToolCall: Boolean = false,
 ) {
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
     val content: @Composable () -> Unit = {
         Column(
             modifier = modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (inToolCall) 6.dp else 9.dp),
         ) {
             blocks.forEach { block ->
                 MarkdownBlockView(
@@ -120,6 +131,8 @@ internal fun MarkdownView(
                     imageLoader = imageLoader,
                     onOpenFile = onOpenFile,
                     onDownloadUrl = onDownloadUrl,
+                    onHoldCopy = onHoldCopy,
+                    inToolCall = inToolCall,
                 )
             }
         }
@@ -133,13 +146,16 @@ private fun MarkdownBlockView(
     imageLoader: ImageLoader?,
     onOpenFile: ((String) -> Unit)?,
     onDownloadUrl: ((String, String?) -> Unit)?,
+    onHoldCopy: ((String) -> Unit)?,
+    inToolCall: Boolean,
 ) {
     val context = LocalContext.current
+    val bloom = LocalBloomColors.current
     when (block) {
         is MdBlock.Heading -> {
             val style = when (block.level) {
-                1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
+                2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
                 3 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                 4 -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                 else -> MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
@@ -148,12 +164,12 @@ private fun MarkdownBlockView(
                 Text(
                     text = buildInlineText(block.inlines, onOpenFile, context),
                     style = style,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = bloom.ink,
                 )
                 if (block.level <= 2) {
                     HorizontalDivider(
-                        modifier = Modifier.padding(top = 4.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(top = 5.dp),
+                        color = bloom.rule.copy(alpha = 0.7f),
                     )
                 }
             }
@@ -165,20 +181,21 @@ private fun MarkdownBlockView(
             } else {
                 Text(
                     text = buildInlineText(block.inlines, onOpenFile, context),
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = (LocalReadingSizeSp.current * 1.62f).sp),
                     color = LocalContentColor.current,
                 )
             }
         }
-        is MdBlock.CodeBlock -> CodeBlockCard(block)
-        is MdBlock.MathBlock -> MathBlockCard(block.latex)
-        is MdBlock.BlockQuote -> BlockQuoteCard(block, imageLoader, onOpenFile, onDownloadUrl)
-        is MdBlock.ListBlock -> ListBlockView(block, imageLoader, onOpenFile, onDownloadUrl)
+        is MdBlock.CodeBlock -> BloomCodeBlockCard(block, inToolCall = inToolCall, onHoldCopy = onHoldCopy)
+        is MdBlock.MathBlock -> MathBlockCard(block.latex, onHoldCopy = onHoldCopy)
+        is MdBlock.BlockQuote -> BlockQuoteCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
+        is MdBlock.ListBlock -> ListBlockView(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
         is MdBlock.Table -> TableCard(block, onOpenFile)
+        is MdBlock.Details -> DetailsBlockCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
         is MdBlock.StandaloneImage -> MarkdownImageCard(block.alt, block.url, imageLoader, onDownloadUrl)
         MdBlock.ThematicBreak -> HorizontalDivider(
             modifier = Modifier.padding(vertical = 4.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
+            color = bloom.rule,
         )
     }
 }
@@ -189,19 +206,19 @@ private fun buildInlineText(
     onOpenFile: ((String) -> Unit)?,
     context: Context,
 ): AnnotatedString {
-    val primary = MaterialTheme.colorScheme.primary
-    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     val readingSize = LocalReadingSizeSp.current
-    return remember(inlines, primary, onSurfaceVariant, semantic, readingSize, onOpenFile) {
+    val inlineCodeBg = remember(bloom) { bloom.mix(bloom.accent, bloom.soft, 0.12f) }
+    return remember(inlines, bloom, semantic, readingSize, onOpenFile, inlineCodeBg) {
         buildAnnotatedString {
             appendInlines(
                 inlines = inlines,
-                primary = primary,
-                inlineCodeBg = semantic.inlineCodeBackground,
-                inlineCodeFg = primary,
+                accent = bloom.accent,
+                strong = bloom.strong,
+                inlineCodeBg = inlineCodeBg,
                 mathFg = semantic.importantAccent,
-                muted = onSurfaceVariant,
+                muted = bloom.dim,
                 codeFontSp = (readingSize * 0.88f),
                 onOpenFile = onOpenFile,
                 onOpenUrl = { url -> openExternalUrl(context, url) },
@@ -212,9 +229,9 @@ private fun buildInlineText(
 
 private fun AnnotatedString.Builder.appendInlines(
     inlines: List<MdInline>,
-    primary: Color,
+    accent: Color,
+    strong: Color,
     inlineCodeBg: Color,
-    inlineCodeFg: Color,
     mathFg: Color,
     muted: Color,
     codeFontSp: Float,
@@ -225,21 +242,22 @@ private fun AnnotatedString.Builder.appendInlines(
         when (node) {
             is MdInline.Text -> append(node.text)
             is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                appendInlines(node.children, primary, inlineCodeBg, inlineCodeFg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
             }
             is MdInline.Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendInlines(node.children, primary, inlineCodeBg, inlineCodeFg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
             }
             is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = muted)) {
-                appendInlines(node.children, primary, inlineCodeBg, inlineCodeFg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
             }
             is MdInline.Code -> {
+                val isFileRef = node.fileRef != null && onOpenFile != null
                 val style = SpanStyle(
                     fontFamily = FontFamily.Monospace,
                     fontSize = codeFontSp.sp,
                     background = inlineCodeBg,
-                    color = if (node.fileRef != null && onOpenFile != null) inlineCodeFg else Color.Unspecified,
-                    textDecoration = if (node.fileRef != null && onOpenFile != null) TextDecoration.Underline else TextDecoration.None,
+                    color = if (isFileRef) strong else Color.Unspecified,
+                    textDecoration = if (isFileRef) TextDecoration.Underline else TextDecoration.None,
                 )
                 val ref = node.fileRef
                 if (ref != null && onOpenFile != null) {
@@ -263,7 +281,7 @@ private fun AnnotatedString.Builder.appendInlines(
                 ),
             ) { append(" ${node.latex} ") }
             is MdInline.Link -> {
-                val style = SpanStyle(color = primary, textDecoration = TextDecoration.Underline)
+                val style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
                 val fileRef = node.fileRef
                 when {
                     fileRef != null && onOpenFile != null -> {
@@ -274,7 +292,7 @@ private fun AnnotatedString.Builder.appendInlines(
                                 linkInteractionListener = { onOpenFile(fileRef) },
                             ),
                         ) {
-                            appendInlines(node.children, primary, inlineCodeBg, inlineCodeFg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                            appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
                         }
                     }
                     node.url.startsWith("http://", ignoreCase = true) || node.url.startsWith("https://", ignoreCase = true) -> {
@@ -285,17 +303,17 @@ private fun AnnotatedString.Builder.appendInlines(
                                 linkInteractionListener = { onOpenUrl(node.url) },
                             ),
                         ) {
-                            appendInlines(node.children, primary, inlineCodeBg, inlineCodeFg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                            appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
                         }
                     }
                     else -> withStyle(style) {
-                        appendInlines(node.children, primary, inlineCodeBg, inlineCodeFg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                        appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
                     }
                 }
             }
             is MdInline.Image -> {
                 withStyle(SpanStyle(color = muted, fontStyle = FontStyle.Italic)) {
-                    append("[图片: ${node.alt.ifBlank { node.url }}]")
+                    append("[Image: ${node.alt.ifBlank { node.url }}]")
                 }
             }
             MdInline.HardBreak -> append('\n')
@@ -303,15 +321,38 @@ private fun AnnotatedString.Builder.appendInlines(
     }
 }
 
+/**
+ * Exact Web Bloom `.code-block` (`styles.css:727-761`):
+ * - `20dp` radius (`14dp` inside tool calls), `--soft` background, zero border
+ * - Exact Bloom light (`#873b92/#194da8/#00695b/#9e3f17/#626679` + `--ink`) & `github-dark` palettes
+ * - Floating top-right `--pane` `Copy`/`Copied` pill (`16dp` radius) + long-press hold-copy with 0.98f bounce
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CodeBlockCard(block: MdBlock.CodeBlock) {
+internal fun BloomCodeBlockCard(
+    block: MdBlock.CodeBlock,
+    inToolCall: Boolean = false,
+    onHoldCopy: ((String) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val bloom = LocalBloomColors.current
-    val semantic = LocalSemanticColors.current
+    val haptic = LocalHapticFeedback.current
     val readingSize = LocalReadingSizeSp.current
     var copied by remember { mutableStateOf(false) }
-    val highlighted = remember(block.code, block.language, semantic.isDark) {
-        SyntaxHighlighter.highlight(block.code, block.language, semantic.isDark)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.985f else 1f,
+        animationSpec = if (pressed) tween(90) else tween(320, easing = BloomEase),
+        label = "codeHoldScale",
+    )
+    val highlighted = remember(block.code, block.language, bloom.isDark, bloom.ink) {
+        SyntaxHighlighter.highlight(
+            code = block.code,
+            language = block.language,
+            isDark = bloom.isDark,
+            plainColor = if (bloom.isDark) null else bloom.ink,
+        )
     }
 
     LaunchedEffect(copied) {
@@ -321,103 +362,127 @@ private fun CodeBlockCard(block: MdBlock.CodeBlock) {
         }
     }
 
+    val radius = if (inToolCall) 14.dp else 20.dp
+    val shape = RoundedCornerShape(radius)
+    val copyAction: () -> Unit = {
+        copyToClipboard(context, "Code", block.code)
+        copied = true
+        onHoldCopy?.invoke("Copied")
+    }
+
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = {},
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    copyAction()
+                },
+            ),
+        shape = shape,
         color = bloom.soft,
     ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = block.language.ifBlank { "text" }.lowercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = bloom.mute,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!block.closed) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(12.dp).padding(end = 6.dp),
-                        strokeWidth = 1.6.dp,
-                        color = bloom.accent,
-                    )
-                }
-                Surface(
-                    onClick = {
-                        copyToClipboard(context, "代码", block.code)
-                        copied = true
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (copied) bloom.sel else bloom.pane,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = if (copied) "已复制" else "复制代码",
-                            tint = if (copied) bloom.selink else bloom.dim,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            if (copied) "已复制" else "复制",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (copied) bloom.selink else bloom.dim,
-                        )
-                    }
-                }
-            }
+        Box(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
+                    .padding(
+                        start = 14.dp,
+                        end = if (inToolCall) 14.dp else 66.dp,
+                        top = if (block.language.isNotBlank() && !inToolCall) 26.dp else 11.dp,
+                        bottom = 12.dp,
+                    ),
             ) {
                 Text(
                     text = highlighted,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = (readingSize * 0.84f).sp,
-                    lineHeight = (readingSize * 1.32f).sp,
+                    fontSize = (readingSize * 0.85f).sp,
+                    lineHeight = (readingSize * 1.42f).sp,
                     softWrap = false,
                 )
+            }
+
+            if (block.language.isNotBlank() && !inToolCall) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 14.dp, top = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = block.language.lowercase(),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = bloom.mute,
+                        maxLines = 1,
+                    )
+                    if (!block.closed) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(10.dp),
+                            strokeWidth = 1.5.dp,
+                            color = bloom.accent,
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                onClick = copyAction,
+                shape = RoundedCornerShape(16.dp),
+                color = if (copied) bloom.sel else bloom.pane,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .height(34.dp),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (copied) bloom.selink else bloom.strong,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun MathBlockCard(latex: String) {
+private fun MathBlockCard(latex: String, onHoldCopy: ((String) -> Unit)?) {
     val context = LocalContext.current
+    val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, semantic.importantAccent.copy(alpha = 0.3f), MaterialTheme.shapes.small),
-        shape = MaterialTheme.shapes.small,
-        color = semantic.importantBg.copy(alpha = 0.55f),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = bloom.mix(semantic.importantAccent, bloom.pane, 0.08f),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                Icons.Rounded.Functions,
-                contentDescription = "公式",
-                tint = semantic.importantAccent,
-                modifier = Modifier.size(18.dp),
+            Text(
+                text = "∑",
+                fontFamily = FontFamily.Serif,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = semantic.importantAccent,
             )
-            Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -427,18 +492,25 @@ private fun MathBlockCard(latex: String) {
                     text = latex,
                     fontFamily = FontFamily.Serif,
                     fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = bloom.ink,
                     softWrap = false,
                 )
             }
-            IconButton(
+            Surface(
                 onClick = {
-                    copyToClipboard(context, "LaTeX 公式", latex)
-                    Toast.makeText(context, "已复制 LaTeX", Toast.LENGTH_SHORT).show()
+                    copyToClipboard(context, "LaTeX", latex)
+                    onHoldCopy?.invoke("Copied LaTeX") ?: Toast.makeText(context, "Copied LaTeX", Toast.LENGTH_SHORT).show()
                 },
-                modifier = Modifier.size(32.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = bloom.pane,
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = "复制公式", modifier = Modifier.size(15.dp))
+                Text(
+                    text = "Copy",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = bloom.strong,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
             }
         }
     }
@@ -450,39 +522,41 @@ private fun BlockQuoteCard(
     imageLoader: ImageLoader?,
     onOpenFile: ((String) -> Unit)?,
     onDownloadUrl: ((String, String?) -> Unit)?,
+    onHoldCopy: ((String) -> Unit)?,
+    inToolCall: Boolean,
 ) {
+    val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
-    val (accent, bg, icon) = when (block.alert) {
-        AlertKind.NOTE -> Triple(semantic.noteAccent, semantic.noteBg, Icons.Rounded.Info)
-        AlertKind.TIP -> Triple(semantic.tipAccent, semantic.tipBg, Icons.Rounded.Lightbulb)
-        AlertKind.IMPORTANT -> Triple(semantic.importantAccent, semantic.importantBg, Icons.Rounded.PriorityHigh)
-        AlertKind.WARNING -> Triple(semantic.warningAccent, semantic.warningBg, Icons.Rounded.WarningAmber)
-        AlertKind.CAUTION -> Triple(semantic.cautionAccent, semantic.cautionBg, Icons.Rounded.ErrorOutline)
-        null -> Triple(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f), null)
+    val (accent, bg, iconName) = when (block.alert) {
+        AlertKind.NOTE -> Triple(bloom.accent, bloom.mix(bloom.accent, bloom.pane, 0.09f), "info")
+        AlertKind.TIP -> Triple(bloom.ok, bloom.mix(bloom.ok, bloom.pane, 0.09f), "mark")
+        AlertKind.IMPORTANT -> Triple(semantic.importantAccent, bloom.mix(semantic.importantAccent, bloom.pane, 0.09f), "info")
+        AlertKind.WARNING -> Triple(semantic.warningAccent, bloom.mix(semantic.warningAccent, bloom.pane, 0.10f), "warning")
+        AlertKind.CAUTION -> Triple(bloom.error, bloom.mix(bloom.error, bloom.pane, 0.11f), "error")
+        null -> Triple(bloom.strong.copy(alpha = 0.65f), bloom.soft, null)
     }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 12.dp, bottomEnd = 12.dp),
+        shape = RoundedCornerShape(18.dp),
         color = bg,
     ) {
-        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+        Row(modifier = Modifier.height(IntrinsicSize.Min).padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 12.dp)) {
             Box(
                 modifier = Modifier
-                    .width(4.dp)
+                    .width(3.5.dp)
                     .fillMaxHeight()
+                    .clip(CircleShape)
                     .background(accent),
             )
+            Spacer(Modifier.width(10.dp))
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (block.alert != null && icon != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
+                if (block.alert != null && iconName != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BloomArtIcon(iconName, size = 16.dp, tint = accent)
                         Text(
                             text = block.alert.label,
                             style = MaterialTheme.typography.labelLarge,
@@ -492,9 +566,42 @@ private fun BlockQuoteCard(
                     }
                 }
                 block.blocks.forEach { inner ->
-                    MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl)
+                    MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
                 }
             }
+        }
+    }
+}
+
+/**
+ * Exact Bloom Circular Task Checkbox (`styles.css:1061-1081`):
+ * Unchecked = 2dp `--mute` ring; Checked = solid `--accent` circle with `--on` checkmark.
+ */
+@Composable
+private fun BloomCircleCheckbox(checked: Boolean, modifier: Modifier = Modifier) {
+    val bloom = LocalBloomColors.current
+    Canvas(modifier = modifier.size(18.dp)) {
+        val r = size.minDimension / 2f
+        val center = Offset(size.width / 2f, size.height / 2f)
+        if (checked) {
+            drawCircle(color = bloom.accent, radius = r, center = center)
+            val check = Path().apply {
+                moveTo(size.width * 0.25f, size.height * 0.51f)
+                lineTo(size.width * 0.43f, size.height * 0.69f)
+                lineTo(size.width * 0.76f, size.height * 0.33f)
+            }
+            drawPath(
+                path = check,
+                color = bloom.on,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        } else {
+            drawCircle(
+                color = bloom.mute,
+                radius = r - 1.dp.toPx(),
+                center = center,
+                style = Stroke(width = 1.9.dp.toPx()),
+            )
         }
     }
 }
@@ -505,8 +612,11 @@ private fun ListBlockView(
     imageLoader: ImageLoader?,
     onOpenFile: ((String) -> Unit)?,
     onDownloadUrl: ((String, String?) -> Unit)?,
+    onHoldCopy: ((String) -> Unit)?,
+    inToolCall: Boolean,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val bloom = LocalBloomColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         block.items.forEachIndexed { idx, item ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -514,17 +624,17 @@ private fun ListBlockView(
             ) {
                 when {
                     item.checked != null -> {
-                        Checkbox(
+                        BloomCircleCheckbox(
                             checked = item.checked,
-                            onCheckedChange = null,
-                            modifier = Modifier.padding(end = 6.dp, top = 2.dp).size(20.dp),
+                            modifier = Modifier.padding(end = 9.dp, top = 3.dp),
                         )
                     }
                     block.ordered -> {
                         Text(
                             text = "${item.number ?: (block.startNumber + idx)}.",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                            color = bloom.dim,
                             modifier = Modifier.widthIn(min = 24.dp).padding(end = 6.dp),
                         )
                     }
@@ -532,9 +642,9 @@ private fun ListBlockView(
                         Text(
                             text = "•",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = bloom.accent,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.widthIn(min = 18.dp).padding(end = 6.dp),
+                            modifier = Modifier.widthIn(min = 16.dp).padding(end = 6.dp),
                         )
                     }
                 }
@@ -543,7 +653,64 @@ private fun ListBlockView(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     item.children.forEach { child ->
-                        MarkdownBlockView(child, imageLoader, onOpenFile, onDownloadUrl)
+                        MarkdownBlockView(child, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailsBlockCard(
+    block: MdBlock.Details,
+    imageLoader: ImageLoader?,
+    onOpenFile: ((String) -> Unit)?,
+    onDownloadUrl: ((String, String?) -> Unit)?,
+    onHoldCopy: ((String) -> Unit)?,
+    inToolCall: Boolean,
+) {
+    val bloom = LocalBloomColors.current
+    var open by remember(block.summary, block.defaultOpen) { mutableStateOf(block.defaultOpen) }
+    val rot by animateFloatAsState(
+        targetValue = if (open) 180f else 0f,
+        animationSpec = tween(240, easing = BloomEase),
+        label = "detailsChevron",
+    )
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = bloom.soft,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { open = !open }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = block.summary,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = bloom.strong,
+                    modifier = Modifier.weight(1f),
+                )
+                BloomArtIcon("expand_more", size = 16.dp, tint = bloom.dim, modifier = Modifier.rotate(rot))
+            }
+            AnimatedVisibility(
+                visible = open,
+                enter = expandVertically(tween(240, easing = BloomEase)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    block.blocks.forEach { inner ->
+                        MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
                     }
                 }
             }
@@ -554,23 +721,22 @@ private fun ListBlockView(
 @Composable
 private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
     val context = LocalContext.current
-    val outline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-    val headerBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val stripeBg = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
+    val bloom = LocalBloomColors.current
+    val stripeBg = remember(bloom) { bloom.mix(bloom.soft, bloom.pane, 0.45f) }
     val colCount = block.headers.size
     if (colCount == 0) return
 
+    val shape = RoundedCornerShape(18.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, outline, MaterialTheme.shapes.small),
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            .border(1.dp, bloom.rule.copy(alpha = 0.7f), shape),
+        shape = shape,
+        color = bloom.pane,
     ) {
         Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
             Column {
-                // Header
-                Row(modifier = Modifier.background(headerBg)) {
+                Row(modifier = Modifier.background(bloom.soft)) {
                     for (c in 0 until colCount) {
                         val align = when (block.alignments.getOrNull(c) ?: TableAlign.START) {
                             TableAlign.START -> TextAlign.Start
@@ -586,14 +752,13 @@ private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
                                 text = buildInlineText(block.headers[c], onOpenFile, context),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = bloom.ink,
                                 textAlign = align,
                             )
                         }
                     }
                 }
-                HorizontalDivider(color = outline)
-                // Rows
+                HorizontalDivider(color = bloom.rule.copy(alpha = 0.8f))
                 block.rows.forEachIndexed { rowIndex, row ->
                     Row(modifier = Modifier.background(if (rowIndex % 2 == 1) stripeBg else Color.Transparent)) {
                         for (c in 0 until colCount) {
@@ -610,14 +775,14 @@ private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
                                 Text(
                                     text = buildInlineText(row.getOrElse(c) { emptyList() }, onOpenFile, context),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = bloom.ink,
                                     textAlign = align,
                                 )
                             }
                         }
                     }
                     if (rowIndex < block.rows.lastIndex) {
-                        HorizontalDivider(color = outline.copy(alpha = 0.5f))
+                        HorizontalDivider(color = bloom.rule.copy(alpha = 0.45f))
                     }
                 }
             }
@@ -632,6 +797,7 @@ internal fun MarkdownImageCard(
     imageLoader: ImageLoader?,
     onDownloadUrl: ((String, String?) -> Unit)?,
 ) {
+    val bloom = LocalBloomColors.current
     var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(url) { mutableStateOf(imageLoader != null) }
     var zoomed by remember { mutableStateOf(false) }
@@ -644,12 +810,13 @@ internal fun MarkdownImageCard(
         }
     }
 
+    val shape = RoundedCornerShape(18.dp)
     Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = shape,
+        color = bloom.soft,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
+            .clip(shape)
             .clickable(enabled = bitmap != null) { zoomed = true },
     ) {
         when {
@@ -657,46 +824,52 @@ internal fun MarkdownImageCard(
                 Box {
                     Image(
                         bitmap = bitmap!!.asImageBitmap(),
-                        contentDescription = alt.ifBlank { "图片" },
+                        contentDescription = alt.ifBlank { "Image" },
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 360.dp),
                     )
                     if (onDownloadUrl != null && imageLoader != null) {
-                        FilledTonalIconButton(
+                        Surface(
                             onClick = { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) },
+                            shape = CircleShape,
+                            color = bloom.pane.copy(alpha = 0.88f),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(8.dp)
-                                .size(34.dp),
+                                .size(36.dp),
                         ) {
-                            Icon(Icons.Rounded.Download, contentDescription = "保存到下载", modifier = Modifier.size(18.dp))
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Download, contentDescription = "Save to Downloads", tint = bloom.ink, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
             }
             loading -> {
                 Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = bloom.accent, modifier = Modifier.size(24.dp))
                 }
             }
             else -> {
                 Row(
                     modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    BloomArtIcon("attach", size = 18.dp, tint = bloom.dim)
                     Text(
                         text = alt.ifBlank { url },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = bloom.dim,
                         modifier = Modifier.weight(1f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (onDownloadUrl != null && imageLoader != null) {
                         IconButton(onClick = { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) }) {
-                            Icon(Icons.Rounded.Download, contentDescription = "下载图片", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Download, contentDescription = "Download image", tint = bloom.strong)
                         }
                     }
                 }
@@ -707,7 +880,7 @@ internal fun MarkdownImageCard(
     if (zoomed && bitmap != null) {
         ImageLightboxDialog(
             bitmap = bitmap!!,
-            title = alt.ifBlank { "图片预览" },
+            title = alt.ifBlank { "Image preview" },
             onDownload = if (onDownloadUrl != null && imageLoader != null) {
                 { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) }
             } else null,
@@ -761,7 +934,7 @@ internal fun ImageLightboxDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                    BloomArtIcon("close", size = 22.dp, tint = Color.White)
                 }
                 Text(
                     text = title,
@@ -773,7 +946,7 @@ internal fun ImageLightboxDialog(
                 )
                 if (onDownload != null) {
                     IconButton(onClick = onDownload) {
-                        Icon(Icons.Rounded.Download, contentDescription = "下载", tint = Color.White)
+                        Icon(Icons.Rounded.Download, contentDescription = "Download", tint = Color.White)
                     }
                 }
             }
@@ -792,6 +965,6 @@ internal fun openExternalUrl(context: Context, url: String) {
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
     }.onFailure {
-        Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
     }
 }

@@ -2,7 +2,6 @@ package com.arteam.node.ui.screens.chat.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,17 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Forward
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -43,12 +36,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.arteam.node.data.model.AgentInfo
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.data.model.ChatMessage
 import com.arteam.node.data.model.WorkspaceInfo
+import com.arteam.node.ui.components.BloomArtIcon
 import com.arteam.node.ui.components.BloomModelMeter
 import com.arteam.node.ui.components.BloomSprite
 import com.arteam.node.ui.components.resolveBloomPhase
@@ -93,13 +89,13 @@ internal fun MessageActionSheet(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 BloomSheetActionRow(
                     shape = bloomSplicedShape(0, 2, outer = 22.dp, inner = 5.dp),
-                    icon = Icons.Rounded.ContentCopy,
+                    iconName = "checklist",
                     label = "复制 Markdown 原文",
                     onClick = { onCopy(); onDismiss() },
                 )
                 BloomSheetActionRow(
                     shape = bloomSplicedShape(1, 2, outer = 22.dp, inner = 5.dp),
-                    icon = Icons.Rounded.FormatQuote,
+                    iconName = "reply",
                     label = "引用并回复",
                     onClick = { onQuote(); onDismiss() },
                 )
@@ -130,7 +126,7 @@ internal fun MessageActionSheet(
                                     Text(ag.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = bloom.ink)
                                     Text(ag.model.substringAfterLast('/'), style = MaterialTheme.typography.labelSmall, color = bloom.dim)
                                 }
-                                Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null, tint = bloom.dim, modifier = Modifier.size(18.dp))
+                                BloomArtIcon("send", size = 18.dp, tint = bloom.dim)
                             }
                         }
                     }
@@ -143,7 +139,7 @@ internal fun MessageActionSheet(
 @Composable
 private fun BloomSheetActionRow(
     shape: RoundedCornerShape,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconName: String,
     label: String,
     onClick: () -> Unit,
 ) {
@@ -159,17 +155,25 @@ private fun BloomSheetActionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(icon, contentDescription = null, tint = bloom.accent, modifier = Modifier.size(20.dp))
+            BloomArtIcon(iconName, size = 20.dp, tint = bloom.accent)
             Text(label, style = MaterialTheme.typography.bodyLarge, color = bloom.ink)
         }
     }
 }
 
+/**
+ * Full Bloom `AgentPopover` bottom sheet (`agents.css`):
+ * Shows every agent with live `BloomSprite`, `BloomModelMeter`, **Filter by `@agent`**,
+ * **Message `@agent`**, Clear context, Cancel wakeup, Remove, and Add Agent.
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ManageAgentsSheet(
     workspace: WorkspaceInfo,
     state: CenterUiState,
+    filteredAgentId: String? = null,
+    onFilterAgent: (String?) -> Unit = {},
+    onMessageAgent: (AgentInfo) -> Unit = {},
     onAddAgent: (name: String, model: String, avatar: String, color: String, effort: String?) -> Unit,
     onRemoveAgent: (String) -> Unit,
     onClearContext: (String) -> Unit,
@@ -196,7 +200,7 @@ internal fun ManageAgentsSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "会话 Agents (${workspace.agents.size})",
+                    text = "Agents (${workspace.agents.size})",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = bloom.ink,
@@ -211,9 +215,9 @@ internal fun ManageAgentsSheet(
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = if (adding) bloom.selink else bloom.accent, modifier = Modifier.size(16.dp))
+                            BloomArtIcon("add", size = 16.dp, tint = if (adding) bloom.selink else bloom.accent)
                             Text(if (adding) "收起" else "添加", style = MaterialTheme.typography.labelLarge, color = if (adding) bloom.selink else bloom.accent)
                         }
                     }
@@ -223,42 +227,103 @@ internal fun ManageAgentsSheet(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 workspace.agents.forEachIndexed { idx, ag ->
                     val shape = bloomSplicedShape(idx, workspace.agents.size, outer = 22.dp, inner = 5.dp)
+                    val isFiltered = filteredAgentId == ag.id
                     Surface(shape = shape, color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            BloomSprite(
-                                agentName = ag.name,
-                                avatar = ag.avatar,
-                                phase = resolveBloomPhase(ag),
-                                size = 34.dp,
-                            )
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = ag.name + if (ag.isDefault) " · 默认" else "",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = bloom.ink,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                BloomSprite(
+                                    agentName = ag.name,
+                                    avatar = ag.avatar,
+                                    phase = resolveBloomPhase(ag),
+                                    size = 36.dp,
                                 )
-                                BloomModelMeter(
-                                    model = ag.model + (ag.effort?.let { " · $it" } ?: ""),
-                                    contextUsed = ag.context?.tokens,
-                                    contextWindow = ag.context?.window,
-                                )
-                            }
-                            ag.wake?.let {
-                                TextButton(onClick = { onCancelWakeup(ag.id) }) {
-                                    Text("取消唤醒", style = MaterialTheme.typography.labelSmall, color = bloom.accent)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = ag.name + if (ag.isDefault) " · 默认" else "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = bloom.ink,
+                                    )
+                                    BloomModelMeter(
+                                        model = ag.model + (ag.effort?.let { " · $it" } ?: ""),
+                                        contextUsed = ag.context?.tokens,
+                                        contextWindow = ag.context?.window,
+                                    )
+                                }
+                                if (!ag.isDefault && workspace.agents.size > 1) {
+                                    IconButton(onClick = { onRemoveAgent(ag.id) }, modifier = Modifier.size(32.dp)) {
+                                        BloomArtIcon("delete", size = 18.dp, tint = bloom.error)
+                                    }
                                 }
                             }
-                            TextButton(onClick = { onClearContext(ag.id) }) {
-                                Text("清上下文", style = MaterialTheme.typography.labelSmall, color = bloom.dim)
-                            }
-                            if (!ag.isDefault && workspace.agents.size > 1) {
-                                IconButton(onClick = { onRemoveAgent(ag.id) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "移除", tint = bloom.error, modifier = Modifier.size(18.dp))
+
+                            // Per-agent Bloom action pills: Filter, Message @agent, Clear context, Cancel wakeup
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (workspace.agents.size > 1) {
+                                    Surface(
+                                        onClick = {
+                                            onFilterAgent(if (isFiltered) null else ag.id)
+                                            onDismiss()
+                                        },
+                                        shape = CircleShape,
+                                        color = if (isFiltered) bloom.sel else bloom.soft,
+                                    ) {
+                                        Text(
+                                            text = if (isFiltered) "显示全部" else "只看 @${ag.name}",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isFiltered) bloom.selink else bloom.ink,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            onMessageAgent(ag)
+                                            onDismiss()
+                                        },
+                                        shape = CircleShape,
+                                        color = bloom.soft,
+                                    ) {
+                                        Text(
+                                            text = "发给 @${ag.name}",
+                                            fontSize = 11.5.sp,
+                                            color = bloom.accent,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = { onClearContext(ag.id) },
+                                    shape = CircleShape,
+                                    color = bloom.soft,
+                                ) {
+                                    Text(
+                                        text = "清上下文",
+                                        fontSize = 11.5.sp,
+                                        color = bloom.dim,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                    )
+                                }
+                                ag.wake?.let {
+                                    Surface(
+                                        onClick = { onCancelWakeup(ag.id) },
+                                        shape = CircleShape,
+                                        color = bloom.soft,
+                                    ) {
+                                        Text(
+                                            text = "取消唤醒",
+                                            fontSize = 11.5.sp,
+                                            color = bloom.warning,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -295,6 +360,56 @@ internal fun ManageAgentsSheet(
                         ) { Text("添加到会话") }
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun UpgradeConversationSheet(
+    currentName: String,
+    onUpgrade: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val bloom = LocalBloomColors.current
+    var projectName by remember(currentName) { mutableStateOf(currentName) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = bloom.soft,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BloomSheetDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("升级为项目", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
+            Text("将该独立对话升级为完整项目，自动拥有任务看板与多 Worker 协作。", style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+            Surface(shape = RoundedCornerShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+                    if (projectName.isEmpty()) Text("项目名称", style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                    BasicTextField(
+                        value = projectName,
+                        onValueChange = { projectName = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink),
+                        cursorBrush = SolidColor(bloom.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(onClick = onDismiss, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(46.dp)) {
+                    Box(contentAlignment = Alignment.Center) { Text("取消", color = bloom.dim) }
+                }
+                Button(
+                    enabled = projectName.isNotBlank(),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
+                    onClick = { onUpgrade(projectName.trim()); onDismiss() },
+                    modifier = Modifier.weight(1.3f).height(46.dp),
+                ) { Text("升级为项目", fontWeight = FontWeight.SemiBold) }
             }
         }
     }

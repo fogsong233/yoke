@@ -74,6 +74,7 @@ import com.arteam.node.ui.screens.main.MainViewModel
 import com.arteam.node.ui.screens.chat.ChatScreen
 import com.arteam.node.ui.screens.drawer.WorkspaceDrawerSheet
 import com.arteam.node.ui.screens.board.BoardScreen
+import com.arteam.node.ui.components.BloomLookSheet
 import com.arteam.node.ui.components.CenterLoginScreen
 import com.arteam.node.ui.screens.downloads.DownloadsScreen
 import com.arteam.node.ui.screens.files.FilesScreen
@@ -238,6 +239,8 @@ internal class MainActivity : ComponentActivity() {
                             )
                         }
                         else -> {
+                            var showLookSheet by remember { mutableStateOf(false) }
+                            var highlightMessageId by remember { mutableStateOf<String?>(null) }
                             ModalNavigationDrawer(
                                 drawerState = drawerState,
                                 gesturesEnabled = route == MainRoute.Chat,
@@ -250,6 +253,11 @@ internal class MainActivity : ComponentActivity() {
                                             viewModel.selectWorkspace(id)
                                             scope.launch { drawerState.close() }
                                         },
+                                        onJumpToMessage = { wsId, msgId ->
+                                            viewModel.selectWorkspace(wsId)
+                                            highlightMessageId = msgId
+                                            scope.launch { drawerState.close() }
+                                        },
                                         onNewChat = { projectId ->
                                             viewModel.openNewChat(projectId)
                                             scope.launch { drawerState.close() }
@@ -258,8 +266,15 @@ internal class MainActivity : ComponentActivity() {
                                             viewModel.openNewProject()
                                             scope.launch { drawerState.close() }
                                         },
+                                        onSearchServer = centerClient::searchServer,
                                         onOpenSearch = {
                                             viewModel.openSearch()
+                                            scope.launch { drawerState.close() }
+                                        },
+                                        onOpenAppearance = {
+                                            showLookSheet = true
+                                        },
+                                        onCloseDrawer = {
                                             scope.launch { drawerState.close() }
                                         },
                                         onOpenSurfaces = {
@@ -279,6 +294,14 @@ internal class MainActivity : ComponentActivity() {
                                             scope.launch { drawerState.close() }
                                         },
                                         onPurgeArchived = { centerClient.purgeArchived(it) },
+                                        onRenameProject = centerClient::renameProject,
+                                        onArchiveProject = centerClient::archiveProject,
+                                        onDeleteProject = centerClient::deleteProject,
+                                        onArchiveWorkspace = centerClient::archiveWorkspace,
+                                        onRestoreWorkspace = centerClient::unarchiveWorkspace,
+                                        onDeleteWorkspace = centerClient::deleteWorkspace,
+                                        onSetReporting = centerClient::setReporting,
+                                        onSetDefaultAccount = { acc -> centerClient.setDefaultAccount(acc) },
                                     )
                                 },
                             ) {
@@ -300,6 +323,8 @@ internal class MainActivity : ComponentActivity() {
                                                     prefs = prefs,
                                                     imageLoader = imageLoader,
                                                     draftText = draftText,
+                                                    highlightMessageId = highlightMessageId,
+                                                    onClearHighlight = { highlightMessageId = null },
                                                     onDraftChange = { next ->
                                                         draftText = next
                                                         viewModel.saveDraft(activeWorkspaceId, next)
@@ -307,13 +332,18 @@ internal class MainActivity : ComponentActivity() {
                                                     onOpenDrawer = { scope.launch { drawerState.open() } },
                                                     onOpenSearch = viewModel::openSearch,
                                                     onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
-                                                    onOpenFiles = { wsId, path -> viewModel.navigate(MainRoute.Files(wsId, path)) },
+                                                    onOpenFiles = { wsId, path, tab -> viewModel.navigate(MainRoute.Files(wsId, path, tab)) },
+                                                    onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
+                                                    onOpenSurfaces = { viewModel.navigate(MainRoute.Surfaces) },
                                                     onOpenDownloads = { openSettings("downloads") },
                                                     onOpenSettings = { openSettings() },
                                                     onNewChat = { viewModel.openNewChat(null) },
                                                     onNewProject = viewModel::openNewProject,
                                                     onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
-                                                    onRefreshMessages = { wsId -> centerClient.loadMessages(wsId) },
+                                                    onRefreshMessages = { wsId ->
+                                                        if (!centerState.connected) centerClient.retryConnect()
+                                                        centerClient.loadMessages(wsId)
+                                                    },
                                                     onLoadMessageDetails = centerClient::loadMessageDetails,
                                                     onLoadSubagentEvents = centerClient::loadSubagentEvents,
                                                     onCancelSubagent = centerClient::cancelSubagent,
@@ -341,6 +371,8 @@ internal class MainActivity : ComponentActivity() {
                                                         if (ws.isArchived) centerClient.unarchiveWorkspace(ws.id)
                                                         else centerClient.archiveWorkspace(ws.id)
                                                     },
+                                                    onSetReporting = centerClient::setReporting,
+                                                    onPromoteTask = centerClient::promoteTask,
                                                     onDownloadUrl = { url, name ->
                                                         runCatching {
                                                             downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())
@@ -367,6 +399,7 @@ internal class MainActivity : ComponentActivity() {
                                                         FilesScreen(
                                                             workspace = ws,
                                                             initialPath = current.initialPath,
+                                                            initialTab = current.initialTab,
                                                             client = centerClient,
                                                             imageLoader = imageLoader,
                                                             onDownloadUrl = { url, name ->
@@ -389,6 +422,17 @@ internal class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 }
+                            }
+                            if (showLookSheet) {
+                                BloomLookSheet(
+                                    prefs = prefs,
+                                    onUpdatePrefs = { transform -> appearanceStore.update(transform) },
+                                    onOpenFullAppearanceSettings = {
+                                        scope.launch { drawerState.close() }
+                                        openSettings("appearance")
+                                    },
+                                    onDismiss = { showLookSheet = false },
+                                )
                             }
                         }
                     }

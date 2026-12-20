@@ -1,6 +1,8 @@
 package com.arteam.node.ui.screens.board
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,8 +13,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,12 +25,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Schedule
@@ -44,6 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,7 +58,9 @@ import com.arteam.node.data.model.IssueInfo
 import com.arteam.node.data.model.IssueModuleInfo
 import com.arteam.node.data.model.ObjectiveInfo
 import com.arteam.node.data.model.ProjectInfo
+import com.arteam.node.ui.components.BloomArtIcon
 import com.arteam.node.ui.components.MarkdownView
+import com.arteam.node.ui.theme.BloomEase
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.LocalSemanticColors
 import com.arteam.node.ui.theme.StatusPill
@@ -68,7 +75,29 @@ internal fun BoardScreen(
 ) {
     val bloom = LocalBloomColors.current
     var tab by remember { mutableIntStateOf(0) }
-    val activeObjectives = remember(project.objectives) { project.objectives.filter { !it.archived } }
+    var searchQuery by remember { mutableStateOf("") }
+    val needle = searchQuery.trim().lowercase()
+    val activeObjectives = remember(project.objectives, needle) {
+        project.objectives.filter { obj ->
+            !obj.archived && (needle.isEmpty() ||
+                obj.title.lowercase().contains(needle) ||
+                obj.id.lowercase().contains(needle) ||
+                obj.goal.lowercase().contains(needle) ||
+                obj.tasks.any { it.text.lowercase().contains(needle) })
+        }
+    }
+    val filteredModules = remember(issueModules, needle) {
+        if (needle.isEmpty()) issueModules
+        else issueModules.filter { mod ->
+            mod.title.lowercase().contains(needle) ||
+                mod.id.lowercase().contains(needle) ||
+                mod.issues.any { it.text.lowercase().contains(needle) || it.id.lowercase().contains(needle) } ||
+                mod.groups.any { g ->
+                    g.title.lowercase().contains(needle) ||
+                        g.issues.any { it.text.lowercase().contains(needle) || it.id.lowercase().contains(needle) }
+                }
+        }
+    }
     val openIssueCount = remember(issueModules) {
         issueModules.sumOf { mod ->
             mod.issues.count { it.state == "open" || it.state == "decision" } +
@@ -87,7 +116,7 @@ internal fun BoardScreen(
         ) {
             Surface(onClick = onBack, shape = CircleShape, color = bloom.pane, modifier = Modifier.size(44.dp)) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = bloom.ink, modifier = Modifier.size(20.dp))
+                    BloomArtIcon("expand_more", size = 20.dp, tint = bloom.ink, modifier = Modifier.rotate(90f))
                 }
             }
             Column(Modifier.weight(1f)) {
@@ -108,10 +137,51 @@ internal fun BoardScreen(
             }
         }
 
+        // Bloom `bp-search` pill filter (`panels.css`: 44dp, 24dp radius, --pane)
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = bloom.pane,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).height(44.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BloomArtIcon("search", size = 18.dp, tint = bloom.dim)
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            if (tab == 0) "筛选目标或任务…" else "筛选问题模块…",
+                            fontSize = 14.sp,
+                            color = bloom.dim,
+                            maxLines = 1,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = bloom.ink, fontSize = 14.sp),
+                        cursorBrush = SolidColor(bloom.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier.size(26.dp).clip(CircleShape).clickable { searchQuery = "" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BloomArtIcon("close", size = 15.dp, tint = bloom.dim)
+                    }
+                }
+            }
+        }
+
         if (tab == 0) {
             if (activeObjectives.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("暂无活跃目标", color = bloom.dim)
+                    Text(if (needle.isEmpty()) "暂无活跃目标" else "没有匹配的目标", color = bloom.dim)
                 }
             } else {
                 LazyColumn(
@@ -128,16 +198,16 @@ internal fun BoardScreen(
                 }
             }
         } else {
-            if (issueModules.isEmpty()) {
+            if (filteredModules.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("暂无问题模块", color = bloom.dim)
+                    Text(if (needle.isEmpty()) "暂无问题模块" else "没有匹配的问题", color = bloom.dim)
                 }
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    itemsIndexed(issueModules, key = { _, it -> it.id }) { _, mod ->
+                    itemsIndexed(filteredModules, key = { _, it -> it.id }) { _, mod ->
                         IssueModuleCard(mod)
                     }
                 }
@@ -237,13 +307,32 @@ private fun ObjectiveCard(
                 if (openDecisions > 0) {
                     StatusPill("$openDecisions 待决定", semantic.warningBg, semantic.warningAccent)
                 }
-                Spacer(Modifier.weight(1f))
-                Icon(
-                    Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp).rotate(if (expanded) 180f else 0f),
-                    tint = bloom.dim,
+                val chevronDeg by animateFloatAsState(
+                    targetValue = if (expanded) 180f else 0f,
+                    animationSpec = tween(240, easing = BloomEase),
+                    label = "objChevron",
                 )
+                Spacer(Modifier.weight(1f))
+                BloomArtIcon(
+                    "expand_more",
+                    size = 18.dp,
+                    tint = bloom.dim,
+                    modifier = Modifier.rotate(chevronDeg),
+                )
+            }
+            if (obj.tasks.isNotEmpty()) {
+                val frac = (doneCount.toFloat() / obj.tasks.size.toFloat()).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(bloom.soft),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(frac)
+                            .clip(CircleShape)
+                            .background(if (frac >= 1f) bloom.ok else bloom.accent),
+                    )
+                }
             }
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -33,9 +33,10 @@ internal class FilesViewModel(
     private val workspaceId: String,
     initialPath: String?,
     private val client: CenterClient,
+    initialTab: Int = 0,
 ) : ViewModel() {
     private val normalizedInitial = initialPath?.substringBefore(':')?.trim().orEmpty().ifEmpty { "." }
-    private val mutableState = MutableStateFlow(FilesUiState(currentPath = normalizedInitial))
+    private val mutableState = MutableStateFlow(FilesUiState(tab = initialTab, currentPath = normalizedInitial))
     val state: StateFlow<FilesUiState> = mutableState.asStateFlow()
 
     fun selectTab(tab: Int) {
