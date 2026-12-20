@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat
 
+import com.arteam.node.data.model.SharedFile
 import com.arteam.node.data.model.SearchTarget
 import com.arteam.node.ui.screens.chat.components.TaskSearchSheet
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -142,6 +143,8 @@ internal fun ChatScreen(
     onClearContext: (wsId: String, agentId: String) -> Unit,
     onGrantSearch: (String, String, List<SearchTarget>) -> Unit,
     onCancelSearch: () -> Unit,
+    onRetrySearch: () -> Unit,
+    onOpenShared: (String, SharedFile) -> Unit,
     onExtractImages: (String, String, String) -> Unit,
     onAgentCommand: (String, String, String) -> Unit,
     onRefreshModels: (String) -> Unit,
@@ -166,13 +169,15 @@ internal fun ChatScreen(
     val quotedMessage = overlay.quotedMessage
     val actionTarget = overlay.actionTarget
     val showAgentsSheet = overlay.showAgentsSheet
+    var initialAgent by remember(workspace?.id) { mutableStateOf<String?>(null) }
     val showSentView = overlay.showSentOverlay
 
     var composerExpanded by remember(workspace?.id) { mutableStateOf(draftText.isNotEmpty()) }
     var filteredAgentId by remember(workspace?.id) { mutableStateOf<String?>(null) }
     var showSearchSheet by remember(workspace?.id) { mutableStateOf(false) }
     if (showSearchSheet && workspace != null && workspace.task) {
-        TaskSearchSheet(workspace, state, onGrantSearch, onCancelSearch, onExtractImages) { showSearchSheet = false }
+        TaskSearchSheet(workspace, state, onGrantSearch, onCancelSearch, onExtractImages, onRetrySearch,
+            onOpen = { onOpenShared(workspace.id, it) }, onDismiss = { showSearchSheet = false })
     }
     var showUpgradeSheet by remember(workspace?.id) { mutableStateOf(false) }
     var refreshing by remember(workspace?.id) { mutableStateOf(false) }
@@ -236,14 +241,34 @@ internal fun ChatScreen(
     val host = state.hostById(workspace?.hostId)
     val sentMessages = remember(messages) { messages.filter { it.kind == "user" && it.from == null } }
 
-    // Scroll to highlighted message (e.g. from Drawer inline search jump)
-    LaunchedEffect(highlightMessageId, messages.size) {
+    var lastRequested by remember(workspace?.id, highlightMessageId) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(workspace?.id, highlightMessageId, workspace?.messagesLoaded, workspace?.loadingOlder,
+        workspace?.hasMore, allMessages.firstOrNull()?.id, filteredAgentId, state.connected) {
         val target = highlightMessageId ?: return@LaunchedEffect
-        val idx = messages.indexOfFirst { it.id == target }
-        if (idx >= 0) {
-            listState.animateScrollToItem(idx + if (workspace?.hasMore == true) 1 else 0)
-            delay(2200L)
+        if (filteredAgentId != null) {
+            filteredAgentId = null
+            return@LaunchedEffect
+        }
+        fun unavailable() {
+            holdFeedback = "Message unavailable in this session"
             onClearHighlight()
+        }
+        when (val landing = workspace?.searchLanding(target, lastRequested)) {
+            is SearchLanding.Found -> {
+                listState.scrollToItem(landing.index)
+                delay(2200L)
+                onClearHighlight()
+            }
+            is SearchLanding.Earlier -> {
+                if (!state.connected) return@LaunchedEffect unavailable()
+                lastRequested = landing.before
+                onLoadOlder(requireNotNull(workspace).id, landing.before)
+            }
+            SearchLanding.Waiting -> {
+                delay(30000L)
+                unavailable()
+            }
+            else -> unavailable()
         }
     }
 
@@ -262,7 +287,7 @@ internal fun ChatScreen(
     }
 
     LaunchedEffect(workspace?.id, messages.size, messages.lastOrNull()?.content?.length) {
-        if (workspace != null && messages.isNotEmpty() && prefs.autoScroll && isAtBottom && !showSentView) {
+        if (workspace != null && messages.isNotEmpty() && highlightMessageId == null && prefs.autoScroll && isAtBottom && !showSentView) {
             listState.animateScrollToItem(messages.size - 1 + if (workspace.hasMore) 1 else 0)
         }
     }
@@ -417,7 +442,7 @@ internal fun ChatScreen(
                                         if (!change.pressed) {
                                             if (lockedLeft) {
                                                 val dist = swipeLeftDistancePx
-                                                if (SentPortalMath.committed(dist, stageWidthPx, speed, minFlickPx)) {
+                                                if (SentPortalMath.committed(dist, stageWidthPx, SentPortalMath.releaseSpeed(speed, lastTime, change.uptimeMillis), minFlickPx)) {
                                                     val visibleRects = visibleUserRects.filterValues { r ->
                                                         r.height > 0f && (chatBounds.height <= 0f || r.overlaps(chatBounds))
                                                     }
@@ -616,7 +641,7 @@ internal fun ChatScreen(
                                                         highlight = msg.id == highlightMessageId,
                                                         onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
                                                         onOpenWorkspace = onOpenWorkspace,
-                                                        onOpenAgent = { chatViewModel.setShowAgentsSheet(true) },
+                                                        onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
                                                         onDownloadUrl = onDownloadUrl,
                                                         onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
                                                         onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
@@ -708,7 +733,7 @@ internal fun ChatScreen(
                             onSend = { dispatchSend(null) },
                             onSteer = { dispatchSend("steer") },
                             onQueue = { dispatchSend("queue") },
-                            onStop = { onInterrupt(workspace.id, filteredAgent?.id ?: defaultAgent?.id) },
+                            onStop = { agentId -> onInterrupt(workspace.id, agentId) },
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
@@ -777,7 +802,7 @@ internal fun ChatScreen(
         ManageAgentsSheet(
             workspace = workspace,
             state = state,
-            filteredAgentId = filteredAgentId,
+            filteredAgentId = initialAgent ?: filteredAgentId,
             onFilterAgent = { filteredAgentId = it },
             onMessageAgent = { ag ->
                 if (!draftText.startsWith("@${ag.name} ")) {
@@ -794,8 +819,9 @@ internal fun ChatScreen(
             onRefresh = { onRefreshModels(workspace.hostId) },
             onCancelTask = { agentId, taskId -> onCancelSubagent(workspace.id, agentId, taskId) },
             onStopAll = { onAbort(workspace.id, null) },
+            onInterruptAll = { onInterrupt(workspace.id, null) },
             onCancelWakeup = { agentId -> onCancelWakeup(workspace.id, agentId) },
-            onDismiss = { chatViewModel.setShowAgentsSheet(false) },
+            onDismiss = { initialAgent = null; chatViewModel.setShowAgentsSheet(false) },
         )
     }
 

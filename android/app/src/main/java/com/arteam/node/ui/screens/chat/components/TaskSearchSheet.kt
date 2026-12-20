@@ -1,5 +1,16 @@
 package com.arteam.node.ui.screens.chat.components
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.graphics.asImageBitmap
+import com.arteam.node.ui.components.ImageLightboxDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +31,8 @@ internal fun TaskSearchSheet(
     onGrant: (String, String, List<SearchTarget>) -> Unit,
     onCancel: () -> Unit,
     onExtract: (String, String, String) -> Unit,
+    onRetry: () -> Unit,
+    onOpen: (SharedFile) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
@@ -75,7 +88,30 @@ internal fun TaskSearchSheet(
                     onCancel()
                     onDismiss()
                 }
-                search.pdf?.let { Text("PDF · $it", color = bloom.dim) }
+                if (search.retryTargets.isNotEmpty()) {
+                    val ready = search.retryTargets.all { t ->
+                        hosts.any { it.id == t.device && t.folder in it.shares }
+                    }
+                    Text("Retry grants one search next turn on " +
+                        search.retryTargets.joinToString { it.folder.label }, color = bloom.dim)
+                    Button(onClick = onRetry, enabled = ready && state.connected &&
+                        search.pdf !in listOf("sending", "extracting")) { Text("Retry failed devices") }
+                    if (!ready) Text("Reconnect the devices or grant access again.", color = bloom.error)
+                }
+                search.pdf?.let {
+                    val label = when {
+                        search.partial -> "Partial extraction"
+                        it == "done" && search.images.isEmpty() -> "No embedded images"
+                        it == "done" -> "Images ready"
+                        else -> it
+                    }
+                    Text("PDF · $label", color = bloom.dim)
+                }
+                if (search.images.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(search.images) { index, data -> ExtractedImage(data, index + 1) }
+                    }
+                }
                 val selection = selected
                 if (selection != null) {
                     val (device, file) = selection
@@ -101,10 +137,20 @@ internal fun TaskSearchSheet(
                     val source = hosts.find { it.id == run.device }
                     Text("${source?.label ?: run.device} · ${run.status}" + if (run.partial) " · partial" else "", color = bloom.ink)
                     run.files.forEach { file ->
-                        Text("${file.path} · ${file.size} bytes", color = bloom.dim)
-                        if (source?.type == "remote" && file.path.endsWith(".pdf", true) &&
-                            file.size in 1L..67_108_864L && search.state == "done" &&
-                            search.pdf !in listOf("sending", "extracting") &&
+                        val target = search.targets.find { it.device == run.device }
+                        val live = target != null && source != null && target.folder in source.shares && state.connected
+                        Surface(
+                            enabled = live, onClick = { target?.let { onOpen(SharedFile(it, file)) } },
+                            shape = RoundedCornerShape(16.dp), color = bloom.pane,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(file.path, color = if (live) bloom.accent else bloom.mute)
+                                Text("${file.size} bytes · " + java.text.DateFormat.getDateTimeInstance()
+                                    .format(java.util.Date(file.modified)), color = bloom.dim)
+                            }
+                        }
+                        if (live && source?.type == "remote" && search.canExtract(run.device, file.revision) &&
                             hosts.any { it.id != source.id && it.pdfImages && it.type == "remote" }
                         ) {
                             BloomSelectPill("Extract images…", false) { selected = run.device to file }
@@ -113,5 +159,36 @@ internal fun TaskSearchSheet(
                 }
             }
         }
+    }
+}
+
+internal fun decodeExtractedImage(data: String): Bitmap? = runCatching {
+    val bytes = Base64.decode(data, Base64.DEFAULT)
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    require(options.outWidth > 0 && options.outHeight > 0)
+    options.inJustDecodeBounds = false
+    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize.coerceAtLeast(1) > 1600) {
+        options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+    }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+}.getOrNull()
+
+@Composable
+private fun ExtractedImage(data: String, number: Int) {
+    val bloom = LocalBloomColors.current
+    var bitmap by remember(data) { mutableStateOf<Bitmap?>(null) }
+    var loaded by remember(data) { mutableStateOf(false) }
+    var enlarged by remember(data) { mutableStateOf(false) }
+    LaunchedEffect(data) {
+        bitmap = withContext(Dispatchers.Default) { decodeExtractedImage(data) }
+        loaded = true
+    }
+    val image = bitmap
+    if (image == null) {
+        Text(if (loaded) "Cannot preview image $number" else "Loading…", color = bloom.dim)
+    } else {
+        Image(image.asImageBitmap(), "Image $number", Modifier.size(152.dp).clickable { enlarged = true })
+        if (enlarged) ImageLightboxDialog(image, "Image $number", null) { enlarged = false }
     }
 }

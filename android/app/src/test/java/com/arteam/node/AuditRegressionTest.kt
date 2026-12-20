@@ -269,6 +269,77 @@ class AuditRegressionTest {
         custom.forEach { checkPath(it.name, it.get(null) as String, 24f) }
     }
 
+    @Test
+    fun outOfOrderSearchAndDirectoryRepliesCannotOverwriteLatestResult() {
+        val server = MockWebServer()
+        val requests = CopyOnWriteArrayList<JSONObject>()
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(baseInitJson())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = JSONObject(text)
+                if (frame.optString("type") !in listOf("list_dirs", "search", "interrupt")) return
+                requests.add(frame)
+                if (requests.size == 7) {
+                    webSocket.send("""{"type":"search_results","query":"new","hits":[{"workspaceId":"w","messageId":"match"}]}""")
+                    webSocket.send("""{"type":"dirs","hostId":"new","prefix":"a","dirs":["actual"]}""")
+                    webSocket.send("""{"type":"dirs","hostId":"new","prefix":"b","dirs":["wrong prefix"]}""")
+                    webSocket.send("""{"type":"dirs","hostId":"old","prefix":"a","dirs":["wrong device"]}""")
+                    webSocket.send("""{"type":"search_results","query":"old","hits":[]}""")
+                    webSocket.send("""{"type":"error","message":"barrier"}""")
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }))
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        try {
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.initialized }
+            client.searchServer("old")
+            client.searchServer("new")
+            client.listDirs("a", "old")
+            client.listDirs("b", "new")
+            client.listDirs("a", "new")
+            client.interrupt("w1", "a")
+            client.interrupt("w1", null)
+            awaitCondition { client.state.value.lastError == "barrier" }
+            assertEquals("a", requests[5].getString("agentId"))
+            assertFalse(requests[6].has("agentId"))
+            val result = client.state.value
+            assertEquals("match", result.searchResults.single().messageId)
+            assertEquals("new", result.searchQuery)
+            assertEquals("new", result.dirHostId)
+            assertEquals("a", result.dirPrefix)
+            assertEquals(listOf("actual"), result.dirSuggestions)
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun pdfStatusRetainsImagesForPreviewAndIgnoresOtherDestinations() {
+        val data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        val pending = com.arteam.node.data.model.TaskSearch("w", "a", 7L, emptyList(),
+            state = "done", destination = "phone", pdf = "sending")
+        val frame = pending.command("task_pdf_status").put("destination", "other").put("state", "done")
+            .put("result", JSONObject().put("images", JSONArray(listOf(data, data))).put("partial", true))
+        assertEquals(pending, pending.update(frame))
+        val done = pending.update(frame.put("destination", "phone"))!!
+        assertTrue(done.partial)
+        assertEquals(listOf(data, data), done.images)
+        val bitmap = com.arteam.node.ui.screens.chat.components.decodeExtractedImage(done.images.first())
+        assertEquals(1, bitmap?.width)
+        assertEquals(1, bitmap?.height)
+    }
+
     // 2. Exact Content-Type: application/json (no "; charset=utf-8")
     @Test
     fun settingsPatchAndRegisterNodeSendExactApplicationJsonHeader() = runBlocking {

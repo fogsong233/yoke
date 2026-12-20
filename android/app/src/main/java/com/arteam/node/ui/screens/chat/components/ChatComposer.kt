@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
+import com.arteam.node.ui.screens.chat.stopActions
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -104,13 +105,16 @@ internal fun ChatComposer(
     onSend: () -> Unit,
     onSteer: () -> Unit,
     onQueue: () -> Unit = onSend,
-    onStop: () -> Unit,
+    onStop: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val bloom = LocalBloomColors.current
     val haptic = LocalHapticFeedback.current
-    val busy = workspace.isBusy
-    val targetAgent = memberAgent ?: workspace.defaultAgent
+    val mentionName = draft.takeIf { it.startsWith("@") }?.drop(1)?.takeWhile { !it.isWhitespace() }
+    val targetAgent = workspace.agents.find { it.name.equals(mentionName, ignoreCase = true) }
+        ?: memberAgent ?: workspace.defaultAgent
+    val stops = remember(workspace.agents, workspace.messages, targetAgent) { workspace.stopActions(targetAgent) }
+    val busy = stops.any { it.agentId != null }
     val hasContent = draft.isNotBlank() || attachments.isNotEmpty()
     val forceExpanded = expanded || hasContent || quotedMessage != null
     val focusRequester = remember { FocusRequester() }
@@ -156,7 +160,7 @@ internal fun ChatComposer(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AnimatedVisibility(
-                        visible = busy,
+                        visible = stops.isNotEmpty(),
                         enter = slideInHorizontally(tween(420, easing = BloomEase)) { it + 48 } +
                             scaleIn(tween(420, easing = BloomEase), initialScale = 0.35f) +
                             fadeIn(tween(220)),
@@ -164,23 +168,27 @@ internal fun ChatComposer(
                             scaleOut(tween(200), targetScale = 0.4f) +
                             fadeOut(tween(160)),
                     ) {
-                        val stopInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = onStop,
-                            interactionSource = stopInteraction,
-                            shape = CircleShape,
-                            color = bloom.mix(bloom.error, bloom.pane, 0.16f),
-                            shadowElevation = 4.dp,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .bloomPressScale(stopInteraction, 0.90f),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                BloomArtIcon(
-                                    name = if (workspace.agents.count { it.busy } > 1) "stop_all" else "stop",
-                                    size = 21.dp,
-                                    tint = bloom.error,
-                                )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            stops.forEach { stop ->
+                                val stopInteraction = remember { MutableInteractionSource() }
+                                Surface(
+                                    onClick = { onStop(stop.agentId) },
+                                    interactionSource = stopInteraction,
+                                    shape = CircleShape,
+                                    color = bloom.mix(bloom.error, bloom.pane, 0.16f),
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .bloomPressScale(stopInteraction, 0.90f),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        BloomArtIcon(
+                                            name = if (stop.agentId == null) "stop_all" else "stop",
+                                            size = 21.dp,
+                                            tint = bloom.error,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -224,32 +232,34 @@ internal fun ChatComposer(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     // `.ui-interrupts` floating cleanly above `.input-row` when busy (exact `WorkspaceUI.tsx:1487`!)
-                    AnimatedVisibility(visible = busy) {
+                    AnimatedVisibility(visible = stops.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
                         ) {
-                            Surface(
-                                onClick = onStop,
-                                shape = RoundedCornerShape(16.dp),
-                                color = bloom.mix(bloom.error, bloom.pane, 0.14f),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            stops.forEach { stop ->
+                                Surface(
+                                    onClick = { onStop(stop.agentId) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = bloom.mix(bloom.error, bloom.pane, 0.14f),
                                 ) {
-                                    BloomArtIcon(
-                                        name = if (workspace.agents.count { it.busy } > 1) "stop_all" else "stop",
-                                        size = 16.dp,
-                                        tint = bloom.error,
-                                    )
-                                    Text(
-                                        text = if (workspace.agents.count { it.busy } > 1) "Stop all" else "Stop ${targetAgent?.name ?: ""}".trim(),
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = bloom.error,
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        BloomArtIcon(
+                                            name = if (stop.agentId == null) "stop_all" else "stop",
+                                            size = 16.dp,
+                                            tint = bloom.error,
+                                        )
+                                        Text(
+                                            text = stop.label,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = bloom.error,
+                                        )
+                                    }
                                 }
                             }
                         }

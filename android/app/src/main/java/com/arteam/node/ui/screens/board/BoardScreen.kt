@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.board
 
+import com.arteam.node.data.model.FileViewResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -74,6 +75,7 @@ internal fun BoardScreen(
     onBack: () -> Unit,
     onOpenWorkspace: (String) -> Unit,
     onOpenFile: (String) -> Unit,
+    loadNote: suspend (String) -> FileViewResult,
 ) {
     val bloom = LocalBloomColors.current
     var tab by remember { mutableIntStateOf(0) }
@@ -142,8 +144,13 @@ internal fun BoardScreen(
             Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 BloomSegmentTab("Objectives (${activeObjectives.size})", tab == 0, Modifier.weight(1f)) { tab = 0 }
                 BloomSegmentTab("Issues ($openIssueCount)", tab == 1, Modifier.weight(1f)) { tab = 1 }
-                BloomSegmentTab("Notes", false, Modifier.weight(1f)) { onOpenFile("notes") }
+                BloomSegmentTab("Notes", tab == 2, Modifier.weight(1f)) { tab = 2 }
             }
+        }
+
+        if (tab == 2) {
+            ProjectNotes(project.id, loadNote, onOpenFile)
+            return@Column
         }
 
         // Bloom `bp-search` pill filter (`panels.css`: 44dp, 24dp radius, --pane)

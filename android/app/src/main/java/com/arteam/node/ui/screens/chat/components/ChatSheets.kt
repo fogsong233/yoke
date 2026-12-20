@@ -1,5 +1,13 @@
 package com.arteam.node.ui.screens.chat.components
 
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import com.arteam.node.data.model.ModelOption
+import androidx.compose.material3.rememberModalBottomSheetState
+import com.arteam.node.ui.components.PendingRemoval
+import com.arteam.node.ui.components.RemovalConfirmation
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.arteam.node.ui.components.BloomSelectPill
@@ -162,11 +170,31 @@ private fun BloomSheetActionRow(
     }
 }
 
-/**
- * Full Bloom `AgentPopover` bottom sheet (`agents.css`):
- * Shows every agent with live `BloomSprite`, `BloomModelMeter`, **Filter by `@agent`**,
- * **Message `@agent`**, Clear context, Cancel wakeup, Remove, and Add Agent.
- */
+internal fun modelChoices(agent: AgentInfo, models: List<ModelOption>): List<ModelOption> {
+    val backend = models.find { it.id == agent.model }?.backend ?: when {
+        agent.model.startsWith("gpt-") -> "codex"
+        agent.model.substringBefore('/') in setOf("agy", "cursor", "qoder") -> agent.model.substringBefore('/')
+        else -> "claude"
+    }
+    return models.filter { it.backend == backend }
+}
+
+@Composable
+private fun AgentTab(agent: AgentInfo?, label: String, selected: Boolean, choose: () -> Unit) {
+    val bloom = LocalBloomColors.current
+    Surface(
+        onClick = choose, shape = CircleShape, color = if (selected) bloom.accent else bloom.pane,
+        modifier = Modifier.height(44.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (agent != null) BloomSprite(agent.name, agent.avatar, resolveBloomPhase(agent), size = 15.dp)
+            Text(label, color = if (selected) bloom.on else bloom.ink,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ManageAgentsSheet(
@@ -182,6 +210,7 @@ internal fun ManageAgentsSheet(
     onRefresh: () -> Unit,
     onCancelTask: (String, String) -> Unit,
     onStopAll: () -> Unit,
+    onInterruptAll: () -> Unit,
     onCancelWakeup: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -192,63 +221,55 @@ internal fun ManageAgentsSheet(
         else host?.availableModels(state.models) ?: state.models
     }
     val editable = state.connected && !workspace.isArchived
+    var focusId by remember(workspace.id) { mutableStateOf(filteredAgentId) }
+    val focused = workspace.agents.find { it.id == focusId }
+    val shown = if (focused != null) listOf(focused) else workspace.agents
+    var removal by remember { mutableStateOf<PendingRemoval?>(null) }
+    removal?.let { RemovalConfirmation(it) { removal = null } }
     var configuring by remember { mutableStateOf<String?>(null) }
-    var adding by remember { mutableStateOf(workspace.agents.isEmpty() && editable && !workspace.task) }
+    var adding by remember { mutableStateOf(workspace.agents.isEmpty() && editable) }
     var name by remember { mutableStateOf(state.presets.firstOrNull()?.name ?: "Helper") }
     var modelId by remember(models) { mutableStateOf(models.firstOrNull()?.id.orEmpty()) }
     var effort by remember(modelId) { mutableStateOf(models.firstOrNull { it.id == modelId }?.defaultEffort) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = bloom.soft,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BloomSheetDragHandle() },
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Agents (${workspace.agents.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = bloom.ink,
-                    modifier = Modifier.weight(1f),
-                )
-                if (editable && !workspace.task) {
-                    Surface(
-                        onClick = { adding = !adding },
-                        shape = CircleShape,
-                        color = if (adding) bloom.sel else bloom.pane,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            BloomArtIcon("add", size = 16.dp, tint = if (adding) bloom.selink else bloom.accent)
-                            Text(if (adding) "收起" else "添加", style = MaterialTheme.typography.labelLarge, color = if (adding) bloom.selink else bloom.accent)
-                        }
+        if (workspace.agents.size > 1) {
+            val tabs = rememberLazyListState()
+            LaunchedEffect(focused?.id, workspace.agents.size) {
+                tabs.animateScrollToItem(if (focused == null) 0 else workspace.agents.indexOf(focused) + 1)
+            }
+            LazyRow(state = tabs, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    AgentTab(null, "All · ${workspace.agents.size}", focused == null) {
+                        focusId = null
+                        onFilterAgent(null)
+                    }
+                }
+                items(workspace.agents, key = { it.id }) { agent ->
+                    AgentTab(agent, agent.name, agent == focused) {
+                        focusId = agent.id
+                        onFilterAgent(agent.id)
                     }
                 }
             }
-
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (editable) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val refreshing = workspace.hostId in state.refreshingModels
-                        BloomSelectPill(if (refreshing) "Refreshing…" else "Refresh models", false) {
-                            if (!refreshing) onRefresh()
-                        }
-                        if (workspace.agents.any { it.busy || it.backgroundTasks.isNotEmpty() || it.wake != null }) {
-                            BloomSelectPill("Stop all", false, onStopAll)
-                        }
-                    }
-                }
-                workspace.agents.forEachIndexed { idx, ag ->
-                    val shape = bloomSplicedShape(idx, workspace.agents.size, outer = 22.dp, inner = 5.dp)
-                    val isFiltered = filteredAgentId == ag.id
+        }
+        val body = rememberScrollState()
+        LaunchedEffect(adding, focused?.id) { body.scrollTo(0) }
+        Column(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(body).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!adding) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (shown.isEmpty()) Text("No agents in this session.", color = bloom.dim)
+                shown.forEachIndexed { idx, ag ->
+                    val shape = bloomSplicedShape(idx, shown.size, outer = 22.dp, inner = 5.dp)
                     Surface(shape = shape, color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -262,11 +283,11 @@ internal fun ManageAgentsSheet(
                                     agentName = ag.name,
                                     avatar = ag.avatar,
                                     phase = resolveBloomPhase(ag),
-                                    size = 36.dp,
+                                    size = 32.dp,
                                 )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = ag.name + if (ag.isDefault) " · 默认" else "",
+                                        text = ag.name + if (ag.isDefault) " · default" else "",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = bloom.ink,
@@ -277,29 +298,31 @@ internal fun ManageAgentsSheet(
                                         contextWindow = ag.context?.window,
                                     )
                                 }
-                                if (editable && !ag.isDefault && workspace.agents.size > 1) {
-                                    IconButton(onClick = { onRemoveAgent(ag.id) }, modifier = Modifier.size(32.dp)) {
+                                if (editable) {
+                                    IconButton(onClick = { onClearContext(ag.id) }, modifier = Modifier.size(36.dp)) {
+                                        BloomArtIcon("refresh", size = 18.dp, tint = bloom.dim)
+                                    }
+                                    IconButton(onClick = {
+                                        removal = PendingRemoval("Remove ${ag.name}?",
+                                            "Remove this agent from ${workspace.name}? This cannot be undone.") {
+                                            if (focused == ag) onFilterAgent(null)
+                                            onRemoveAgent(ag.id)
+                                        }
+                                    }, modifier = Modifier.size(32.dp)) {
                                         BloomArtIcon("delete", size = 18.dp, tint = bloom.error)
                                     }
                                 }
                             }
 
-                            ag.backgroundTasks.forEach { task ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(task.description.ifBlank { task.type }, color = bloom.dim,
-                                        modifier = Modifier.weight(1f), fontSize = 13.sp)
-                                    if (editable) BloomSelectPill("Stop", false) { onCancelTask(ag.id, task.id) }
-                                }
-                            }
                             if (editable) {
                                 val open = configuring == ag.id
                                 BloomSelectPill(if (ag.fast) "Model · ⚡ fast" else "Model", open) {
                                     configuring = if (open) null else ag.id
                                 }
                                 if (open) {
-                                    val backend = models.find { it.id == ag.model }?.backend
+                                    val choices = modelChoices(ag, models)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        models.filter { it.backend == backend }.forEach { model ->
+                                        choices.forEach { model ->
                                             BloomSelectPill(model.label, model.id == ag.model) {
                                                 if (model.id != ag.model) onCommand(ag.id, "/model ${model.id}")
                                             }
@@ -317,67 +340,22 @@ internal fun ManageAgentsSheet(
                                     }
                                 }
                             }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (workspace.agents.size > 1) {
-                                    Surface(
-                                        onClick = {
-                                            onFilterAgent(if (isFiltered) null else ag.id)
-                                            onDismiss()
-                                        },
-                                        shape = CircleShape,
-                                        color = if (isFiltered) bloom.sel else bloom.soft,
-                                    ) {
-                                        Text(
-                                            text = if (isFiltered) "显示全部" else "只看 @${ag.name}",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isFiltered) bloom.selink else bloom.ink,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                        )
-                                    }
-                                    Surface(
-                                        onClick = {
-                                            onMessageAgent(ag)
-                                            onDismiss()
-                                        },
-                                        shape = CircleShape,
-                                        color = bloom.soft,
-                                    ) {
-                                        Text(
-                                            text = "发给 @${ag.name}",
-                                            fontSize = 11.5.sp,
-                                            color = bloom.accent,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                        )
+                            if (!workspace.isArchived && (ag.backgroundTasks.isNotEmpty() || ag.wake != null)) {
+                                val count = ag.backgroundTasks.size + if (ag.wake != null) 1 else 0
+                                Text(if (ag.backgroundTasks.isEmpty()) "Scheduled" else "Background · $count",
+                                    color = bloom.dim, fontSize = 12.sp)
+                                ag.backgroundTasks.forEach { task ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(task.description.ifBlank { task.type }, color = bloom.dim,
+                                            modifier = Modifier.weight(1f), fontSize = 13.sp)
+                                        if (editable) BloomSelectPill("Stop", false) { onCancelTask(ag.id, task.id) }
                                     }
                                 }
-                                Surface(
-                                    onClick = { onClearContext(ag.id) },
-                                    enabled = editable,
-                                    shape = CircleShape,
-                                    color = bloom.soft,
-                                ) {
-                                    Text(
-                                        text = "清上下文",
-                                        fontSize = 11.5.sp,
-                                        color = bloom.dim,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                    )
-                                }
-                                ag.wake?.let {
-                                    Surface(
-                                        onClick = { onCancelWakeup(ag.id) },
-                                        enabled = editable,
-                                        shape = CircleShape,
-                                        color = bloom.soft,
-                                    ) {
-                                        Text(
-                                            text = "取消唤醒",
-                                            fontSize = 11.5.sp,
-                                            color = bloom.warning,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                        )
+                                ag.wake?.let { wake ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(java.text.DateFormat.getTimeInstance().format(java.util.Date(wake.at)) +
+                                            " · " + wake.reason, color = bloom.dim, modifier = Modifier.weight(1f))
+                                        if (editable) BloomSelectPill("Cancel wake-up", false) { onCancelWakeup(ag.id) }
                                     }
                                 }
                             }
@@ -392,7 +370,7 @@ internal fun ManageAgentsSheet(
                         OutlinedTextField(
                             value = name,
                             onValueChange = { name = it },
-                            label = { Text("名称") },
+                            label = { Text("Name") },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -418,9 +396,29 @@ internal fun ManageAgentsSheet(
                                 adding = false
                             },
                             modifier = Modifier.fillMaxWidth().height(46.dp),
-                        ) { Text("添加到会话") }
+                        ) { Text("Add to session") }
                     }
                 }
+            }
+        }
+        if (editable) {
+            FlowRow(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                BloomSelectPill(if (adding) "Cancel" else "Add agent", adding) { adding = !adding }
+                val refreshing = workspace.hostId in state.refreshingModels
+                BloomSelectPill(if (refreshing) "Refreshing…" else "Refresh models", false) {
+                    if (!refreshing) onRefresh()
+                }
+                if (focused != null && !adding) {
+                    BloomSelectPill("Message ${focused.name}", false) {
+                        onMessageAgent(focused)
+                        onDismiss()
+                    }
+                }
+                if (workspace.agents.any { it.backgroundTasks.isNotEmpty() || it.wake != null }) {
+                    BloomSelectPill("Stop everything", false, onStopAll)
+                }
+                if (workspace.isBusy) BloomSelectPill("Stop turns", false, onInterruptAll)
             }
         }
     }

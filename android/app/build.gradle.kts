@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+import java.util.Base64
 import com.android.ide.common.vectordrawable.Svg2Vector
 import com.android.ide.common.vectordrawable.VdPreview
 import javax.imageio.ImageIO
@@ -41,51 +43,103 @@ val resolvedVersionCode = providers.gradleProperty("versionCode").orNull
 
 // Use the same index and SVG sources as webview/src/panels/Icon.tsx.
 val iconResources = layout.buildDirectory.dir("generated/bloomIcons/res")
+val iconTable = rootProject.file("../webview/src/panels/vscode-icons.json")
+val iconSources = rootProject.file("../webview/public/file-icons")
+val iconFallbacks = rootProject.file("icon-fallbacks.json")
+
+fun checkedIconNames(table: Map<*, *>): List<String> {
+    val names = (table["icons"] as List<*>).map { it as String }
+    fun validate(value: Any?) {
+        check(value is Int && value in names.indices) { "Invalid file icon index $value" }
+    }
+    listOf("file", "folder").forEach { validate(table[it]) }
+    listOf("names", "exts", "folders").forEach { (table[it] as Map<*, *>).values.forEach(::validate) }
+    return names
+}
+
+fun generateIconResources(res: File, names: List<String>) {
+    val fallbacks = JsonSlurper().parse(iconFallbacks) as Map<*, *>
+    val drawables = res.resolve("drawable").apply { mkdirs() }
+    // Only this task owns these files. Remove both representations, even when the table shrinks.
+    drawables.listFiles()!!.filter { it.name.matches(Regex("""vscode_\d+\.(xml|png)""")) }.forEach {
+        check(it.delete()) { "Cannot remove obsolete icon $it" }
+    }
+    val refs = names.mapIndexed { index, name ->
+        val svg = iconSources.resolve("$name.svg")
+        val bitmap = drawables.resolve("vscode_$index.png")
+        val fallback = fallbacks[name] as? Map<*, *>
+        if (fallback != null) {
+            // Browser-rendered originals for masks, embedded images, filters, text and symbols.
+            val source = svg.readText().replace("\r\n", "\n").toByteArray()
+            val digest = MessageDigest.getInstance("SHA-256").digest(source)
+                .joinToString("") { "%02x".format(it) }
+            check(digest == fallback["source"]) { "Changed $name. Refresh android/render-icons.mjs outputs." }
+            bitmap.writeBytes(Base64.getDecoder().decode(fallback["png"] as String))
+            val image = checkNotNull(ImageIO.read(bitmap))
+            check(image.width == 96 && image.height == 96 && (0 until 96).any { y ->
+                (0 until 96).any { x -> image.getRGB(x, y) ushr 24 > 0 }
+            }) { "Invalid raster for $name" }
+        } else {
+            val output = ByteArrayOutputStream()
+            val diagnostics = Svg2Vector.parseSvgToXml(svg.toPath(), output)
+            val xml = output.toString("UTF-8")
+            check(diagnostics.isNullOrBlank() && "android:pathData" in xml) { "$name: $diagnostics" }
+            if (xml.length > 65000) {
+                // AAPT replaces path strings over 64 KiB with STRING_TOO_LARGE.
+                val errors = StringBuilder()
+                val image = VdPreview.getPreviewFromVectorXml(
+                    VdPreview.TargetSize.createFromMaxDimension(96), xml, errors
+                )
+                check(image != null && errors.isBlank()) { "Cannot render $name: $errors" }
+                check(ImageIO.write(image, "png", bitmap))
+            } else {
+                drawables.resolve("vscode_$index.xml").writeText(xml)
+            }
+        }
+        "<item>@drawable/vscode_$index</item>"
+    }
+    val values = res.resolve("values").apply { mkdirs() }
+    values.resolve("vscode.xml").writeText(
+        """<resources><array name="vscode_icons">${refs.joinToString("")}</array></resources>"""
+    )
+}
+
 val generateBloomIcons = tasks.register("generateBloomIcons") {
-    val table = rootProject.file("../webview/src/panels/vscode-icons.json")
-    val icons = rootProject.file("../webview/public/file-icons")
-    inputs.file(table)
-    inputs.dir(icons)
+    inputs.files(iconTable, iconSources, iconFallbacks)
     outputs.dir(iconResources)
     doLast {
         val res = iconResources.get().asFile
+        val names = checkedIconNames(JsonSlurper().parse(iconTable) as Map<*, *>)
+        generateIconResources(res, names)
         val raw = res.resolve("raw").apply { mkdirs() }
-        table.copyTo(raw.resolve("vscode_icons.json"), overwrite = true)
-        icons.listFiles()!!.single { it.extension == "txt" }
+        iconTable.copyTo(raw.resolve("vscode_icons.json"), overwrite = true)
+        iconSources.listFiles()!!.single { it.extension == "txt" }
             .copyTo(raw.resolve("vscode_icons_license.txt"), overwrite = true)
-        val drawables = res.resolve("drawable").apply { mkdirs() }
-        val values = res.resolve("values").apply { mkdirs() }
-        val names = (JsonSlurper().parse(table) as Map<*, *>)["icons"] as List<*>
-        val refs = names.mapIndexed { index, name ->
-            val svg = icons.resolve("$name.svg")
-            val output = ByteArrayOutputStream()
-            val errors = Svg2Vector.parseSvgToXml(svg.toPath(), output)
-            val xml = output.toString("UTF-8")
-            if ("android:pathData" in xml) {
-                // AAPT replaces path strings over 64 KiB with STRING_TOO_LARGE.
-                val vector = drawables.resolve("vscode_$index.xml")
-                val bitmap = drawables.resolve("vscode_$index.png")
-                if (xml.length > 65000) {
-                    vector.delete()
-                    val image = VdPreview.getPreviewFromVectorXml(
-                        VdPreview.TargetSize.createFromMaxDimension(96), xml, StringBuilder()
-                    )
-                    ImageIO.write(checkNotNull(image) { "Cannot render $name" }, "png", bitmap)
-                } else {
-                    bitmap.delete()
-                    vector.writeText(xml)
-                }
-                "<item>@drawable/vscode_$index</item>"
-            } else {
-                logger.warn("Cannot convert $name: $errors")
-                "<item>@null</item>"
-            }
-        }
-        values.resolve("vscode.xml").writeText(
-            """<resources><array name="vscode_icons">${refs.joinToString("")}</array></resources>"""
-        )
     }
 }
+
+val verifyBloomIcons = tasks.register("verifyBloomIcons") {
+    group = "verification"
+    dependsOn(generateBloomIcons)
+    doLast {
+        val table = JsonSlurper().parse(iconTable) as Map<*, *>
+        val names = checkedIconNames(table)
+        check(runCatching { checkedIconNames(table + ("folder" to names.size)) }.isFailure)
+        val fixture = temporaryDir.resolve("fixture")
+        fun verify(count: Int, res: File = fixture) {
+            val files = res.resolve("drawable").listFiles()!!
+            check(files.size == count && files.map { it.nameWithoutExtension }.toSet() ==
+                (0 until count).map { "vscode_$it" }.toSet())
+        }
+        verify(names.size, iconResources.get().asFile)
+        generateIconResources(fixture, names + names.first())
+        verify(names.size + 1)
+        generateIconResources(fixture, names)
+        verify(names.size)
+    }
+}
+
+tasks.matching { it.name == "testDebugUnitTest" }.configureEach { dependsOn(verifyBloomIcons) }
 
 android {
     sourceSets.getByName("main").res.srcDir(iconResources)

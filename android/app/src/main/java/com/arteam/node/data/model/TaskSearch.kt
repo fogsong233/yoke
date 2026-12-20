@@ -1,5 +1,6 @@
 package com.arteam.node.data.model
 
+import java.net.URLEncoder
 import org.json.JSONObject
 
 internal data class SharedFolder(val id: String, val version: String, val label: String)
@@ -10,11 +11,19 @@ internal data class SearchTarget(val device: String, val folder: SharedFolder) {
 
 internal data class SearchFile(val path: String, val size: Long, val revision: String, val modified: Long)
 
+internal data class SharedFile(val target: SearchTarget, val file: SearchFile) {
+    fun query(): String = listOf(
+        "device" to target.device, "share" to target.folder.id, "version" to target.folder.version,
+        "revision" to file.revision, "path" to file.path,
+    ).joinToString("&") { (key, value) -> "$key=" + URLEncoder.encode(value, "UTF-8") }
+}
+
 internal data class SearchRun(
     val device: String,
     val status: String,
     val partial: Boolean,
     val files: List<SearchFile>,
+    val retained: Boolean = false,
 )
 
 internal data class TaskSearch(
@@ -26,7 +35,25 @@ internal data class TaskSearch(
     val runs: List<SearchRun> = emptyList(),
     val destination: String? = null,
     val pdf: String? = null,
+    val images: List<String> = emptyList(),
+    val partial: Boolean = false,
 ) {
+    val retryTargets: List<SearchTarget> get() = if (state != "done") emptyList() else targets.filter { t ->
+        runs.none { it.device == t.device && it.status == "done" }
+    }
+
+    fun retry(nextId: Long): TaskSearch {
+        val saved = runs.filter { it.status == "done" }.map { it.copy(retained = true) }
+        return TaskSearch(workspaceId, agentId, nextId, targets, runs = saved)
+    }
+
+    fun canExtract(device: String, revision: String): Boolean =
+        state == "done" && pdf !in listOf("sending", "extracting") && runs.any { run ->
+            !run.retained && run.device == device && run.files.any {
+                it.revision == revision && it.path.endsWith(".pdf", true) && it.size in 1L..67_108_864L
+            }
+        }
+
     fun command(type: String): JSONObject = JSONObject().put("type", type)
         .put("requestId", requestId).put("workspaceId", workspaceId).put("agentId", agentId)
 
@@ -34,11 +61,18 @@ internal data class TaskSearch(
         if (msg.optLong("requestId") != requestId) return this
         val status = msg.optString("state")
         if (msg.optString("type") == "task_pdf_status") {
-            return if (msg.optString("destination") == destination) copy(pdf = status) else this
+            if (msg.optString("destination") != destination ||
+                status !in listOf("sending", "extracting", "done", "failed")) return this
+            val result = msg.optJSONObject("result")
+            return copy(pdf = status, images = result?.optJSONArray("images")?.toStrings().orEmpty(),
+                partial = result?.optBoolean("partial") == true)
         }
         if (msg.optString("workspaceId") != workspaceId || msg.optString("agentId") != agentId) return this
         if (status == "closed" && state == "done") return this
-        if (status !in listOf("ready", "searching", "done")) return null
+        if (status !in listOf("ready", "searching", "done")) {
+            val saved = runs.filter { it.retained }
+            return if (saved.isEmpty()) null else copy(state = "done", runs = saved)
+        }
         val changes = msg.optJSONArray("runs")?.toObjects { row ->
             row ?: return@toObjects null
             val result = row.optJSONObject("result")

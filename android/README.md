@@ -6,11 +6,15 @@
 
 任务型项目的加号和独立对话都提交 `create_task`，仅任务型 Worker 带 `projectId`。设备必须在线并支持 `taskChat`。在 Agent 面板切换模型、推理强度和快速模式时，客户端向选中的 Agent 定向发送 `/model`、`/effort`、`/fast`。目录补全和全局消息搜索分别使用 WebSocket 的 `list_dirs` 和 `search`。
 
-临时对话的文件搜索需单次授权。选择 Agent 和共享文件夹后，下一轮可搜索一次，授权最长五分钟。切换会话会撤销授权。跨设备提取 PDF 图片还需要确认读取和提取两项权限。
+临时对话的文件搜索需单次授权。选择 Agent 和共享文件夹后，下一轮可搜索一次，授权最长五分钟。切换会话会撤销授权。打开结果时使用设备和共享目录标识、目录版本以及文件修订号。重新授权失败设备时，已成功设备的结果会保留。跨设备提取 PDF 图片需要确认读取和提取两项权限。点按提取结果的缩略图可放大预览。
 
 ## 命令行构建
 
 构建使用仓库内的 `webview/src/panels/vscode-icons.json` 与 `webview/public/file-icons/`。Gradle 将 SVG 转换为 Android 资源，保留授权说明，并将超出 AAPT 字符串长度限制的图标渲染为位图。生成物位于应用的构建目录。
+
+包含蒙版、文字等 Android 矢量转换器无法准确处理的 SVG 使用 `android/icon-fallbacks.json` 内的浏览器渲染结果。构建核对原始 SVG 指纹，转换出现新诊断时会失败。更新图标后如需刷新位图，在仓库根目录运行 `node android/render-icons.mjs <Chromium或Edge可执行文件路径>`。需要新增特殊图标时，在脚本的 `names` 中列入其文件名（不含扩展名）。常规构建无需浏览器。
+
+`:app:verifyBloomIcons` 检查索引和生成物，模拟图标清单增加一项再回退，并核对每个索引只有一个文件。该检查随 `:app:testDebugUnitTest` 运行。
 
 使用 JDK 22、Android SDK Platform 34、Build Tools 34.0.0 和 platform-tools。将 `ANDROID_HOME` 指向 SDK。Windows PowerShell 在仓库根目录执行以下命令。
 

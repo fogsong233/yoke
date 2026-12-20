@@ -109,6 +109,9 @@ internal object SentPortalMath {
         return (1f - 0.45f * (pullPx / reach)).coerceIn(0.25f, 1f)
     }
 
+    fun releaseSpeed(speed: Float, lastMove: Long, released: Long): Float =
+        if (released - lastMove in 0L..90L) speed else 0f
+
     fun committed(distancePx: Float, widthPx: Float, speedPxPerMs: Float, minFlickPx: Float): Boolean =
         (distancePx > widthPx * 0.24f && speedPxPerMs > -0.4f) ||
             (speedPxPerMs > 0.58f && distancePx > minFlickPx)
@@ -344,7 +347,7 @@ internal fun SentMessagesView(
                             if (!change.pressed) {
                                 if (lockedRight) {
                                     val dist = dragDistancePx
-                                    if (SentPortalMath.committed(dist, viewWidthPx, speed, minFlickPx)) {
+                                    if (SentPortalMath.committed(dist, viewWidthPx, SentPortalMath.releaseSpeed(speed, lastTime, change.uptimeMillis), minFlickPx)) {
                                         triggerCloseRight()
                                     } else {
                                         dragDistancePx = 0f

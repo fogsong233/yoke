@@ -1,5 +1,7 @@
 package com.arteam.node.logic
 
+import com.arteam.node.data.model.SharedFile
+import com.arteam.node.data.model.FileDiff
 import com.arteam.node.data.model.TaskSearch
 import com.arteam.node.data.model.SearchTarget
 import com.arteam.node.data.remote.CenterApiClient
@@ -183,6 +185,8 @@ internal class CenterClient(
     }
 
     private fun disconnectSocket() {
+        latestQuery = null
+        latestDirectory = null
         main.removeCallbacks(reconnectTask)
         main.removeCallbacks(probeTask)
         main.removeCallbacks(flushTask)
@@ -787,13 +791,16 @@ internal class CenterClient(
                 mutableState.update { it.copy(defaultAccount = msg.optStringOrNull("account")) }
             }
             "search_results" -> {
-                val query = msg.optString("query")
+                val query = msg.optStringOrNull("query") ?: return
+                if (query != latestQuery) return
                 val hits = msg.optJSONArray("hits")?.toObjects(SearchHit::parse).orEmpty()
                 mutableState.update { it.copy(searchQuery = query, searchResults = hits) }
             }
             "dirs" -> {
                 val hostId = msg.optStringOrNull("hostId")
                 val prefix = msg.optString("prefix")
+                val latest = latestDirectory ?: return
+                if (prefix != latest.second || (latest.first != null && hostId != latest.first)) return
                 val dirs = msg.optJSONArray("dirs")?.toStrings().orEmpty()
                 mutableState.update { it.copy(dirHostId = hostId, dirPrefix = prefix, dirSuggestions = dirs) }
             }
@@ -936,11 +943,14 @@ internal class CenterClient(
                 cur.copy(workspaces = cur.workspaces.map { if (it.id == wsId) it.copy(loadingOlder = true) else it })
             }
         }
-        sendJson(
+        val sent = sendJson(
             JSONObject().put("type", "load_messages").put("workspaceId", wsId).put("limit", limit).apply {
                 if (before != null) put("before", before)
             },
         )
+        if (!sent && before != null) mutableState.update { cur ->
+            cur.copy(workspaces = cur.workspaces.map { if (it.id == wsId) it.copy(loadingOlder = false) else it })
+        }
     }
 
     fun loadMessageDetails(wsId: String, messageId: String) =
@@ -1101,6 +1111,9 @@ internal class CenterClient(
     fun setReporting(wsId: String, reports: Boolean) =
         sendJson(JSONObject().put("type", "set_reporting").put("workspaceId", wsId).put("reports", reports))
 
+    // The protocol echoes the query or (device, prefix), not a request ID.
+    private var latestQuery: String? = null
+    private var latestDirectory: Pair<String?, String>? = null
     private var nextSearch = 0L
 
     fun grantTaskSearch(workspaceId: String, agentId: String, targets: List<SearchTarget>) {
@@ -1115,6 +1128,20 @@ internal class CenterClient(
         }
     }
 
+    fun retryTaskSearch() {
+        val cur = state.value
+        val old = cur.taskSearch ?: return
+        val targets = old.retryTargets
+        if (!cur.connected || targets.isEmpty() || old.pdf in listOf("sending", "extracting")) return
+        if (targets.any { t -> cur.hosts.none { it.connected && it.id == t.device && t.folder in it.shares } }) {
+            mutableState.update { it.copy(lastError = "A folder changed or is offline. Check the search permissions.") }
+            return
+        }
+        val next = old.retry(++nextSearch)
+        val request = next.command("grant_task_search").put("targets", JSONArray(targets.map { it.json() }))
+        if (sendJson(request)) mutableState.update { it.copy(taskSearch = next) }
+    }
+
     fun cancelTaskSearch() {
         mutableState.update { it.copy(taskSearch = null) }
         if (state.value.connected) sendJson(JSONObject().put("type", "cancel_task_search"))
@@ -1122,22 +1149,25 @@ internal class CenterClient(
 
     fun extractImages(device: String, revision: String, destination: String) {
         val search = state.value.taskSearch ?: return
-        if (search.state != "done" || search.pdf in listOf("sending", "extracting") ||
-            device == destination || state.value.hosts.none { it.id == destination && it.connected && it.pdfImages } ||
-            search.runs.none { run -> run.device == device && run.files.any { it.revision == revision } }
+        if (!search.canExtract(device, revision) || device == destination ||
+            state.value.hosts.none { it.id == destination && it.type == "remote" && it.connected && it.pdfImages }
         ) return
         val request = search.command("extract_images").put("device", device).put("revision", revision)
             .put("destination", destination).put("allowRead", true).put("allowExtract", true)
         if (sendJson(request)) mutableState.update {
-            it.copy(taskSearch = search.copy(destination = destination, pdf = "sending"))
+            it.copy(taskSearch = search.copy(destination = destination, pdf = "sending", images = emptyList(), partial = false))
         }
     }
 
-    fun searchServer(query: String) =
-        sendJson(JSONObject().put("type", "search").put("query", query))
+    fun searchServer(query: String): Boolean {
+        latestQuery = query
+        return sendJson(JSONObject().put("type", "search").put("query", query))
+    }
 
-    fun listDirs(prefix: String, hostId: String? = null) =
-        sendJson(JSONObject().put("type", "list_dirs").put("prefix", prefix).apply { hostId?.let { put("hostId", it) } })
+    fun listDirs(prefix: String, hostId: String? = null): Boolean {
+        latestDirectory = hostId to prefix
+        return sendJson(JSONObject().put("type", "list_dirs").put("prefix", prefix).apply { hostId?.let { put("hostId", it) } })
+    }
 
     fun refreshModels(hostId: String? = null): Boolean {
         val ok = sendJson(JSONObject().put("type", "refresh_models").apply { hostId?.let { put("hostId", it) } })
@@ -1244,11 +1274,11 @@ internal class CenterClient(
     suspend fun uploadImage(context: Context, uri: Uri, displayName: String): Result<MessageImage> =
         api.uploadImage(context, uri, displayName)
 
-    suspend fun fetchFile(workspaceId: String, path: String, isProject: Boolean = false): FileViewResult =
-        api.fetchFile(workspaceId, path, isProject)
+    suspend fun fetchFile(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): FileViewResult =
+        api.fetchFile(workspaceId, path, isProject, shared)
 
-    fun rawFileUrl(workspaceId: String, path: String, isProject: Boolean = false): String? =
-        api.rawFileUrl(workspaceId, path, isProject)
+    fun rawFileUrl(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): String? =
+        api.rawFileUrl(workspaceId, path, isProject, shared)
 
     suspend fun fetchRawBytes(url: String, maxBytes: Int = 24 * 1024 * 1024): Result<ByteArray> =
         api.fetchRawBytes(url, maxBytes)
@@ -1256,7 +1286,7 @@ internal class CenterClient(
     suspend fun fetchDiffList(workspaceId: String): Result<GitChangesResult> =
         api.fetchDiffList(workspaceId)
 
-    suspend fun fetchFileDiff(workspaceId: String, file: GitChangedFile, against: String): Result<String> =
+    suspend fun fetchFileDiff(workspaceId: String, file: GitChangedFile, against: String): Result<FileDiff> =
         api.fetchFileDiff(workspaceId, file, against)
 
     suspend fun fetchRemoteSettings(hostId: String?): Result<RemoteSettingsSnapshot> =

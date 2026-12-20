@@ -14,6 +14,8 @@ import com.arteam.node.R
 import org.json.JSONObject
 
 internal class FileIconTable(private val table: JSONObject) {
+    fun defaultIndex(directory: Boolean) = table.optInt(if (directory) "folder" else "file", -1)
+
     fun index(name: String, directory: Boolean): Int {
         val base = name.replace('\\', '/').trimEnd('/').substringAfterLast('/').lowercase()
         if (directory) return table.getJSONObject("folders").optInt(base, table.getInt("folder"))
@@ -29,6 +31,9 @@ internal class FileIconTable(private val table: JSONObject) {
         return table.getInt("file")
     }
 }
+
+internal fun IntArray.iconResource(index: Int, fallback: Int = -1): Int =
+    getOrNull(index)?.takeIf { it != 0 } ?: getOrNull(fallback) ?: 0
 
 private class FileIcons(resources: Resources) {
     val table = FileIconTable(JSONObject(resources.openRawResource(R.raw.vscode_icons)
@@ -60,8 +65,8 @@ internal fun BloomFileIcon(
     val resources = LocalContext.current.resources
     val id = remember(resources, name, isDir) {
         val icons = FileIcons.get(resources)
-        icons.ids[icons.table.index(name, isDir)]
+        icons.ids.iconResource(icons.table.index(name, isDir), icons.table.defaultIndex(isDir))
     }
-    if (id == 0) BloomArtIcon(if (isDir) "folder_open" else "files", modifier = modifier, size = size)
+    if (id == 0) BloomArtIcon(if (isDir) "folder_open" else "mark", modifier = modifier, size = size)
     else Image(painterResource(id), null, modifier.size(size))
 }

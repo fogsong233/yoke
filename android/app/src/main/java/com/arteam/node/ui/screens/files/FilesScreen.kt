@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.files
 
+import com.arteam.node.data.model.SharedFile
 import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -199,6 +200,7 @@ internal fun FilesScreen(
     rootId: String,
     rootName: String,
     isProject: Boolean,
+    shared: SharedFile?,
     initialPath: String?,
     initialTab: Int = 0,
     client: CenterClient,
@@ -209,8 +211,8 @@ internal fun FilesScreen(
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     val context = LocalContext.current
-    val viewModel = remember(rootId, isProject, initialPath, initialTab) {
-        FilesViewModel(rootId, initialPath, client, initialTab, isProject)
+    val viewModel = remember(rootId, isProject, initialPath, initialTab, shared) {
+        FilesViewModel(rootId, initialPath, client, initialTab, isProject, shared)
     }
     val ui by viewModel.state.collectAsState()
     val tab = ui.tab
@@ -288,7 +290,7 @@ internal fun FilesScreen(
         }
 
         // Bloom Pill Mode Switcher (`--soft` track, `--accent` active pill)
-        if (!isProject) Surface(
+        if (!isProject && shared == null) Surface(
             shape = CircleShape,
             color = bloom.soft,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -303,6 +305,12 @@ internal fun FilesScreen(
             }
         }
 
+        ui.truncationNotice?.let { notice ->
+            Surface(shape = RoundedCornerShape(16.dp), color = bloom.sel,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Text(notice, color = bloom.selink, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
+            }
+        }
         if (tab == 0) {
             // Exact `.fp-bar` (`22dp` `--pane` pill): Up button + path + Markdown Source/Preview + Copy + Download
             val isMarkdownFile = currentPath.endsWith(".md", ignoreCase = true) || currentPath.endsWith(".mdx", ignoreCase = true)
@@ -317,7 +325,7 @@ internal fun FilesScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (currentPath != ".") {
+                    if (shared == null && currentPath != ".") {
                         Surface(
                             onClick = { viewModel.navigateUp() },
                             shape = RoundedCornerShape(18.dp),
@@ -372,7 +380,7 @@ internal fun FilesScreen(
                         }
                     }
                     if (isFileLoaded) {
-                        client.rawFileUrl(rootId, currentPath, isProject)?.let { rawUrl ->
+                        client.rawFileUrl(rootId, currentPath, isProject, shared)?.let { rawUrl ->
                             Surface(
                                 onClick = {
                                     onDownloadUrl(rawUrl, currentPath.substringAfterLast('/'))
@@ -397,7 +405,7 @@ internal fun FilesScreen(
             val parts = remember(currentPath) {
                 if (currentPath == ".") emptyList() else currentPath.split('/').filter { it.isNotBlank() }
             }
-            if (parts.isNotEmpty()) {
+            if (shared == null && parts.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -482,7 +490,7 @@ internal fun FilesScreen(
                     }
                 }
                 res?.isImage == true -> {
-                    val rawUrl = client.rawFileUrl(rootId, currentPath, isProject)
+                    val rawUrl = client.rawFileUrl(rootId, currentPath, isProject, shared)
                     if (rawUrl != null) {
                         Box(Modifier.fillMaxSize().padding(16.dp)) {
                             MarkdownImageCard(currentPath.substringAfterLast('/'), rawUrl, imageLoader, onDownloadUrl)
@@ -500,7 +508,7 @@ internal fun FilesScreen(
                                 MarkdownView(
                                     markdown = res.content,
                                     imageLoader = imageLoader,
-                                    onOpenFile = { target -> viewModel.openPath(target) },
+                                    onOpenFile = if (shared == null) viewModel::openPath else null,
                                     onDownloadUrl = onDownloadUrl,
                                 )
                             }

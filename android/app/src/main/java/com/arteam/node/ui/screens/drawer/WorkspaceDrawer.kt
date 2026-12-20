@@ -1,5 +1,7 @@
 package com.arteam.node.ui.screens.drawer
 
+import com.arteam.node.ui.components.PendingRemoval
+import com.arteam.node.ui.components.RemovalConfirmation
 import com.arteam.node.data.model.drawerProjects
 import com.arteam.node.data.model.workerFolder
 import com.arteam.node.data.model.FolderStart
@@ -161,6 +163,8 @@ internal fun WorkspaceDrawerSheet(
     var showArchived by remember { mutableStateOf(false) }
     var showStartMenu by remember { mutableStateOf(false) }
 
+    var removal by remember { mutableStateOf<PendingRemoval?>(null) }
+    removal?.let { RemovalConfirmation(it) { removal = null } }
     var workspaceMenuTarget by remember { mutableStateOf<WorkspaceInfo?>(null) }
     var projectMenuTarget by remember { mutableStateOf<ProjectInfo?>(null) }
 
@@ -487,7 +491,7 @@ internal fun WorkspaceDrawerSheet(
                                 archivedExpanded = archExpanded,
                                 onToggle = { expandedGroups["p:${project.id}"] = !expanded },
                                 onToggleArchived = { expandedProjectArchives[project.id] = !archExpanded },
-                                onPurgeArchived = { onPurgeArchived(project.id) },
+                                onPurgeArchived = { removal = PendingRemoval.archive(project.id, project.name, onPurgeArchived) },
                                 onLongClickHeader = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     projectMenuTarget = project
@@ -602,7 +606,7 @@ internal fun WorkspaceDrawerSheet(
                                 expanded = showArchived,
                                 onToggle = { showArchived = !showArchived },
                                 onClear = if (showArchived) {
-                                    { onPurgeArchived(null) }
+                                    { removal = PendingRemoval.archive(null, null, onPurgeArchived) }
                                 } else null,
                             )
                         }

@@ -1,5 +1,7 @@
 package com.arteam.node.data.remote
 
+import com.arteam.node.data.model.SharedFile
+import com.arteam.node.data.model.FileDiff
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -100,13 +102,14 @@ internal class CenterApiClient(
         }
     }
 
-    suspend fun fetchFile(workspaceId: String, path: String, isProject: Boolean = false): FileViewResult =
+    suspend fun fetchFile(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): FileViewResult =
         withContext(Dispatchers.IO) {
             val target = address ?: return@withContext FileViewResult(path, kind = "error", isDirectory = false, error = "未配置 Center 地址")
             val key = if (isProject) "project" else "ws"
             val encId = URLEncoder.encode(workspaceId, "UTF-8")
             val encPath = URLEncoder.encode(path, "UTF-8")
-            val url = "${target.origin}/api/file?$key=$encId&path=$encPath"
+            val location = shared?.query() ?: "$key=$encId&path=$encPath"
+            val url = "${target.origin}/api/file?$location"
             runCatching {
                 val req = Request.Builder().url(url).header("Origin", target.origin).get().build()
                 httpClient().newCall(req).execute().use { resp ->
@@ -130,6 +133,7 @@ internal class CenterApiClient(
                             isDirectory = true,
                             kind = "dir",
                             entries = entries.orEmpty(),
+                            truncated = json.optBoolean("truncated"),
                         )
                         "image" -> FileViewResult(
                             path = json.optString("path", path),
@@ -159,12 +163,13 @@ internal class CenterApiClient(
             }.getOrElse { FileViewResult(path, kind = "error", isDirectory = false, error = it.message ?: "读取失败") }
         }
 
-    fun rawFileUrl(workspaceId: String, path: String, isProject: Boolean = false): String? {
+    fun rawFileUrl(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): String? {
         val target = address ?: return null
         val key = if (isProject) "project" else "ws"
         val encId = URLEncoder.encode(workspaceId, "UTF-8")
         val encPath = URLEncoder.encode(path, "UTF-8")
-        return "${target.origin}/api/file/raw?$key=$encId&path=$encPath"
+        val location = shared?.query() ?: "$key=$encId&path=$encPath"
+        return "${target.origin}/api/file/raw?$location"
     }
 
     suspend fun fetchRawBytes(url: String, maxBytes: Int = 24 * 1024 * 1024): Result<ByteArray> =
@@ -205,7 +210,7 @@ internal class CenterApiClient(
         }
     }
 
-    suspend fun fetchFileDiff(workspaceId: String, file: GitChangedFile, against: String): Result<String> =
+    suspend fun fetchFileDiff(workspaceId: String, file: GitChangedFile, against: String): Result<FileDiff> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val target = address ?: error("未配置 Center 地址")
@@ -230,7 +235,7 @@ internal class CenterApiClient(
                         error(err?.takeIf { it.isNotBlank() } ?: "HTTP ${resp.code}")
                     }
                     val json = JSONObject(body)
-                    json.optString("diff", body)
+                    FileDiff(json.optString("diff", body), json.optBoolean("truncated"))
                 }
             }
         }

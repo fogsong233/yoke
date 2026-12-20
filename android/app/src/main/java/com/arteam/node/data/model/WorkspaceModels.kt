@@ -631,6 +631,8 @@ internal data class GitChangedFile(
     }
 }
 
+internal data class FileDiff(val text: String, val truncated: Boolean)
+
 internal data class GitChangesResult(
     val against: String,
     val files: List<GitChangedFile>,

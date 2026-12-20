@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.files
 
+import com.arteam.node.data.model.SharedFile
 import androidx.lifecycle.ViewModel
 import com.arteam.node.data.model.FileViewResult
 import com.arteam.node.data.model.GitChangedFile
@@ -19,11 +20,20 @@ internal data class FilesUiState(
     val diffFiles: List<GitChangedFile> = emptyList(),
     val diffAgainst: String = "",
     val selectedDiffFile: GitChangedFile? = null,
+    val changesTruncated: Boolean = false,
+    val diffTruncated: Boolean = false,
     val diffError: String? = null,
     val diffContent: String? = null,
     val loadingDiff: Boolean = false,
     val reloadTick: Int = 0,
 ) {
+    val truncationNotice: String? get() = when {
+        tab == 1 && selectedDiffFile != null && diffTruncated -> "Only the first part of the diff is shown."
+        tab == 1 && selectedDiffFile == null && changesTruncated -> "Only the first files are listed."
+        tab == 0 && !isPdfPath && fileResult?.truncated == true ->
+            if (fileResult.isDirectory) "Only the first entries are listed." else "Only the first part of the file is shown."
+        else -> null
+    }
     val isPdfPath: Boolean get() = currentPath.endsWith(".pdf", ignoreCase = true)
 }
 
@@ -36,8 +46,9 @@ internal class FilesViewModel(
     private val client: CenterClient,
     initialTab: Int = 0,
     private val isProject: Boolean = false,
+    private val shared: SharedFile? = null,
 ) : ViewModel() {
-    private val normalizedInitial = initialPath?.replace(Regex("""(?::\d+(?:-\d+)?(?::\d+)?|#L?\d+(?:-L?\d+)?)$"""), "")?.trim().orEmpty().ifEmpty { "." }
+    private val normalizedInitial = shared?.file?.path ?: initialPath?.replace(Regex("""(?::\d+(?:-\d+)?(?::\d+)?|#L?\d+(?:-L?\d+)?)$"""), "")?.trim().orEmpty().ifEmpty { "." }
     private val mutableState = MutableStateFlow(FilesUiState(tab = initialTab, currentPath = normalizedInitial))
     val state: StateFlow<FilesUiState> = mutableState.asStateFlow()
 
@@ -46,11 +57,13 @@ internal class FilesViewModel(
     }
 
     fun openPath(path: String) {
+        if (shared != null) return
         val next = path.trim().ifEmpty { "." }
-        mutableState.update { it.copy(currentPath = next, pdfBytes = null, pdfError = null) }
+        mutableState.update { it.copy(currentPath = next, fileResult = null, pdfBytes = null, pdfError = null) }
     }
 
     fun navigateUp(): Boolean {
+        if (shared != null) return false
         val cur = mutableState.value
         return when {
             cur.tab == 1 && cur.selectedDiffFile != null -> {
@@ -70,7 +83,7 @@ internal class FilesViewModel(
     }
 
     fun selectDiffFile(file: GitChangedFile?) {
-        mutableState.update { it.copy(selectedDiffFile = file, diffContent = null) }
+        mutableState.update { it.copy(selectedDiffFile = file, diffContent = null, diffTruncated = false, diffError = null) }
     }
 
     fun refresh() {
@@ -81,7 +94,7 @@ internal class FilesViewModel(
         val cur = mutableState.value
         if (cur.isPdfPath) {
             mutableState.update { it.copy(loadingFile = true, pdfError = null) }
-            val url = client.rawFileUrl(workspaceId, cur.currentPath, isProject)
+            val url = client.rawFileUrl(workspaceId, cur.currentPath, isProject, shared)
             if (url != null) {
                 client.fetchRawBytes(url)
                     .onSuccess { bytes -> mutableState.update { it.copy(pdfBytes = bytes, loadingFile = false) } }
@@ -91,7 +104,7 @@ internal class FilesViewModel(
             }
         } else {
             mutableState.update { it.copy(loadingFile = true) }
-            val result = client.fetchFile(workspaceId, cur.currentPath, isProject = isProject)
+            val result = client.fetchFile(workspaceId, cur.currentPath, isProject, shared)
             mutableState.update { it.copy(fileResult = result, loadingFile = false) }
         }
     }
@@ -99,7 +112,7 @@ internal class FilesViewModel(
     suspend fun loadDiffList() {
         mutableState.update { it.copy(loadingDiff = true, diffError = null) }
         client.fetchDiffList(workspaceId).onSuccess { res ->
-            mutableState.update { it.copy(diffAgainst = res.against, diffFiles = res.files) }
+            mutableState.update { it.copy(diffAgainst = res.against, diffFiles = res.files, changesTruncated = res.truncated) }
         }.onFailure { err ->
             mutableState.update { it.copy(diffError = err.message ?: "Cannot load changes") }
         }
@@ -113,7 +126,7 @@ internal class FilesViewModel(
         val diff = client.fetchFileDiff(workspaceId, file, cur.diffAgainst)
         mutableState.update {
             if (it.selectedDiffFile != file) it
-            else it.copy(diffContent = diff.getOrNull(), loadingDiff = false,
+            else it.copy(diffContent = diff.getOrNull()?.text, diffTruncated = diff.getOrNull()?.truncated == true, loadingDiff = false,
                 diffError = diff.exceptionOrNull()?.let { err -> err.message ?: "Cannot load diff" })
         }
     }

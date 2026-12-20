@@ -357,6 +357,10 @@ internal class MainActivity : ComponentActivity() {
                                                     onCancelWakeup = centerClient::cancelWakeup,
                                                     onGrantSearch = centerClient::grantTaskSearch,
                                                     onCancelSearch = centerClient::cancelTaskSearch,
+                                                    onRetrySearch = centerClient::retryTaskSearch,
+                                                    onOpenShared = { ws, file ->
+                                                        viewModel.navigate(MainRoute.Files(ws, file.file.path, shared = file))
+                                                    },
                                                     onExtractImages = centerClient::extractImages,
                                                     onAgentCommand = { ws, agent, command ->
                                                         centerClient.sendMessage(ws, command, agent)
@@ -385,6 +389,7 @@ internal class MainActivity : ComponentActivity() {
                                                         BoardScreen(
                                                             project = project,
                                                             issueModules = centerState.issues[project.id].orEmpty(),
+                                                            loadNote = { path -> centerClient.fetchFile(project.id, path, isProject = true) },
                                                             onOpenFile = { path ->
                                                                 viewModel.navigate(MainRoute.Files(project.id, path, isProject = true))
                                                             },
@@ -403,6 +408,7 @@ internal class MainActivity : ComponentActivity() {
                                                             rootId = current.workspaceId,
                                                             rootName = label,
                                                             isProject = current.isProject,
+                                                            shared = current.shared,
                                                             initialPath = current.initialPath,
                                                             initialTab = current.initialTab,
                                                             client = centerClient,
