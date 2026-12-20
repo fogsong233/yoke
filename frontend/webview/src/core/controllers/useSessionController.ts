@@ -36,6 +36,7 @@ export function useSessionController(
     workspaces,
     projects,
     connected,
+    connectionGeneration,
     markSeen,
     loadMessages,
     deleteWorkspace,
@@ -203,7 +204,7 @@ export function useSessionController(
       marked.current = "";
       return;
     }
-    const key = `${activeWsId} ${activeBusy}`;
+    const key = `${connectionGeneration} ${activeWsId} ${activeBusy}`;
     if (!needsMark && key === marked.current) return;
     marked.current = key;
     markSeen(activeWsId);
@@ -220,6 +221,7 @@ export function useSessionController(
     activeBusy,
     attended,
     connected,
+    connectionGeneration,
     portableOffline,
     markSeen,
   ]);
@@ -257,17 +259,25 @@ export function useSessionController(
   const pageId = connected && activeWs ? activeWs.id : null;
   const activeLoaded = activeWs?.messagesLoaded ?? true;
   const reconnects = conversation?.record.kind === "node" ? (device?.reconnects ?? 0) : 0;
-  const loadedRef = useRef({ id: null as string | null, loaded: false, reconnects: 0 });
+  const loadedRef = useRef({
+    id: null as string | null,
+    loaded: false,
+    reconnects: 0,
+    connectionGeneration: 0,
+  });
   useEffect(() => {
     const prev = loadedRef.current;
-    loadedRef.current = { id: pageId, loaded: activeLoaded, reconnects };
+    loadedRef.current = { id: pageId, loaded: activeLoaded, reconnects, connectionGeneration };
     if (
       pageId &&
-      (pageId !== prev.id || (prev.loaded && !activeLoaded) || reconnects > prev.reconnects)
+      (pageId !== prev.id ||
+        (prev.loaded && !activeLoaded) ||
+        reconnects > prev.reconnects ||
+        connectionGeneration !== prev.connectionGeneration)
     ) {
       loadMessages(pageId);
     }
-  }, [pageId, activeLoaded, reconnects, loadMessages]);
+  }, [pageId, activeLoaded, reconnects, connectionGeneration, loadMessages]);
 
   const loadEarlier = useCallback(() => {
     const oldest = activeWs?.messages[0];
@@ -280,17 +290,31 @@ export function useSessionController(
     wsId: string;
     msgId: string;
     pages: number;
+    waitForPage?: number;
   } | null>(null);
   const [jumpTarget, setJumpTarget] = useState<{ wsId: string; msgId: string } | null>(null);
-  const [highlightMsgId, setHighlightMsgId] = useState<string | null>(null);
+  const [highlight, setHighlight] = useState<{ wsId: string; msgId: string } | null>(null);
+  const highlightMsgId = highlight?.wsId === activeWsId ? highlight.msgId : null;
   const cancelJump = useCallback(() => setPendingJump(null), []);
   const finishJump = useCallback(() => setJumpTarget(null), []);
   const linkedMessage = nav.route.message;
+  const jumpWorkspace = useRef<string | null>(null);
   useLayoutEffect(() => {
     setJumpTarget(null);
-    setHighlightMsgId(null);
+    const switched = jumpWorkspace.current !== activeWsId;
+    jumpWorkspace.current = activeWsId;
+    if (switched) setHighlight(null);
+    const cached = activeWsRef.current;
     setPendingJump(
-      activeWsId && linkedMessage ? { wsId: activeWsId, msgId: linkedMessage, pages: 0 } : null,
+      activeWsId && linkedMessage
+        ? {
+            wsId: activeWsId,
+            msgId: linkedMessage,
+            pages: 0,
+            waitForPage:
+              switched && cached?.messagesLoaded ? (cached.latestPageTick ?? 0) : undefined,
+          }
+        : null,
     );
   }, [activeWsId, linkedMessage]);
   const requestMessage = useCallback(
@@ -326,7 +350,7 @@ export function useSessionController(
       setPendingJump(null);
       return;
     }
-    if (!activeWs?.messagesLoaded) return;
+    if (!activeWs?.messagesLoaded || jump.waitForPage === (activeWs.latestPageTick ?? 0)) return;
     if (activeWs.messages.some((message) => message.id === jump.msgId)) {
       if (memberId && !thread?.messages.some((message) => message.id === jump.msgId)) {
         selectMember(null);
@@ -334,7 +358,7 @@ export function useSessionController(
       }
       setPendingJump(null);
       setJumpTarget({ wsId: jump.wsId, msgId: jump.msgId });
-      setHighlightMsgId(jump.msgId);
+      setHighlight({ wsId: jump.wsId, msgId: jump.msgId });
       return;
     }
     if (!connected || portableOffline || activeWs.loadingOlder) return;
@@ -359,10 +383,10 @@ export function useSessionController(
     notify,
   ]);
   useEffect(() => {
-    if (!highlightMsgId) return;
-    const timer = setTimeout(() => setHighlightMsgId(null), 2100);
+    if (!highlight) return;
+    const timer = setTimeout(() => setHighlight(null), 2100);
     return () => clearTimeout(timer);
-  }, [highlightMsgId]);
+  }, [highlight]);
 
   const onLoadDetails = useCallback(
     (messageId: string) => {

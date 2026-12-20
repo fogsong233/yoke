@@ -372,6 +372,8 @@ export interface Workspace {
   messagesLoaded?: boolean;
   // An older page has been requested and not yet arrived.
   loadingOlder?: boolean;
+  latestPageTick?: number;
+  detailRequests?: ReadonlyMap<string, symbol>;
 }
 
 export interface QuotaWindow {
@@ -472,6 +474,7 @@ export function useServer() {
   const [issues, setIssues] = useState<Record<string, IssueModules>>({});
   const [initialized, setInitialized] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [connectionGeneration, setConnectionGeneration] = useState(0);
   const [presets, setPresets] = useState<AgentPreset[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [refreshingModels, setRefreshingModels] = useState<Record<string, boolean>>({});
@@ -491,6 +494,8 @@ export function useServer() {
     query: "",
     hits: [],
   });
+  const latestSearch = useRef<string>(undefined);
+  const latestDir = useRef<{ prefix: string; hostId?: string }>(undefined);
   const [dirSuggestions, setDirSuggestions] = useState<{
     hostId?: string;
     prefix: string;
@@ -514,20 +519,7 @@ export function useServer() {
   const probeRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   // Sends waiting for the pending probe's verdict.
   const probeWaitersRef = useRef<Array<() => void>>([]);
-  // Detail re-fetches owed after a resync ("ws/msg" keys). Collected inside
-  // the state updater (which React runs lazily, at render) and sent from an
-  // effect after the commit, once each even under StrictMode's double run.
-  const detailRefetchRef = useRef<Set<string>>(new Set());
-
-  const flushDetailRefetches = useCallback(() => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    for (const key of detailRefetchRef.current) {
-      const [workspaceId, messageId] = key.split("/");
-      ws.send(JSON.stringify({ type: "load_message_details", workspaceId, messageId }));
-    }
-    detailRefetchRef.current.clear();
-  }, []);
+  const sentDetails = useRef<{ socket: WebSocket; requests: Set<symbol> } | null>(null);
 
   const settleProbe = useCallback(() => {
     clearTimeout(probeRef.current);
@@ -646,12 +638,14 @@ export function useServer() {
             return incoming.map((w) => {
               const existing = prevMap.get(w.id);
               const kept = existing?.seenTick ? { ...w, seenTick: existing.seenTick } : w;
-              if (existing?.messagesLoaded) {
+              if (existing?.messagesLoaded && !(w.archivedAt && !existing.archivedAt)) {
                 return {
                   ...kept,
                   messages: existing.messages,
                   messagesLoaded: true,
                   hasMore: existing.hasMore,
+                  latestPageTick: existing.latestPageTick,
+                  detailRequests: existing.detailRequests,
                 };
               }
               return kept;
@@ -694,6 +688,8 @@ export function useServer() {
                     hasMore: w.hasMore,
                     loadingOlder: w.loadingOlder,
                     seenTick: w.seenTick,
+                    latestPageTick: w.latestPageTick,
+                    detailRequests: w.detailRequests,
                   }
                 : w,
             ),
@@ -781,6 +777,7 @@ export function useServer() {
                   hasMore,
                   messagesLoaded: true,
                   loadingOlder: false,
+                  latestPageTick: (w.latestPageTick ?? 0) + 1,
                 };
               }
               if (before != null) {
@@ -799,15 +796,23 @@ export function useServer() {
               // Newest page again (reconnect resync): reconcile in place so
               // turns that finished while we were away stop showing as live.
               const messages = mergeLatestPage(w.messages, incoming);
+              const detailRequests = new Map<string, symbol>();
+              for (const message of messages) {
+                const existing = w.detailRequests?.get(message.id);
+                if (message.detail === "summary" && existing)
+                  detailRequests.set(message.id, existing);
+              }
               for (const id of downgradedMessageIds(w.messages, messages)) {
-                detailRefetchRef.current.add(`${wsId}/${id}`);
+                detailRequests.set(id, Symbol());
               }
               const keptOlder = messages.length > incoming.length;
               return {
                 ...w,
                 messages,
+                detailRequests,
+                latestPageTick: (w.latestPageTick ?? 0) + 1,
                 hasMore: keptOlder ? w.hasMore : hasMore,
-                loadingOlder: false,
+                loadingOlder: w.loadingOlder && w.messages[0]?.timestamp === messages[0]?.timestamp,
               };
             }),
           );
@@ -1002,7 +1007,14 @@ export function useServer() {
           setWorkspaces((prev) =>
             prev.map((w) =>
               w.id === wsId
-                ? { ...w, archivedAt, messages: [], messagesLoaded: false, hasMore: false }
+                ? {
+                    ...w,
+                    archivedAt,
+                    messages: [],
+                    messagesLoaded: false,
+                    hasMore: false,
+                    detailRequests: undefined,
+                  }
                 : w,
             ),
           );
@@ -1025,8 +1037,11 @@ export function useServer() {
           setWorkspaces((prev) =>
             prev.map((w) => {
               if (w.id !== wsId) return w;
+              const detailRequests = new Map(w.detailRequests);
+              detailRequests.delete(messageId);
               return {
                 ...w,
+                detailRequests,
                 messages: w.messages.map((m) =>
                   m.id === messageId
                     ? { ...m, events: mergeDetailEvents(m.events, events), detail: undefined }
@@ -1094,9 +1109,16 @@ export function useServer() {
           const wsId = msg.workspaceId as string;
           const messageId = msg.messageId as string;
           setWorkspaces((prev) =>
-            prev.map((w) =>
-              w.id === wsId ? { ...w, messages: w.messages.filter((m) => m.id !== messageId) } : w,
-            ),
+            prev.map((w) => {
+              if (w.id !== wsId) return w;
+              const detailRequests = new Map(w.detailRequests);
+              detailRequests.delete(messageId);
+              return {
+                ...w,
+                detailRequests,
+                messages: w.messages.filter((m) => m.id !== messageId),
+              };
+            }),
           );
           break;
         }
@@ -1111,10 +1133,17 @@ export function useServer() {
           break;
 
         case "search_results":
+          if (latestSearch.current !== undefined && msg.query !== latestSearch.current) break;
           setSearchResults({ query: msg.query as string, hits: msg.hits as SearchHit[] });
           break;
 
         case "dirs":
+          if (
+            latestDir.current &&
+            (msg.prefix !== latestDir.current.prefix ||
+              (msg.hostId && latestDir.current.hostId && msg.hostId !== latestDir.current.hostId))
+          )
+            break;
           setDirSuggestions({
             hostId: msg.hostId as string | undefined,
             prefix: msg.prefix as string,
@@ -1152,8 +1181,23 @@ export function useServer() {
   );
 
   useEffect(() => {
-    if (detailRefetchRef.current.size > 0) flushDetailRefetches();
-  }, [workspaces, flushDetailRefetches]);
+    const socket = wsRef.current;
+    if (!socket || ready.current?.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+    const previous =
+      sentDetails.current?.socket === socket ? sentDetails.current.requests : undefined;
+    const requests = new Set<symbol>();
+    for (const w of workspaces) {
+      for (const [messageId, token] of w.detailRequests ?? []) {
+        if (!previous?.has(token)) {
+          socket.send(
+            JSON.stringify({ type: "load_message_details", workspaceId: w.id, messageId }),
+          );
+        }
+        requests.add(token);
+      }
+    }
+    sentDetails.current = { socket, requests };
+  }, [connectionGeneration, workspaces]);
 
   const markDisconnected = useCallback(() => {
     setTaskSearch(null);
@@ -1171,7 +1215,11 @@ export function useServer() {
     const ws = new WebSocket(resolveWsUrl());
     wsRef.current = ws;
     ready.current = null;
-    ws.onopen = () => setConnected(true);
+    ws.onopen = () => {
+      if (wsRef.current !== ws) return;
+      setConnectionGeneration((generation) => generation + 1);
+      setConnected(true);
+    };
     ws.onclose = (event) => {
       // A socket we already gave up on (failed probe) must not schedule a
       // second reconnect on top of the replacement.
@@ -1371,6 +1419,7 @@ export function useServer() {
     projects,
     issues,
     connected,
+    connectionGeneration,
     initialized,
     managedCenter,
     presets,
@@ -1396,11 +1445,14 @@ export function useServer() {
       },
       [send],
     ),
-    loadMessageDetails: useCallback(
-      (wsId: string, messageId: string) =>
-        send({ type: "load_message_details", workspaceId: wsId, messageId }),
-      [send],
-    ),
+    loadMessageDetails: useCallback((wsId: string, messageId: string) => {
+      setWorkspaces((prev) =>
+        prev.map((w) => {
+          if (w.id !== wsId) return w;
+          return { ...w, detailRequests: new Map(w.detailRequests).set(messageId, Symbol()) };
+        }),
+      );
+    }, []),
     loadSubagentEvents: useCallback(
       (wsId: string, messageId: string, taskId: string) =>
         send({ type: "load_subagent_events", workspaceId: wsId, messageId, taskId }),
@@ -1518,10 +1570,19 @@ export function useServer() {
         send({ type: "cancel_queued", workspaceId: wsId, messageId }),
       [send],
     ),
-    searchServer: useCallback((query: string) => send({ type: "search", query }), [send]),
+    searchServer: useCallback(
+      (query: string) => {
+        latestSearch.current = query;
+        return send({ type: "search", query });
+      },
+      [send],
+    ),
     searchResults,
     listDirs: useCallback(
-      (prefix: string, hostId?: string) => send({ type: "list_dirs", prefix, hostId }),
+      (prefix: string, hostId?: string) => {
+        latestDir.current = { prefix, hostId };
+        return send({ type: "list_dirs", prefix, hostId });
+      },
       [send],
     ),
     dirSuggestions,

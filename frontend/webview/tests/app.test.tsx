@@ -936,6 +936,20 @@ describe("scrolling", () => {
       expect.objectContaining({ type: "load_messages", workspaceId: "w1" }),
     );
   });
+
+  it("resyncs the conversation when disconnect and reconnect commit together", () => {
+    const sock = boot([settled(1)]);
+    act(() => {
+      sock.drop();
+      vi.advanceTimersByTime(2001);
+      openSocket(FakeSocket.instances.at(-1)!, [AGENT]);
+    });
+    const next = FakeSocket.instances.at(-1)!;
+    expect(next).not.toBe(sock);
+    expect(next.frames().filter((f) => f.type === "load_messages")).toEqual([
+      expect.objectContaining({ workspaceId: "w1" }),
+    ]);
+  });
 });
 
 describe("portable history", () => {
@@ -1009,14 +1023,41 @@ describe("portable history", () => {
 });
 
 describe("search jumps", () => {
-  function searchAndOpen(sock: FakeSocket, hit: { messageId: string; timestamp: number }) {
+  it("reissues the current query after a batched reconnect", () => {
+    const sock = boot([settled(1)]);
+    fireEvent.change(document.querySelector(".search-bar input")!, {
+      target: { value: "needle" },
+    });
+    act(() => {
+      vi.advanceTimersByTime(201);
+    });
+    expect(sock.frames()).toContainEqual({ type: "search", query: "needle" });
+    act(() => {
+      sock.drop();
+      vi.advanceTimersByTime(2001);
+      openSocket(FakeSocket.instances.at(-1)!, [AGENT]);
+    });
+    act(() => {
+      vi.advanceTimersByTime(201);
+    });
+    expect(FakeSocket.instances.at(-1)!.frames()).toContainEqual({
+      type: "search",
+      query: "needle",
+    });
+  });
+
+  function searchAndOpen(
+    sock: FakeSocket,
+    hit: { messageId: string; timestamp: number },
+    workspaceId = "w1",
+  ) {
     fireEvent.change(document.querySelector(".search-bar input")!, {
       target: { value: "needle" },
     });
     sock.receive({
       type: "search_results",
       query: "needle",
-      hits: [{ workspaceId: "w1", workspaceName: "w", snippet: "needle", ...hit }],
+      hits: [{ workspaceId, workspaceName: workspaceId, snippet: "needle", ...hit }],
     });
     fireEvent.click(document.querySelector(".search-result-item")!);
     frame();
@@ -1024,6 +1065,39 @@ describe("search jumps", () => {
 
   const page = (ids: number[]): Message[] =>
     ids.map((i) => ({ ...settled(i), id: `m${i}`, timestamp: i }));
+
+  it("waits for a fresh page even when the target workspace has a cached hit", () => {
+    const sock = boot(page([1]), { others: ["w2"] });
+    const respond = (ids: number[]) =>
+      sock.receive({
+        type: "workspace_messages",
+        workspaceId: "w2",
+        hasMore: false,
+        messages: page(ids),
+      });
+    respond([42]);
+    searchAndOpen(sock, { messageId: "m42", timestamp: 42 }, "w2");
+    expect(document.querySelector("#msg-m42.message-highlight")).toBeNull();
+    expect(document.querySelector(".info-toast")).toBeNull();
+    respond([43]);
+    expect(document.querySelector(".info-toast")?.textContent).toContain(
+      "no longer in the history",
+    );
+  });
+
+  it("keeps the initial older page request pending when a latest page arrives again", () => {
+    const sock = boot(page([100, 101]), { hasMore: true });
+    searchAndOpen(sock, { messageId: "m10", timestamp: 10 });
+    sock.receive({
+      type: "workspace_messages",
+      workspaceId: "w1",
+      hasMore: true,
+      messages: page([100, 101]),
+    });
+    expect(
+      sock.frames().filter((f) => f.type === "load_messages" && f.before === 100),
+    ).toHaveLength(1);
+  });
 
   it("pages back to a hit older than the loaded window, then highlights it", () => {
     const sock = boot(page([100, 101, 102]), { hasMore: true });

@@ -130,9 +130,8 @@ export function Sidebar({
   const list = useRef<HTMLDivElement>(null);
   const slot = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; startX: number; width: number } | null>(null);
-  const { connected, initialized, searchServer } = server;
+  const { connected, initialized } = server;
   const { surfaces } = useContext(SurfaceContext);
-  const wasConnected = useRef(connected);
   const { activeWsId } = session;
   const { workspaces, groups, hosts, projects } = tree;
   const scope = project ? `project:${project.id}` : view;
@@ -170,11 +169,6 @@ export function Sidebar({
     document.addEventListener("keydown", keydown);
     return () => document.removeEventListener("keydown", keydown);
   }, [floating, open, onDismiss]);
-  useEffect(() => {
-    if (connected && !wasConnected.current && search && tree.searchHits === null)
-      searchServer(search);
-    wasConnected.current = connected;
-  }, [connected, search, tree.searchHits, searchServer]);
 
   const deviceName = (id: string) => {
     const host = hosts.find((device) => device.id === id);

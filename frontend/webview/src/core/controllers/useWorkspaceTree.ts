@@ -24,6 +24,7 @@ export function useWorkspaceTree(
     projects,
     hosts,
     connected,
+    connectionGeneration,
     systemStatus,
     setDefaultAccount,
     searchServer,
@@ -61,10 +62,10 @@ export function useWorkspaceTree(
   }, [historyKey, nav]);
   useEffect(() => {
     const query = searchQuery.trim();
-    if (!query) return;
+    if (!query || !connected) return;
     const timer = setTimeout(() => searchServer(query), 200);
     return () => clearTimeout(timer);
-  }, [searchQuery, searchServer]);
+  }, [connected, connectionGeneration, searchQuery, searchServer]);
   const searchHits = searchResults.query === searchQuery.trim() ? searchResults.hits : null;
   const openSearchHit = useCallback(
     (wsId: string, msgId: string) => {

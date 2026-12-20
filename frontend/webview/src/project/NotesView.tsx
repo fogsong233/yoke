@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { MdBlock, ProsePathContext } from "../chat/markdown";
 import { FileOpenContext, parseFileRef, type FileRef } from "../chat/fileRef";
 import { CodeView, languageFor, type FileView } from "../panels/FilesPanel";
@@ -115,9 +115,16 @@ function NotesTree({
 }) {
   const [listings, setListings] = useState<Map<string, Listing>>(new Map());
   const [open, setOpen] = useState<Set<string>>(new Set(["notes"]));
+  const requests = useRef(new Map<string, symbol>());
+  useEffect(() => {
+    const active = requests.current;
+    return () => active.clear();
+  }, [project]);
 
   const load = useCallback(
     (dir: string) => {
+      const token = Symbol();
+      requests.current.set(dir, token);
       setListings((m) => (m.has(dir) ? m : new Map(m).set(dir, null)));
       fetch(fileUrl(project, dir))
         .then(async (res) => {
@@ -126,6 +133,7 @@ function NotesTree({
             res.ok && body.kind === "dir"
               ? { entries: body.entries }
               : { error: body.error ?? "Not a folder", missing: res.status === 404 };
+          if (requests.current.get(dir) !== token) return;
           setListings((m) => new Map(m).set(dir, listing));
           // A folder's subfolders open with it, the archive aside.
           if (dir === "notes" && "entries" in listing) {
@@ -133,14 +141,15 @@ function NotesTree({
             setOpen((o) => new Set([...o, ...subs.map((e) => `notes/${e.name}`)]));
           }
         })
-        .catch((e: unknown) =>
+        .catch((e: unknown) => {
+          if (requests.current.get(dir) !== token) return;
           setListings((m) =>
             new Map(m).set(dir, {
               error: e instanceof Error ? e.message : String(e),
               missing: false,
             }),
-          ),
-        );
+          );
+        });
     },
     [project],
   );
@@ -373,7 +382,12 @@ export function NotesView({
   return (
     <div className={`bp-body bn-page${file ? " has-file" : ""}`}>
       <nav className="bp-nav bn-nav" aria-label="Notes">
-        <NotesTree project={project} selected={file?.path ?? null} onSelect={onOpen} />
+        <NotesTree
+          key={project}
+          project={project}
+          selected={file?.path ?? null}
+          onSelect={onOpen}
+        />
       </nav>
       <main className="bp-main bn-main">
         {file ? (

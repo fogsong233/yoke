@@ -119,6 +119,25 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("marks the uncovered conversation seen and preserves focus already outside the board", () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const { sock, recv } = boot([lead, worker], [project()], "lead");
+  document.querySelector<HTMLElement>('.side-rail [aria-label^="Objectives of"]')?.focus();
+  openBoard();
+  expect(document.querySelector(".board-page")).not.toBeNull();
+  const outside = document.body.appendChild(document.createElement("button"));
+  try {
+    outside.focus();
+    sock.sent = [];
+    recv({ type: "project_deleted", projectId: "p1" });
+    expect(document.querySelector(".board-page")).toBeNull();
+    expect(document.activeElement).toBe(outside);
+    expect(sock.frames()).toContainEqual({ type: "mark_seen", workspaceId: "lead" });
+  } finally {
+    outside.remove();
+  }
+});
+
 describe("Ask the lead", () => {
   it("adds the objective to the draft in the lead's composer", () => {
     boot([lead, worker], [project()], "lead");

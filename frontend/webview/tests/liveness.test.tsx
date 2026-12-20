@@ -204,6 +204,24 @@ describe("connection liveness", () => {
       ["m2", "done"],
     ]);
   });
+
+  it("keeps the latest search and directory results when earlier requests reply late", () => {
+    const { ws, result } = connected();
+    act(() => {
+      result.current.searchServer("older");
+      result.current.searchServer("recent");
+      result.current.listDirs("/a", "device");
+      result.current.listDirs("/ab", "device");
+    });
+    act(() => {
+      ws.receive({ type: "search_results", query: "recent", hits: [] });
+      ws.receive({ type: "search_results", query: "older", hits: [] });
+      ws.receive({ type: "dirs", prefix: "/ab", hostId: "device", dirs: ["/abc/"] });
+      ws.receive({ type: "dirs", prefix: "/a", hostId: "device", dirs: ["/a/"] });
+    });
+    expect(result.current.searchResults.query).toBe("recent");
+    expect(result.current.dirSuggestions.dirs).toEqual(["/abc/"]);
+  });
 });
 
 describe("resync detail refetch", () => {
@@ -216,6 +234,59 @@ describe("resync detail refetch", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("lets the reader retry a detail when no reply arrived on the current socket", () => {
+    const { ws, result } = connected();
+    act(() => result.current.loadMessageDetails("w", "m1"));
+    act(() => result.current.loadMessageDetails("w", "m1"));
+    expect(ws.frames().filter((frame) => frame.type === "load_message_details")).toHaveLength(2);
+  });
+
+  it("retries each outstanding detail once per connection, including a new downgrade in a batch", () => {
+    const { ws, result } = connected();
+    const page = { type: "workspace_messages", workspaceId: "w", hasMore: false };
+    const summary = { ...page, messages: [liveMessage({ detail: "summary" })] };
+    const details = {
+      type: "message_details",
+      workspaceId: "w",
+      messageId: "m1",
+      events: [{ kind: "thinking", content: "body" }],
+    };
+    const count = (socket: FakeSocket) =>
+      socket.frames().filter((f) => f.type === "load_message_details").length;
+    const reconnect = (socket: FakeSocket) => {
+      act(() => {
+        socket.drop();
+        vi.advanceTimersByTime(2001);
+      });
+      const next = FakeSocket.instances.at(-1)!;
+      act(() => next.open());
+      expect(count(next)).toBe(0);
+      act(() => next.receive({ ...init, workspaces: [W] }));
+      return next;
+    };
+
+    act(() => ws.receive(summary));
+    act(() => {
+      ws.drop();
+      result.current.loadMessageDetails("w", "m1");
+      vi.advanceTimersByTime(2001);
+    });
+    const next = FakeSocket.instances.at(-1)!;
+    act(() => next.open());
+    act(() => next.receive({ ...init, workspaces: [W] }));
+    expect(count(next)).toBe(1);
+    const third = reconnect(next);
+    act(() => third.receive(summary));
+    expect(count(third)).toBe(1);
+    act(() => {
+      third.receive(details);
+      third.receive({ ...summary, messages: [liveMessage({ detail: "summary", status: "done" })] });
+    });
+    expect(count(third)).toBe(2);
+    act(() => third.receive(details));
+    expect(count(reconnect(third))).toBe(0);
   });
 
   it("re-fetches bodies for a message the user was watching live", () => {

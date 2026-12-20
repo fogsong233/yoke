@@ -409,8 +409,9 @@ describe("installMacCtrlClipboard", () => {
       },
     });
     const added: File[][] = [];
+    const target = document.body.appendChild(document.createElement("textarea"));
     const cleanup = installMacCtrlClipboard(
-      () => null,
+      () => target,
       (f) => added.push(f),
       "MacIntel",
     )!;
@@ -418,6 +419,31 @@ describe("installMacCtrlClipboard", () => {
     await vi.waitFor(() => expect(added).toHaveLength(1));
     expect(added[0][0].type).toBe("image/png");
     cleanup();
+  });
+
+  it.each(["blur", "refocus", "dispose"])("discards delayed paste after %s", async (change) => {
+    let resolve!: (value: string) => void;
+    const pending = new Promise<string>((done) => {
+      resolve = done;
+    });
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { readText: () => pending } });
+    document.execCommand = vi.fn(() => false);
+    const original = document.body.appendChild(document.createElement("textarea"));
+    const other = document.body.appendChild(document.createElement("textarea"));
+    const cleanup = installMacCtrlClipboard(() => original, vi.fn(), "MacIntel")!;
+    try {
+      original.focus();
+      press("v", { ctrlKey: true });
+      if (change === "dispose") cleanup();
+      else other.focus();
+      if (change === "refocus") original.focus();
+      resolve("belongs to the old input");
+      await pending;
+      expect(original.value).toBe("");
+      expect(other.value).toBe("");
+    } finally {
+      cleanup();
+    }
   });
 });
 

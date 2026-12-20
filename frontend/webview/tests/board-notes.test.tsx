@@ -3,7 +3,7 @@
 // the panel is open in VS Code's own browser), and a note's own links
 // resolve against it.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, fireEvent, screen, within, waitFor } from "@testing-library/react";
+import { act, render, fireEvent, screen, within, waitFor } from "@testing-library/react";
 import { BoardPage } from "../src/project/BoardPage";
 import { InlineMd, MdBlock, ProsePathContext, prosePaths } from "../src/chat/markdown";
 import { FileOpenContext } from "../src/chat/fileRef";
@@ -178,7 +178,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function board(ua?: string, issues?: IssueModules, allowEditor?: boolean) {
+function board(ua?: string, issues?: IssueModules, allowEditor?: boolean, reactStrictMode = false) {
   if (ua) vi.stubGlobal("navigator", { ...navigator, userAgent: ua });
   const props = {
     onClose: vi.fn(),
@@ -195,8 +195,34 @@ function board(ua?: string, issues?: IssueModules, allowEditor?: boolean) {
       {...props}
       allowEditor={allowEditor}
     />,
+    { reactStrictMode },
   );
 }
+
+it.each(["success", "failure"])(
+  "ignores stale folder %s after StrictMode repeats the load",
+  async (outcome) => {
+    const requests: Array<(response: Response) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => requests.push(resolve))),
+    );
+    board(undefined, undefined, undefined, true);
+    fireEvent.click(screen.getByRole("button", { name: "Notes" }));
+    expect(requests).toHaveLength(2);
+    const listing = (name: string) =>
+      Response.json({
+        kind: "dir",
+        entries: [{ name, dir: false, size: 1 }],
+      });
+    await act(() => Promise.resolve(requests[1](listing("recent.md"))));
+    expect(screen.getByRole("treeitem", { name: /recent.md/ })).toBeTruthy();
+    await act(() =>
+      Promise.resolve(requests[0](outcome === "success" ? listing("old.md") : Response.error())),
+    );
+    expect(screen.getByRole("treeitem", { name: /recent.md/ })).toBeTruthy();
+  },
+);
 const objective = (container: HTMLElement) => {
   fireEvent.click(container.querySelector('[data-objective="release/docs"]')!);
   return screen.getByRole("complementary", { name: "Docs truth" });
