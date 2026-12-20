@@ -378,7 +378,6 @@ internal class MainActivity : ComponentActivity() {
                                                         if (ws.isArchived) centerClient.unarchiveWorkspace(ws.id)
                                                         else centerClient.archiveWorkspace(ws.id)
                                                     },
-                                                    onSetReporting = centerClient::setReporting,
                                                     onPromoteTask = centerClient::promoteTask,
                                                     onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
                                                     onDownloadUrl = { url, name ->
@@ -428,7 +427,14 @@ internal class MainActivity : ComponentActivity() {
                                                         viewModel.navigate(MainRoute.Chat)
                                                     }
                                                 }
-                                                MainRoute.Surfaces -> SurfaceScreen(state = centerState, client = centerClient, onBack = { viewModel.navigate(MainRoute.Chat) })
+                                                MainRoute.Surfaces -> SurfaceScreen(
+                                                    state = centerState, client = centerClient, imageLoader = imageLoader,
+                                                    onDownload = { url, name, label ->
+                                                        runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
+                                                            .onFailure { toast(it.message ?: "无法下载该文件") }
+                                                    },
+                                                    onBack = { viewModel.navigate(MainRoute.Chat) },
+                                                )
                                             }
                                         }
                                         SnackbarHost(

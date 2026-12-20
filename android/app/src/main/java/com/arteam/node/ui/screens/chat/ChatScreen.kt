@@ -18,6 +18,13 @@ import androidx.compose.animation.BoundsTransform
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.draw.blur
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import com.arteam.node.ui.theme.BloomUnrollEase
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +54,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.arteam.node.ui.screens.chat.components.HistoryPager
+import com.arteam.node.ui.screens.chat.components.MessageSelection
 import androidx.compose.foundation.shape.CircleShape
 import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -157,7 +166,6 @@ internal fun ChatScreen(
     onAbort: (String, String?) -> Unit,
     onCancelQueued: (String, String) -> Unit,
     onToggleArchive: (WorkspaceInfo) -> Unit,
-    onSetReporting: (String, Boolean) -> Unit = { _, _ -> },
     onPromoteTask: (String, String) -> Unit = { _, _ -> },
     onDrawerGesturesBlocked: (Boolean) -> Unit = {},
     onDownloadUrl: (String, String?) -> Unit,
@@ -166,7 +174,8 @@ internal fun ChatScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val listState = androidx.compose.runtime.key(workspace?.id) { rememberLazyListState() }
+    var composerHeight by remember(workspace?.id) { mutableStateOf(84.dp) }
     val chatViewModel = remember(workspace?.id) { ChatViewModel() }
     val overlay by chatViewModel.uiState.collectAsState()
     val attachments = overlay.pendingAttachments
@@ -278,13 +287,8 @@ internal fun ChatScreen(
         }
     }
 
-    val isAtBottom by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            isNearChatEnd(last.index, info.totalItemsCount, last.offset + last.size,
-                info.viewportEndOffset - info.afterContentPadding, with(density) { 40.dp.roundToPx() })
-        }
+    val isAtBottom by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
     }
 
     LaunchedEffect(listState.isScrollInProgress) {
@@ -293,17 +297,21 @@ internal fun ChatScreen(
         }
     }
 
-    LaunchedEffect(workspace?.id, messages.size, messages.lastOrNull()?.content?.length) {
-        if (workspace != null && messages.isNotEmpty() && highlightMessageId == null && prefs.autoScroll && isAtBottom && !showSentView) {
-            // The final agent reply can be many viewports tall. Follow its end, never its start.
-            if (!listState.isScrollInProgress) {
-                val lastIndex = messages.lastIndex + if (workspace.hasMore) 1 else 0
-                if (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index != lastIndex) {
-                    listState.scrollToItem(lastIndex)
-                }
-                listState.scrollBy((listState.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0).toFloat() + listState.layoutInfo.afterContentPadding)
-            }
-        }
+    // Reverse layout pins the newest edge through IME, composer and image size changes.
+    // Only follow new IDs when already following the bottom, never on edits or prepends.
+    var following by remember(listState) { mutableStateOf(true) }
+    LaunchedEffect(listState, listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) following = isAtBottom
+    }
+    LaunchedEffect(listState, messages.lastOrNull()?.id) {
+        if (following && prefs.autoScroll && !listState.isScrollInProgress && messages.isNotEmpty() &&
+            highlightMessageId == null && !showSentView) listState.scrollToItem(0)
+    }
+
+    fun copyMessage(text: String) {
+        if (text.isBlank()) return
+        copyToClipboard(context, "Message", text)
+        holdFeedback = "已复制 Markdown"
     }
 
     fun dispatchSend(deliveryMode: String?) {
@@ -325,13 +333,17 @@ internal fun ChatScreen(
             val ok = onSendMessage(workspace, finalContent, files, quoteJson, deliveryMode)
             sending = false
             if (ok) {
+                following = true
+                onClearHighlight()
                 onDraftChange("")
                 chatViewModel.clearAfterSend()
                 composerExpanded = false
+                listState.animateScrollToItem(0)
             }
         }
     }
 
+    var sharedId by remember(workspace?.id) { mutableStateOf<String?>(null) }
     var portalActive by remember(workspace?.id) { mutableStateOf(false) }
     var returning by remember(workspace?.id) { mutableStateOf<String?>(null) }
     val blurRadius by androidx.compose.animation.core.animateDpAsState(
@@ -339,6 +351,7 @@ internal fun ChatScreen(
     SharedTransitionLayout(Modifier.fillMaxSize().blur(blurRadius)) {
         @Composable
         fun bubbleTransition(id: String, destination: Boolean): Modifier {
+            if (id != sharedId) return Modifier
             val showDestination = portalActive && returning != id
             return Modifier.sharedElementWithCallerManagedVisibility(
                 rememberSharedContentState(workspace?.id to id), visible = destination == showDestination,
@@ -357,7 +370,7 @@ internal fun ChatScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 // Exact Web Bloom Two-Row Header:
                 // Row 1: `menu` + title + `.header-rail` (`view_kanban` Board, `folder_open` Files, `changes` Changes)
-                // Row 2: `.agents-chip` + (`conversation-device` OR `GitBar`) + `ReportSwitch` + `Upgrade` + `Archive`
+                // Row 2: `.agents-chip` + (`conversation-device` OR `GitBar`) + `Upgrade` + `Archive`
                 BloomChatHeader(
                     state = state,
                     workspace = workspace,
@@ -371,7 +384,6 @@ internal fun ChatScreen(
                     onOpenChanges = { wsId -> onOpenFiles(wsId, null, 1) },
                     onOpenDevices = onOpenSurfaces,
                     onTaskSearch = { showSearchSheet = true },
-                    onToggleReporting = { reports -> workspace?.let { onSetReporting(it.id, reports) } },
                     onUpgrade = { showUpgradeSheet = true },
                     onArchive = { workspace?.let(onToggleArchive) },
                 )
@@ -421,13 +433,13 @@ internal fun ChatScreen(
                         onOpenDrawer = onOpenDrawer,
                     )
                 } else {
-                    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    val listBottom = composerHeight + 10.dp
                     Surface(
                         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
                         color = bloom.pane,
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
+                            .fillMaxWidth().imePadding()
                             .onGloballyPositioned { chatBounds = it.boundsInRoot() }
                             .pointerInput(workspace.id, sentMessages.size) {
                                 awaitEachGesture {
@@ -452,6 +464,8 @@ internal fun ChatScreen(
                                                         val visibleRects = visibleUserRects.filterValues { r ->
                                                             r.height > 0f && (chatBounds.height <= 0f || r.overlaps(chatBounds))
                                                         }
+                                                        sharedId = SentPortalMath.findAnchorMessageId(
+                                                            sentMessages.map { it.id }, visibleRects, tipY)
                                                         portalSnapshot = SentPortalSnapshot(
                                                             fingerY = tipY,
                                                             startPhase = SentPortalMath.pullPhase(dist, stageWidthPx),
@@ -516,6 +530,7 @@ internal fun ChatScreen(
                                 PullToRefreshBox(
                                     isRefreshing = refreshing,
                                     onRefresh = {
+                                        if (workspace.hasMore || workspace.loadingOlder) return@PullToRefreshBox
                                         refreshing = true
                                         onRefreshMessages(workspace.id)
                                         scope.launch {
@@ -527,36 +542,16 @@ internal fun ChatScreen(
                                 ) {
                                     LazyColumn(
                                         state = listState,
+                                        reverseLayout = true,
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(
                                             start = 17.dp,
                                             end = 17.dp,
                                             top = 13.dp,
-                                            bottom = navBottom + if (composerExpanded || draftText.isNotEmpty()) 112.dp else 94.dp,
+                                            bottom = listBottom,
                                         ),
-                                        verticalArrangement = Arrangement.spacedBy(if (prefs.compactMode) 12.dp else 13.dp),
+                                        verticalArrangement = Arrangement.spacedBy(if (prefs.compactMode) 12.dp else 13.dp, Alignment.Top),
                                     ) {
-                                        if (workspace.hasMore) {
-                                            item(key = "load_more") {
-                                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                    Surface(
-                                                        onClick = {
-                                                            allMessages.firstOrNull()?.timestamp?.let { onLoadOlder(workspace.id, it) }
-                                                        },
-                                                        shape = CircleShape,
-                                                        color = bloom.soft,
-                                                    ) {
-                                                        Text(
-                                                            "Load earlier messages",
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            color = bloom.dim,
-                                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-
                                         if (messages.isEmpty()) {
                                             item(key = "empty_chat") {
                                                 Box(
@@ -593,79 +588,97 @@ internal fun ChatScreen(
                                             }
                                         }
 
-                                        itemsIndexed(messages, key = { _, it -> it.id }) { idx, msg ->
+                                        itemsIndexed(messages.asReversed(), key = { _, it -> it.id }) { reverseIndex, msg ->
+                                            val idx = messages.lastIndex - reverseIndex
                                             val isCompact = msg.continuesTurn(messages.getOrNull(idx - 1))
                                             if (idx > 0 && !isCompact && !prefs.compactMode) Spacer(Modifier.height(13.dp))
-                                            when (msg.kind) {
-                                                "user" -> {
-                                                    DisposableEffect(msg.id) {
-                                                        onDispose { visibleUserRects.remove(msg.id) }
+                                            MessageSelection(
+                                                onQuote = { selected ->
+                                                    chatViewModel.setQuotedMessage(msg.copy(content = selected))
+                                                    composerExpanded = true
+                                                },
+                                                onCopyAll = { copyMessage(msg.content) },
+                                            ) {
+                                                when (msg.kind) {
+                                                    "user" -> {
+                                                        DisposableEffect(msg.id) {
+                                                            onDispose { visibleUserRects.remove(msg.id) }
+                                                        }
+                                                        val morphCorner = lerp(7.dp, 24.dp, if (returning == null) portalSnapshot?.startPhase ?: pullPhase else 0f)
+                                                        UserMessageBubble(
+                                                            message = msg,
+                                                            agents = workspace.agents,
+                                                            imageLoader = imageLoader,
+                                                            bubbleModifier = if (msg.from == null) bubbleTransition(msg.id, false) else Modifier,
+                                                            bottomEndRadius = morphCorner,
+                                                            authorAlpha = 1f - pullPhase,
+                                                            highlight = msg.id == highlightMessageId,
+                                                            onBubbleBounds = { rect -> visibleUserRects[msg.id] = rect },
+                                                            onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
+                                                            onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                            onOpenWorkspace = onOpenWorkspace,
+                                                            onDownloadUrl = onDownloadUrl,
+                                                            onCopied = { label -> holdFeedback = label },
+
+                                                            onMessageActions = { chatViewModel.setActionTarget(msg) },
+                                                        )
                                                     }
-                                                    val morphCorner = lerp(7.dp, 24.dp, if (returning == null) portalSnapshot?.startPhase ?: pullPhase else 0f)
-                                                    UserMessageBubble(
-                                                        message = msg,
-                                                        agents = workspace.agents,
-                                                        imageLoader = imageLoader,
-                                                        bubbleModifier = if (msg.from == null) bubbleTransition(msg.id, false) else Modifier,
-                                                        bottomEndRadius = morphCorner,
-                                                        authorAlpha = 1f - pullPhase,
-                                                        highlight = msg.id == highlightMessageId,
-                                                        onBubbleBounds = { rect -> visibleUserRects[msg.id] = rect },
-                                                        onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
-                                                        onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                        onOpenWorkspace = onOpenWorkspace,
-                                                        onDownloadUrl = onDownloadUrl,
-                                                        onCopied = { label -> holdFeedback = label },
-                                                        onLongPressActions = { chatViewModel.setActionTarget(msg) },
-                                                    )
-                                                }
-                                                "system" -> Box(
-                                                    modifier = Modifier.graphicsLayer {
-                                                        translationX = -pullX
-                                                        alpha = pullFade
-                                                    },
-                                                ) {
-                                                    SystemMessageBanner(
-                                                        message = msg,
-                                                        onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                    )
-                                                }
-                                                else -> {
-                                                    Box(
+                                                    "system" -> Box(
                                                         modifier = Modifier.graphicsLayer {
                                                             translationX = -pullX
                                                             alpha = pullFade
                                                         },
                                                     ) {
-                                                        AgentMessageCard(
+                                                        SystemMessageBanner(
                                                             message = msg,
-                                                            agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,
-                                                            compact = isCompact,
-                                                            imageLoader = imageLoader,
-                                                            workspaceNameOf = { id ->
-                                                                state.workspaceById(id)?.name ?: state.projectById(id)?.name
-                                                            },
-                                                            highlight = msg.id == highlightMessageId,
                                                             onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                            onOpenWorkspace = onOpenWorkspace,
-                                                            onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
-                                                            onDownloadUrl = onDownloadUrl,
-                                                            onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
-                                                            onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
-                                                            onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
-                                                            onCopied = { label -> holdFeedback = label },
-                                                            onQuote = {
-                                                                chatViewModel.setQuotedMessage(msg)
-                                                                composerExpanded = true
-                                                            },
-                                                            onLongPressActions = { chatViewModel.setActionTarget(msg) },
                                                         )
+                                                    }
+                                                    else -> {
+                                                        Box(
+                                                            modifier = Modifier.graphicsLayer {
+                                                                translationX = -pullX
+                                                                alpha = pullFade
+                                                            },
+                                                        ) {
+                                                            AgentMessageCard(
+                                                                message = msg,
+                                                                agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,
+                                                                compact = isCompact,
+                                                                imageLoader = imageLoader,
+                                                                workspaceNameOf = { id ->
+                                                                    state.workspaceById(id)?.name ?: state.projectById(id)?.name
+                                                                },
+                                                                highlight = msg.id == highlightMessageId,
+                                                                onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                                onOpenWorkspace = onOpenWorkspace,
+                                                                onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
+                                                                onDownloadUrl = onDownloadUrl,
+                                                                onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
+                                                                onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
+                                                                onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
+                                                                onCopied = { label -> holdFeedback = label },
+                                                                onQuote = {
+                                                                    chatViewModel.setQuotedMessage(msg)
+                                                                    composerExpanded = true
+                                                                },
+
+                                                                onMessageActions = { chatViewModel.setActionTarget(msg) },
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            }
+
+                            HistoryPager(listState, allMessages.firstOrNull()?.timestamp, true,
+                                workspace.loadingOlder, state.connected, workspace.hasMore && !showSentView &&
+                                    highlightMessageId == null && !showAgentsSheet,
+                                Modifier.align(Alignment.TopCenter).padding(top = 6.dp)) {
+                                allMessages.firstOrNull()?.let { onLoadOlder(workspace.id, it.timestamp) }
                             }
 
                             // Scroll-to-bottom circular button
@@ -675,15 +688,12 @@ internal fun ChatScreen(
                                 exit = scaleOut(tween(180)) + fadeOut(tween(140)),
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .navigationBarsPadding()
-                                    .imePadding()
-                                    .padding(end = 20.dp, bottom = if (composerExpanded || draftText.isNotEmpty()) 94.dp else 82.dp),
+                                    .padding(end = 20.dp, bottom = listBottom),
                             ) {
                                 Surface(
                                     onClick = {
                                         scope.launch {
-                                            listState.scrollToItem(messages.lastIndex + if (workspace.hasMore) 1 else 0)
-                                            listState.scrollBy((listState.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0).toFloat() + listState.layoutInfo.afterContentPadding)
+                                            listState.scrollToItem(0)
                                         }
                                     },
                                     shape = CircleShape,
@@ -742,7 +752,9 @@ internal fun ChatScreen(
                                 onSteer = { dispatchSend("steer") },
                                 onQueue = { dispatchSend("queue") },
                                 onStop = { agentId -> onInterrupt(workspace.id, agentId) },
-                                modifier = Modifier.align(Alignment.BottomCenter),
+                                modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged {
+                                    composerHeight = with(density) { it.height.toDp() }
+                                },
                             )
                         }
                     }
@@ -755,6 +767,7 @@ internal fun ChatScreen(
                     workspaceName = workspace.name,
                     memberName = filteredAgent?.name,
                     sentMessages = sentMessages,
+                    cursor = allMessages.firstOrNull()?.timestamp,
                     hasMore = workspace.hasMore,
                     loadingOlder = workspace.loadingOlder,
                     connected = state.connected,
@@ -773,18 +786,22 @@ internal fun ChatScreen(
                     onAlignChatForJump = { msgId, anchorScreenY ->
                         val idx = messages.indexOfFirst { it.id == msgId }
                         if (idx >= 0) {
-                            val targetItem = idx + if (workspace.hasMore) 1 else 0
-                            val desiredTopInChat = (anchorScreenY - chatBounds.top).coerceAtLeast(0f)
-                            listState.scrollToItem(targetItem, scrollOffset = (-desiredTopInChat).toInt())
+                            val targetItem = messages.lastIndex - idx
+                            listState.scrollToItem(targetItem)
                             repeat(2) {
                                 withFrameNanos {}
-                                visibleUserRects[msgId]?.let { listState.scrollBy(it.top - anchorScreenY) }
+                                visibleUserRects[msgId]?.let { listState.scrollBy(anchorScreenY - it.top) }
                             }
                             withFrameNanos {}
-                            returning = msgId
+                            if (visibleUserRects[msgId]?.overlaps(chatBounds) == true) {
+                                sharedId = msgId
+                                withFrameNanos {}
+                                returning = msgId
+                            }
                         }
                     },
                     onDismiss = {
+                        sharedId = null
                         portalActive = false
                         returning = null
                         chatViewModel.setShowSentOverlay(false)
@@ -801,8 +818,7 @@ internal fun ChatScreen(
             message = target,
             agents = workspace?.agents.orEmpty(),
             onCopy = {
-                copyToClipboard(context, "消息", target.content)
-                holdFeedback = "已复制 Markdown"
+                copyMessage(target.content)
             },
             onQuote = {
                 chatViewModel.setQuotedMessage(target)
@@ -860,7 +876,7 @@ internal fun ChatScreen(
 /**
  * Exact Web Bloom Header (`WorkspaceUI.tsx:1094-1174`):
  * Row 1 (`.panel-header-top`): `menu` + title (`name · project`) + `.header-rail` (`view_kanban`, `folder_open`, `changes`)
- * Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` OR `GitBar`) + `ReportSwitch` + `Upgrade` + `Archive`
+ * Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` OR `GitBar`) + `Upgrade` + `Archive`
  */
 @Composable
 private fun BloomChatHeader(
@@ -876,7 +892,6 @@ private fun BloomChatHeader(
     onOpenChanges: (String) -> Unit,
     onOpenDevices: () -> Unit,
     onTaskSearch: () -> Unit,
-    onToggleReporting: (Boolean) -> Unit,
     onUpgrade: () -> Unit,
     onArchive: () -> Unit,
 ) {
@@ -973,7 +988,7 @@ private fun BloomChatHeader(
             }
         }
 
-        // Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` | `GitBar`) + `ReportSwitch` + `Upgrade` + `Archive`
+        // Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` | `GitBar`) + `Upgrade` + `Archive`
         if (workspace != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -987,30 +1002,38 @@ private fun BloomChatHeader(
                     interactionSource = agentsInteraction,
                     shape = BloomShape(16.dp),
                     color = bloom.pane,
-                    modifier = Modifier.widthIn(min = 42.dp, max = if (workspace.git != null) 114.dp else 145.dp).height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
+                    modifier = Modifier.widthIn(min = 42.dp, max = if (workspace.git != null) 124.dp else 145.dp).height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        workspace.agents.take(3).forEach { ag ->
-                            BloomSprite(
-                                agentName = ag.name,
-                                avatar = ag.avatar,
-                                phase = resolveBloomPhase(ag),
-                                size = 18.dp,
-                            )
+                        val sprites = workspace.presenceAgents()
+                        if (sprites.isNotEmpty()) Box(Modifier.width((18 + 10 * (sprites.size - 1)).dp)) {
+                            for (index in sprites.indices.reversed()) {
+                                val ag = sprites[index]
+                                Box(Modifier.offset(x = (index * 10).dp)) {
+                                    BloomSprite(agentName = ag.name, avatar = ag.avatar,
+                                        phase = resolveBloomPhase(ag), size = 18.dp)
+                                }
+                            }
                         }
-                        val label = workspace.presenceLabel(member, state.connected)
-                        if (label.isNotBlank()) Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = bloom.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        val labels = workspace.presenceLabels(member, state.connected)
+                        var page by remember(labels) { mutableStateOf(0) }
+                        LaunchedEffect(labels) {
+                            while (labels.size > 1) {
+                                delay(2600)
+                                page = (page + 1) % labels.size
+                            }
+                        }
+                        AnimatedContent(labels[page], transitionSpec = {
+                            (slideInVertically(tween(310, easing = BloomUnrollEase)) { it } + fadeIn()) togetherWith
+                                (slideOutVertically(tween(310, easing = BloomUnrollEase)) { -it } + fadeOut())
+                        }, label = "agent_status") { label ->
+                            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                                color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
 
@@ -1055,14 +1078,23 @@ private fun BloomChatHeader(
                             }
                         }
                         val g = workspace.git
-                        val stats = buildList {
-                            if (g.dirty > 0) add("●${g.dirty}")
-                            if (g.ahead > 0) add("↑${g.ahead}")
-                            if (g.behind > 0) add("↓${g.behind}")
-                        }.joinToString(" ")
                         Text(branch, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = bloom.dim,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        if (stats.isNotEmpty()) Text(stats, fontSize = 12.sp, color = bloom.dim, maxLines = 1)
+                        if (g.dirty > 0) Text("●"+g.dirty, fontSize = 12.sp, color = bloom.dim)
+                        for ((number, up) in listOf(g.ahead to true, g.behind to false)) {
+                            if (number <= 0) continue
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Canvas(Modifier.size(14.dp)) {
+                                    val u = size.width / 14f
+                                    val tip = Offset(7f, if (up) 2f else 12f) * u
+                                    val y = if (up) 6f else 8f
+                                    for (end in listOf(Offset(7f, if (up) 12f else 2f), Offset(3f, y), Offset(11f, y))) {
+                                        drawLine(bloom.dim, tip, end * u, 2f * u, androidx.compose.ui.graphics.StrokeCap.Round)
+                                    }
+                                }
+                                Text(number.toString(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = bloom.dim)
+                            }
+                        }
                     }
                     }
                     workspace.pr?.let { pr ->
@@ -1081,27 +1113,7 @@ private fun BloomChatHeader(
 
                 if (workspace.task) Spacer(Modifier.weight(1f))
 
-                // Worker `ReportSwitch`
                 val link = workspace.projectLink
-                if (link?.role == "worker") {
-                    val reporting = !link.unreported
-                    Surface(
-                        onClick = { onToggleReporting(!reporting) },
-                        shape = CircleShape,
-                        color = if (reporting) bloom.sel else bloom.soft,
-                        modifier = Modifier.height(28.dp),
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (reporting) "Report ✓" else "Solo",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (reporting) bloom.selink else bloom.dim,
-                            )
-                        }
-                    }
-                }
-
                 // Upgrade standalone conversation -> Project (`promote_task`)
                 if (workspace.task && link == null && !workspace.isArchived) {
                     Surface(

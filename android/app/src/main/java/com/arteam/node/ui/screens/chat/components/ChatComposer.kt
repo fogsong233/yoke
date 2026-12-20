@@ -5,7 +5,6 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -22,6 +21,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,7 +63,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -216,7 +217,6 @@ internal fun ChatComposer(
                     }
                 }
             } else {
-                // Expanded Bloom Composer: `.ui-interrupts` ABOVE `.input-row`, NO artificial down-arrow button!
                 val commands = state.hostById(workspace.hostId)?.commands.orEmpty().ifEmpty { state.commands }
                 val showSlash = draft.startsWith("/") && draft.none { it.isWhitespace() } && commands.isNotEmpty()
                 val mention = draft.substringAfterLast('@', "")
@@ -233,40 +233,6 @@ internal fun ChatComposer(
                         .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    // `.ui-interrupts` floating cleanly above `.input-row` when busy (exact `WorkspaceUI.tsx:1487`!)
-                    AnimatedVisibility(visible = stops.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            stops.forEach { stop ->
-                                Surface(
-                                    onClick = { onStop(stop.agentId) },
-                                    shape = BloomShape(16.dp),
-                                    color = bloom.mix(bloom.error, bloom.pane, 0.14f),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        BloomArtIcon(
-                                            name = if (stop.agentId == null) "stop_all" else "stop",
-                                            size = 16.dp,
-                                            tint = bloom.error,
-                                        )
-                                        Text(
-                                            text = stop.label,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = bloom.error,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     // Slash commands
                     AnimatedVisibility(
                         visible = showSlash,
@@ -374,133 +340,97 @@ internal fun ChatComposer(
                         }
                     }
 
-                    // Exact `.input-row`: `28dp` `--pane` capsule with `2dp` `--accent` focus ring
-                    Surface(
-                        shape = BloomShape(24.dp),
-                        color = bloom.pane,
-                        shadowElevation = 6.dp,
-                        border = BorderStroke(
-                            width = if (focused) 2.dp else 1.dp,
-                            color = if (focused) bloom.accent else bloom.rule,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 54.dp)
-                                .padding(horizontal = 3.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.Bottom,
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        stops.forEach { stop ->
+                            val all = stop.agentId == null
+                            ComposerAction(if (all) "stop_all" else "stop", stop.label,
+                                if (all) bloom.mix(bloom.error, bloom.pane, .14f) else bloom.error,
+                                if (all) bloom.error else bloom.pane, true, 40, Modifier.padding(bottom = 8.dp)) {
+                                onStop(stop.agentId)
+                            }
+                        }
+                        Surface(
+                            shape = BloomShape(28.dp),
+                            color = bloom.pane,
+                            shadowElevation = 6.dp,
+                            border = BorderStroke(
+                                width = if (focused) 2.dp else 1.dp,
+                                color = if (focused) bloom.accent else bloom.rule,
+                            ),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            if (!workspace.task) {
-                                IconButton(onClick = onPickImages, modifier = Modifier.size(44.dp)) {
-                                    BloomArtIcon("attach", size = 24.dp, tint = bloom.dim)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .padding(6.dp),
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                if (!workspace.task) {
+                                    IconButton(onClick = onPickImages, modifier = Modifier.size(44.dp)) {
+                                        BloomArtIcon("attach", size = 24.dp, tint = bloom.dim)
+                                    }
+                                } else {
+                                    Spacer(Modifier.width(10.dp))
                                 }
-                            } else {
-                                Spacer(Modifier.width(10.dp))
-                            }
 
-                            if (memberAgent != null) {
-                                Surface(
-                                    shape = BloomShape(12.dp),
-                                    color = bloom.sel,
-                                    modifier = Modifier.padding(end = 6.dp, bottom = 8.dp),
+                                if (memberAgent != null) {
+                                    Surface(
+                                        shape = BloomShape(12.dp),
+                                        color = bloom.sel,
+                                        modifier = Modifier.padding(end = 6.dp, bottom = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = "@${memberAgent.name}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = bloom.selink,
+                                            modifier = Modifier.widthIn(max = 64.dp).padding(horizontal = 6.dp, vertical = 4.dp),
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp, max = 144.dp)
+                                        .padding(vertical = 9.dp, horizontal = 4.dp),
+                                    contentAlignment = Alignment.CenterStart,
                                 ) {
-                                    Text(
-                                        text = "@${memberAgent.name}",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = bloom.selink,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    if (draft.isEmpty()) {
+                                        val hint = when {
+                                            memberAgent != null -> "Message"
+                                            targetAgent != null -> "${if (busy) "To" else "Message"} ${targetAgent.name}"
+                                            else -> "Message, or / for commands"
+                                        }
+                                        Text(hint, maxLines = 1, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp), color = bloom.mute)
+                                    }
+                                    BasicTextField(
+                                        value = draft,
+                                        onValueChange = onDraftChange,
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontSize = 16.sp),
+                                        cursorBrush = SolidColor(bloom.accent),
+                                        maxLines = 6,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(focusRequester)
+                                            .onFocusChanged { focused = it.isFocused },
                                     )
                                 }
-                            }
 
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp, max = 144.dp)
-                                    .padding(vertical = 9.dp, horizontal = 4.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (draft.isEmpty()) {
-                                    val hint = when {
-                                        memberAgent != null -> "Message"
-                                        targetAgent != null -> "${if (busy) "To" else "Message"} ${targetAgent.name}"
-                                        else -> "Message, or / for commands"
-                                    }
-                                    Text(hint, maxLines = 1, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp), color = bloom.mute)
+                                val canSend = hasContent && !sending
+                                if (busy) {
+                                    ComposerAction("queue", "Queue · 等当前回复结束再发送",
+                                        if (canSend) bloom.ink.copy(alpha = .08f) else Color.Transparent,
+                                        if (canSend) bloom.ink else bloom.mute, canSend, 36,
+                                        Modifier.padding(end = 4.dp, bottom = 4.dp), onQueue)
                                 }
-                                BasicTextField(
-                                    value = draft,
-                                    onValueChange = onDraftChange,
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontSize = 16.sp),
-                                    cursorBrush = SolidColor(bloom.accent),
-                                    maxLines = 6,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(focusRequester)
-                                        .onFocusChanged { focused = it.isFocused },
-                                )
-                            }
-
-                            // Queue button when busy & has content (`Art.tsx#queue`)
-                            AnimatedVisibility(
-                                visible = busy && hasContent && !sending,
-                                enter = scaleIn(tween(280, easing = BloomEase), initialScale = 0.55f) + fadeIn(tween(160)),
-                                exit = scaleOut(tween(160), targetScale = 0.55f) + fadeOut(tween(120)),
-                            ) {
-                                val queueInteraction = remember { MutableInteractionSource() }
-                                Surface(
-                                    onClick = onQueue,
-                                    interactionSource = queueInteraction,
-                                    shape = CircleShape,
-                                    color = bloom.ink.copy(alpha = 0.08f),
-                                    modifier = Modifier
-                                        .padding(end = 4.dp, bottom = 3.dp)
-                                        .size(38.dp)
-                                        .bloomPressScale(queueInteraction, 0.90f),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        BloomArtIcon("queue", size = 19.dp, tint = bloom.ink)
-                                    }
-                                }
-                            }
-
-                            // Primary Send / Steer circle (`Art.tsx#send` with `bloom-sprout`)
-                            val canSend = hasContent && !sending
-                            val primaryScale by animateFloatAsState(
-                                targetValue = if (canSend) 1f else 0.94f,
-                                animationSpec = tween(320, easing = BloomEase),
-                                label = "bloom_primary_scale",
-                            )
-                            val primaryRotate by animateFloatAsState(
-                                targetValue = if (canSend) -8f else 0f,
-                                animationSpec = tween(320, easing = BloomEase),
-                                label = "bloom_primary_rot",
-                            )
-                            val sendInteraction = remember { MutableInteractionSource() }
-                            Surface(
-                                onClick = { if (busy) onSteer() else onSend() },
-                                enabled = canSend,
-                                interactionSource = sendInteraction,
-                                shape = CircleShape,
-                                color = if (canSend) bloom.accent else Color.Transparent,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .graphicsLayer {
-                                        scaleX = primaryScale
-                                        scaleY = primaryScale
-                                        rotationZ = primaryRotate
-                                    }
-                                    .bloomPressScale(sendInteraction, 0.90f),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    BloomArtIcon(
-                                        name = "send",
-                                        size = 24.dp,
-                                        tint = if (canSend) bloom.on else bloom.mute,
-                                    )
+                                ComposerAction("send", if (busy) "Steer · 立即补充到当前任务" else "Send · 立即发送",
+                                    if (canSend) bloom.accent else Color.Transparent,
+                                    if (canSend) bloom.on else bloom.mute, canSend, 44) {
+                                    if (busy) onSteer() else onSend()
                                 }
                             }
                         }
@@ -517,3 +447,24 @@ internal fun resolveDisplayName(context: android.content.Context, uri: Uri): Str
         if (col >= 0 && c.moveToFirst()) c.getString(col) else null
     }
 }.getOrNull()
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun ComposerAction(
+    icon: String, label: String, background: Color, foreground: Color,
+    enabled: Boolean, size: Int, modifier: Modifier = Modifier, onClick: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val interaction = remember { MutableInteractionSource() }
+    val fill by androidx.compose.animation.animateColorAsState(background, tween(140), label = "action_fill")
+    val ink by androidx.compose.animation.animateColorAsState(foreground, tween(140), label = "action_ink")
+    Box(modifier.size(size.dp).bloomPressScale(interaction, .92f)
+        .clip(BloomShape((size / 2).dp)).background(fill)
+        .semantics { contentDescription = label }
+        .combinedClickable(interactionSource = interaction, indication = null, enabled = enabled,
+            onLongClick = { android.widget.Toast.makeText(context, label, android.widget.Toast.LENGTH_SHORT).show() },
+            onClick = onClick), contentAlignment = Alignment.Center) {
+        BloomArtIcon(icon, size = if (icon == "send") 23.dp else 19.dp, tint = ink,
+            modifier = if (icon == "send") Modifier.offset(x = 1.dp) else Modifier)
+    }
+}

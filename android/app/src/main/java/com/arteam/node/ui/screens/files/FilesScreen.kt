@@ -221,6 +221,9 @@ internal fun FilesScreen(
         FilesViewModel(rootId, initialPath, client, initialTab, isProject, shared)
     }
     val ui by viewModel.state.collectAsState()
+    androidx.activity.compose.BackHandler {
+        if (!viewModel.navigateUp()) onBack()
+    }
     val tab = ui.tab
     val currentPath = ui.currentPath
     val fileResult = ui.fileResult

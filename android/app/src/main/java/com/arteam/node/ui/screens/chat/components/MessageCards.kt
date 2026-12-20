@@ -15,7 +15,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,7 +92,7 @@ import com.arteam.node.ui.components.StreamingCursor
 import com.arteam.node.ui.components.ThinkingShimmerBar
 import com.arteam.node.ui.components.copyToClipboard
 import com.arteam.node.ui.components.resolveBloomPhase
-import com.arteam.node.ui.theme.BloomEase
+import com.arteam.node.ui.theme.BloomUnrollEase
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.LocalSemanticColors
 import com.arteam.node.ui.theme.StatusPill
@@ -271,7 +270,7 @@ internal fun UserMessageBubble(
     onOpenWorkspace: (String) -> Unit = {},
     onDownloadUrl: (String, String?) -> Unit,
     onCopied: (String) -> Unit,
-    onLongPressActions: () -> Unit,
+    onMessageActions: () -> Unit = {},
     bottomEndRadius: Dp = 7.dp,
     authorAlpha: Float = 1f,
     highlight: Boolean = false,
@@ -280,32 +279,13 @@ internal fun UserMessageBubble(
     sentQuery: String? = null,
 ) {
     val bloom = LocalBloomColors.current
-    val haptic = LocalHapticFeedback.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val holdScale by animateFloatAsState(
-        targetValue = if (pressed) 0.98f else 1f,
-        animationSpec = if (pressed) tween(100) else tween(320, easing = BloomEase),
-        label = "msg_hold_scale",
-    )
-
     if (message.from != null) {
         val from = message.from
         val handoffShape = BloomShape(topStart = 8.dp, topEnd = 23.dp, bottomStart = 23.dp, bottomEnd = 23.dp)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { scaleX = holdScale; scaleY = holdScale }
-                .clip(handoffShape)
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = {},
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPressActions()
-                    },
-                ),
+                .clip(handoffShape),
             shape = handoffShape,
             color = bloom.mix(bloom.soft, bloom.pane, 0.73f),
             border = if (highlight) BorderStroke(2.dp, bloom.accent) else null,
@@ -340,7 +320,7 @@ internal fun UserMessageBubble(
                     }
                     if (message.timestamp > 0L) {
                         Spacer(Modifier.width(8.dp))
-                        Text(formatTime(message.timestamp), style = MaterialTheme.typography.labelSmall, color = bloom.mute)
+                        Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = "Message actions", onClick = onMessageActions), style = MaterialTheme.typography.labelSmall, color = bloom.mute)
                     }
                 }
                 message.forwardRef?.let { ForwardQuoteBar(it, onSelSurface = false) }
@@ -363,17 +343,11 @@ internal fun UserMessageBubble(
         return
     }
 
-    val outerCorner by animateDpAsState(
-        targetValue = if (pressed) 16.dp else 25.dp,
-        animationSpec = if (pressed) tween(90) else tween(320, easing = BloomEase),
-        label = "bubble_corner",
-    )
-    val tailCorner = if (pressed) 16.dp else bottomEndRadius
     val bubbleShape = BloomShape(
-        topStart = outerCorner,
-        topEnd = outerCorner,
-        bottomStart = outerCorner,
-        bottomEnd = tailCorner,
+        topStart = 25.dp,
+        topEnd = 25.dp,
+        bottomStart = 25.dp,
+        bottomEnd = bottomEndRadius,
     )
 
     Column(
@@ -388,17 +362,7 @@ internal fun UserMessageBubble(
                     onBubbleBounds?.invoke(Rect(origin.x, origin.y,
                         origin.x + coords.size.width, origin.y + coords.size.height))
                 }
-                .graphicsLayer { scaleX = holdScale; scaleY = holdScale }
-                .clip(bubbleShape)
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = {},
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPressActions()
-                    },
-                ),
+                .clip(bubbleShape),
             shape = bubbleShape,
             color = bloom.sel,
             contentColor = bloom.selink,
@@ -447,9 +411,13 @@ internal fun UserMessageBubble(
                         }
                     }
                 }
+                if (sentQuery != null && message.timestamp > 0L) {
+                    Text(formatDate(message.timestamp), modifier = Modifier.align(Alignment.End),
+                        color = bloom.strong, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
-        if (message.timestamp > 0L) {
+        if (sentQuery == null && message.timestamp > 0L) {
             Row(
                 modifier = Modifier
                     .padding(top = 4.dp, end = 6.dp)
@@ -457,8 +425,8 @@ internal fun UserMessageBubble(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (sentQuery == null) Text("You", fontSize = 11.sp, color = bloom.dim)
-                Text(if (sentQuery == null) formatTime(message.timestamp) else formatDate(message.timestamp), fontSize = 11.sp, color = bloom.dim)
+                Text("You", fontSize = 11.sp, color = bloom.dim)
+                Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = "Message actions", onClick = onMessageActions), fontSize = 11.sp, color = bloom.dim)
             }
         }
     }
@@ -504,7 +472,6 @@ private fun UserMentionAndMarkdown(
                     onOpenFile = onOpenFile,
                     onDownloadUrl = onDownloadUrl,
                     onHoldCopy = onHoldCopy,
-                    selectable = false,
                 )
             }
         }
@@ -566,12 +533,11 @@ internal fun AgentMessageCard(
     onCancelSubagent: (String) -> Unit,
     onCopied: (String) -> Unit,
     onQuote: () -> Unit = {},
-    onLongPressActions: () -> Unit,
+    onMessageActions: () -> Unit = {},
     highlight: Boolean = false,
 ) {
     val bloom = LocalBloomColors.current
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     val streaming = message.status == MessageStatus.STREAMING
     val thinkingLive = streaming && message.liveThinking != null
     val spritePhase = remember(agent?.state, agent?.activity, message.status, message.liveThinking, message.events.size) {
@@ -643,7 +609,7 @@ internal fun AgentMessageCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (message.timestamp > 0L) {
-                            Text(formatTime(message.timestamp), fontSize = 11.5.sp, color = bloom.mute)
+                            Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = "Message actions", onClick = onMessageActions), fontSize = 11.5.sp, color = bloom.mute)
                         }
                     }
                     HeaderMetaRow(
@@ -677,7 +643,7 @@ internal fun AgentMessageCard(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 if (message.timestamp > 0L) {
-                    Text(formatTime(message.timestamp), fontSize = 11.5.sp, color = bloom.mute)
+                    Text(formatTime(message.timestamp), modifier = Modifier.clickable(onClickLabel = "Message actions", onClick = onMessageActions), fontSize = 11.5.sp, color = bloom.mute)
                 }
                 Box(Modifier.weight(1f)) {
                     HeaderMetaRow(
@@ -722,13 +688,6 @@ internal fun AgentMessageCard(
 
         // Interleaved text + TimelineBlocks by `contentOffset`!
         if (segments.isNotEmpty()) {
-            val bodyInteraction = remember { MutableInteractionSource() }
-            val bodyPressed by bodyInteraction.collectIsPressedAsState()
-            val bodyScale by animateFloatAsState(
-                targetValue = if (bodyPressed) 0.985f else 1f,
-                animationSpec = if (bodyPressed) tween(90) else tween(300, easing = BloomEase),
-                label = "agent_body_press",
-            )
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -740,17 +699,7 @@ internal fun AgentMessageCard(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .graphicsLayer { scaleX = bodyScale; scaleY = bodyScale }
-                                    .clip(BloomShape(20.dp))
-                                    .combinedClickable(
-                                        interactionSource = bodyInteraction,
-                                        indication = null,
-                                        onClick = {},
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onLongPressActions()
-                                        },
-                                    ),
+                                    .clip(BloomShape(20.dp)),
                                 shape = BloomShape(20.dp),
                                 color = bloom.mix(bloom.error, bloom.pane, 0.12f),
                             ) {
@@ -768,18 +717,6 @@ internal fun AgentMessageCard(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .graphicsLayer { scaleX = bodyScale; scaleY = bodyScale }
-                                    .combinedClickable(
-                                        interactionSource = bodyInteraction,
-                                        indication = null,
-                                        onClick = {},
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            copyToClipboard(context, "Reply", message.content)
-                                            onCopied("Copied")
-                                            onLongPressActions()
-                                        },
-                                    )
                                     .padding(horizontal = 2.dp),
                             ) {
                                 CompositionLocalProvider(LocalContentColor provides bloom.ink) {
@@ -1012,7 +949,7 @@ private fun BloomStepBox(
 
     val groupRadius by animateDpAsState(
         targetValue = if (open) 22.dp else 24.dp,
-        animationSpec = tween(320, easing = BloomEase),
+        animationSpec = tween(320, easing = BloomUnrollEase),
         label = "stepGroupRadius",
     )
     val groupBg = if (open) bloom.mix(bloom.accent, bloom.pane, 0.10f) else bloom.soft
@@ -1085,8 +1022,8 @@ private fun BloomStepBox(
 
             AnimatedVisibility(
                 visible = open,
-                enter = expandVertically(tween(260, easing = BloomEase)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(200)) + fadeOut(tween(130)),
+                enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(130)),
             ) {
                 Column(
                     modifier = Modifier.padding(top = 3.dp),
@@ -1348,8 +1285,8 @@ private fun EventItemRow(
             if (isResult) {
                 AnimatedVisibility(
                     visible = resultOpen && ev.content.isNotEmpty(),
-                    enter = expandVertically(tween(220, easing = BloomEase)) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(170)) + fadeOut(tween(110)),
+                    enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
                     EventResultBody(
                         text = ev.content,
@@ -1367,8 +1304,8 @@ private fun EventItemRow(
                     (!isToolUse || showBodyByDefault || bodyOpen)
                 AnimatedVisibility(
                     visible = showBody,
-                    enter = expandVertically(tween(220, easing = BloomEase)) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(170)) + fadeOut(tween(110)),
+                    enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
                     CompositionLocalProvider(LocalContentColor provides if (ev.kind == "thinking") bloom.dim else bloom.ink) {
                         MarkdownView(
@@ -1404,8 +1341,8 @@ private fun EventItemRow(
                 // Tool Result expandable panel
                 AnimatedVisibility(
                     visible = hasResult && resultOpen && !ev.toolResult.isNullOrEmpty(),
-                    enter = expandVertically(tween(220, easing = BloomEase)) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(170)) + fadeOut(tween(110)),
+                    enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
                     EventResultBody(
                         text = ev.toolResult.orEmpty(),
@@ -1579,12 +1516,12 @@ private fun SubAgentItem(
 
     val cardRadius by animateDpAsState(
         targetValue = if (open) 24.dp else 18.dp,
-        animationSpec = tween(320, easing = BloomEase),
+        animationSpec = tween(320, easing = BloomUnrollEase),
         label = "subagentRadius",
     )
     val chevronRot by animateFloatAsState(
         targetValue = if (open) 180f else 0f,
-        animationSpec = tween(250, easing = BloomEase),
+        animationSpec = tween(250, easing = BloomUnrollEase),
         label = "subagentChevron",
     )
 
@@ -1663,8 +1600,8 @@ private fun SubAgentItem(
 
             AnimatedVisibility(
                 visible = open,
-                enter = expandVertically(tween(260, easing = BloomEase)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(200)) + fadeOut(tween(130)),
+                enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(130)),
             ) {
                 Column(
                     modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp),

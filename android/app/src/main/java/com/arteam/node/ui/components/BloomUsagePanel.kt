@@ -45,7 +45,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.lerp
+import com.arteam.node.ui.theme.BloomUnrollEase
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,41 +144,28 @@ internal fun BloomUnrollingUsageGauge(
     val fillPath = remember { Path() }
     val measure = remember { PathMeasure() }
 
-    Canvas(modifier = modifier.height(26.dp)) {
+    Canvas(modifier = modifier.height(28.dp)) {
         val strokePx = 4.dp.toPx()
         val cy = size.height / 2f
-        val r = (size.height / 2f - strokePx).coerceAtLeast(4f)
+        val r = 10.dp.toPx()
         val p = unroll.coerceIn(0f, 1f)
 
         trackPath.reset()
-        if (p >= 0.985f && size.width > r * 2.6f) {
-            val pad = strokePx
+        val pad = 3.dp.toPx()
+        if (p >= .999f) {
             trackPath.moveTo(pad, cy)
             trackPath.lineTo(size.width - pad, cy)
         } else {
-            val w = max(r * 2f + strokePx * 2f, r * 2f + strokePx * 2f + (size.width - r * 2f - strokePx * 2f) * p)
-            val startX = (size.width - w) / 2f
             val angle = PI * (1.0 - p)
             val reach = r * sin(angle).toFloat()
-            val inset = strokePx + if (angle > PI / 2.0) r else reach
-            val rise = (r * 0.5f) * (1.0 - cos(angle)).toFloat()
-            val sweepDeg = (180.0 * (1.0 - p)).toFloat().coerceAtLeast(1f)
-
-            val leftCx = startX + inset
-            val rightCx = startX + w - inset
-            val arcCy = cy + r - rise
-            val leftRect = Rect(leftCx - r, arcCy - r, leftCx + r, arcCy + r)
-            val rightRect = Rect(rightCx - r, arcCy - r, rightCx + r, arcCy + r)
-
-            if (p <= 0.02f) {
-                // Full closed circle starting from bottom (-270 -> 90)
-                trackPath.addArc(Rect(leftCx - r, cy - r, leftCx + r, cy + r), 90f, 359.5f)
-            } else {
-                trackPath.moveTo(leftCx - reach, cy + rise)
-                trackPath.arcTo(leftRect, 270f - sweepDeg, sweepDeg, forceMoveTo = false)
-                trackPath.lineTo(rightCx, cy - rise)
-                trackPath.arcTo(rightRect, 270f, sweepDeg, forceMoveTo = false)
-            }
+            val inset = pad + if (angle > PI / 2) r else reach
+            val rise = r * .5f * (1.0 - cos(angle)).toFloat()
+            val sweep = 180f * (1f - p)
+            val arcY = cy + r - rise
+            trackPath.addArc(Rect(inset - r, arcY - r, inset + r, arcY + r), 270f - sweep, sweep)
+            trackPath.lineTo(size.width - inset, cy - rise)
+            trackPath.arcTo(Rect(size.width - inset - r, arcY - r, size.width - inset + r, arcY + r),
+                270f, sweep, forceMoveTo = false)
         }
 
         drawPath(
@@ -218,12 +211,12 @@ internal fun BloomUsagePanel(
     var expanded by remember { mutableStateOf(false) }
     val unroll by animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
-        animationSpec = tween(420, easing = BloomEase),
+        animationSpec = tween(460, easing = BloomUnrollEase),
         label = "usage_unroll",
     )
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(300, easing = BloomEase),
+        animationSpec = tween(460, easing = BloomUnrollEase),
         label = "usage_chev",
     )
 
@@ -241,112 +234,58 @@ internal fun BloomUsagePanel(
 
     Surface(
         shape = BloomShape(24.dp),
-        color = if (expanded) bloom.pane else bloom.bg,
+        color = bloom.mix(bloom.pane, bloom.bg, unroll),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Summary header (clickable to unroll rings -> bars!)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(BloomShape(24.dp))
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (!expanded) {
-                    // Compact single-row rings (`CPU`, `Mem`, `Peak Quota`) + chevron
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (hasMetrics) {
-                            CompactRingStat(
-                                label = "CPU",
-                                pct = cpuUsage.roundToInt(),
-                                unroll = unroll,
-                                modifier = Modifier.weight(1f),
-                            )
-                            CompactRingStat(
-                                label = "Mem",
-                                pct = memPct,
-                                unroll = unroll,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (peak != null) {
-                            CompactRingStat(
-                                label = peak.account,
-                                pct = (peak.utilization * 100f).roundToInt(),
-                                unroll = unroll,
-                                modifier = Modifier.weight(1.2f),
-                            )
-                        }
-                        if (!hasMetrics && peak == null) {
-                            Text("Accounts", style = MaterialTheme.typography.labelLarge, color = bloom.ink, modifier = Modifier.weight(1f))
-                        }
-                        BloomArtIcon(
-                            name = "expand_more",
-                            size = 18.dp,
-                            tint = bloom.dim,
-                            modifier = Modifier.rotate(chevronRot),
-                        )
-                    }
-                } else {
-                    // Expanded: each stat unrolls smoothly into full-width bar + detailed labels
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "系统与配额",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = bloom.ink,
-                            modifier = Modifier.weight(1f),
-                        )
-                        BloomArtIcon(
-                            name = "expand_more",
-                            size = 18.dp,
-                            tint = bloom.dim,
-                            modifier = Modifier.rotate(chevronRot),
-                        )
-                    }
-                    if (hasMetrics) {
-                        ExpandedUsageStatRow(
-                            label = "CPU",
-                            detail = null,
-                            pct = cpuUsage.roundToInt(),
-                            unroll = unroll,
-                        )
-                        ExpandedUsageStatRow(
-                            label = "Mem",
-                            detail = "${formatGiB(memUsed)} / ${formatGiB(memTotal)}",
-                            pct = memPct,
-                            unroll = unroll,
-                        )
-                    }
-                    if (peak != null) {
-                        ExpandedUsageStatRow(
-                            label = "${peak.account} ${peak.period}",
-                            detail = formatQuotaDetail(peak),
-                            pct = (peak.utilization * 100f).roundToInt(),
-                            unroll = unroll,
-                        )
-                    }
+            val stats = buildList {
+                if (hasMetrics) {
+                    add(GaugeStat("CPU", cpuUsage.roundToInt()))
+                    add(GaugeStat("Mem", memPct, formatGiB(memUsed) + " / " + formatGiB(memTotal)))
                 }
+                if (peak != null) add(GaugeStat(peak.account, (peak.utilization * 100).roundToInt(),
+                    listOfNotNull(peak.period, formatQuotaDetail(peak)).joinToString(" · ")))
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                .padding(horizontal = 8.dp).height(lerp(52.dp, (stats.size.coerceAtLeast(1) * 46 + 8).dp, unroll))) {
+                val plotWidth = maxWidth - 22.dp
+                val slot = plotWidth / stats.size.coerceAtLeast(1)
+                if (stats.isEmpty()) Text("Accounts", color = bloom.ink, modifier = Modifier.align(Alignment.CenterStart))
+                stats.forEachIndexed { index, stat ->
+                    val x = slot * index
+                    val y = (6 + 46 * index).dp
+                    BloomUnrollingUsageGauge(stat.percent.toFloat(), unroll, Modifier
+                        .offset(lerp(x, 0.dp, unroll), lerp(12.dp, y + 15.dp, unroll))
+                        .width(lerp(26.dp, plotWidth, unroll)))
+                    Text(stat.label, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
+                        color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.offset(lerp(x + 30.dp, 3.dp, unroll), lerp(8.dp, y, unroll))
+                            .width(lerp((slot - 32.dp).coerceAtLeast(1.dp), plotWidth * .45f, unroll)))
+                    if (!stat.detail.isNullOrBlank() && unroll > .55f) {
+                        Text(stat.detail, fontSize = 11.sp, lineHeight = 16.sp,
+                            color = bloom.dim.copy(alpha = ((unroll - .55f) / .45f).coerceIn(0f, 1f)),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            modifier = Modifier.offset(plotWidth * .38f, y).width((plotWidth * .62f - 46.dp).coerceAtLeast(1.dp)))
+                    }
+                    Text(stat.percent.toString() + "%", fontSize = 14.sp, lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold, color = quotaColor(stat.percent, bloom), maxLines = 1,
+                        modifier = Modifier.offset(lerp(x + 30.dp, plotWidth - 42.dp, unroll), lerp(25.dp, y, unroll)))
+                }
+                BloomArtIcon("expand_more", size = 19.dp, tint = bloom.dim,
+                    modifier = Modifier.align(Alignment.CenterEnd).rotate(chevronRot))
             }
 
             // Remaining quota bars & account selector
             AnimatedVisibility(
                 visible = expanded && (remaining.isNotEmpty() || accounts.isNotEmpty()),
-                enter = expandVertically(tween(300, easing = BloomEase)) + fadeIn(tween(200)),
+                enter = expandVertically(tween(460, easing = BloomUnrollEase)) + fadeIn(tween(200)),
                 exit = shrinkVertically(tween(200)) + fadeOut(tween(140)),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 220.dp).verticalScroll(rememberScrollState())
                         .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -370,7 +309,6 @@ internal fun BloomUsagePanel(
                                 Text(
                                     text = "$pct%",
                                     fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.SemiBold,
                                     color = barColor,
                                 )
@@ -388,7 +326,7 @@ internal fun BloomUsagePanel(
 
                     if (accounts.isNotEmpty()) {
                         Spacer(Modifier.height(2.dp))
-                        Text("默认账号", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = bloom.accent)
+                        Text("Default account", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = bloom.accent)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val opts = listOf<String?>(null) + accounts
                             opts.forEach { acc ->
@@ -415,64 +353,7 @@ internal fun BloomUsagePanel(
     }
 }
 
-@Composable
-private fun CompactRingStat(
-    label: String,
-    pct: Int,
-    unroll: Float,
-    modifier: Modifier = Modifier,
-) {
-    val bloom = LocalBloomColors.current
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        BloomUnrollingUsageGauge(
-            percent = pct.toFloat(),
-            unroll = unroll,
-            modifier = Modifier.width(26.dp),
-        )
-        Column {
-            Text(label, fontSize = 12.sp, color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                "$pct%",
-                fontSize = 14.sp, lineHeight = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = bloom.ink,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ExpandedUsageStatRow(
-    label: String,
-    detail: String?,
-    pct: Int,
-    unroll: Float,
-) {
-    val bloom = LocalBloomColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = bloom.ink, modifier = Modifier.weight(1f))
-            if (!detail.isNullOrBlank()) {
-                Text(detail, fontSize = 10.5.sp, color = bloom.mute, modifier = Modifier.padding(end = 6.dp))
-            }
-            Text(
-                text = "$pct%",
-                fontSize = 14.sp, lineHeight = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = quotaColor(pct, bloom),
-            )
-        }
-        BloomUnrollingUsageGauge(
-            percent = pct.toFloat(),
-            unroll = unroll,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
+private data class GaugeStat(val label: String, val percent: Int, val detail: String? = null)
 
 private fun formatGiB(bytes: Long): String {
     if (bytes <= 0L) return "0G"

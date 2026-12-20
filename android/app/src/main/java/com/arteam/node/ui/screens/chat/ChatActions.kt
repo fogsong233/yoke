@@ -29,27 +29,26 @@ internal sealed interface SearchLanding {
 
 internal fun WorkspaceInfo.searchLanding(id: String, lastRequested: Long?): SearchLanding {
     val index = messages.indexOfFirst { it.id == id }
-    if (index >= 0) return SearchLanding.Found(index + if (hasMore) 1 else 0)
+    if (index >= 0) return SearchLanding.Found(messages.lastIndex - index)
     if (!messagesLoaded || loadingOlder) return SearchLanding.Waiting
     val before = messages.firstOrNull()?.timestamp
     if (!hasMore || before == null || (lastRequested != null && before >= lastRequested)) return SearchLanding.Missing
     return SearchLanding.Earlier(before)
 }
 
-internal fun WorkspaceInfo.presenceLabel(member: String?, connected: Boolean): String {
-    val status = when {
-        agents.isEmpty() -> "No agents"
-        !connected -> "Offline"
-        isBusy -> "Working"
-        agents.any { it.state == RunState.WAITING } -> "Waiting"
-        agents.any { it.wake != null } -> "Scheduled"
-        else -> ""
+internal fun WorkspaceInfo.presenceLabels(member: String?, connected: Boolean): List<String> {
+    if (agents.isEmpty()) return listOf("No agents")
+    if (!connected) return listOf("Offline")
+    return buildList {
+        if (member != null) add("@$member")
+        if (isBusy) add("Working")
+        if (agents.any { it.state == RunState.WAITING }) add("Waiting")
+        if (agents.any { it.wake != null || it.state == RunState.SLEEPING }) add("Scheduled")
+        val tasks = agents.sumOf { it.backgroundTasks.size }
+        if (tasks > 0) add("$tasks background")
+        if (isEmpty()) add(defaultAgent?.model.orEmpty())
     }
-    val extra = agents.sumOf { it.backgroundTasks.size }
-    val label = listOfNotNull(member?.let { "@$it" }, status.ifBlank { null },
-        if (extra > 0) "+$extra" else null).joinToString(" · ")
-    return label.ifBlank { project?.takeUnless { name == it || name.startsWith("$it ") }.orEmpty() }
 }
 
-internal fun isNearChatEnd(index: Int, count: Int, bottom: Int, viewportBottom: Int, tolerance: Int) =
-    index == count - 1 && bottom <= viewportBottom + tolerance
+internal fun WorkspaceInfo.presenceAgents(): List<AgentInfo> =
+    agents.filter { it.busy || it.state == RunState.WORKING }.ifEmpty { agents }.take(3)

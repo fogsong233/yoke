@@ -12,6 +12,12 @@ import com.arteam.node.data.auth.CenterCookieJar
 import com.arteam.node.data.auth.SessionCipher
 import com.arteam.node.logic.CenterClient
 import com.arteam.node.ui.screens.chat.ChatScreen
+import com.arteam.node.ui.screens.surface.deviceRoots
+import com.arteam.node.ui.screens.chat.presenceAgents
+import com.arteam.node.ui.screens.chat.presenceLabels
+import com.arteam.node.ui.screens.chat.components.SentMessagesView
+import com.arteam.node.ui.screens.chat.components.SentPortalSnapshot
+import androidx.compose.ui.geometry.Rect
 import com.arteam.node.ui.screens.files.FilesScreen
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -60,6 +66,23 @@ class BloomRenderTest {
         projects = listOf(ProjectInfo("p", "agent-team", "/repo", "pc", "w")),
         workspaces = listOf(ws, ws.copy(id = "t", name = "Phone test", task = true, projectLink = null),
             ws.copy(id = "worker", name = "Android UI", projectLink = ProjectLink("p", "worker"), awaitsUser = true)))
+
+    @Test fun quoteDoesNotOverwriteClipboard() {
+        val manager = object : androidx.compose.ui.platform.ClipboardManager {
+            var value = androidx.compose.ui.text.AnnotatedString("previous")
+            override fun getText() = value
+            override fun setText(annotatedString: androidx.compose.ui.text.AnnotatedString) {
+                value = annotatedString
+            }
+        }
+        val scoped = com.arteam.node.ui.screens.chat.components.SelectionClipboard(manager)
+        var quote = ""
+        scoped.quote({ scoped.setText(androidx.compose.ui.text.AnnotatedString("selected")) }) { quote = it }
+        assertEquals("selected", quote)
+        assertEquals("previous", manager.value.text)
+        scoped.setText(androidx.compose.ui.text.AnnotatedString("normal copy"))
+        assertEquals("normal copy", manager.value.text)
+    }
 
     @Test fun appearanceAndGestureBoundaries() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
@@ -272,6 +295,64 @@ class BloomRenderTest {
         }
     }
 
+    @Test fun deviceRootScopeAndActivity() {
+        val active = agent.copy(id = "work", busy = true, state = RunState.WORKING)
+        val waiting = agent.copy(id = "idle", state = RunState.WAITING)
+        val thread = ws.copy(agents = listOf(waiting, active))
+        assertEquals(listOf(active), thread.presenceAgents())
+        assertEquals(listOf("Working", "Waiting"), thread.presenceLabels(null, true))
+        assertEquals(listOf(agent.model), ws.presenceLabels(null, true))
+        val host = state.copy(workspaces = listOf(ws.copy(cwd = "/repo"), ws.copy(id = "folder", cwd = "/folder"),
+            ws.copy(id = "other", hostId = "other"), ws.copy(id = "task", task = true)))
+        assertEquals(setOf("folder", "p"), host.deviceRoots("pc").map { it.id }.toSet())
+        assertTrue(host.deviceRoots("other").isEmpty())
+        assertTrue(host.copy(connected = false).deviceRoots("pc").isEmpty())
+    }
+
+    @Test fun boardNarrowTabs() = draw("board") {
+        val project = state.projects.first().copy(objectives = List(16) {
+            ObjectiveInfo(it.toString(), title = "Android native client", goal = "Improve the mobile workspace",
+                status = if (it == 0) "active" else "later")
+        })
+        val issues = IssueModuleInfo("app", "App", issues = List(13) { IssueInfo(it.toString(), "open") })
+        com.arteam.node.ui.screens.board.BoardScreen(project, listOf(issues), {}, {}, {}, { error("unexpected") })
+    }
+
+    @Test fun busyComposerAndQuota() = draw("busy", after = { view ->
+        val looper = shadowOf(Looper.getMainLooper())
+        val start = android.os.SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, 310f, 1548f, 0)
+            view.dispatchTouchEvent(event)
+            event.recycle()
+            looper.idleFor(24, TimeUnit.MILLISECONDS)
+        }
+        settleLayout(view)
+    }) {
+        Column(Modifier.fillMaxSize().background(LocalBloomColors.current.bg)) {
+            val running = ws.copy(agents = listOf(agent.copy(busy = true)))
+            ChatComposer(running, state, "Review the changes", emptyList(), null, sending = false, expanded = true,
+                onDraftChange = {}, onClearQuote = {}, onPickImages = {}, onRemoveAttachment = {},
+                onSend = {}, onSteer = {}, onStop = {})
+            Spacer(Modifier.weight(1f))
+            com.arteam.node.ui.components.BloomUsagePanel(
+                listOf(QuotaEntry("Codex", fiveHour = QuotaWindow(.45, 0), sevenDay = QuotaWindow(.6, 0))),
+                null, DeviceMetrics(26.0, 8000000000L, 4000000000L), listOf("Codex"), "Codex", {})
+        }
+    }
+
+    @Test fun sentCardLayout() = draw("sent") {
+        val loader = androidx.compose.runtime.remember {
+            ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
+        }
+        SentMessagesView(workspaceName = ws.name, memberName = null,
+            sentMessages = listOf(ChatMessage("a", "user", content = "Review the changes", timestamp = 12345)),
+            cursor = 12345L, hasMore = false, loadingOlder = false, connected = true,
+            portal = SentPortalSnapshot(310f, .7f, mapOf("a" to Rect(90f, 250f, 650f, 370f)), Rect(0f, 100f, 720f, 1600f)),
+            onReady = {}, transition = { Modifier }, agents = ws.agents, imageLoader = loader, onLoadEarlier = {},
+            onRefresh = {}, onAlignChatForJump = { _, _ -> }, onDismiss = {})
+    }
+
     @Test fun compactDrawer() = draw("drawer") {
         BloomDrawer(androidx.compose.runtime.remember { BloomDrawerState().apply { drag(1f) } }, true, {
             WorkspaceDrawerSheet(state, "w", emptyList(), onSelectWorkspace = {}, onNewChat = {},
@@ -334,7 +415,8 @@ class BloomRenderTest {
     }
 
     @Test fun chatAndSentPortal() {
-        val thread = ws.copy(messages = listOf(
+        var pages = 0
+        val thread = ws.copy(hasMore = true, messages = listOf(
             ChatMessage("first", "user", content = "Review the changes", timestamp = 12345),
             ChatMessage("reply", "agent", "a", content = "Use `git status` to check the tree."),
             ChatMessage("last", "user", content = "A second message with a longer line of text", timestamp = 12346)))
@@ -342,16 +424,7 @@ class BloomRenderTest {
         val blocked = androidx.compose.runtime.mutableStateOf(false)
         draw(null, after = { view ->
             val looper = shadowOf(Looper.getMainLooper())
-            fun settle() {
-                repeat(50) {
-                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
-                    looper.idleFor(16, TimeUnit.MILLISECONDS)
-                    view.requestLayout()
-                    view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
-                    view.layout(0, 0, 720, 1600)
-                }
-            }
+            fun settle() = settleLayout(view)
             var start = android.os.SystemClock.uptimeMillis()
             fun touch(action: Int, x: Float, y: Float = 890f) {
                 val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, x, y, 0)
@@ -362,6 +435,9 @@ class BloomRenderTest {
                 looper.idleFor(20, TimeUnit.MILLISECONDS)
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
+            settle()
+            assertEquals("Automatically request the previous page once", 1, pages)
+            start = android.os.SystemClock.uptimeMillis()
             touch(MotionEvent.ACTION_DOWN, 610f)
             touch(MotionEvent.ACTION_MOVE, 500f)
             touch(MotionEvent.ACTION_MOVE, 210f)
@@ -380,9 +456,9 @@ class BloomRenderTest {
             touch(MotionEvent.ACTION_UP, 58f, 130f)
             settle()
             assertTrue("Agent sheet blocks the drawer", blocked.value)
-            fun edgeSwipe() {
+            fun edgeSwipe(x: Float = 8f) {
                 start = android.os.SystemClock.uptimeMillis()
-                touch(MotionEvent.ACTION_DOWN, 8f)
+                touch(MotionEvent.ACTION_DOWN, x)
                 touch(MotionEvent.ACTION_MOVE, 210f)
                 touch(MotionEvent.ACTION_MOVE, 600f)
                 touch(MotionEvent.ACTION_UP, 640f)
@@ -396,7 +472,7 @@ class BloomRenderTest {
             touch(MotionEvent.ACTION_UP, 350f, 420f)
             settle()
             assertFalse(blocked.value)
-            edgeSwipe()
+            edgeSwipe(155f)
             assertEquals(1f, drawer.fraction, .01f)
         }) {
             val loader = androidx.compose.runtime.remember {
@@ -405,7 +481,7 @@ class BloomRenderTest {
             BloomDrawer(drawer, !blocked.value, {}) {
                 ChatScreen(state, thread, AppearancePrefs(), loader, "", onDraftChange = {}, onOpenDrawer = {},
                     onOpenBoard = {}, onOpenFiles = { _, _, _ -> }, onNewChat = {}, onNewProject = {},
-                    onLoadOlder = { _, _ -> }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
+                    onLoadOlder = { _, before -> assertEquals(12345L, before); pages++ }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
                     onLoadSubagentEvents = { _, _, _ -> }, onCancelSubagent = { _, _, _ -> },
                     onSendMessage = { _, _, _, _, _ -> true }, onForwardMessage = { _, _, _ -> },
                     onAddAgent = { _, _, _, _, _, _ -> }, onRemoveAgent = { _, _ -> }, onClearContext = { _, _ -> },
@@ -415,6 +491,18 @@ class BloomRenderTest {
                     onCancelQueued = { _, _ -> }, onToggleArchive = {}, onDrawerGesturesBlocked = { blocked.value = it },
                     onDownloadUrl = { _, _ -> })
             }
+        }
+    }
+
+    private fun settleLayout(view: View) {
+        val looper = shadowOf(Looper.getMainLooper())
+        repeat(42) {
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            looper.idleFor(16, TimeUnit.MILLISECONDS)
+            view.requestLayout()
+            view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, 720, 1600)
         }
     }
 
@@ -442,7 +530,7 @@ class BloomRenderTest {
             fun exact(px: Int) = View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY)
             view.measure(exact(720), exact(1600))
             view.layout(0, 0, 720, 1600)
-            looper.idleFor(600, TimeUnit.MILLISECONDS)
+            settleLayout(view)
             after(view)
             // SharedTransitionLayout uses a RenderNode that a software bitmap cannot draw.
             if (name != null) capture(view, name)

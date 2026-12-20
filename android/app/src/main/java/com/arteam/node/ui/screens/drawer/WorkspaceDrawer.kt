@@ -836,16 +836,15 @@ private fun BloomDrawerGroupCard(
         color = containerColor,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(5.dp)) {
+        Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(BloomShape(24.dp))
                     .combinedClickable(
                         onClick = onToggle,
                         onLongClick = onLongClickHeader,
                     )
-                    .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    .padding(start = 15.dp, end = 9.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
@@ -884,7 +883,7 @@ private fun BloomDrawerGroupCard(
                 exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
             ) {
                 Column(
-                    modifier = Modifier.padding(top = 3.dp),
+                    modifier = Modifier.padding(start = 5.dp, end = 5.dp, bottom = 5.dp, top = 3.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     val totalVisible = members.size + if (archivedMembers.isNotEmpty()) 1 else 0

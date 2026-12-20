@@ -61,6 +61,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -85,11 +86,26 @@ import com.arteam.node.ui.theme.StatusPill
 import com.arteam.node.ui.theme.bloomSplicedShape
 import org.json.JSONObject
 
+internal data class DeviceRoot(val id: String, val name: String, val path: String, val project: Boolean)
+
+internal fun CenterUiState.deviceRoots(host: String): List<DeviceRoot> {
+    if (!connected || hostById(host)?.connected != true) return emptyList()
+    val roots = buildList {
+        projects.filter { it.hostId == host && !it.taskProject && it.root.isNotBlank() && !it.isArchived }
+            .forEach { add(DeviceRoot(it.id, it.name, it.root, true)) }
+        workspaces.filter { it.hostId == host && !it.task && !it.isArchived }
+            .forEach { add(DeviceRoot(it.id, it.name, it.cwd, false)) }
+    }
+    return roots.distinctBy { it.path.ifBlank { it.id } }.sortedBy { it.name.lowercase() }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SurfaceScreen(
     state: CenterUiState,
     client: CenterClient,
+    imageLoader: com.arteam.node.data.media.ImageLoader,
+    onDownload: (String, String?, String) -> Unit,
     onBack: () -> Unit,
 ) {
     val viewModel = remember(client) { SurfaceViewModel(client) }
@@ -116,6 +132,22 @@ internal fun SurfaceScreen(
         }
     }
 
+    var deviceId by remember { mutableStateOf<String?>(null) }
+    var selectedRoot by remember { mutableStateOf<DeviceRoot?>(null) }
+    val host = state.hostById(deviceId)
+    val roots = deviceId?.let { state.deviceRoots(it) }.orEmpty()
+    if (deviceId != null) {
+        androidx.activity.compose.BackHandler { selectedRoot = null; deviceId = null }
+        val root = selectedRoot
+        if (root != null && root in roots) {
+            com.arteam.node.ui.screens.files.FilesScreen(
+                root.id, root.name, root.project, null, null, 0, client, imageLoader,
+                onDownloadUrl = { url, name -> onDownload(url, name, root.name) },
+                onBack = { selectedRoot = null },
+            )
+            return
+        }
+    }
     val bloom = LocalBloomColors.current
     Column(modifier = Modifier.fillMaxSize().background(bloom.bg).navigationBarsPadding().imePadding()) {
         Row(
@@ -125,7 +157,10 @@ internal fun SurfaceScreen(
         ) {
             Surface(
                 onClick = {
-                    if (activeSurface != null) {
+                    if (deviceId != null) {
+                        selectedRoot = null
+                        deviceId = null
+                    } else if (activeSurface != null) {
                         viewModel.unwatch(activeSurface.hostId, activeSurface.id)
                     } else {
                         onBack()
@@ -140,7 +175,7 @@ internal fun SurfaceScreen(
                 }
             }
             Text(
-                text = activeSurface?.title ?: "设备与屏幕",
+                text = if (deviceId != null) host?.label ?: "设备文件" else activeSurface?.title ?: "设备与屏幕",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = bloom.ink,
@@ -166,7 +201,31 @@ internal fun SurfaceScreen(
             }
         }
 
-        if (activeSurface != null) {
+        if (deviceId != null) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                item {
+                    val hint = when {
+                        host?.connected != true || !state.connected -> "设备已离线"
+                        roots.isEmpty() -> "此设备还没有可浏览的项目或文件夹工作区。"
+                        else -> "项目与工作区文件夹"
+                    }
+                    Text(hint, color = bloom.dim, modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp))
+                }
+                itemsIndexed(roots, key = { _, root -> root.project.toString() + root.id }) { idx, root ->
+                    Row(Modifier.fillMaxWidth().clip(bloomSplicedShape(idx, roots.size, outer = 22.dp, inner = 5.dp))
+                        .background(bloom.pane).clickable { selectedRoot = root }.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BloomArtIcon("folder_open", size = 22.dp, tint = bloom.accent)
+                        Column(Modifier.weight(1f)) {
+                            Text(root.name, color = bloom.ink, fontWeight = FontWeight.Medium)
+                            if (root.path.isNotBlank()) Text(root.path, style = MaterialTheme.typography.bodySmall,
+                                color = bloom.dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        } else if (activeSurface != null) {
             LiveViewportPane(
                 surface = activeSurface,
                 state = state,
@@ -176,6 +235,7 @@ internal fun SurfaceScreen(
         } else {
             SurfaceDeviceList(
                 state = state,
+                onBrowse = { deviceId = it },
                 onSelect = { s -> viewModel.watch(s.hostId, s.id, tier = "server") },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -186,6 +246,7 @@ internal fun SurfaceScreen(
 @Composable
 private fun SurfaceDeviceList(
     state: CenterUiState,
+    onBrowse: (String) -> Unit,
     onSelect: (RemoteSurfaceInfo) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -209,7 +270,7 @@ private fun SurfaceDeviceList(
             Surface(
                 shape = bloomSplicedShape(idx, state.hosts.size, outer = 22.dp, inner = 5.dp),
                 color = bloom.pane,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().clickable(enabled = state.connected && host.connected) { onBrowse(host.id) },
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),
@@ -218,8 +279,8 @@ private fun SurfaceDeviceList(
                 ) {
                     SettingsIconBadge(
                         if (host.codexOnly) Icons.Rounded.PhoneAndroid else Icons.Rounded.Computer,
-                        containerColor = if (host.connected) bloom.sel else bloom.soft,
-                        contentColor = if (host.connected) bloom.selink else bloom.dim,
+                        containerColor = if (state.connected && host.connected) bloom.sel else bloom.soft,
+                        contentColor = if (state.connected && host.connected) bloom.selink else bloom.dim,
                     )
                     Column(Modifier.weight(1f)) {
                         Text(host.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = bloom.ink)
@@ -234,10 +295,11 @@ private fun SurfaceDeviceList(
                         }.joinToString(" · ")
                         Text(meta, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
                     }
+                    if (host.connected && state.connected) BloomArtIcon("folder_open", size = 21.dp, tint = bloom.strong)
                     StatusPill(
-                        if (host.connected) "在线" else "离线",
-                        if (host.connected) semantic.successContainer else bloom.soft,
-                        if (host.connected) bloom.ok else bloom.dim,
+                        if (host.connected && state.connected) "在线" else "离线",
+                        if (state.connected && host.connected) semantic.successContainer else bloom.soft,
+                        if (state.connected && host.connected) bloom.ok else bloom.dim,
                     )
                 }
             }

@@ -155,6 +155,7 @@ internal fun SentMessagesView(
     workspaceName: String,
     memberName: String?,
     sentMessages: List<ChatMessage>,
+    cursor: Long?,
     hasMore: Boolean,
     loadingOlder: Boolean,
     connected: Boolean,
@@ -209,40 +210,31 @@ internal fun SentMessagesView(
         }
     }
 
-    // Dynamic top/bottom landing padding so even first/last card lands right under the finger!
-    var landingTopDp by remember { mutableStateOf(4.dp) }
-    var landingBottomDp by remember { mutableStateOf(96.dp) }
-
-    val anchorId = remember(portal, sentMessages) {
-        if (portal == null) null
-        else SentPortalMath.findAnchorMessageId(sentMessages.map { it.id }, portal.originRects, portal.fingerY)
+    // Reserve enough room for the first and last cards to reach the viewport center.
+    val anchorId = remember(portal) {
+        portal?.let { SentPortalMath.findAnchorMessageId(sentMessages.map { it.id }, it.originRects, it.fingerY) }
     }
-
-    // Align measured root coordinates, including list padding and pagination.
+    var pinned by remember { mutableStateOf(anchorId != null) }
+    val half = with(density) { (listBounds.height / 2f).toDp() }
+    val landingTopDp = if (anchorId != null) half else 4.dp
+    val landingBottomDp = if (anchorId != null) maxOf(96.dp, half) else 96.dp
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { event ->
+            if (event is androidx.compose.foundation.interaction.DragInteraction.Start) pinned = false
+        }
+    }
     LaunchedEffect(Unit) {
-        val itemOffset = if (hasMore) 1 else 0
-        if (portal != null && anchorId != null) {
-            val idx = sentMessages.indexOfFirst { it.id == anchorId }
-            val origin = portal.originRects[anchorId]
-            if (idx >= 0 && origin != null) {
+        val idx = sentMessages.indexOfFirst { it.id == anchorId }
+        if (idx >= 0) {
+            withFrameNanos {}
+            withFrameNanos {}
+            listState.scrollToItem(idx)
+            repeat(2) {
                 withFrameNanos {}
-                val y = origin.top - listBounds.top
-                if (idx == 0) landingTopDp = with(density) { y.coerceAtLeast(0f).toDp() }
-                if (idx == sentMessages.lastIndex) {
-                    landingBottomDp = with(density) {
-                        (listBounds.bottom - origin.bottom).coerceAtLeast(0f).toDp()
-                    }.coerceAtLeast(96.dp)
-                }
-                withFrameNanos {}
-                val padding = with(density) { landingTopDp.toPx() }
-                listState.scrollToItem(idx + itemOffset, (padding - y).toInt())
-                repeat(2) {
-                    withFrameNanos {}
-                    cardRects[anchorId]?.let { listState.scrollBy(it.top - origin.top) }
-                }
+                cardRects[anchorId]?.let { listState.scrollBy(it.center.y - listBounds.center.y) }
             }
         } else if (sentMessages.isNotEmpty()) {
-            listState.scrollToItem(sentMessages.lastIndex + itemOffset)
+            listState.scrollToItem(sentMessages.lastIndex)
         }
         withFrameNanos {}
         ready = true
@@ -252,6 +244,18 @@ internal fun SentMessagesView(
         launch { fabProgress.animateTo(1f, tween(420, easing = BloomEase)) }
         if (portal != null) {
             openProgress.animateTo(1f, tween(460, easing = SentFlipOpenEase))
+        }
+    }
+
+    // Image loads and prepends may remeasure the card after the shared animation.
+    LaunchedEffect(ready, pinned, query, returningId, dismissingRight) {
+        if (!ready || !pinned || query.isNotEmpty() || returningId != null || dismissingRight) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            cardRects[anchorId]?.let { it.center.y - listBounds.center.y }
+        }.collect { delta ->
+            if (delta != null && kotlin.math.abs(delta) > 1f && !listState.isScrollInProgress) {
+                listState.scrollBy(delta)
+            }
         }
     }
 
@@ -488,38 +492,15 @@ internal fun SentMessagesView(
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (hasMore) {
-                        item(key = "sent_earlier") {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                                Surface(
-                                    onClick = { if (connected && !loadingOlder) onLoadEarlier() },
-                                    shape = CircleShape,
-                                    color = bloom.soft,
-                                ) {
-                                    Text(
-                                        text = when {
-                                            !connected -> "重连后加载更早消息"
-                                            loadingOlder -> "正在加载更早消息…"
-                                            else -> "加载更早消息"
-                                        },
-                                        fontSize = 12.sp,
-                                        color = bloom.dim,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     itemsIndexed(filtered, key = { _, it -> it.id }) { idx, msg ->
                         DisposableEffect(msg.id) {
                             onDispose { cardRects.remove(msg.id) }
                         }
                         val departing = isReturning && returningId != msg.id
-                        val matched = portal?.originRects?.containsKey(msg.id) == true
+                        val matched = msg.id == anchorId
                         Box(Modifier.fillMaxWidth().graphicsLayer {
                             val slide = when {
-                                departing -> retP * 0.28f
+                                departing -> 0f
                                 !matched -> (openProgress.value - 1f) * 0.55f
                                 else -> 0f
                             }
@@ -534,7 +515,7 @@ internal fun SentMessagesView(
                             UserMessageBubble(
                                 message = msg, agents = agents, imageLoader = imageLoader,
                                 onCancelQueued = {}, onDownloadUrl = { _, _ -> }, onCopied = {},
-                                onLongPressActions = {}, sentQuery = query,
+                                sentQuery = query,
                                 bottomEndRadius = (tail + (24f - tail) * openProgress.value).dp,
                                 onBubbleBounds = { cardRects[msg.id] = it },
                                 bubbleModifier = transition(msg.id),
@@ -548,6 +529,10 @@ internal fun SentMessagesView(
                 }
             }
         }
+
+        HistoryPager(listState, cursor, false, loadingOlder, connected,
+            ready && hasMore && returningId == null && !dismissingRight && (!pinned || !listState.canScrollForward),
+            Modifier.align(Alignment.TopCenter).padding(top = 68.dp), onLoadEarlier)
 
         // Exact `sent.css` `.sent-search`: clip-path expanding search pill + `56dp` Search FAB (long-press refreshes!)
         Box(

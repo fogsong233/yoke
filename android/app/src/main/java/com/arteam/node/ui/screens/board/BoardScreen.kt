@@ -142,9 +142,9 @@ internal fun BoardScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
             Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                BloomSegmentTab("Objectives (${activeObjectives.size})", tab == 0, Modifier.weight(1f)) { tab = 0 }
+                BloomSegmentTab("Objectives (${activeObjectives.size})", tab == 0, Modifier.weight(1.34f)) { tab = 0 }
                 BloomSegmentTab("Issues ($openIssueCount)", tab == 1, Modifier.weight(1f)) { tab = 1 }
-                BloomSegmentTab("Notes", tab == 2, Modifier.weight(1f)) { tab = 2 }
+                BloomSegmentTab("Notes", tab == 2, Modifier.weight(.76f)) { tab = 2 }
             }
         }
 
@@ -178,7 +178,7 @@ internal fun BoardScreen(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         singleLine = true,
-                        textStyle = TextStyle(color = bloom.ink, fontSize = 14.sp),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = bloom.ink, fontSize = 14.sp),
                         cursorBrush = SolidColor(bloom.accent),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -212,7 +212,7 @@ internal fun BoardScreen(
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     itemsIndexed(activeObjectives, key = { _, it -> it.id }) { idx, obj ->
@@ -232,7 +232,7 @@ internal fun BoardScreen(
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     itemsIndexed(filteredModules, key = { _, it -> it.id }) { _, mod ->
@@ -252,22 +252,16 @@ internal fun BloomSegmentTab(
     onClick: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (selected) bloom.accent else bloom.soft,
-        modifier = modifier,
+    Box(
+        modifier = modifier.height(40.dp).clip(BloomShape(20.dp))
+            .background(if (selected) bloom.accent else bloom.soft)
+            .clickable(onClick = onClick).padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) bloom.on else bloom.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(label, fontSize = 13.sp, lineHeight = 17.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) bloom.on else bloom.dim,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
