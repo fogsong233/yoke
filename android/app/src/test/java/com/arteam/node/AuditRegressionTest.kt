@@ -325,35 +325,98 @@ class AuditRegressionTest {
     }
 
     @Test
-    fun timedOutSlotsRemainInOrderUntilConsumedOrSocketReset() {
-        val looper = shadowOf(Looper.getMainLooper())
-        val sent = mutableListOf<String>()
-        val failures = mutableListOf<String>()
-        val queue = com.arteam.node.logic.LookupQueue<String>(android.os.Handler(Looper.getMainLooper()),
-            { sent.add(it) }, { failures.add(it) })
-        repeat(2) {
-            assertTrue(queue.request("key"))
-            looper.idleFor(16, TimeUnit.SECONDS)
-        }
-        assertEquals(2, failures.size)
-        assertTrue(queue.request("key"))
-        assertEquals(3, sent.size)
-        repeat(2) { assertFalse(queue.consume { it == "key" }) }
-        assertTrue(queue.consume { it == "key" })
-        queue.request("key")
-        queue.request("key")
-        looper.idleFor(16, TimeUnit.SECONDS)
-        assertEquals(5, sent.size)
-        queue.reset("Disconnected")
-        assertEquals("Disconnected", failures.last())
-        queue.request("key")
-        assertTrue(queue.consume { it == "key" })
-        looper.idleFor(16, TimeUnit.SECONDS)
-        assertEquals(3, failures.size)
+    fun lateLookupRepliesCannotReachRetriesOnReplacementSocket() {
+        exerciseLookupRotation(1, lateReplies = true)
     }
 
     @Test
-    fun repeatedLookupsSerializePerKeyAndRecoverOnErrorTimeoutAndReconnect() {
+    fun repeatedMissingLookupRepliesDoNotConsumeFirstValidRetry() {
+        exerciseLookupRotation(3, lateReplies = false)
+    }
+
+    private fun exerciseLookupRotation(timeouts: Int, lateReplies: Boolean) {
+        val server = MockWebServer()
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        val requests = CopyOnWriteArrayList<Pair<Int, String>>()
+        val closing = CopyOnWriteArrayList<Int>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        repeat(timeouts + 1) { index ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    sockets.add(webSocket)
+                    webSocket.send(baseInitJson())
+                }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val type = JSONObject(text).optString("type")
+                    if (type == "search" || type == "list_dirs") requests.add(index to type)
+                }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    closing.add(index)
+                    if (lateReplies && index == 0) release.await(10, TimeUnit.SECONDS)
+                    webSocket.close(code, reason)
+                }
+            }))
+        }
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        val looper = shadowOf(Looper.getMainLooper())
+        fun lookup(index: Int) {
+            if (index % 2 == 0) {
+                client.searchServer("slow")
+                client.listDirs("slow", "h")
+            } else {
+                client.listDirs("slow", "h")
+                client.searchServer("slow")
+            }
+            awaitCondition { requests.count { it.first == index } == 2 }
+        }
+        fun replies(peer: WebSocket, label: String) {
+            assertTrue(peer.send("""{"type":"dirs","hostId":"h","prefix":"slow","dirs":["$label"]}"""))
+            assertTrue(peer.send("""{"type":"search_results","query":"slow","hits":[{"workspaceId":"w","messageId":"$label"}]}"""))
+        }
+        try {
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.initialized }
+            repeat(timeouts) { index ->
+                lookup(index)
+                if (!lateReplies) {
+                    sockets[index].send("""{"type":"error","message":"Remote timeout $index"}""")
+                    awaitCondition { client.state.value.lastError == "Remote timeout $index" }
+                    assertTrue(client.state.value.searchLoading && client.state.value.dirLoading)
+                }
+                looper.idleFor(15, TimeUnit.SECONDS)
+                awaitCondition { index in closing && sockets.size == index + 2 &&
+                    client.state.value.connected && client.state.value.initCount == index + 2 }
+                assertFalse(client.state.value.searchLoading || client.state.value.dirLoading)
+                assertTrue(client.state.value.searchError!!.contains("timed out"))
+                assertTrue(client.state.value.dirError!!.contains("timed out"))
+            }
+            lookup(timeouts)
+            if (lateReplies) {
+                replies(sockets.first(), "stale")
+                sockets.first().send("""{"type":"error","message":"obsolete"}""")
+                release.countDown()
+            }
+            replies(sockets.last(), "fresh")
+            awaitCondition { !client.state.value.searchLoading && !client.state.value.dirLoading }
+            assertEquals("fresh", client.state.value.searchResults.single().messageId)
+            assertEquals(listOf("fresh"), client.state.value.dirSuggestions)
+            assertFalse(client.state.value.lastError == "obsolete")
+            assertNull(client.state.value.searchError)
+            assertNull(client.state.value.dirError)
+            looper.idleFor(16, TimeUnit.SECONDS)
+            assertTrue(client.state.value.connected)
+            assertEquals(timeouts + 1, sockets.size)
+        } finally {
+            release.countDown()
+            client.close()
+            looper.idle()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun repeatedLookupsSerializePerKeyAndSurviveUnrelatedErrorsAndReconnect() {
         val server = MockWebServer()
         val sockets = CopyOnWriteArrayList<WebSocket>()
         val frames = CopyOnWriteArrayList<JSONObject>()
@@ -410,31 +473,8 @@ class AuditRegressionTest {
             awaitCondition { !client.state.value.searchLoading && !client.state.value.dirLoading }
             assertEquals("ok", client.state.value.searchResults.single().messageId)
             assertEquals(listOf("ok"), client.state.value.dirSuggestions)
-            client.listDirs("slow", "h")
-            client.searchServer("slow")
-            awaitCondition { frames.size == 9 }
-            looper.idleFor(16, TimeUnit.SECONDS)
-            assertFalse(client.state.value.searchLoading || client.state.value.dirLoading)
-            assertTrue(client.state.value.searchError!!.contains("timed out"))
-            assertTrue(client.state.value.dirError!!.contains("timed out"))
-            client.listDirs("slow", "h")
-            client.searchServer("slow")
-            awaitCondition { frames.size == 11 }
-            peer.send("""{"type":"dirs","hostId":"h","prefix":"slow","dirs":["stale"]}""")
-            peer.send("""{"type":"search_results","query":"slow","hits":[]}""")
-            peer.send("""{"type":"error","message":"late replies delivered"}""")
-            awaitCondition { client.state.value.lastError == "late replies delivered" }
-            assertTrue(client.state.value.searchLoading && client.state.value.dirLoading)
-            assertTrue(client.state.value.dirSuggestions.isEmpty())
-            peer.send("""{"type":"dirs","hostId":"h","prefix":"slow","dirs":["fresh"]}""")
-            peer.send("""{"type":"search_results","query":"slow","hits":[{"workspaceId":"w","messageId":"fresh"}]}""")
-            awaitCondition { !client.state.value.searchLoading && !client.state.value.dirLoading }
-            assertEquals("fresh", client.state.value.searchResults.single().messageId)
-            assertEquals(listOf("fresh"), client.state.value.dirSuggestions)
-            assertNull(client.state.value.searchError)
-            assertNull(client.state.value.dirError)
             drawerQuery()
-            awaitCondition { frames.size == 12 }
+            awaitCondition { frames.size == 8 }
             peer.close(1000, "retry")
             awaitCondition { !client.state.value.connected }
             assertFalse(client.state.value.searchLoading)
@@ -442,7 +482,7 @@ class AuditRegressionTest {
             looper.idleFor(3, TimeUnit.SECONDS)
             awaitCondition { sockets.size == 2 && client.state.value.connected }
             drawerQuery()
-            awaitCondition { frames.size == 13 }
+            awaitCondition { frames.size == 9 }
             assertEquals("A", frames.last().getString("query"))
             sockets.last().send(hit)
             awaitCondition { client.state.value.searchResults.isNotEmpty() }

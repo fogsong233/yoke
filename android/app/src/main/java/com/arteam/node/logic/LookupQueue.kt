@@ -2,18 +2,16 @@ package com.arteam.node.logic
 
 import android.os.Handler
 
-// Center echoes only the key. Serialize active requests per key and consume
-// replies in send order for that key, including late replies after timeouts.
+// Center echoes the key but no request id. Serialize duplicates on one
+// connection and invalidate that connection before retrying a timed-out key.
 internal class LookupQueue<K : Any>(
     private val main: Handler,
+    private val onTimeout: () -> Unit,
     private val send: (K) -> Boolean,
     private val failed: (String) -> Unit,
 ) {
-    private class Slot<K>(val key: K, val generation: Long) {
-        var timeout: Runnable? = null // null after timeout: keep the FIFO position only
-    }
-
-    private val pending = mutableListOf<Slot<K>>()
+    private class Slot(val generation: Long, val timeout: Runnable)
+    private val pending = linkedMapOf<K, Slot>()
     private var generation = 0L
     private var latest: K? = null
 
@@ -21,7 +19,7 @@ internal class LookupQueue<K : Any>(
         latest = key
         generation++
         // Coalesce queued duplicates. Only the newest generation can affect the UI.
-        return pending.any { it.key == key && it.timeout != null } || dispatch(key)
+        return key in pending || dispatch(key)
     }
 
     private fun dispatch(key: K): Boolean {
@@ -30,33 +28,19 @@ internal class LookupQueue<K : Any>(
             failed("Disconnected. Request was not sent.")
             return false
         }
-        val slot = Slot(key, generation)
-        val timeout = Runnable {
-            slot.timeout = null
-            if (latest == key) {
-                if (slot.generation != generation) {
-                    dispatch(key)
-                } else {
-                    latest = null
-                    failed("Request timed out. Try again.")
-                }
-            }
-        }
-        slot.timeout = timeout
-        pending.add(slot)
+        val timeout = Runnable { onTimeout() }
+        pending[key] = Slot(generation, timeout)
         main.postDelayed(timeout, 15_000L)
         return true
     }
 
     fun consume(matches: (K) -> Boolean): Boolean {
-        val index = pending.indexOfFirst { matches(it.key) }
-        if (index < 0) return false
-        val slot = pending.removeAt(index)
-        val timeout = slot.timeout ?: return false
-        main.removeCallbacks(timeout)
-        if (slot.key != latest) return false
+        val key = pending.keys.firstOrNull(matches) ?: return false
+        val slot = pending.remove(key) ?: return false
+        main.removeCallbacks(slot.timeout)
+        if (key != latest) return false
         if (slot.generation != generation) {
-            dispatch(slot.key)
+            dispatch(key)
             return false
         }
         latest = null
@@ -64,7 +48,7 @@ internal class LookupQueue<K : Any>(
     }
 
     fun reset(reason: String) {
-        pending.forEach { slot -> slot.timeout?.let { main.removeCallbacks(it) } }
+        pending.values.forEach { main.removeCallbacks(it.timeout) }
         pending.clear()
         val active = latest != null
         latest = null

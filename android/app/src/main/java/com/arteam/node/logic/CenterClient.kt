@@ -184,6 +184,13 @@ internal class CenterClient(
         }
     }
 
+    private fun rotateAfterLookupTimeout() {
+        val old = socket ?: return
+        // Run on the same looper as all WS callbacks. Invalidate the old socket
+        // before closing it so even messages already posted cannot match a retry.
+        onSocketClosed(old, 1001, lookupTimeout = true)
+    }
+
     private fun disconnectSocket() {
         cancelLookups("Disconnected")
         main.removeCallbacks(reconnectTask)
@@ -265,10 +272,11 @@ internal class CenterClient(
         socket = opening
     }
 
-    private fun onSocketClosed(closedSocket: WebSocket?, code: Int) {
+    private fun onSocketClosed(closedSocket: WebSocket?, code: Int, lookupTimeout: Boolean = false) {
         if (socket !== closedSocket && closedSocket != null) return
-        cancelLookups("Disconnected")
         socket = null
+        cancelLookups(if (lookupTimeout) "Request timed out. Try again." else "Disconnected")
+        if (lookupTimeout) closedSocket?.close(1001, "lookup timeout")
         probeInFlight = false
         main.removeCallbacks(probeTask)
         val hadPendingSends = pendingSends.isNotEmpty()
@@ -291,6 +299,7 @@ internal class CenterClient(
         }
         if (!closed && foreground && !mutableState.value.authRequired && address != null) {
             main.removeCallbacks(reconnectTask)
+            if (lookupTimeout) return connectLocked()
             main.postDelayed(reconnectTask, reconnectDelayMs)
             reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(15_000L)
         }
@@ -1113,11 +1122,11 @@ internal class CenterClient(
     fun setReporting(wsId: String, reports: Boolean) =
         sendJson(JSONObject().put("type", "set_reporting").put("workspaceId", wsId).put("reports", reports))
 
-    private val searches = LookupQueue<String>(main, { query ->
+    private val searches = LookupQueue<String>(main, ::rotateAfterLookupTimeout, { query ->
         sendJson(JSONObject().put("type", "search").put("query", query))
     }) { reason -> mutableState.update { it.copy(searchLoading = false, searchError = reason) } }
 
-    private val directories = LookupQueue<Pair<String?, String>>(main, { (hostId, prefix) ->
+    private val directories = LookupQueue<Pair<String?, String>>(main, ::rotateAfterLookupTimeout, { (hostId, prefix) ->
         sendJson(JSONObject().put("type", "list_dirs").put("prefix", prefix).apply {
             hostId?.let { put("hostId", it) }
         })
