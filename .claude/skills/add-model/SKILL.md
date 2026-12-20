@@ -16,7 +16,7 @@ grep -hoaE "claude-(fable|opus|sonnet|haiku)-[0-9a-z-]+" \
   node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude | sort -u
 ```
 
-If the id is missing: `npm install @anthropic-ai/claude-agent-sdk@latest -w yoke`. CLI and SDK move in lockstep on the patch number (CLI 2.1.x ↔ SDK 0.3.x), so the system CLI's version hints what to bump _to_ — never what is supported now. The SDK is `external` in `service/esbuild.mjs`, so the new version is picked up at runtime after a restart (deploy skill).
+If the id is missing: `npm install @anthropic-ai/claude-agent-sdk@latest -w yoke`. CLI and SDK move in lockstep on the patch number (CLI 2.1.x ↔ SDK 0.3.x), so the system CLI's version hints what to bump _to_ — never what is supported now. The SDK is `external` in `scripts/build.mjs`, so the new version is picked up at runtime after a restart (deploy skill).
 
 Smoke test through the same path the server uses:
 
@@ -83,4 +83,4 @@ The picker lists only current models. A model dropped from `MODEL_OPTIONS` moves
 
 ## Tests
 
-`service/tests/unit/presets.test.ts` covers the helper functions (`backendForModel`, `codexModelId`, `codexContextWindow`, `supportsFastMode`, `defaultEffortForModel`); `cursor-session.test.ts` covers `cursorModel`. Add the new id to whichever cases enumerate models. Restart is a separate, user-approved step (deploy skill).
+Run `npm run sync:wire-models` after editing the harness catalog. `wire/tests/presets.test.ts` covers the helper functions (`backendForModel`, `codexModelId`, `codexContextWindow`, `supportsFastMode`, `defaultEffortForModel`); `cursor-session.test.ts` covers `cursorModel`. Add the new id to whichever cases enumerate models. Restart is a separate, user-approved step (deploy skill).

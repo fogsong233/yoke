@@ -1,23 +1,29 @@
-# Backend layout
+# Architecture
 
-`service/src/runtime.ts` shares configuration, data paths and shutdown handling. The combined entry `service/src/index.ts` loads the enabled roles at runtime. The standalone entries `node/start.ts` and `server/start.ts` each start only their own role and refuse mismatched configurations. The combined server adapter in `server/local/server.ts` supplies the execution classes to `LocalCenter`. The standalone server bundles the same center without the SDKs.
+The execution node depends on `yoke/` for harnesses and `wire/` for shared contracts. Both centers and Webview depend on `wire/`. Yoke and Wire can be used independently. Wire uses platform-neutral JavaScript and Web APIs. Each host supplies its socket and WebRTC implementations.
 
-| Role              | Entry                                            | Responsibilities                                                                                             |
-| ----------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| Execution Node    | `service/src/node/execution.ts`                  | Outbound connection, device settings and metrics, sessions, repository operations, optional portable library |
-| Local server      | `service/src/server/local/center.ts`             | HTTP and WebSocket listeners, local storage, authentication, host registration, browser connections          |
-| Cloudflare server | `cloudflare/worker.ts` and `cloudflare/panel.ts` | Durable Object lifecycle, Worker requests, WebSocket hibernation, SQLite adapters                            |
-| Frontend          | `webview/`                                       | UI and browser state, communicating with either server                                                       |
+| Module            | Entry                                    | Responsibility                                                                                 |
+| ----------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Execution node    | `node/src/execution.ts`                  | Device connection, sessions, model discovery, quotas, browser, files and repository requests   |
+| Local center      | `server/local/start.ts`                  | Standalone HTTP and WebSocket listener, authentication, device registration and SQLite storage |
+| Cloudflare center | `server/cloudflare/worker.ts`            | Worker requests, Durable Object lifecycle and WebSocket hibernation                            |
+| Frontend          | `frontend/webview/`, `frontend/android/` | Panel and Android execution client                                                             |
+
+The two center adapters use `server/core/` for project management, workspace lifecycle, remote devices and history contracts. `server/local/` owns the native filesystem, repository, config.toml and portable workspace library adapters. `scripts/device-runtime.ts` supplies those adapters when assembling the standalone node. The portable node bundle includes its SQLite history worker.
+
+`scripts/start-combined.ts` selects the configured role. Its local center receives a factory for the local node from `scripts/local-center.ts`. `scripts/start-node.ts` and `server/local/start.ts` enforce the standalone role flags.
+
+Node uses the public `yoke` and `yoke/compat` APIs. Wire ships its model data with its protocol types. Node tests compare the data with `yoke/models`, and `npm run sync:wire-models` updates it when the harness catalog changes.
 
 ## Shared center
 
-Both server adapters create `ServerCore` from `service/src/server/core/center.ts`. It prepares the initial view, merges device libraries, resumes work on reconnect and coordinates remote Git scans. The core owns the remote session proxy and library routing. Adapters provide workspace descriptions, publish updates and choose storage and attachment readers.
+Both server adapters create `ServerCore` from `server/core/center.ts`. It prepares the initial view, merges device libraries, resumes work on reconnect and coordinates remote Git scans. The core owns the remote session proxy and library routing. Adapters provide workspace descriptions, publish updates and choose storage and attachment readers.
 
 `protocol/` defines the device channel, session events, host contracts, file queries and Git data. `workspace/workspace.ts` aggregates events. `project/manager.ts` implements project actions and authorization. The local project adapter supplies Git, file watchers and TOML storage. Cloudflare supplies its own project storage and routes repository operations to devices.
 
 ## Shared WebRTC transport
 
-`service/src/transport/` depends on Web APIs and Zod. The host supplies authentication, a way to send signaling messages and the WebRTC implementation on each endpoint.
+`wire/src/transport/` depends on Web APIs and Zod. The host supplies authentication, a way to send signaling messages and the WebRTC implementation on each endpoint.
 
 The following entry points serve clients that use a separate connection for each transfer.
 
@@ -49,8 +55,8 @@ The Node owns its portable workspaces, messages, board, notes and uploads. A cen
 
 ## Platform code
 
-The harness engines in `yoke/src/drivers/` use shared ACP, MCP and update modules. Keep harness subprocesses, process group discovery and IPC addressing in `yoke/src/platform/`. Windows uses the MSYS group handshake and Linux discovers running groups through `/proc`. Each driver locates its own executable. The adapters in `service/src/node/session/` use yoke's compatibility entry and supply panel-specific permissions and tool display. The service's own private file permissions and MSYS or WSL path helpers live in `service/src/node/platform/`. See [yoke](../yoke/README.md).
+The harness engines in `yoke/src/drivers/` use shared ACP, MCP and update modules. Keep harness subprocesses, process group discovery and IPC addressing in `yoke/src/platform/`. Windows uses the MSYS group handshake and Linux discovers running groups through `/proc`. Each driver locates its own executable. The adapters in `node/src/session/` use yoke's compatibility entry and supply panel-specific permissions and tool display. Private file permissions and MSYS paths live in `server/local/platform/`. The execution node's WSL browser discovery lives in `node/src/platform/`. See [yoke](../yoke/README.md).
 
 ## Verification
 
-Run `npm test -w service -- --maxWorkers=1` for the service tests and recorded transcripts. The architecture tests use esbuild's import graph to check the Node and both centers. `npm run cf:verify` runs the Worker tests and a dry run. See [distributed hosts](distributed-hosts.md) for configuration and [Cloudflare](../cloudflare/README.md) for deployment.
+Run `npm test` for all workspace tests or `npm test -w node -- --maxWorkers=1` for execution tests and recorded transcripts. The architecture tests check source imports, including type imports, and esbuild's bundle graph. `npm run cf:verify` runs the Worker tests and a dry run. See [distributed hosts](distributed-hosts.md) for configuration and [Cloudflare](../server/cloudflare/README.md) for deployment.

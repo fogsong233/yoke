@@ -51,15 +51,13 @@ Compare the start time with the log's timestamp and `dist/server.js` mtime with 
 
 ## Testing a build without touching production
 
-Run a second instance on another port with its **own base dir and its own build**. Without `AGENT_TEAM_BASE_DIR` it would read and write production's data (the repo root's `.agent-team/`); built into `dist/`, production would serve the new bundle.
+Run a second instance on another port with its **own base dir and its own build**. Without `AGENT_TEAM_BASE_DIR` it would read and write production's data (the repo root's `.agent-team/`); use a separate checkout so its `dist/` belongs to the development instance.
 
 ```bash
-D=$PWD/.agent-team/dev-9801                      # needs a config.toml (copy config.example.toml)
-(cd webview && npx vite build --outDir $D/build/webview --emptyOutDir)
-npx esbuild service/src/index.ts --bundle --format=cjs --platform=node --target=node26 \
-  --outfile=$D/build/server.js --external:@anthropic-ai/claude-agent-sdk --external:@cursor/sdk
+D="$PWD/.agent-team/dev-9801"                  # copy config.example.toml to "$D/config.toml"
+npm run build                                # run from the separate development checkout
 npm run demo -- $D                               # optional, on an empty base dir: demo project and history
-AGENT_TEAM_HOST=127.0.0.1 AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR=$D node $D/build/server.js > /tmp/agent-team-9801.log 2>&1 &
+AGENT_TEAM_HOST=127.0.0.1 AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR=$D node dist/server.js > /tmp/agent-team-9801.log 2>&1 &
 ```
 
 Stop it by PID (`kill $!`), never with `pkill -f` on the command line — that pattern matches your own shell. Writing to an agent there starts a real session on the user's account.

@@ -48,7 +48,7 @@ them.
   fails over to another configured account.
 - Leads and workers write to you in Simplified Chinese (code, identifiers
   and commits stay English); the instruction is in
-  `service/src/project/tools.ts`.
+  `server/core/project/tools.ts`.
 
 ## The panel
 
@@ -184,7 +184,7 @@ Enable only the matching role in each data directory. The combined entry
 still supports both roles and existing configurations. To run the frontend
 alone, append `?mock` to the Vite URL. The dev server reads source files directly.
 
-The [Cloudflare release command](cloudflare/README.md) verifies the clean
+The [Cloudflare release command](server/cloudflare/README.md) verifies the clean
 revision at `origin/main` and pushes a new release tag for GitHub Actions.
 Use `npm run deploy:cf -- --dry-run` to build and test locally without pushing.
 
@@ -208,12 +208,12 @@ AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR=$PWD/.agent-team/dev node dist/server.j
 ```
 
 CI (`.github/workflows/ci.yml`) runs `check`, `test` and `build` on every push
-and pull request. Agent-facing project rules live in `AGENTS.md`, with
-task-specific playbooks under `.agents/skills/` (deploy, capture-sdk,
+and pull request. Agent-facing project rules live in `.claude/CLAUDE.md`, with
+task-specific playbooks under `.claude/skills/` (deploy, capture-sdk,
 stream-debug, add-model, review).
 
 Every backend's event mapping is tested against recorded real interactions
-(`service/tests/snap/{claude,codex,cursor}/`): each fixture is a script (`<name>.ts`,
+(`node/tests/snap/{claude,codex,cursor,agy,qoder}/`): each fixture is a script (`<name>.ts`,
 which also states what it verifies), the recording it produced
 (`<name>.jsonl`) and the transcript the replay pins (`<name>.snap.md`).
 `npm run capture -- <backend> <name>` records a fixture with your own login;
@@ -222,7 +222,7 @@ changes shape, re-record rather than guess.
 
 ## Configuration
 
-[分布式执行与设备注册](docs/distributed-hosts.md) 包括纯中心、纯执行设备和本机两种角色同时启用的配置。使用 Workers 托管中心时，参见 [Cloudflare 部署、版本标签与功能范围](cloudflare/README.md)。
+[分布式执行与设备注册](docs/distributed-hosts.md) 包括纯中心、纯执行设备和本机两种角色同时启用的配置。使用 Workers 托管中心时，参见 [Cloudflare 部署、版本标签与功能范围](server/cloudflare/README.md)。
 
 Everything lives in `config.toml` (gitignored — `config.example.toml` is the
 template). Accounts, providers and presets reload live on change; the port and
@@ -297,7 +297,7 @@ Cursor models are `cursor/` + the id in Cursor's catalog
 default variant); the prefix keeps them apart from the Claude and GPT ids
 that catalog shares.
 
-Agent identities (name, avatar, colour) are presets in `service/src/config/presets.ts`.
+Agent identities (name, avatar, colour) are presets in `wire/src/presets.ts`.
 Architect, Builder, Reviewer and Explorer use geometric badges. Saved built-in
 avatar paths also resolve to badges in avatar views. Bloom renders its animated
 sprites.
@@ -326,27 +326,21 @@ detached from the caller; it logs to `~/.cache/agent-team-deploy.log`.
 See [backend architecture](docs/architecture.md) for entry points, ownership of portable data and platform boundaries.
 
 ```
-service/src/
-  node/          execution, agents, local library, device metrics, browser and Git
-    platform/    Windows, Linux and WSL process, path, IPC and file handling
-  server/core/   shared center, remote sessions, device libraries and caches
-  server/local/  local HTTP and WebSocket server, auth and file-backed adapters
-  protocol/      connection, session and device contracts
-  workspace/     workspace lifecycle, event aggregation, persistence and history
-  project/       project leads, worker sessions, boards and panel tools
-  config/        config.toml, agents and model presets
-cloudflare/      Workers and Durable Objects server using the shared center
-webview/src/     React UI (Vite)
-  state/         WebSocket client and client-side aggregation
-  chat/          transcript rendering, markdown, input helpers
-  panels/        the side panels: agents, files, background work
-  project/       the objectives board and dependency graph
-  sidebar/ workspace/ viewport/ dev/ fonts/
+yoke/             standalone multi-harness drivers
+wire/             protocol schemas, Channel, P2P primitives and presets
+node/             execution, model discovery, quota, Surface, browser and device files
+server/
+  core/           shared center, projects, workspace history and remote devices
+  local/          self-hosted center, local workspaces and filesystem adapters
+  cloudflare/     Worker and Durable Objects using the shared center
+frontend/
+  webview/        React UI (Vite)
+  android/        native Android client and execution node
 scripts/         start script, deferred deploy, Mac->Linux browser bridge, SDK capture +
                  smoke tests, demo seed, font and file-icon import
 skills/          skills bundled for agent sessions (browser-control)
-AGENTS.md        project rules for agents
-.agents/skills/  task-specific playbooks for agents
+.claude/CLAUDE.md project rules for agents
+.claude/skills/  task-specific playbooks for agents
 ```
 
 ## License

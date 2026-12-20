@@ -9,19 +9,19 @@ Frame shapes and order from the Claude CLI, `codex app-server`, the Cursor SDK a
 
 ## Rate limit — read first
 
-Every recording is a real session on the user's account. Bursts of sessions can get the account **banned**. Record only the fixture the current bug needs (one or two), never "all of them"; the recorder refuses more than 4 per run and pauses 30 s between them — do not shorten that; never loop recordings to "try again". Reuse an existing recording whenever one shows the frames you need (`ls service/tests/snap/{claude,codex,cursor,agy}`).
+Every recording is a real session on the user's account. Bursts of sessions can get the account **banned**. Record only the fixture the current bug needs (one or two), never "all of them"; the recorder refuses more than 4 per run and pauses 30 s between them — do not shorten that; never loop recordings to "try again". Reuse an existing recording whenever one shows the frames you need (`ls node/tests/snap/{claude,codex,cursor,agy}`).
 
 agy recordings spend the user's limited Gemini quota (Google AI Ultra, shared with other projects' agy runs and the user's own): before each, `pgrep -a agy` in a call of its own, and wait while another `agy -p`/`--print` run is going; recordings run on `agy/gemini-4-carbon` at thought level low (`effort:` in a fixture that needs thoughts, which low does not stream). At high it thinks longer, and asking it to write out a list of number words tripped Gemini's recitation filter into minutes of retries: keep what a recording asks for short and original.
 
 ## Anatomy
 
-One fixture = three files in `service/tests/snap/<backend>/`:
+One fixture = three files in `node/tests/snap/<backend>/`:
 
 - `<name>.ts` — the script and the intent. Steps drive the recorder _and_ the replay; `description` is the test name; `verify()` states why the fixture exists.
 - `<name>.jsonl` — the recording: a header line (backend, model, CLI version, date) then `{t, frame}` entries with `{t, step}` markers between them, plus `{t, close}` (stream closed) and `{t, error}`. Codex recordings hold the JSON-RPC lines both ways: `{t, frame}` from the app-server, `{t, sent}` from the recorder.
-- `<name>.snap.md` — the transcript the replay produced, pinned by vitest (`toMatchFileSnapshot`). Reviewed like code; regenerate with `npm test -w service -- -u` only after you understand every changed line.
+- `<name>.snap.md` — the transcript the replay produced, pinned by vitest (`toMatchFileSnapshot`). Reviewed like code; regenerate with `npm test -w node -- -u` only after you understand every changed line.
 
-`service/tests/snap/snap.test.ts` globs the fixtures. For each: replay through the real session (`ClaudeSession.sdk` / `CodexSession.hooks` / `CursorSession.sdk` / `AgySession.hooks` swapped for a player of the recorded frames, `Date` advanced per frame; the codex and agy player answers each request the session writes with the recorded response to the recorder's request of the same method, and fails when the session never writes one the recorder did), the real `Workspace`, then `verify()`, the snapshot, and the client/server transcript convergence. A fixture without a `.jsonl` fails with the record command.
+`node/tests/snap/snap.test.ts` globs the fixtures. For each: replay through the real session (`ClaudeSession.sdk` / `CodexSession.hooks` / `CursorSession.sdk` / `AgySession.hooks` swapped for a player of the recorded frames, `Date` advanced per frame; the codex and agy player answers each request the session writes with the recorded response to the recorder's request of the same method, and fails when the session never writes one the recorder did), the real `Workspace`, then `verify()`, the snapshot, and the client/server transcript convergence. A fixture without a `.jsonl` fails with the record command.
 
 ```ts
 export default fixture({
@@ -45,9 +45,9 @@ Steps: `send`, `wait`, `end`, `abort` (the user's Stop), `interrupt`, `stopTask`
 ## Record
 
 ```bash
-npm run capture -- claude resume-orphan-bg      # writes service/tests/snap/claude/resume-orphan-bg.jsonl
+npm run capture -- claude resume-orphan-bg      # writes node/tests/snap/claude/resume-orphan-bg.jsonl
 npm run capture -- codex commands
-npm run summarize -- service/tests/snap/codex/commands.jsonl   # one line per entry
+npm run summarize -- node/tests/snap/codex/commands.jsonl   # one line per entry
 npm run capture -- cursor shell                                # key from ~/.cursor/api_key.txt
 npm run capture -- agy background                              # empties /tmp/sdk-capture first: agy writes there unasked
 ```
@@ -61,7 +61,7 @@ A Cursor frame is tagged by where it came from: `delta` (onDelta), `step` (onSte
 
 ## Workflow for a stream bug
 
-1. Find or write the fixture; `verify()` states the expected outcome; run `npm test -w service`.
+1. Find or write the fixture; `verify()` states the expected outcome; run `npm test -w node`.
 2. No recording → record it (rate limit above). Read the summary end to end; add newly learned frame facts to the stream-debug skill.
 3. Watch it fail, fix the server side, then make the client aggregation agree if the convergence check complains — never fork the logic.
 4. Review the `.snap.md` diff; accept with `-u` only for lines you can explain.

@@ -5,9 +5,9 @@ description: Frame semantics of the Claude SDK stream and the event model that t
 
 # Stream debugging
 
-Fixtures for every fact below live in `service/tests/snap/claude/`, `codex/`, `cursor/` and `agy/` (capture-sdk skill); the `.snap.md` next to each recording is the transcript the pipeline produces from it.
+Fixtures for every fact below live in `node/tests/snap/claude/`, `codex/`, `cursor/` and `agy/` (capture-sdk skill); the `.snap.md` next to each recording is the transcript the pipeline produces from it.
 
-Pipeline: SDK frames → `yoke/src/drivers/claude/session.ts` (frames → `StreamEvent`) → `service/src/workspace/workspace.ts` (`Workspace.applyInnerEvent`, message list, `contentOffset`) → WebSocket `stream_event` batches → `webview/src/state/stream.ts` (`applyEventsToMessage`, same aggregation client-side) → `webview/src/chat/events.ts` (`timelineBlocks`, `foldSubagents`) → `webview/src/chat/messages.tsx`. The server and client aggregations must produce the same transcript; `service/tests/snap/snap.test.ts` asserts that on every recorded fixture. Codex goes through `yoke/src/drivers/codex/session.ts`, Cursor through `yoke/src/drivers/cursor/session.ts`, agy through `yoke/src/drivers/agy/session.ts`, into the same event model.
+Pipeline: SDK frames → `yoke/src/drivers/claude/session.ts` (frames → `StreamEvent`) → `server/core/workspace/workspace.ts` (`Workspace.applyInnerEvent`, message list, `contentOffset`) → WebSocket `stream_event` batches → `frontend/webview/src/state/stream.ts` (`applyEventsToMessage`, same aggregation client-side) → `frontend/webview/src/chat/events.ts` (`timelineBlocks`, `foldSubagents`) → `frontend/webview/src/chat/messages.tsx`. The server and client aggregations must produce the same transcript; `node/tests/snap/snap.test.ts` asserts that on every recorded fixture. Codex goes through `yoke/src/drivers/codex/session.ts`, Cursor through `yoke/src/drivers/cursor/session.ts`, agy through `yoke/src/drivers/agy/session.ts`, into the same event model.
 
 ## Frame facts (from recordings, not docs)
 
@@ -53,7 +53,7 @@ Pipeline: SDK frames → `yoke/src/drivers/claude/session.ts` (frames → `Strea
 
 ## Debugging recipe
 
-1. Find the fixture that matches the symptom (`ls service/tests/snap/{claude,codex,cursor}`, read the `.snap.md`); `npm run summarize -- <jsonl>` for the frames. None matches → capture-sdk skill.
+1. Find the fixture that matches the symptom (`ls node/tests/snap/{claude,codex,cursor}`, read the `.snap.md`); `npm run summarize -- <jsonl>` for the frames. None matches → capture-sdk skill.
 2. Reproduce in the replay test (assert the expected card/banner/pairing), watch it fail.
 3. Fix on the server side first; if the client aggregation now disagrees, fix it to match — never fork the logic.
-4. UI: `webview/tests/events.test.ts` for block splitting, `components.test.tsx`/`ui.test.tsx` for rendering. A screenshot bug gets a test that renders the same events.
+4. UI: `frontend/webview/tests/events.test.ts` for block splitting, `components.test.tsx`/`ui.test.tsx` for rendering. A screenshot bug gets a test that renders the same events.
