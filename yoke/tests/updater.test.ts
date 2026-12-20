@@ -391,3 +391,22 @@ it("does not count a turn on an already connected session as a successful new ha
   await test.updater.launchResult(test.id, slot, new Error("second failure"));
   expect(test.updater.current(test.id)?.version).toBe("v1");
 });
+
+it("counts a new connection in the same session as a successful handshake", async () => {
+  const test = await scenario();
+  await test.updater.apply(test.id);
+  test.release("v2");
+  await test.updater.apply(test.id);
+  const existing = test.open();
+  await existing.ready?.();
+  const originalEpoch = existing.startupEpoch;
+  const slot = test.updater.current(test.id)!;
+  await test.updater.launchResult(test.id, slot, new Error("first failure"));
+  await existing.setMcpServers({});
+  expect(await existing.send({ text: "reconnected" }).result).toMatchObject({
+    content: "v2:reconnected",
+  });
+  expect(existing.startupEpoch).toBeGreaterThan(originalEpoch ?? 0);
+  await test.updater.launchResult(test.id, slot, new Error("second failure"));
+  expect(test.store.load(test.id)).toMatchObject({ current: { version: "v2" }, failures: 1 });
+});

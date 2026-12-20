@@ -52,6 +52,9 @@ export function createYoke(options: YokeOptions): Yoke {
       get capabilities() {
         return session.capabilities;
       },
+      get startupEpoch() {
+        return session.startupEpoch;
+      },
       send: (input) => session.send(input),
       steer: (input) => session.steer(input),
       interrupt: () => session.interrupt(),

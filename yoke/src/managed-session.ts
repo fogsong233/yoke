@@ -31,7 +31,7 @@ export class ManagedSession implements Session, UpdateSession {
   private queued?: ActiveTurn;
   private switching?: Promise<void>;
   private readiness?: Promise<void>;
-  private verified?: Session;
+  private verified?: { session: Session; epoch?: number };
   private closed = false;
 
   constructor(
@@ -58,6 +58,9 @@ export class ManagedSession implements Session, UpdateSession {
   }
   get capabilities() {
     return this.driverImpl.capabilities;
+  }
+  get startupEpoch() {
+    return this.inner.startupEpoch;
   }
 
   send(input: TurnInput): BaseTurnHandle {
@@ -129,15 +132,17 @@ export class ManagedSession implements Session, UpdateSession {
     this.readiness = ready
       .then(
         () => {
-          if (inner === this.inner && inner !== this.verified && !this.switching && !this.closed) {
-            this.verified = inner;
+          const epoch = inner.startupEpoch;
+          const unchanged = this.verified?.session === inner && this.verified.epoch === epoch;
+          if (inner === this.inner && !unchanged && !this.switching && !this.closed) {
+            this.verified = { session: inner, epoch };
             if (slot) void this.updater.launchResult(this.driver, slot).catch(() => {});
           }
         },
         (reason: unknown) => {
           this.readiness = undefined;
           const error = new Error(errorMessage(reason));
-          if (this.verified === inner) this.verified = undefined;
+          if (this.verified?.session === inner) this.verified = undefined;
           if (
             slot &&
             inner === this.inner &&
@@ -194,7 +199,7 @@ export class ManagedSession implements Session, UpdateSession {
         if (this.closed) return;
         if (isTarget()) {
           this.slot = slot;
-          this.verified = candidate;
+          this.verified = { session: candidate, epoch: candidate.startupEpoch };
         } else {
           await candidate.close();
           if (!this.closed) this.inner = this.driverImpl.resume(saved, this.launchFor(this.slot));

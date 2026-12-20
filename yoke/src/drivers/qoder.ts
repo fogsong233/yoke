@@ -71,11 +71,17 @@ export class QoderSession extends EventEmitter {
   private panel: NativeToolset | null = null;
   private launch?: NativeLaunch;
   private daemon?: Promise<Daemon>;
+  private daemonGeneration = 0;
+  private starts = 0;
+  private verified?: Daemon;
   constructor(private config: SessionConfig) {
     super();
   }
   get isRunning() {
     return !!this.active;
+  }
+  get startupEpoch() {
+    return this.starts;
   }
   setPanelTools(panel: NativeToolset | null) {
     this.panel = panel;
@@ -85,25 +91,38 @@ export class QoderSession extends EventEmitter {
   }
   async ready() {
     if (QoderSession.replay) return;
+    const generation = this.daemonGeneration;
+    const check = () => {
+      if (generation !== this.daemonGeneration) throw new Error("Qoder startup was stopped");
+    };
     const previous = this.daemon;
     if (previous) {
       const instance = await previous.catch(() => undefined);
+      check();
       if (instance?.state === "ready") return;
       if (this.daemon === previous) {
         this.daemon = undefined;
         await instance?.stop().catch(() => {});
       }
     }
+    check();
     const next = (this.daemon ??= startQoderDaemon(this.launch));
     try {
       const instance = await next;
+      check();
       if (instance.state !== "ready") throw new Error("Qoder daemon is not ready");
+      if (this.verified !== instance) {
+        this.verified = instance;
+        this.starts++;
+      }
     } catch (error) {
       if (this.daemon === next) await this.stopped().catch(() => {});
       throw error;
     }
   }
   async stopped() {
+    this.daemonGeneration++;
+    this.verified = undefined;
     const daemon = this.daemon;
     this.daemon = undefined;
     const instance = await daemon?.catch(() => undefined);

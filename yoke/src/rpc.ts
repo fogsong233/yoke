@@ -1,4 +1,5 @@
 import { spawn } from "child_process";
+import { Socket } from "node:net";
 import { createInterface } from "node:readline";
 
 export interface RpcError {
@@ -68,10 +69,11 @@ export function spawnJsonRpc(
     closers.clear();
     listeners.clear();
   };
-  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+  const readStderr = (chunk: string) => {
     stderr = (stderr + chunk).slice(-2_000);
     options.onStderr?.(chunk);
-  });
+  };
+  child.stderr.setEncoding("utf8").on("data", readStderr);
   for (const stream of [child.stdin, child.stdout, child.stderr]) {
     stream.on("error", (error: Error) => end(error.message));
   }
@@ -88,23 +90,30 @@ export function spawnJsonRpc(
     for (const listener of listeners) listener(msg);
   });
   child.on("error", (error) => end(error.message));
+  let finishExit!: () => void;
   const exited = new Promise<void>((resolve) => {
-    child.once("close", (code, signal) => {
-      lines.close();
-      const tail = stderr.trim().split("\n").at(-1);
-      end(`${options.label ?? command} exited (${code ?? signal})${tail ? `: ${tail}` : ""}`);
-      resolve();
-    });
+    finishExit = resolve;
   });
-  const detachOutput = () => {
-    child.stdout.destroy();
-    child.stderr.destroy();
+  let finished = false;
+  const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (finished) return;
+    finished = true;
+    lines.close();
+    child.stderr.off("data", readStderr);
+    // Descendants that inherited a pipe can keep writing after the harness exits.
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.resume();
+      if (stream instanceof Socket) stream.unref();
+    }
+    const tail = stderr.trim().split("\n").at(-1);
+    end(`${options.label ?? command} exited (${code ?? signal})${tail ? `: ${tail}` : ""}`);
+    finishExit();
   };
-  child.once("exit", () => {
-    if (stopping) detachOutput();
+  child.once("close", finish);
+  child.once("exit", (code, signal) => {
+    if (stopping) finish(code, signal);
     else {
-      // An independently running descendant may still have inherited a pipe.
-      const timer = setTimeout(detachOutput, 250);
+      const timer = setTimeout(finish, 250, code, signal);
       timer.unref();
       void exited.then(() => clearTimeout(timer));
     }
@@ -130,7 +139,7 @@ export function spawnJsonRpc(
       stopping = true;
       child.stdin.end();
       if (child.exitCode !== null || child.signalCode !== null) {
-        detachOutput();
+        finish(child.exitCode, child.signalCode);
         return;
       }
       if (child.pid === undefined) return;

@@ -344,6 +344,11 @@ export class AgySession extends EventEmitter {
 
   private launch?: NativeLaunch;
   private exit?: Promise<void>;
+  private starts = 0;
+
+  get startupEpoch() {
+    return this.starts;
+  }
 
   setLaunch(launch: NativeLaunch): void {
     this.launch = launch;
@@ -599,6 +604,7 @@ export class AgySession extends EventEmitter {
       else rpc.close();
       throw e;
     }
+    this.starts++;
     return rpc;
   }
 

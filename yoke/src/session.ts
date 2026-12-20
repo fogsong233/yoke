@@ -40,6 +40,7 @@ export interface Session {
   snapshot(): SessionSnapshot;
   on(listener: (event: YokeEvent) => void): () => void;
   ready?(): Promise<void>;
+  readonly startupEpoch?: number;
 }
 
 export interface DriverLaunchOptions {

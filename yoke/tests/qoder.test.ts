@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { startDaemon } from "@qodercn-ai/qodercn-agent-sdk";
 import { QoderSession } from "../src/drivers/qoder";
 
@@ -7,15 +7,17 @@ vi.mock("@qodercn-ai/qodercn-agent-sdk", () => ({
   qodercliAuth: () => ({}),
 }));
 
+type Daemon = Awaited<ReturnType<typeof startDaemon>>;
+const fake = (state: Daemon["state"], stop: Daemon["stop"]) =>
+  ({ state, stop }) as unknown as Daemon;
+
+beforeEach(() => vi.mocked(startDaemon).mockReset());
+
 it("replaces a daemon that failed after it was ready and reports a failed replacement", async () => {
   const stopped = vi.fn(() => Promise.resolve());
-  type Daemon = Awaited<ReturnType<typeof startDaemon>>;
-  const fake = (state: Daemon["state"]) => ({ state, stop: stopped });
-  const first = fake("ready");
-  const second = fake("failed");
-  vi.mocked(startDaemon)
-    .mockResolvedValueOnce(first as unknown as Daemon)
-    .mockResolvedValueOnce(second as unknown as Daemon);
+  const first = fake("ready", stopped) as { state: Daemon["state"] } & Daemon;
+  const second = fake("failed", stopped);
+  vi.mocked(startDaemon).mockResolvedValueOnce(first).mockResolvedValueOnce(second);
   const session = new QoderSession({ cwd: process.cwd() });
   session.setLaunch({ executable: process.execPath, proxy: false });
   await expect(session.ready()).resolves.toBeUndefined();
@@ -23,4 +25,25 @@ it("replaces a daemon that failed after it was ready and reports a failed replac
   await expect(session.ready()).rejects.toThrow("Qoder daemon is not ready");
   expect(startDaemon).toHaveBeenCalledTimes(2);
   expect(stopped).toHaveBeenCalledTimes(2);
+});
+
+it("does not start a replacement daemon after a close races retirement", async () => {
+  let finish!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const stop = vi.fn(() => waiting);
+  const first = fake("ready", stop) as { state: Daemon["state"] } & Daemon;
+  vi.mocked(startDaemon).mockResolvedValueOnce(first);
+  const session = new QoderSession({ cwd: process.cwd() });
+  session.setLaunch({ executable: process.execPath, proxy: false });
+  await session.ready();
+  first.state = "failed";
+  const reconnect = session.ready();
+  const rejected = expect(reconnect).rejects.toThrow("Qoder startup was stopped");
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  await session.stopped();
+  finish();
+  await rejected;
+  expect(startDaemon).toHaveBeenCalledOnce();
 });

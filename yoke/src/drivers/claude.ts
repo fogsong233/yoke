@@ -325,6 +325,12 @@ export class ClaudeSession extends EventEmitter {
   // worker it started). Runtime only: the server sets them again on restore.
   private panelTools: NativeToolset | null = null;
   private launch?: NativeLaunch;
+  private verifiedQuery?: Query;
+  private starts = 0;
+
+  get startupEpoch() {
+    return this.starts;
+  }
 
   setLaunch(launch: NativeLaunch): void {
     this.launch = launch;
@@ -342,7 +348,14 @@ export class ClaudeSession extends EventEmitter {
         if (this.starting === start) this.starting = null;
       }
     }
-    await this.queryInstance?.initializationResult();
+    const query = this.queryInstance;
+    if (!query) throw new Error("Claude startup was stopped");
+    await query.initializationResult();
+    if (query !== this.queryInstance) throw new Error("Claude startup was replaced");
+    if (query !== this.verifiedQuery) {
+      this.verifiedQuery = query;
+      this.starts++;
+    }
   }
 
   setPanelTools(tools: NativeToolset | null): void {

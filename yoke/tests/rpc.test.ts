@@ -13,7 +13,7 @@ it("reads final JSON-RPC output without waiting for an independent child holding
     const input = createInterface({ input: process.stdin });
     input.once("line", () => {
       const child = spawn(process.execPath, [
-        "-e", "setTimeout(()=>require('node:fs').writeFileSync(process.argv[1],'alive'),800)", process.argv[1],
+        "-e", "setTimeout(()=>process.stdout.write('independent output',()=>require('node:fs').writeFileSync(process.argv[1],'alive')),800)", process.argv[1],
       ], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true });
       child.unref();
       process.stdout.write('{"jsonrpc":"2.0","id":1,"result":"last frame"}\\n', () => process.exit(0));

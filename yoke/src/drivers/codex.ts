@@ -132,6 +132,11 @@ export class CodexSession extends EventEmitter {
   private readonly models?: () => readonly ModelOption[];
   private launch?: NativeLaunch;
   private exit?: Promise<void>;
+  private starts = 0;
+
+  get startupEpoch() {
+    return this.starts;
+  }
 
   setLaunch(launch: NativeLaunch): void {
     this.launch = launch;
@@ -296,6 +301,7 @@ export class CodexSession extends EventEmitter {
       throw e;
     }
     this.launched = key;
+    this.starts++;
     return client;
   }
 

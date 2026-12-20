@@ -152,6 +152,7 @@ class AcpSession implements Session {
   private appliedSpec?: SessionSpec;
   private imageSupported = false;
   private version?: string;
+  private starts = 0;
   private sessionId: string | null;
   private usage: UsageStats;
   private opaque?: SessionSnapshot["opaque"];
@@ -179,6 +180,10 @@ class AcpSession implements Session {
 
   get capabilities() {
     return this.definition.capabilities;
+  }
+
+  get startupEpoch() {
+    return this.starts;
   }
 
   private start(spec: SessionSpec) {
@@ -260,6 +265,7 @@ class AcpSession implements Session {
       : [];
     this.appliedSpec = undefined;
     await this.applyOptions(rpc, spec, signal);
+    this.starts++;
   }
 
   private async applyOptions(

@@ -24,6 +24,7 @@ import type { NativeLaunch } from "./launch";
 export interface NativeBackend extends EventEmitter {
   sessionId: string | null;
   readonly isRunning: boolean;
+  readonly startupEpoch?: number;
   readonly runState?: "idle" | "working" | "waiting" | "sleeping";
   readonly backgroundTaskList?: ReturnType<Session["state"]>["backgroundTasks"];
   readonly wake?: ReturnType<Session["state"]>["wake"];
@@ -179,6 +180,8 @@ export class NativeSession implements Session {
   private closed = false;
   private reset = false;
   private context: ReturnType<Session["state"]>["context"] = null;
+  private starts = 0;
+  private verified?: { backend: NativeBackend; epoch?: number };
 
   constructor(
     private readonly definition: Definition,
@@ -208,6 +211,10 @@ export class NativeSession implements Session {
   }
   get capabilities() {
     return this.definition.capabilities;
+  }
+
+  get startupEpoch() {
+    return this.starts;
   }
 
   private restore(state: SessionState): NativeBackend {
@@ -273,10 +280,16 @@ export class NativeSession implements Session {
     if (this.turn) return;
     const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30_000)]);
     signal.throwIfAborted();
-    const startup = this.backend.ready?.();
+    const backend = this.backend;
+    const startup = backend.ready?.();
     if (!startup) return;
     try {
       await abortable(startup, signal);
+      const epoch = backend.startupEpoch;
+      if (this.verified?.backend !== backend || this.verified.epoch !== epoch) {
+        this.verified = { backend, epoch };
+        this.starts++;
+      }
     } catch (error) {
       await this.abort();
       throw error;
