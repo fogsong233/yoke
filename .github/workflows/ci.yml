@@ -28,3 +28,9 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - run: npm run build:node
+      - run: npm run build:server
+      - run: npm run smoke:builds
+      - run: npm run cf:verify
+        env:
+          WRANGLER_SEND_METRICS: "false"

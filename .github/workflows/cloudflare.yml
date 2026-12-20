@@ -44,4 +44,4 @@ jobs:
         run: |
           : "${CLOUDFLARE_ACCOUNT_ID:?Missing CLOUDFLARE_ACCOUNT_ID in Actions secrets}"
           : "${CLOUDFLARE_API_TOKEN:?Missing CLOUDFLARE_API_TOKEN in Actions secrets}"
-          npm exec --offline --yes --package=wrangler@4.173.1 -- wrangler deploy --config cloudflare/wrangler.jsonc
+          npm exec --offline --yes --package=wrangler@4.173.1 -- wrangler deploy --config server/cloudflare/wrangler.jsonc

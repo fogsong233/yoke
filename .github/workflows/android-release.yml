@@ -101,15 +101,19 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.gradle/robolectric-artifacts
-          key: gradle-android-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle.kts', 'android/app/build.gradle.kts') }}
+          key: gradle-android-${{ hashFiles('frontend/android/gradle/wrapper/gradle-wrapper.properties', 'frontend/android/build.gradle.kts', 'frontend/android/app/build.gradle.kts') }}
           restore-keys: |
             gradle-android-
 
       - name: Fetch ARM64 Codex runtime
         run: node scripts/fetch-codex-android.mjs
 
+      - run: npm ci
+
       - name: Run Android unit tests
-        working-directory: android
+        working-directory: frontend/android
+        env:
+          ARTEAM_ANDROID_CENTER_PROBE: ${{ github.workspace }}
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Decode release keystore
@@ -122,7 +126,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/arteam-release.p12"
 
       - name: Build signed release APK
-        working-directory: android
+        working-directory: frontend/android
         env:
           ANDROID_REQUIRE_CODEX: "true"
           ANDROID_REQUIRE_RELEASE_SIGNING: "true"
@@ -147,7 +151,7 @@ jobs:
         id: package
         run: |
           set -euo pipefail
-          SRC="android/app/build/outputs/apk/release/app-release.apk"
+          SRC="frontend/android/app/build/outputs/apk/release/app-release.apk"
           OUT_DIR="dist-android"
           APK_NAME="arteam-android-${{ steps.version.outputs.name }}-arm64-v8a.apk"
           mkdir -p "$OUT_DIR"
@@ -156,7 +160,7 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$OUT_DIR/$APK_NAME"
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -v 4 "$OUT_DIR/$APK_NAME" > /dev/null
 
-          EXPECTED_ELF=$(sha256sum android/app/src/main/jniLibs/arm64-v8a/libcodex.so | awk '{print $1}')
+          EXPECTED_ELF=$(sha256sum frontend/android/app/src/main/jniLibs/arm64-v8a/libcodex.so | awk '{print $1}')
           PACKAGED_ELF=$(unzip -p "$OUT_DIR/$APK_NAME" lib/arm64-v8a/libcodex.so | sha256sum | awk '{print $1}')
           if [ "$EXPECTED_ELF" != "$PACKAGED_ELF" ]; then
             echo "Embedded libcodex.so SHA-256 mismatch: expected=$EXPECTED_ELF packaged=$PACKAGED_ELF" >&2
