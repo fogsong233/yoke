@@ -107,11 +107,10 @@ internal class CenterClient(
     private val reconnectTask = Runnable { connectLocked() }
     private val probeTask = Runnable {
         if (!probeInFlight) return@Runnable
-        probeInFlight = false
-        val dead = socket
-        socket = null
-        dead?.close(1001, "probe timeout")
+        val dead = socket ?: return@Runnable
+        // Keep the identity intact until the common close handler accepts it.
         onSocketClosed(dead, 1006)
+        dead.close(1001, "probe timeout")
     }
     private val flushTask = Runnable {
         flushScheduled = false
@@ -185,7 +184,7 @@ internal class CenterClient(
     }
 
     private fun rotateAfterLookupTimeout() {
-        val old = socket ?: return
+        val old = socket ?: return cancelLookups("Request timed out. Try again.")
         // Run on the same looper as all WS callbacks. Invalidate the old socket
         // before closing it so even messages already posted cannot match a retry.
         onSocketClosed(old, 1001, lookupTimeout = true)
@@ -272,11 +271,11 @@ internal class CenterClient(
         socket = opening
     }
 
-    private fun onSocketClosed(closedSocket: WebSocket?, code: Int, lookupTimeout: Boolean = false) {
-        if (socket !== closedSocket && closedSocket != null) return
+    private fun onSocketClosed(closedSocket: WebSocket, code: Int, lookupTimeout: Boolean = false) {
+        if (socket !== closedSocket) return
         socket = null
         cancelLookups(if (lookupTimeout) "Request timed out. Try again." else "Disconnected")
-        if (lookupTimeout) closedSocket?.close(1001, "lookup timeout")
+        if (lookupTimeout) closedSocket.close(1001, "lookup timeout")
         probeInFlight = false
         main.removeCallbacks(probeTask)
         val hadPendingSends = pendingSends.isNotEmpty()

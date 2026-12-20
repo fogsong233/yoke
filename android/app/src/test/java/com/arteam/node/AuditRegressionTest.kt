@@ -334,7 +334,13 @@ class AuditRegressionTest {
         exerciseLookupRotation(3, lateReplies = false)
     }
 
-    private fun exerciseLookupRotation(timeouts: Int, lateReplies: Boolean) {
+    @Test
+    fun foregroundProbeTimeoutClearsBothLookupsAndReconnectsBeforeTheirDeadline() {
+        exerciseLookupRotation(1, lateReplies = false, foregroundProbe = true)
+    }
+
+    private fun exerciseLookupRotation(timeouts: Int, lateReplies: Boolean, foregroundProbe: Boolean = false) {
+        val pings = CopyOnWriteArrayList<Int>()
         val server = MockWebServer()
         val sockets = CopyOnWriteArrayList<WebSocket>()
         val requests = CopyOnWriteArrayList<Pair<Int, String>>()
@@ -348,6 +354,7 @@ class AuditRegressionTest {
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val type = JSONObject(text).optString("type")
+                    if (type == "ping") pings.add(index)
                     if (type == "search" || type == "list_dirs") requests.add(index to type)
                 }
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -378,18 +385,37 @@ class AuditRegressionTest {
             client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
             awaitCondition { client.state.value.initialized }
             repeat(timeouts) { index ->
-                lookup(index)
-                if (!lateReplies) {
-                    sockets[index].send("""{"type":"error","message":"Remote timeout $index"}""")
-                    awaitCondition { client.state.value.lastError == "Remote timeout $index" }
-                    assertTrue(client.state.value.searchLoading && client.state.value.dirLoading)
+                if (foregroundProbe) {
+                    client.setForeground(false)
+                    client.setForeground(true)
+                    awaitCondition { index in pings }
                 }
-                looper.idleFor(15, TimeUnit.SECONDS)
+                lookup(index)
+                if (foregroundProbe) {
+                    looper.idleFor(4_999, TimeUnit.MILLISECONDS)
+                    assertTrue(client.state.value.connected)
+                    assertTrue(client.state.value.searchLoading && client.state.value.dirLoading)
+                    looper.idleFor(1, TimeUnit.MILLISECONDS)
+                    assertFalse(client.state.value.connected)
+                    assertFalse(client.state.value.searchLoading || client.state.value.dirLoading)
+                    assertEquals("Disconnected", client.state.value.searchError)
+                    assertEquals("Disconnected", client.state.value.dirError)
+                    looper.idleFor(2, TimeUnit.SECONDS)
+                } else {
+                    if (!lateReplies) {
+                        sockets[index].send("""{"type":"error","message":"Remote timeout $index"}""")
+                        awaitCondition { client.state.value.lastError == "Remote timeout $index" }
+                        assertTrue(client.state.value.searchLoading && client.state.value.dirLoading)
+                    }
+                    looper.idleFor(15, TimeUnit.SECONDS)
+                }
                 awaitCondition { index in closing && sockets.size == index + 2 &&
                     client.state.value.connected && client.state.value.initCount == index + 2 }
                 assertFalse(client.state.value.searchLoading || client.state.value.dirLoading)
-                assertTrue(client.state.value.searchError!!.contains("timed out"))
-                assertTrue(client.state.value.dirError!!.contains("timed out"))
+                if (!foregroundProbe) {
+                    assertTrue(client.state.value.searchError!!.contains("timed out"))
+                    assertTrue(client.state.value.dirError!!.contains("timed out"))
+                }
             }
             lookup(timeouts)
             if (lateReplies) {
