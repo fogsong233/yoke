@@ -83,4 +83,4 @@ The picker lists only current models. A model dropped from `MODEL_OPTIONS` moves
 
 ## Tests
 
-Run `npm run sync:wire-models` after editing the harness catalog. `wire/tests/presets.test.ts` covers the helper functions (`backendForModel`, `codexModelId`, `codexContextWindow`, `supportsFastMode`, `defaultEffortForModel`); `cursor-session.test.ts` covers `cursorModel`. Add the new id to whichever cases enumerate models. Restart is a separate, user-approved step (deploy skill).
+Run `npm run sync:wire-models` after editing the harness catalog. `wire/tests/presets.test.ts` covers `backendForModel`, `codexModelId`, `codexContextWindow`, `supportsFastMode` and `defaultEffortForModel`. `node/tests/unit/cursor-session.test.ts` covers `cursorModel`. Add the new id to whichever cases enumerate models. Restart is a separate, user-approved step (deploy skill).

@@ -28,12 +28,13 @@ it("enforces the module boundaries for value and type imports", () => {
   const layers = {
     "yoke/src": [],
     "wire/src": [],
-    "node/src": ["yoke/src", "wire/src"],
+    "node/src": ["wire/src"],
     "server/core": ["wire/src"],
     "server/local": ["server/core", "wire/src"],
     "server/cloudflare": ["server/core", "wire/src"],
     "frontend/webview/src": ["wire/src"],
   };
+  const yokeExports = new Set(["yoke", "yoke/compat", "yoke/models"]);
   const violations: string[] = [];
   for (const [dir, allowed] of Object.entries(layers)) {
     const owners = [dir, ...allowed];
@@ -45,16 +46,15 @@ it("enforces the module boundaries for value and type imports", () => {
     for (const file of sources) {
       for (const { fileName: id } of ts.preProcessFile(ts.sys.readFile(file)!, true, true)
         .importedFiles) {
+        if (dir === "node/src" && yokeExports.has(id)) continue;
         const target = id.startsWith(".")
           ? path.relative(root, path.resolve(path.dirname(file), id)).replaceAll(path.sep, "/")
           : id.startsWith("agent-team-wire/")
             ? "wire/src/" + id.slice("agent-team-wire/".length)
-            : id === "yoke" || id.startsWith("yoke/")
-              ? "yoke/src/" + id
-              : undefined;
-        const privateYoke = id.startsWith("yoke/") && id !== "yoke/compat" && id !== "yoke/models";
+            : undefined;
         if (
-          privateYoke ||
+          id === "yoke" ||
+          id.startsWith("yoke/") ||
           (target !== undefined && !owners.some((owner) => target.startsWith(owner + "/"))) ||
           (dir === "wire/src" && target === undefined && id !== "zod")
         )

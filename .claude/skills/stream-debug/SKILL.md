@@ -1,6 +1,6 @@
 ---
 name: stream-debug
-description: Frame semantics of the Claude SDK stream and the event model that turns frames into the transcript (cards, steps, banners, summary pages, client/server aggregation). Read BEFORE editing yoke/src/drivers/claude/session.ts or workspace/workspace.ts, webview state/stream.ts, chat/events.ts or chat/messages.tsx, or when a screenshot shows a rendering oddity.
+description: Frame semantics of the Claude SDK stream and the event model that turns frames into the transcript (cards, steps, banners, summary pages, client/server aggregation). Read before editing yoke/src/drivers/claude/session.ts, server/core/workspace/workspace.ts, frontend/webview/src/state/stream.ts or the transcript renderer in frontend/webview/src/chat/.
 ---
 
 # Stream debugging
@@ -49,11 +49,11 @@ Pipeline: SDK frames → `yoke/src/drivers/claude/session.ts` (frames → `Strea
 - **Banners** (`BANNER_KINDS`): compact, notice, retry, error. Long ones fold (`bannerFolds`); truncated content records `contentLength` and is fetched on demand.
 - **Summary pages**: the server sends `summarizeMessages` (`detail: "summary"`, 600-char cap) for history; details load lazily. On reconnect `mergeLatestPage` keeps the richer version; `downgradedMessageIds` triggers re-fetch so live messages never show "tap to load".
 - **Steered messages** (Codex): a message sent while a turn runs is handed to it (`Workspace.steer`) and stays queued, flagged `steering` (not cancellable, skipped by the queue), until the model reads it: the session then emits `steered` with the panel message id, and the workspace settles the reply so far (drops it if still empty) and opens a new one under that message. A turn that ends without reading it emits `unread`, and a restart clears the flag: the queue runs it as a turn of its own. No `StreamEvent` marks any of it: the client sees the messages change.
-- **Normalisation** (`normalizeEvents` in workspace/workspace.ts): on load, missing content → "", running/status-less messages → stopped.
+- **Normalisation** (`normalizeEvents` in `server/core/workspace/workspace.ts`): on load, missing content → "", running/status-less messages → stopped.
 
 ## Debugging recipe
 
 1. Find the fixture that matches the symptom (`ls node/tests/snap/{claude,codex,cursor}`, read the `.snap.md`); `npm run summarize -- <jsonl>` for the frames. None matches → capture-sdk skill.
 2. Reproduce in the replay test (assert the expected card/banner/pairing), watch it fail.
 3. Fix on the server side first; if the client aggregation now disagrees, fix it to match — never fork the logic.
-4. UI: `frontend/webview/tests/events.test.ts` for block splitting, `components.test.tsx`/`ui.test.tsx` for rendering. A screenshot bug gets a test that renders the same events.
+4. UI: `frontend/webview/tests/events.test.ts` covers block splitting. `frontend/webview/tests/components.test.tsx` and `frontend/webview/tests/ui.test.tsx` cover rendering. A screenshot bug gets a test that renders the same events.

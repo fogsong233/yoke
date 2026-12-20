@@ -25,7 +25,7 @@
     "cf:build": "npm run build:cf",
     "cf:verify": "npm run build:cf && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 server/cloudflare/*.test.ts",
     "test": "npm run test -w wire -w node -w server -w frontend/webview -w yoke",
-    "typecheck": "npm run build -w yoke && tsc -p tsconfig.json && npm run typecheck --workspaces",
+    "typecheck": "npm run build -w yoke && tsc -p tsconfig.json && npm run typecheck --workspaces && npm run typecheck:tests -w server",
     "lint": "eslint .",
     "fmt": "prettier --write .",
     "fmt:check": "prettier --check .",

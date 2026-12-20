@@ -92,7 +92,7 @@ import kotlin.math.min
 import kotlinx.coroutines.launch
 
 /**
- * Exact math ported 1:1 from `webview/src/ui/navigation/pull.ts` and `SentMessages.tsx`.
+ * Exact math ported 1:1 from `frontend/webview/src/ui/navigation/pull.ts` and `SentMessages.tsx`.
  */
 internal object SentPortalMath {
     fun pullPhase(distancePx: Float, widthPx: Float): Float {

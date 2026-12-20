@@ -11,7 +11,7 @@ Reviews caught real defects here that the author session was blind to (rendering
 
 - Any change to the event pipeline, WebSocket protocol, persistence format, or session lifecycle.
 - Anything the user calls "彻底" / "深入" — they want the audit, not a quick look.
-- Before pushing a batch of fixes that touched more than two of: `yoke/src/drivers/claude/session.ts`, `server/core/workspace/workspace.ts`, `state/stream.ts`, `chat/events.ts`, `chat/messages.tsx`, `state/useServer.ts` (`frontend/webview/`).
+- Before pushing fixes that touch more than two event pipeline files among `yoke/src/drivers/claude/session.ts`, `server/core/workspace/workspace.ts`, `frontend/webview/src/state/stream.ts`, `frontend/webview/src/chat/events.ts`, `frontend/webview/src/chat/messages.tsx`, and `frontend/webview/src/state/useServer.ts`.
 
 ## How
 

@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["core/**/*.ts", "local/**/*.ts", "tests/**/*.ts"]
+  "include": ["core/**/*.ts", "local/**/*.ts"]
 }

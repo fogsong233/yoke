@@ -55,8 +55,8 @@ internal object BloomScallopedBadgeShape : Shape {
 }
 
 /**
- * Verbatim SVG path registry ported 1:1 from `webview/src/themes/bloom/Art.tsx`
- * and `webview/src/sidebar/Sidebar.tsx`.
+ * Verbatim SVG path registry ported 1:1 from `frontend/webview/src/themes/bloom/Art.tsx`
+ * and `frontend/webview/src/sidebar/Sidebar.tsx`.
  */
 internal object BloomArtPaths {
     // 24x24 custom Bloom shapes
@@ -134,7 +134,7 @@ internal object BloomArtPaths {
 }
 
 /**
- * Renders ANY icon from `webview/src/themes/bloom/Art.tsx` pixel-for-pixel via Compose Canvas.
+ * Renders ANY icon from `frontend/webview/src/themes/bloom/Art.tsx` pixel-for-pixel via Compose Canvas.
  */
 @Composable
 internal fun BloomArtIcon(

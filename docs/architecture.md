@@ -19,7 +19,7 @@ Node uses the public `yoke` and `yoke/compat` APIs. Wire ships its model data wi
 
 Both server adapters create `ServerCore` from `server/core/center.ts`. It prepares the initial view, merges device libraries, resumes work on reconnect and coordinates remote Git scans. The core owns the remote session proxy and library routing. Adapters provide workspace descriptions, publish updates and choose storage and attachment readers.
 
-`protocol/` defines the device channel, session events, host contracts, file queries and Git data. `workspace/workspace.ts` aggregates events. `project/manager.ts` implements project actions and authorization. The local project adapter supplies Git, file watchers and TOML storage. Cloudflare supplies its own project storage and routes repository operations to devices.
+`wire/src/protocol/` defines the device channel, session events, host contracts, file queries and Git data. `server/core/workspace/workspace.ts` aggregates events. `server/core/project/manager.ts` implements project actions and authorization. The local project adapter supplies Git, file watchers and TOML storage. Cloudflare supplies its own project storage and routes repository operations to devices.
 
 ## Shared WebRTC transport
 
@@ -27,11 +27,11 @@ Both server adapters create `ServerCore` from `server/core/center.ts`. It prepar
 
 The following entry points serve clients that use a separate connection for each transfer.
 
-| Entry        | Used by                              | Responsibility                                                                                                                                               |
-| ------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `center.ts`  | Cloudflare and self-hosted server    | `negotiate` handles client offers and answers. `connectPeers` coordinates two devices, including probes, fallback and cleanup.                               |
-| `client.ts`  | Browser or another initiating client | `connectClient` takes an RTC factory, session ID, cancellation signal and request callback. It exchanges binary blocks and reports route changes.            |
-| `session.ts` | Execution Node                       | One `PeerSession` per authorized handle serves incoming requests or initiates exchanges. The Node loads its native RTC implementation through `node/rtc.ts`. |
+| Entry        | Used by                              | Responsibility                                                                                                                                                   |
+| ------------ | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `center.ts`  | Cloudflare and self-hosted server    | `negotiate` handles client offers and answers. `connectPeers` coordinates two devices, including probes, fallback and cleanup.                                   |
+| `client.ts`  | Browser or another initiating client | `connectClient` takes an RTC factory, session ID, cancellation signal and request callback. It exchanges binary blocks and reports route changes.                |
+| `session.ts` | Execution Node                       | One `PeerSession` per authorized handle serves incoming requests or initiates exchanges. The Node loads its native RTC implementation through `node/src/rtc.ts`. |
 
 `pool.ts`, `multiplex.ts` and `device-pool.ts` support long-lived device connections. Each file uses its own authorized, ordered DataChannel with the existing binary block format. The receiver installs its handler before acknowledging the channel binding. File cancellation closes that channel. Either device can initiate a channel over an established Node-to-Node connection.
 
@@ -45,11 +45,11 @@ Each center creates an `iceProvider` from its own configuration. Only the center
 
 Consumers bind a channel to an authorized handle in the host adapter and recheck permission before sending application commands. Serialize requests within each channel and handle duplicate blocks when a path loses its reply. Close the channel when the handle expires. Consumers of the single-transfer entry points validate browser signaling with `negotiation` and supply their permission check to `connectPeers`.
 
-File transfer uses this module through `server/core/transfer.ts`, `workspace/peer-copy.ts`, `node/file-peer.ts` and the browser's `panels/peer-transfer.ts`. File permissions, offsets, duplicate receipts, checksum verification and disk writes stay in the adapters. See [distributed hosts](distributed-hosts.md) for TURN configuration.
+File transfer uses this module through `server/core/transfer.ts`, `server/core/workspace/peer-copy.ts`, `node/src/file-peer.ts` and `frontend/webview/src/panels/peer-transfer.ts`. File permissions, offsets, duplicate receipts, checksum verification and disk writes stay in the adapters. See [distributed hosts](distributed-hosts.md) for TURN configuration.
 
 ## Portable library
 
-In Node-only mode, `node/library/source.ts` validates requests and filters responses. Its `Library` opens the same `workspace/local.ts` implementation that the local server uses for projects, history and workspace lifecycle. The library uses just the local host. It does not start a center, create a second set of device monitors or open a browser listener. Git polling follows the center subscription.
+In Node-only mode, `server/local/library/source.ts` validates requests and filters responses. Its `Library` uses `server/local/workspace/local.ts` for projects, history and workspace lifecycle on the local host. Git polling follows the center subscription.
 
 The Node owns its portable workspaces, messages, board, notes and uploads. A center keeps a cache for browsing and forwards writes to the owning Node. The Node can switch centers without moving the library. Reconnecting uses the library identity, while session restoration stays with the local agent adapter. The existing config, workspace files and SQLite layouts stay in place.
 
@@ -59,4 +59,4 @@ The harness engines in `yoke/src/drivers/` use shared ACP, MCP and update module
 
 ## Verification
 
-Run `npm test` for all workspace tests or `npm test -w node -- --maxWorkers=1` for execution tests and recorded transcripts. The architecture tests check source imports, including type imports, and esbuild's bundle graph. `npm run cf:verify` runs the Worker tests and a dry run. See [distributed hosts](distributed-hosts.md) for configuration and [Cloudflare](../server/cloudflare/README.md) for deployment.
+Run `npm test` for all workspace tests or `npm test -w node -- --maxWorkers=1` for execution tests and recorded transcripts. The architecture tests check source imports, including type imports, and esbuild's bundle graph. `npm run typecheck -w server` checks both centers. The root type check also covers the integration tests that connect to the execution node. `npm run cf:verify` runs the Worker tests and a dry run. See [distributed hosts](distributed-hosts.md) for configuration and [Cloudflare](../server/cloudflare/README.md) for deployment.

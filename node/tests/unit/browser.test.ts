@@ -156,6 +156,14 @@ function httpGet(
 }
 
 describe("ensureBinOnPath and syncBrowserSkill", () => {
+  it("uses the repository's tools when started from source with a separate data directory", () => {
+    const base = mkTmpDir("browser-source-");
+    const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+    const binDir = path.resolve(__dirname, "../../../node_modules/.bin");
+    expect(ensureBinOnPath(base, env)).toBe(true);
+    expect(env.PATH).toBe([binDir, "/usr/bin"].join(path.delimiter));
+  });
+
   it("prepends baseDir/node_modules/.bin once and disables update checks", () => {
     const base = mkTmpDir("browser-bin-");
     const binDir = path.join(base, "node_modules", ".bin");

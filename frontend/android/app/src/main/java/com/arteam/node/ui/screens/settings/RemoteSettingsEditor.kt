@@ -111,7 +111,7 @@ internal fun buildRemoteSettingsChanges(
 
 /**
  * Full native Material 3 editor for Center and remote node settings (GET/PATCH /api/settings),
- * mirroring webview/src/workspace/SettingsDialog.tsx with optimistic dirty tracking.
+ * mirroring frontend/webview/src/workspace/SettingsDialog.tsx with optimistic dirty tracking.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

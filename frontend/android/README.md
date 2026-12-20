@@ -25,7 +25,7 @@ Center 的搜索和目录响应只回显查询词或设备与路径，不含请�
 ```powershell
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 node scripts/fetch-codex-android.mjs
-Set-Location android
+Set-Location frontend/android
 $env:GRADLE_USER_HOME = Join-Path (Get-Location) '.gradle-home'
 $env:ANDROID_USER_HOME = Join-Path $env:GRADLE_USER_HOME 'android'
 .\gradlew.bat testDebugUnitTest --rerun-tasks assembleDebug --no-daemon

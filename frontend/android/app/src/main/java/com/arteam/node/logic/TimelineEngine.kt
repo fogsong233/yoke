@@ -28,7 +28,7 @@ internal data class ActionParts(
 )
 
 /**
- * 1:1 port of `webview/src/chat/events.ts` and `webview/src/chat/messages.tsx` timeline & formatting logic.
+ * 1:1 port of `frontend/webview/src/chat/events.ts` and `frontend/webview/src/chat/messages.tsx` timeline & formatting logic.
  */
 internal object TimelineEngine {
     val SUBAGENT_KINDS = setOf("subagent_start", "subagent_progress", "subagent_done")

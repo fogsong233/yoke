@@ -30,7 +30,7 @@ Detailed knowledge lives in skills — load them from `.claude/skills/` at the m
 
 ## Layout
 
-See [Architecture](docs/architecture.md) for source ownership, dependency directions and build entries.
+See [Architecture](../docs/architecture.md) for source ownership, dependency directions and build entries.
 
 - `yoke/src/` contains standalone harness drivers and their model catalog.
 - `wire/src/` contains protocol schemas, Channel, P2P transport and presets. It runs in Workers and browsers.

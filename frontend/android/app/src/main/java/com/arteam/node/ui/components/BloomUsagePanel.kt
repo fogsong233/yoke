@@ -72,7 +72,7 @@ internal data class OrderedQuotaLimit(
     val creditsTotal: Int? = null,
 )
 
-/** Exact port of `webview/src/sidebar/quota.ts#orderedLimits`. */
+/** Exact port of `frontend/webview/src/sidebar/quota.ts#orderedLimits`. */
 internal fun orderedQuotaLimits(quota: List<QuotaEntry>): List<OrderedQuotaLimit> {
     val limits = ArrayList<OrderedQuotaLimit>()
     for (q in quota) {

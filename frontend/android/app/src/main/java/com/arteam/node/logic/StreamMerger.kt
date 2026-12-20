@@ -6,7 +6,7 @@ import com.arteam.node.data.model.StreamEvent
 import com.arteam.node.data.model.SubAgentInfo
 import com.arteam.node.data.model.WorkspaceInfo
 /**
- * Pure-Kotlin port of webview/src/state/stream.ts.
+ * Pure-Kotlin port of frontend/webview/src/state/stream.ts.
  * Folds live streaming deltas, tool results, retries, thinking tokens, and subagent updates
  * into ChatMessage lists so the native UI converges cleanly with the server's stored history.
  */

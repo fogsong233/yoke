@@ -26,7 +26,7 @@ function findRepoFile(baseDir: string, relPath: string): string | undefined {
   const parent = path.resolve(__dirname, "..");
   const roots = [baseDir, __dirname, parent];
   if (path.basename(parent) === "dist") roots.push(path.resolve(parent, ".."));
-  if (path.basename(__dirname) === "browser") roots.push(path.resolve(__dirname, "../../../.."));
+  if (path.basename(__dirname) === "browser") roots.push(path.resolve(__dirname, "../../.."));
   for (const root of roots) {
     const candidate = path.join(root, relPath);
     if (fs.existsSync(candidate)) return candidate;

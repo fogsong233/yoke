@@ -101,7 +101,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.gradle/robolectric-artifacts
-          key: gradle-android-${{ hashFiles('frontend/android/gradle/wrapper/gradle-wrapper.properties', 'frontend/android/build.gradle.kts', 'frontend/android/app/build.gradle.kts') }}
+          key: gradle-android-${{ hashFiles('frontend/android/gradle/wrapper/gradle-wrapper.properties', 'frontend/android/settings.gradle.kts', 'frontend/android/gradle.properties', 'frontend/android/app/build.gradle.kts') }}
           restore-keys: |
             gradle-android-
 
