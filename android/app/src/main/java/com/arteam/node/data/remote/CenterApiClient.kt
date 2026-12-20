@@ -9,7 +9,9 @@ import android.net.Uri
 import android.media.ExifInterface
 import android.graphics.Matrix
 import okhttp3.RequestBody
-import okio.BufferedSink
+import okhttp3.RequestBody.Companion.asRequestBody
+import com.arteam.node.data.media.withImageSnapshot
+import com.arteam.node.data.media.MAX_IMAGE_BYTES
 import com.arteam.node.CenterAddress
 import com.arteam.node.data.media.readBoundedBytes
 import com.arteam.node.data.model.DirEntryItem
@@ -55,37 +57,6 @@ internal class CenterApiClient(
             runCatching {
                 val target = address ?: error("未配置 Center 地址")
                 val hosted = hostedUploads()
-                fun stream() = context.contentResolver.openInputStream(uri) ?: error("Cannot open image")
-                // Probe content, not the filename. Count without buffering an entire camera photo.
-                val maxOriginal = (if (hosted) 5 else 50) * 1024 * 1024
-                val original = stream().buffered().use { input ->
-                    val header = ByteArray(12)
-                    java.io.DataInputStream(input).readFully(header)
-                    val mime = detectImageMime(header) ?: return@use null
-                    var size = header.size
-                    val buffer = ByteArray(16384)
-                    while (size <= maxOriginal) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        size += count
-                    }
-                    if (size > maxOriginal) return@use null
-                    object : RequestBody() {
-                        override fun contentLength() = size.toLong()
-                        override fun contentType() = mime.toMediaType()
-                        override fun writeTo(sink: BufferedSink) {
-                            stream().use { source ->
-                                var remaining = size
-                                while (remaining > 0) {
-                                    val count = source.read(buffer, 0, minOf(remaining, buffer.size))
-                                    if (count < 0) throw java.io.EOFException("Image changed during upload")
-                                    sink.write(buffer, 0, count)
-                                    remaining -= count
-                                }
-                            }
-                        }
-                    }
-                }
                 val name = displayName.substringAfterLast('/').substringAfterLast('\\')
                     .filterNot { it.isISOControl() }.takeIf { it.isNotBlank() && it.toByteArray().size <= 255 }
                     ?: "image.jpg"
@@ -110,46 +81,56 @@ internal class CenterApiClient(
                         MessageImage.parse(JSONObject(body)) ?: error("Invalid upload receipt")
                     }
                 }
-                if (original != null) {
-                    send(original)?.let { return@runCatching it }
-                }
-                // Decode large camera images at a reduced resolution before the final scale.
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                stream().use { BitmapFactory.decodeStream(it, null, options) }
-                val longest = maxOf(options.outWidth, options.outHeight)
-                check(longest > 0) { invalid }
-                options.inJustDecodeBounds = false
-                while (longest / options.inSampleSize.coerceAtLeast(1) >= 3200) {
-                    options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
-                }
-                val bitmap = stream().use { BitmapFactory.decodeStream(it, null, options) } ?: error(invalid)
-                val orientation = try {
-                    stream().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
-                } catch (_: java.io.IOException) {
-                    ExifInterface.ORIENTATION_NORMAL
-                }
-                val ratio = minOf(1f, 1600f / maxOf(bitmap.width, bitmap.height))
-                val transform = Matrix().apply {
-                    when (orientation) {
-                        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
-                        ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
-                        ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
-                        ExifInterface.ORIENTATION_TRANSPOSE -> { setRotate(90f); postScale(-1f, 1f) }
-                        ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
-                        ExifInterface.ORIENTATION_TRANSVERSE -> { setRotate(90f); postScale(1f, -1f) }
-                        ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
+                withImageSnapshot(context.cacheDir, {
+                    context.contentResolver.openInputStream(uri) ?: error("Cannot open image")
+                }) { file ->
+                    val maxOriginal = if (hosted) 5 * 1024 * 1024 else MAX_IMAGE_BYTES
+                    if (file.length() in 12L..maxOriginal.toLong()) {
+                        val header = ByteArray(12)
+                        file.inputStream().use { java.io.DataInputStream(it).readFully(header) }
+                        val mime = detectImageMime(header)
+                        if (mime != null) {
+                            send(file.asRequestBody(mime.toMediaType()))?.let { return@withImageSnapshot it }
+                        }
                     }
-                    postScale(ratio, ratio)
+                    // Decode large camera images at a reduced resolution before the final scale.
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.path, options)
+                    val longest = maxOf(options.outWidth, options.outHeight)
+                    check(longest > 0) { invalid }
+                    options.inJustDecodeBounds = false
+                    while (longest / options.inSampleSize.coerceAtLeast(1) >= 3200) {
+                        options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+                    }
+                    val bitmap = BitmapFactory.decodeFile(file.path, options) ?: error(invalid)
+                    val orientation = try {
+                        ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
+                    } catch (_: java.io.IOException) {
+                        ExifInterface.ORIENTATION_NORMAL
+                    }
+                    val ratio = minOf(1f, 1600f / maxOf(bitmap.width, bitmap.height))
+                    val transform = Matrix().apply {
+                        when (orientation) {
+                            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+                            ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+                            ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+                            ExifInterface.ORIENTATION_TRANSPOSE -> { setRotate(90f); postScale(-1f, 1f) }
+                            ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+                            ExifInterface.ORIENTATION_TRANSVERSE -> { setRotate(90f); postScale(1f, -1f) }
+                            ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
+                        }
+                        postScale(ratio, ratio)
+                    }
+                    val scaled = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, transform, true)
+                    if (scaled !== bitmap) bitmap.recycle()
+                    val jpeg = ByteArrayOutputStream()
+                    try {
+                        check(scaled.compress(Bitmap.CompressFormat.JPEG, 85, jpeg)) { invalid }
+                    } finally {
+                        scaled.recycle()
+                    }
+                    send(jpeg.toByteArray().toRequestBody("image/jpeg".toMediaType())) ?: error(invalid)
                 }
-                val scaled = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, transform, true)
-                if (scaled !== bitmap) bitmap.recycle()
-                val jpeg = ByteArrayOutputStream()
-                try {
-                    check(scaled.compress(Bitmap.CompressFormat.JPEG, 85, jpeg)) { invalid }
-                } finally {
-                    scaled.recycle()
-                }
-                send(jpeg.toByteArray().toRequestBody("image/jpeg".toMediaType())) ?: error(invalid)
             }
         }
 

@@ -33,6 +33,9 @@ import com.arteam.node.ui.screens.drawer.drawerWidthDp
 import com.arteam.node.ui.theme.BloomExpressiveTheme
 import com.arteam.node.ui.theme.LocalBloomColors
 import java.io.File
+import okio.source
+import com.arteam.node.data.remote.CenterApiClient
+import com.arteam.node.data.media.MAX_IMAGE_BYTES
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
@@ -158,6 +161,114 @@ class BloomRenderTest {
             assertNull(loader.load("/private.png"))
             assertEquals(5, server.requestCount)
             assertEquals(37, loader.load("/private.png")?.width)
+        }
+    }
+
+    private fun assertNoImageSnapshots(directory: File) {
+        assertTrue(directory.walkTopDown().none { it.name.startsWith("image-") && it.extension == "part" })
+    }
+
+    @Test fun uploadReadsChangingUriOnlyOnceEvenOn415AndCleansUpOnFailure() = runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val uri = android.net.Uri.parse("content://photos/changing")
+        val encoded = java.io.ByteArrayOutputStream()
+        Bitmap.createBitmap(65, 33, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, encoded)
+        val original = encoded.toByteArray()
+        MockWebServer().use { server ->
+            server.start()
+            val client = okhttp3.OkHttpClient()
+            val address = CenterAddress.parse(server.url("/").toString())
+            val api = CenterApiClient({ client }, { address })
+            for (code in listOf(200, 415, 403)) {
+                var opens = 0
+                shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
+                    if (++opens == 1) original.inputStream() else ByteArray(57793) { 1 }.inputStream()
+                }
+                fun response(status: Int) = MockResponse().setResponseCode(status)
+                    .setBody("""{"url":"uploads/snapshot.png","name":"snapshot.png"}""")
+                server.enqueue(response(code))
+                if (code == 415) server.enqueue(response(200))
+                val result = api.uploadImage(context, uri, "snapshot.png")
+                assertEquals(code != 403, result.isSuccess)
+                assertEquals(1, opens)
+                val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+                assertEquals(original.size.toString(), request.getHeader("Content-Length"))
+                assertArrayEquals(original, request.body.readByteArray())
+                if (code == 415) {
+                    val jpeg = server.takeRequest(2, TimeUnit.SECONDS)!!.body.readByteArray()
+                    assertEquals(65, android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)!!.width)
+                }
+                assertNoImageSnapshots(context.cacheDir)
+            }
+        }
+    }
+
+    @Test fun largeOriginalUploadsAndPreviewsFromDiskWithSharedLimit() = runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val file = File(context.cacheDir, "large.png")
+        // Uncompressed RGB scanlines in a valid PNG, without a full-size bitmap in the test heap.
+        val deflater = java.util.zip.Deflater(java.util.zip.Deflater.NO_COMPRESSION)
+        try {
+            java.io.DataOutputStream(file.outputStream().buffered()).use { out ->
+                fun chunk(type: String, data: ByteArray, length: Int = data.size) {
+                    val tag = type.toByteArray()
+                    val crc = java.util.zip.CRC32()
+                    crc.update(tag)
+                    crc.update(data, 0, length)
+                    out.writeInt(length)
+                    out.write(tag)
+                    out.write(data, 0, length)
+                    out.writeInt(crc.value.toInt())
+                }
+                out.writeLong(-8552249625308161526L) // PNG signature
+                chunk("IHDR", java.nio.ByteBuffer.allocate(13).putInt(2560).putInt(2400)
+                    .put(8).put(2).put(0).put(0).put(0).array())
+                val row = ByteArray(2560 * 3 + 1)
+                val buffer = ByteArray(65536)
+                fun drain() {
+                    val count = deflater.deflate(buffer)
+                    if (count > 0) chunk("IDAT", buffer, count)
+                }
+                repeat(2400) {
+                    deflater.setInput(row)
+                    while (!deflater.needsInput()) drain()
+                }
+                deflater.finish()
+                while (!deflater.finished()) drain()
+                chunk("IEND", ByteArray(0))
+            }
+        } finally {
+            deflater.end()
+        }
+        assertTrue(file.length() > 16 * 1024 * 1024)
+        assertEquals(50 * 1024 * 1024, MAX_IMAGE_BYTES)
+        MockWebServer().use { server ->
+            server.bodyLimit = 64L
+            server.start()
+            val client = okhttp3.OkHttpClient()
+            val origin = server.url("/").toString().trimEnd('/')
+            val api = CenterApiClient({ client }, { CenterAddress.parse(origin) })
+            val loader = ImageLoader(context, { client }, { origin })
+            server.enqueue(MockResponse().setBody("""{"url":"uploads/large.png","name":"large.png"}"""))
+            val uri = android.net.Uri.fromFile(file)
+            val uploaded = api.uploadImage(context, uri, file.name).getOrThrow()
+            assertEquals(file.length(), server.takeRequest(2, TimeUnit.SECONDS)!!.bodySize)
+            val body = okio.Buffer()
+            file.source().use { body.writeAll(it) }
+            server.enqueue(MockResponse().setBody(body))
+            val bitmap = loader.load(uploaded.url, 1280)!!
+            assertEquals(1280, bitmap.width)
+            assertEquals(1200, bitmap.height)
+            assertEquals(640, loader.load(uploaded.url, 640)!!.width)
+            assertEquals(2, server.requestCount)
+            assertNoImageSnapshots(context.cacheDir)
+            java.io.RandomAccessFile(file, "rw").use { it.setLength(MAX_IMAGE_BYTES + 1L) }
+            assertTrue(api.uploadImage(context, uri, file.name).isFailure)
+            assertEquals(2, server.requestCount)
+            server.enqueue(MockResponse().setHeader("Content-Length", MAX_IMAGE_BYTES + 1L))
+            assertNull(loader.load("/too-large.png"))
+            assertEquals(3, server.requestCount)
+            assertNoImageSnapshots(context.cacheDir)
         }
     }
 
