@@ -1,13 +1,12 @@
 import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
-// Three TS projects: service/, webview/ and the root (scripts/ plus the one
-// cross-package test); projectService picks the right tsconfig per file.
+// projectService picks the tsconfig for each workspace and the root scripts.
 export default tseslint.config(
   {
     ignores: [
       "node_modules/",
-      "dist/",
+      "**/dist/",
       "android/.gradle*/",
       "android/app/build/",
       "**/node_modules/",

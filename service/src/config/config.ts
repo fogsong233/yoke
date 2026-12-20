@@ -3,6 +3,7 @@ import * as path from "path";
 import TOML from "@iarna/toml";
 import { z } from "zod";
 import { shareId } from "../protocol/shares";
+import type { ProxyOptions, ProxySetting } from "yoke/src/proxy";
 
 export interface ServerConfig {
   remote_uploads_url?: string;
@@ -117,6 +118,32 @@ export function nodeProxy(value: unknown): string | undefined {
   throw Error("Invalid node proxy URL");
 }
 
+const proxySetting = z.union([z.string(), z.literal(false)]);
+const harnessProxy = z.strictObject({
+  default: proxySetting.optional(),
+  claude: proxySetting.optional(),
+  codex: proxySetting.optional(),
+  cursor: proxySetting.optional(),
+  agy: proxySetting.optional(),
+  qoder: proxySetting.optional(),
+  no_proxy: z.array(z.string().trim().min(1)).optional(),
+});
+
+function harnessProxyOptions(input: unknown): ProxyOptions {
+  const { default: common, no_proxy: noProxy, ...overrides } = harnessProxy.parse(input);
+  const parse = (value: string | false | undefined): ProxySetting | undefined => {
+    if (value === false) return false;
+    const url = nodeProxy(value);
+    return url ? { url, noProxy } : undefined;
+  };
+  return {
+    proxy: parse(common),
+    harnessProxies: Object.fromEntries(
+      Object.entries(overrides).map(([id, value]) => [id, parse(value)]),
+    ),
+  };
+}
+
 export interface AppConfig {
   serverEnabled: boolean;
   node: NodeConfig;
@@ -131,6 +158,7 @@ export interface AppConfig {
   projects: ProjectsConfig;
   browser: BrowserConfig | null;
   liveBrowser?: LiveBrowserConfig;
+  harnessProxy?: ProxyOptions;
 }
 
 export function loadConfig(baseDir: string): AppConfig {
@@ -337,6 +365,9 @@ export function parseConfig(raw: string): AppConfig {
     cursor,
     projects,
     browser,
+    ...(parsed.harness_proxy === undefined
+      ? {}
+      : { harnessProxy: harnessProxyOptions(parsed.harness_proxy) }),
     ...(parsed.live_browser === undefined
       ? {}
       : { liveBrowser: liveBrowser.parse(parsed.live_browser) }),

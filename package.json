@@ -6,10 +6,11 @@
   "license": "Apache-2.0",
   "workspaces": [
     "service",
-    "webview"
+    "webview",
+    "yoke"
   ],
   "scripts": {
-    "build": "npm run build:frontend && npm run build -w service",
+    "build": "npm run build -w yoke && npm run build:frontend && npm run build -w service",
     "start": "node dist/server.js",
     "build:node": "npm run build -w service -- --node && npm install --prefix dist/node --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
     "start:node": "node dist/node/node.js",
@@ -21,7 +22,7 @@
     "deploy:cf": "node scripts/deploy-cf.mjs",
     "cf:build": "npm run build:cf",
     "cf:verify": "npm run build:cf && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 cloudflare/*.test.ts",
-    "test": "npm run test -w service && npm run test -w webview",
+    "test": "npm run test -w service && npm run test -w webview && npm run test -w yoke",
     "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces",
     "lint": "eslint .",
     "fmt": "prettier --write .",

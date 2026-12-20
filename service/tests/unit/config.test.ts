@@ -2,7 +2,13 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { loadConfig, effectiveAccount, pickFailoverAccount } from "../../src/config/config";
+import {
+  loadConfig,
+  parseConfig,
+  effectiveAccount,
+  pickFailoverAccount,
+} from "../../src/config/config";
+import { selectProxy } from "yoke/src/proxy";
 import { loadSettings, saveSettings } from "../../src/workspace/state";
 
 let dir: string;
@@ -50,6 +56,30 @@ describe("loadConfig cursor", () => {
       fs.rmSync(without, { recursive: true, force: true });
     }
   });
+});
+
+it("reads an independent default harness proxy, overrides and direct routes", () => {
+  const config = parseConfig(`
+[node]
+proxy = "http://127.0.0.1:7896"
+[harness_proxy]
+default = "http://127.0.0.1:7897"
+cursor = "https://127.0.0.1:7898"
+agy = false
+no_proxy = ["internal.example.com"]
+`);
+  expect(config.node.proxy).toBe("http://127.0.0.1:7896/");
+  const settings = config.harnessProxy!;
+  expect(selectProxy(settings, "claude")).toEqual({
+    url: "http://127.0.0.1:7897/",
+    noProxy: ["internal.example.com"],
+  });
+  expect(selectProxy(settings, "cursor")).toEqual({
+    url: "https://127.0.0.1:7898/",
+    noProxy: ["internal.example.com"],
+  });
+  expect(selectProxy(settings, "agy")).toBe(false);
+  expect(() => parseConfig('[harness_proxy]\nagy = "file:///tmp"')).toThrow();
 });
 
 describe("loadConfig projects", () => {

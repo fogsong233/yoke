@@ -1,13 +1,13 @@
 # agent-team — Project Guide
 
-A self-hosted panel that runs Claude (via `@anthropic-ai/claude-agent-sdk`), Codex (via `codex app-server`, the binary of the pinned `@openai/codex`), Cursor (via `@cursor/sdk`, its agent loop in the server's own process) and agy (Google's Antigravity CLI, via its ACP server `agy acp`, the user's own install and Google login) agents in per-folder workspaces. `service/` is the Node server (HTTP + WebSocket, sessions, persistence, git), `webview/` the React client (Vite), `scripts/` the tooling. Everything is TypeScript.
+A self-hosted panel that runs Claude (via `@anthropic-ai/claude-agent-sdk`), Codex (via `codex app-server`, the binary of the pinned `@openai/codex`), Cursor (via `@cursor/sdk`, its agent loop in the server's own process) and agy (Google's Antigravity CLI, via its ACP server `agy acp`, the user's own install and Google login) agents in per-folder workspaces. `service/` is the Node server (HTTP + WebSocket, sessions, persistence, git), `webview/` the React client (Vite), `scripts/` the tooling. `yoke/` contains the standalone drivers and their model catalog. Everything is TypeScript.
 
 Detailed knowledge lives in skills — load them at the moments their descriptions state, don't work from memory:
 
 - **deploy** — before building, restarting, or checking the production server. You are usually running _inside_ that server.
 - **capture-sdk** — the snap fixtures (`service/tests/snap/`): whenever behaviour depends on what the Claude CLI, `codex app-server`, the Cursor SDK or `agy acp` actually emits. Record first, then code.
-- **stream-debug** — before touching the event pipeline (`session/claude.ts` → `workspace/workspace.ts` → `state/stream.ts`/`chat/events.ts` → `chat/messages.tsx`): frame semantics and the event model.
-- **add-model** — before adding or renaming a model in `config/presets.ts`.
+- **stream-debug** — before touching the event pipeline (`yoke/src/drivers/claude/session.ts` → `workspace/workspace.ts` → `state/stream.ts`/`chat/events.ts` → `chat/messages.tsx`): frame semantics and the event model.
+- **add-model** — before adding or renaming a model in `yoke/src/models.ts`.
 - **review** — before committing anything non-trivial: independent reviewer subagents, findings verified before fixes.
 
 ## Hard Rules
@@ -33,10 +33,10 @@ Detailed knowledge lives in skills — load them at the moments their descriptio
 `service/src/` (Node server):
 
 - `index.ts` — entry point; `server/` — `server.ts` (WebSocket protocol, workspace lifecycle, accounts, persistence), `auth.ts`, `http.ts` (static files, uploads), `quota.ts` (Claude, Codex and agy limits; agy's from `agy usage --json`), `system.ts`, `commands.ts` (slash commands handled locally)
-- `session/` — `claude.ts` / `codex.ts` / `cursor.ts` / `agy.ts`, one adapter per backend, each emits `StreamEvent`s (`codex-rpc.ts`: the app-server's JSON-RPC transport and protocol types, reused for ACP; `acp.ts`: spawning `agy acp` and the ACP types; `panel-mcp.ts`: the panel's tools as an MCP server on a Unix socket, for agy, which takes only stdio MCP servers; `agy-store.ts`: finding a subagent's conversation in agy's own store; `agy-tasks.ts`: long commands the panel runs for agy, its `run` tool, each end a prompt of the panel's); `host.ts` creates them
+- `node/session/` ? adapts the native yoke drivers to the panel's session and tool APIs. `host.ts` configures local sessions and supplies the panel's restrictions.
 - `workspace/` — `workspace.ts` (message list, event aggregation), `state.ts` (persistence: `<id>.json` per workspace), `history-db.ts` (every message in `history.db`, only changed ones written), `history-index.ts` / `history-worker.ts` / `history-service.ts` (search index: messages cut into entries, trigram FTS, read-only SQL, in a worker thread; derived, rebuilt when deleted), `summary.ts` (summary pages sent before details are requested)
 - `project/` — `manager.ts` (project leads, worker sessions, cross-project messages), `tools.ts` (the panel's MCP tools), `store.ts` (projects, objectives, notes under `.agent-team/projects/`), `objectives.ts` (one TOML per objective; a done one is deleted, a dropped one keeps its title and reason), `issues.ts` / `issue-board.ts` (known defects, one TOML per module, apart from the objectives and linked to them; a fixed one is deleted), `paths.ts` (a path as the board writes it: `notes/…` in the project's notes, other relative ones in its repository; nothing outside the two)
-- `config/` — `config.ts` (config.toml), `presets.ts` (agent and model lists, hand-maintained)
+- `config/` — `config.ts` (config.toml), `presets.ts` (agent presets and the re-export of yoke's model catalog)
 - `browser/` — `setup.ts` (bundled `chrome-devtools` CLI PATH + `skills/browser-control` symlinks + `~/.config/cd4a/config.json` + authenticated loopback proxy for SSH-forwarded Unix sockets)
 - `repo/` — `git.ts`, `scanner.ts` (branch/PR polling), `dirs.ts`, `files.ts` (the file viewer's reads), `vscode.ts` (opens a file in the user's VS Code over Remote, through a live `vscode-ipc-*.sock`)
 
@@ -52,8 +52,8 @@ Tests and tooling:
 
 - Node ≥ 26 (the history is in `node:sqlite`), npm workspaces rooted at the repo top level — `npm install` at the root only. TypeScript scripts run through `tsx` (`npm run capture -- …`), never compiled.
 - `npm run check` — root `tsc` (scripts + cross-package test), per-workspace strict `tsc`, ESLint (`typescript-eslint` recommendedTypeChecked + react-hooks), prettier. Zero tolerance; no `eslint-disable` except `react-hooks/exhaustive-deps` with a stated reason.
-- `npm test` — vitest in `service/` (`tests/unit` + `tests/snap`) then `webview/` (jsdom + testing-library).
-- `npm run build` — Vite bundle then esbuild server bundle into `dist/`. The Claude and Cursor SDKs are `external` and the codex binary is found in `node_modules`: the server resolves them at runtime. `agy` is found on `PATH` or in `~/.local/bin`.
+- `npm test` — vitest in `service/` (`tests/unit` + `tests/snap`) then `webview/` (jsdom + testing-library) and `yoke/` (local subprocesses and MCP endpoints).
+- `npm run build` — Vite bundle then esbuild server bundle into `dist/`. The Claude, Cursor and Qoder SDKs are `external` and the codex binary is found in `node_modules`: the server resolves them at runtime. `agy` is found on `PATH` or in `~/.local/bin`.
 - CI (`.github/workflows/ci.yml`) runs check, test, build on every push and PR.
 
 ## Commits

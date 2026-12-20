@@ -1,0 +1,323 @@
+import { launchDaemon } from "./daemon";
+import type { SessionConfig, SessionState, StreamEvent } from "../shared/session-state";
+import { EventEmitter } from "node:events";
+import type { SDKMessage } from "@qodercn-ai/qodercn-agent-sdk";
+import { formatToolUse, extractToolInput, toolResultText } from "../shared/events";
+import type { NativeToolset } from "../shared/tools";
+import { proxyEnv } from "../../proxy";
+import { sdkMcpServers, type NativeLaunch } from "../shared/launch";
+import type { Daemon } from "@qodercn-ai/qodercn-agent-sdk";
+
+async function startQoderDaemon(launch?: NativeLaunch) {
+  if (process.env.VITEST && !launch?.executable) throw new Error("Missing Qoder replay");
+  const { startDaemon, qodercliAuth } = await import("@qodercn-ai/qodercn-agent-sdk");
+  // MSYS2 login shells otherwise drop the node's PATH, including Node and npm.
+  const inherited = launch
+    ? proxyEnv(launch.proxy, { ...process.env, ...launch.runtimeEnv })
+    : process.env;
+  const env =
+    process.platform === "win32" && !process.env.MSYS2_PATH_TYPE
+      ? { ...inherited, MSYS2_PATH_TYPE: "inherit" }
+      : launch
+        ? inherited
+        : undefined;
+  // WebFetch uses the daemon's proxy settings even when the CLI inherits HTTPS_PROXY.
+  const proxy = inherited.https_proxy || inherited.HTTPS_PROXY;
+  const noProxy = inherited.no_proxy ?? inherited.NO_PROXY;
+  return launchDaemon(async () => {
+    const options = {
+      launchMode: "process" as const,
+      auth: qodercliAuth(),
+      env,
+      ...(launch?.executable && { pathToQoderCLIExecutable: launch.executable }),
+      ...(launch?.startupTimeoutMs && { initializeTimeoutMs: launch.startupTimeoutMs }),
+    };
+    if (!proxy) return startDaemon(options);
+    try {
+      return await startDaemon({ ...options, proxy, noProxy });
+    } catch (error) {
+      if (
+        noProxy === undefined ||
+        !(error instanceof Error) ||
+        error.message !== "daemon is missing required capability: daemon_proxy_bypass_v1"
+      )
+        throw error;
+      return startDaemon(options);
+    }
+  });
+}
+
+export async function readQoderUsage() {
+  const daemon = await startQoderDaemon();
+  try {
+    return await daemon.getUsageInfo();
+  } finally {
+    await daemon.stop();
+  }
+}
+
+export class QoderSession extends EventEmitter {
+  protected formatToolUse = formatToolUse;
+  static replay: (() => AsyncIterable<SDKMessage>) | null = null;
+  sessionId: string | null = null;
+  usage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    cache_creation_tokens: 0,
+    turns: 0,
+    duration_ms: 0,
+  };
+  private active: AbortController | null = null;
+  private panel: NativeToolset | null = null;
+  private launch?: NativeLaunch;
+  private daemon?: Promise<Daemon>;
+  private daemonGeneration = 0;
+  private starts = 0;
+  private verified?: Daemon;
+  constructor(private config: SessionConfig) {
+    super();
+  }
+  get isRunning() {
+    return !!this.active;
+  }
+  get startupEpoch() {
+    return this.starts;
+  }
+  setPanelTools(panel: NativeToolset | null) {
+    this.panel = panel;
+  }
+  setLaunch(launch: NativeLaunch) {
+    this.launch = launch;
+  }
+  async ready() {
+    if ((this.constructor as typeof QoderSession).replay) return;
+    const generation = this.daemonGeneration;
+    const check = () => {
+      if (generation !== this.daemonGeneration) throw new Error("Qoder startup was stopped");
+    };
+    const previous = this.daemon;
+    if (previous) {
+      const instance = await previous.catch(() => undefined);
+      check();
+      if (instance?.state === "ready") return;
+      if (this.daemon === previous) {
+        this.daemon = undefined;
+        await instance?.stop().catch(() => {});
+      }
+    }
+    check();
+    const next = (this.daemon ??= startQoderDaemon(this.launch));
+    try {
+      const instance = await next;
+      check();
+      if (instance.state !== "ready") throw new Error("Qoder daemon is not ready");
+      if (this.verified !== instance) {
+        this.verified = instance;
+        this.starts++;
+      }
+    } catch (error) {
+      if (this.daemon === next) await this.stopped().catch(() => {});
+      throw error;
+    }
+  }
+  async stopped() {
+    this.daemonGeneration++;
+    this.verified = undefined;
+    const daemon = this.daemon;
+    this.daemon = undefined;
+    const instance = await daemon?.catch(() => undefined);
+    await instance?.stop();
+  }
+  setModel(model: string) {
+    this.config = { ...this.config, model };
+  }
+  getState(): SessionState {
+    return { sessionId: this.sessionId, config: { ...this.config }, usage: { ...this.usage } };
+  }
+  static fromState<T extends QoderSession>(
+    this: new (config: SessionConfig) => T,
+    state: SessionState,
+  ): T {
+    const s = new this({ ...state.config });
+    s.sessionId = state.sessionId;
+    s.usage = { ...state.usage };
+    return s;
+  }
+  abort() {
+    this.active?.abort();
+  }
+  interrupt() {
+    const running = this.isRunning;
+    this.abort();
+    return Promise.resolve(running);
+  }
+  async getUsageInfo() {
+    const info = await readQoderUsage();
+    if (!info) return null;
+    return {
+      subscription_type: ["Qoder CN", info.userType].filter(Boolean).join(" "),
+      credits_remaining: info.userQuota?.remaining,
+      credits_total: info.userQuota?.total,
+    };
+  }
+
+  private async *run(prompt: string, abortController: AbortController) {
+    const { query, tool, createSdkMcpServer } = await import("@qodercn-ai/qodercn-agent-sdk");
+    const { cwd, systemPrompt, model } = this.config;
+    const panel = this.panel;
+    const tools = panel?.tools.map((t) =>
+      tool(t.name, t.description, t.shape, async (args: Record<string, unknown>) => {
+        try {
+          return { content: [{ type: "text" as const, text: await t.handler(args) }] };
+        } catch (e) {
+          return { content: [{ type: "text" as const, text: String(e) }], isError: true };
+        }
+      }),
+    );
+
+    if (abortController.signal.aborted) return;
+    if (this.daemon) await this.ready();
+    if (abortController.signal.aborted) return;
+    const retained = this.daemon;
+    const daemon = await (retained ?? startQoderDaemon(this.launch));
+    try {
+      if (abortController.signal.aborted) return;
+      const q = query({
+        prompt,
+        options: {
+          daemon,
+          cwd,
+          abortController,
+          permissionMode: "bypassPermissions",
+          allowDangerouslySkipPermissions: true,
+          model: model?.slice("qoder/".length),
+          resume: this.sessionId ?? undefined,
+          includePartialMessages: true,
+          systemPrompt: {
+            type: "preset",
+            preset: "qodercli",
+            append: [systemPrompt, panel?.instructions].filter(Boolean).join("\n\n"),
+          },
+          mcpServers: tools
+            ? {
+                ...sdkMcpServers(this.launch?.mcpServers),
+                panel: createSdkMcpServer({ name: "panel", tools }),
+              }
+            : sdkMcpServers(this.launch?.mcpServers),
+          allowedTools: panel?.tools.map((t) => "mcp__panel__" + t.name),
+          disallowedTools: panel?.tools.some((t) => t.subagentRefusal) ? ["Agent"] : undefined,
+        },
+      });
+      try {
+        yield* q;
+      } finally {
+        await q.close();
+      }
+    } finally {
+      if (!retained) await daemon.stop();
+    }
+  }
+  async send(message: string) {
+    if (this.active) throw new Error("Session is busy");
+    const controller = new AbortController();
+    this.active = controller;
+    const start = Date.now();
+    this.emit("runState", "working");
+    const send = (event: StreamEvent) => this.emit("event", event);
+    let terminal: StreamEvent = { kind: "error", content: "Qoder CN closed without a result" };
+    const pending = new Map<string, number>();
+    const finishTool = (toolUseId: string | undefined, content: string, isError?: boolean) => {
+      const startTime = toolUseId ? pending.get(toolUseId) : undefined;
+      if (toolUseId) pending.delete(toolUseId);
+      send({
+        kind: "tool_result",
+        toolUseId,
+        content,
+        isError,
+        durationMs: startTime === undefined ? undefined : Date.now() - startTime,
+      });
+    };
+    let streamed = false;
+    let step = 0;
+    try {
+      for await (const f of (this.constructor as typeof QoderSession).replay?.() ??
+        this.run(message, controller)) {
+        if (controller.signal.aborted) break;
+        this.emit("frame", f);
+        if (f.type === "system" && f.subtype === "init") this.sessionId = f.session_id;
+        if ("parent_tool_use_id" in f && f.parent_tool_use_id) continue;
+        if (f.type === "stream_event" && f.event.type === "content_block_delta") {
+          const d = f.event.delta as
+            { type?: string; text?: string; thinking?: string } | undefined;
+          if (d?.type === "text_delta" && d.text) {
+            streamed = true;
+            send({ kind: "text_delta", content: d.text });
+          }
+          if (d?.type === "thinking_delta" && d.thinking)
+            send({ kind: "thinking_delta", content: d.thinking });
+        }
+        if (f.type === "assistant" || f.type === "user") {
+          const blocks = f.message.content;
+          if (!Array.isArray(blocks)) continue;
+          for (const b of blocks) {
+            if (b.type === "thinking" && typeof b.thinking === "string")
+              send({ kind: "thinking", content: b.thinking });
+            if (b.type === "text" && f.type === "assistant") {
+              if (!streamed) send({ kind: "text_delta", content: b.text ?? "" });
+              streamed = false;
+            }
+            if (b.type === "tool_use") {
+              const input = b.input as Record<string, unknown>;
+              const call =
+                b.name === "mcp_call" && typeof input?.toolName === "string"
+                  ? { name: input.toolName, input: input.arguments }
+                  : b;
+              const startedAt = Date.now();
+              if (b.id) pending.set(b.id, startedAt);
+              send({
+                kind: "tool_use",
+                toolUseId: b.id,
+                toolName: call.name,
+                content: this.formatToolUse(call),
+                toolInput: extractToolInput(call),
+                startedAt,
+                step: ++step,
+              });
+            }
+            if (b.type === "tool_result")
+              finishTool(b.tool_use_id, toolResultText(b.content), b.is_error);
+          }
+        }
+        if (f.type === "result") {
+          this.sessionId = f.session_id;
+          this.usage.input_tokens += f.usage.input_tokens;
+          this.usage.output_tokens += f.usage.output_tokens;
+          this.usage.cache_read_tokens += f.usage.cache_read_input_tokens ?? 0;
+          this.usage.cache_creation_tokens += f.usage.cache_creation_input_tokens ?? 0;
+          terminal =
+            f.is_error || f.subtype !== "success"
+              ? { kind: "error", content: "result" in f ? f.result : f.errors.join("\n") }
+              : { kind: "result", content: "" };
+          break;
+        }
+      }
+    } catch (e) {
+      terminal = { kind: "error", content: "[Qoder CN] " + String(e) };
+    } finally {
+      for (const id of pending.keys())
+        finishTool(
+          id,
+          controller.signal.aborted ? "Interrupted" : "Qoder CN closed without a tool result",
+          true,
+        );
+      this.active = null;
+      this.usage.turns++;
+      this.usage.duration_ms += Date.now() - start;
+      send(
+        controller.signal.aborted ? { kind: "result", content: "", interrupted: true } : terminal,
+      );
+      this.emit("runState", "idle");
+    }
+  }
+}

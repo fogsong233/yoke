@@ -49,7 +49,7 @@ The Node owns its portable workspaces, messages, board, notes and uploads. A cen
 
 ## Platform code
 
-Keep process group discovery, child startup, IPC endpoint handling, private file permissions, executable resolution and MSYS or WSL paths under `node/platform/`. Windows uses the MSYS group handshake. Linux discovers running groups through `/proc`. Both use the same group lifetime and cancellation logic. Agent adapters live under `node/session/`.
+The harness engines in `yoke/src/drivers/` use shared ACP, MCP and update modules. Keep harness subprocesses, process group discovery and IPC addressing in `yoke/src/platform/`. Windows uses the MSYS group handshake and Linux discovers running groups through `/proc`. Each driver locates its own executable. The adapters in `service/src/node/session/` use yoke's compatibility entry and supply panel-specific permissions and tool display. The service's own private file permissions and MSYS or WSL path helpers live in `service/src/node/platform/`. See [yoke](../yoke/README.md).
 
 ## Verification
 
