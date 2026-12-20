@@ -871,7 +871,6 @@ internal class CenterClient(
             "error" -> {
                 val err = msg.optStringOrNull("message") ?: msg.optStringOrNull("error") ?: "Server error"
                 // Generic Center errors do not identify their originating command.
-                cancelLookups(err)
                 mutableState.update { it.copy(lastError = err) }
             }
             "pong" -> Unit
@@ -1125,8 +1124,8 @@ internal class CenterClient(
     }) { reason -> mutableState.update { it.copy(dirLoading = false, dirError = reason) } }
 
     private fun cancelLookups(reason: String) {
-        searches.cancel(reason)
-        directories.cancel(reason)
+        searches.reset(reason)
+        directories.reset(reason)
     }
 
     private var nextSearch = 0L

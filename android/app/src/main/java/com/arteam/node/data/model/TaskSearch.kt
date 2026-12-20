@@ -53,9 +53,11 @@ internal data class TaskSearch(
         retryTargets.filter { acceptsRetry(listOf(it), hosts) }
 
     fun retry(nextId: Long, selection: List<SearchTarget> = retryTargets): TaskSearch {
-        val saved = runs.filter { it.status == "done" }.map { it.copy(retained = true) }
-        val updated = targets.map { old -> selection.find { it.device == old.device } ?: old }
-        return TaskSearch(workspaceId, agentId, nextId, updated, runs = saved)
+        val saved = runs.filter { run ->
+            run.status == "done" && selection.none { it.device == run.device }
+        }.map { it.copy(retained = true) }
+        val kept = targets.filter { target -> saved.any { it.device == target.device } }
+        return TaskSearch(workspaceId, agentId, nextId, kept + selection, runs = saved)
     }
 
     fun canExtract(device: String, revision: String): Boolean =

@@ -156,13 +156,22 @@ class AlignmentReviewTest {
         assertEquals("old", target.messageFor(ws.id))
     }
 
-    @Test fun noteLinksResolveWithinNotesOnly() {
+    @Test fun noteRelativeLinksStayWithinNotes() {
         val source = "notes/topic/a.md"
         assertEquals("notes/topic/sibling.md", resolveNoteLink(source, "./sibling.md"))
         assertEquals("notes/root.md", resolveNoteLink(source, "../root.md"))
         assertEquals("notes/else/b.md", resolveNoteLink(source, "notes/else/b.md#L2"))
-        listOf("../../../etc/passwd", "../../file", "notes/../secret", "/tmp/evil", "C:/evil",
+        listOf("../../../etc/passwd", "../../file", "notes/../secret",
             "..\\..\\bad").forEach { assertNull(it, resolveNoteLink(source, it)) }
+    }
+
+    @Test fun noteRepositoryLinksPreservePathsAndLineNumbers() {
+        val source = "notes/topic/a.md"
+        assertEquals("notes/guide.md", resolveNoteLink(source, "notes/guide.md"))
+        assertEquals("notes/other.md", resolveNoteLink(source, "../other.md"))
+        assertNull(resolveNoteLink(source, "../../../escape.md"))
+        listOf("src/Main.kt", "src/Main.kt#L15", "/repo/src/Main.kt", "D:/repo/src/Main.kt",
+            "D:\\repo\\src\\Main.kt").forEach { assertEquals(it, resolveNoteLink(source, it)) }
     }
 
     @Test fun retryCanExcludeOfflineTargetsAndExplicitlyReplaceChangedShares() {
@@ -184,7 +193,11 @@ class AlignmentReviewTest {
         val chosen = listOf(changed, targets[2])
         assertTrue(search.acceptsRetry(chosen, hosts))
         val next = search.retry(2, chosen)
-        assertEquals(changed, next.targets[1])
+        assertEquals(listOf(targets[3], changed, targets[2]), next.targets)
+        val finished = next.update(next.command("task_search_status").put("state", "done")
+            .put("runs", JSONArray("""[{"device":"changed","status":"failed"},{"device":"live","status":"done"}]""")))!!
+        assertEquals(listOf(changed), finished.retryTargets)
+        assertFalse(finished.runs.any { it.device == "offline" })
         assertEquals("done", next.runs.single().device)
         assertFalse(search.acceptsRetry(chosen, hosts.map { it.copy(connected = false) }))
     }

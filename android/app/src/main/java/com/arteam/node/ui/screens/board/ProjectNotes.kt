@@ -29,8 +29,9 @@ internal fun expandNoteFolder(path: String): Boolean =
 
 internal fun resolveNoteLink(current: String, link: String): String? {
     val path = link.substringBefore('#').substringBefore('?').replace('\\', '/')
-    if (!current.startsWith("notes/") || path.isBlank() || path.startsWith('/') ||
-        path.startsWith("~/") || ':' in path || path.any { it.isISOControl() }) return null
+    if (path.isBlank() || link.any { it.isISOControl() }) return null
+    if (!path.startsWith("notes/") && !path.startsWith("./") && !path.startsWith("../")) return link
+    if (!current.startsWith("notes/") || ':' in path) return null
     val parts = mutableListOf("notes")
     val relative = if (path.startsWith("notes/")) path.removePrefix("notes/")
         else current.removePrefix("notes/").substringBeforeLast('/', "").plus("/") + path
@@ -109,7 +110,9 @@ private fun NoteBranch(
             }
         }
         view.content != null -> MarkdownView(view.content, onOpenFile = {
-            resolveNoteLink(path, it)?.let(select)
+            resolveNoteLink(path, it)?.let { target ->
+                if (target.startsWith("notes/")) select(target) else openFile(target)
+            }
         })
         else -> BloomSelectPill("Open file", false) { openFile(path) }
     }

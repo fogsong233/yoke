@@ -325,6 +325,34 @@ class AuditRegressionTest {
     }
 
     @Test
+    fun timedOutSlotsRemainInOrderUntilConsumedOrSocketReset() {
+        val looper = shadowOf(Looper.getMainLooper())
+        val sent = mutableListOf<String>()
+        val failures = mutableListOf<String>()
+        val queue = com.arteam.node.logic.LookupQueue<String>(android.os.Handler(Looper.getMainLooper()),
+            { sent.add(it) }, { failures.add(it) })
+        repeat(2) {
+            assertTrue(queue.request("key"))
+            looper.idleFor(16, TimeUnit.SECONDS)
+        }
+        assertEquals(2, failures.size)
+        assertTrue(queue.request("key"))
+        assertEquals(3, sent.size)
+        repeat(2) { assertFalse(queue.consume { it == "key" }) }
+        assertTrue(queue.consume { it == "key" })
+        queue.request("key")
+        queue.request("key")
+        looper.idleFor(16, TimeUnit.SECONDS)
+        assertEquals(5, sent.size)
+        queue.reset("Disconnected")
+        assertEquals("Disconnected", failures.last())
+        queue.request("key")
+        assertTrue(queue.consume { it == "key" })
+        looper.idleFor(16, TimeUnit.SECONDS)
+        assertEquals(3, failures.size)
+    }
+
+    @Test
     fun repeatedLookupsSerializePerKeyAndRecoverOnErrorTimeoutAndReconnect() {
         val server = MockWebServer()
         val sockets = CopyOnWriteArrayList<WebSocket>()
@@ -374,18 +402,39 @@ class AuditRegressionTest {
             client.searchServer("error")
             client.listDirs("error", "h")
             awaitCondition { frames.size == 7 }
-            peer.send("""{"type":"error","message":"denied"}""")
-            awaitCondition { client.state.value.searchError == "denied" }
-            assertEquals("denied", client.state.value.dirError)
-            assertFalse(client.state.value.searchLoading || client.state.value.dirLoading)
+            peer.send("""{"type":"error","message":"Account change denied"}""")
+            awaitCondition { client.state.value.lastError == "Account change denied" }
+            assertTrue(client.state.value.searchLoading && client.state.value.dirLoading)
+            peer.send(JSONObject(hit).put("query", "error").toString())
+            peer.send("""{"type":"dirs","hostId":"h","prefix":"error","dirs":["ok"]}""")
+            awaitCondition { !client.state.value.searchLoading && !client.state.value.dirLoading }
+            assertEquals("ok", client.state.value.searchResults.single().messageId)
+            assertEquals(listOf("ok"), client.state.value.dirSuggestions)
             client.listDirs("slow", "h")
             client.searchServer("slow")
             awaitCondition { frames.size == 9 }
             looper.idleFor(16, TimeUnit.SECONDS)
             assertFalse(client.state.value.searchLoading || client.state.value.dirLoading)
             assertTrue(client.state.value.searchError!!.contains("timed out"))
+            assertTrue(client.state.value.dirError!!.contains("timed out"))
+            client.listDirs("slow", "h")
+            client.searchServer("slow")
+            awaitCondition { frames.size == 11 }
+            peer.send("""{"type":"dirs","hostId":"h","prefix":"slow","dirs":["stale"]}""")
+            peer.send("""{"type":"search_results","query":"slow","hits":[]}""")
+            peer.send("""{"type":"error","message":"late replies delivered"}""")
+            awaitCondition { client.state.value.lastError == "late replies delivered" }
+            assertTrue(client.state.value.searchLoading && client.state.value.dirLoading)
+            assertTrue(client.state.value.dirSuggestions.isEmpty())
+            peer.send("""{"type":"dirs","hostId":"h","prefix":"slow","dirs":["fresh"]}""")
+            peer.send("""{"type":"search_results","query":"slow","hits":[{"workspaceId":"w","messageId":"fresh"}]}""")
+            awaitCondition { !client.state.value.searchLoading && !client.state.value.dirLoading }
+            assertEquals("fresh", client.state.value.searchResults.single().messageId)
+            assertEquals(listOf("fresh"), client.state.value.dirSuggestions)
+            assertNull(client.state.value.searchError)
+            assertNull(client.state.value.dirError)
             drawerQuery()
-            awaitCondition { frames.size == 10 }
+            awaitCondition { frames.size == 12 }
             peer.close(1000, "retry")
             awaitCondition { !client.state.value.connected }
             assertFalse(client.state.value.searchLoading)
@@ -393,7 +442,7 @@ class AuditRegressionTest {
             looper.idleFor(3, TimeUnit.SECONDS)
             awaitCondition { sockets.size == 2 && client.state.value.connected }
             drawerQuery()
-            awaitCondition { frames.size == 11 }
+            awaitCondition { frames.size == 13 }
             assertEquals("A", frames.last().getString("query"))
             sockets.last().send(hit)
             awaitCondition { client.state.value.searchResults.isNotEmpty() }
