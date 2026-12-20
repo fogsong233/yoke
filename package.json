@@ -5,25 +5,27 @@
   "private": true,
   "license": "Apache-2.0",
   "workspaces": [
-    "service",
-    "webview",
-    "yoke"
+    "yoke",
+    "wire",
+    "node",
+    "server",
+    "frontend/webview"
   ],
   "scripts": {
-    "build": "npm run build -w yoke && npm run build:frontend && npm run build -w service",
+    "build": "npm run build -w yoke && npm run build:frontend && node scripts/build.mjs",
     "start": "node dist/server.js",
-    "build:node": "npm run build -w service -- --node && npm install --prefix dist/node --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
+    "build:node": "npm run build -w yoke && node scripts/build.mjs --node && npm install --prefix dist/node --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
     "start:node": "node dist/node/node.js",
-    "build:server": "npm run build -w service -- --server && npm run build:frontend -- --outDir ../dist/server/webview",
+    "build:server": "node scripts/build.mjs --server && npm run build:frontend -- --outDir ../../dist/server/webview",
     "start:server": "node dist/server/server.js",
-    "build:frontend": "npm run build -w webview --",
-    "dev:frontend": "npm run dev -w webview --",
-    "build:cf": "tsc -p cloudflare && npm run build:frontend -- --mode cloudflare --outDir ../.agent-team/cloudflare/webview && npm exec --yes --package=wrangler@4.173.1 -- wrangler deploy --dry-run --cwd cloudflare --config wrangler.jsonc --outdir ../.agent-team/cloudflare/worker",
+    "build:frontend": "npm run build -w frontend/webview --",
+    "dev:frontend": "npm run dev -w frontend/webview --",
+    "build:cf": "tsc -p server/cloudflare/tsconfig.worker.json && npm run build:frontend -- --mode cloudflare --outDir ../../.agent-team/cloudflare/webview && npm exec --yes --package=wrangler@4.173.1 -- wrangler deploy --dry-run --cwd server/cloudflare --config wrangler.jsonc --outdir ../../.agent-team/cloudflare/worker",
     "deploy:cf": "node scripts/deploy-cf.mjs",
     "cf:build": "npm run build:cf",
-    "cf:verify": "npm run build:cf && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 cloudflare/*.test.ts",
-    "test": "npm run test -w service && npm run test -w webview && npm run test -w yoke",
-    "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces",
+    "cf:verify": "npm run build:cf && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 server/cloudflare/*.test.ts",
+    "test": "npm run test -w wire -w node -w server -w frontend/webview -w yoke",
+    "typecheck": "npm run build -w yoke && tsc -p tsconfig.json && npm run typecheck --workspaces",
     "lint": "eslint .",
     "fmt": "prettier --write .",
     "fmt:check": "prettier --check .",
@@ -38,7 +40,8 @@
     "smoke:claude": "tsx scripts/smoke-claude.ts",
     "smoke:codex": "tsx scripts/smoke-codex.ts",
     "smoke:cursor": "tsx scripts/smoke-cursor.ts",
-    "smoke:agy": "tsx scripts/smoke-agy.ts"
+    "smoke:agy": "tsx scripts/smoke-agy.ts",
+    "sync:wire-models": "npm run build -w yoke && npm run sync:wire-models -w node"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261208.1",
@@ -48,6 +51,7 @@
     "re2js": "2.11.0",
     "tsx": "^4.23.13",
     "typescript": "^5.8.0",
-    "typescript-eslint": "^8.69.0"
+    "typescript-eslint": "^8.69.0",
+    "esbuild": "^0.25.0"
   }
 }

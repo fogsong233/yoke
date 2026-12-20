@@ -13,8 +13,8 @@
 // to that task's objective.
 import * as fs from "fs";
 import * as path from "path";
-import { ObjectiveStore } from "../service/src/project/objective-store";
-import { type Objective } from "../service/src/project/objectives";
+import { ObjectiveStore } from "../server/local/project/objective-store";
+import { type Objective } from "../server/core/project/objectives";
 import {
   locate,
   parseModule,
@@ -24,7 +24,7 @@ import {
   type IssueGroup,
   type IssueModule,
   type IssueState,
-} from "../service/src/project/issues";
+} from "../server/core/project/issues";
 
 const [listArg, outArg, objectivesArg] = process.argv.slice(2);
 if (!listArg || !outArg) {

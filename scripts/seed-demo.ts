@@ -12,19 +12,19 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { ProjectStore } from "../service/src/project/store";
-import { ObjectiveStore } from "../service/src/project/objective-store";
-import { type Objective } from "../service/src/project/objectives";
-import { closeHistory, saveIndex, saveWorkspace } from "../service/src/workspace/state";
-import { LEAD_MODEL } from "../service/src/project/manager";
-import { MODEL_OPTIONS } from "../service/src/config/presets";
+import { ProjectStore } from "../server/local/project/store";
+import { ObjectiveStore } from "../server/local/project/objective-store";
+import { type Objective } from "../server/core/project/objectives";
+import { closeHistory, saveIndex, saveWorkspace } from "../server/local/workspace/state";
+import { LEAD_MODEL } from "../server/core/project/manager";
+import { MODEL_OPTIONS } from "agent-team-wire/presets";
 import type {
   AgentState,
   Message,
   MessageOrigin,
   WorkspaceState,
-} from "../service/src/workspace/workspace";
-import type { StreamEvent } from "../service/src/protocol/session";
+} from "../server/core/workspace/workspace";
+import type { StreamEvent } from "agent-team-wire/protocol/session";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 if (!process.argv[2]) throw new Error("usage: npm run demo -- <base dir of a dev instance>");
@@ -105,7 +105,7 @@ function seed(): void {
   );
   // Work in progress, for the changed-files count.
   fs.appendFileSync(
-    path.join(tree("mobile-panels"), "webview/src/styles.css"),
+    path.join(tree("mobile-panels"), "frontend/webview/src/styles.css"),
     "\n/* sheet header: 44px touch targets */\n",
   );
   fs.writeFileSync(
@@ -322,8 +322,8 @@ function seed(): void {
       [
         "分成两件事，各开一个 worker：",
         "",
-        "1. **mobile panels** — `webview/src/panels/SidePanel.tsx` 的 sheet 头部按钮只有 26px，" +
-          "`webview/src/styles.css:3588` 的 body 内边距在手机上也偏小。worktree 在 `ui/mobile-panels`。",
+        "1. **mobile panels** — `frontend/webview/src/panels/SidePanel.tsx` 的 sheet 头部按钮只有 26px，" +
+          "`frontend/webview/src/styles.css:3588` 的 body 内边距在手机上也偏小。worktree 在 `ui/mobile-panels`。",
         "2. **wake-up time** — CLI 把唤醒时间向上取整到整分钟，结果面板比实际早 30–90 秒。" +
           "见 `yoke/src/drivers/claude/session.ts:1635` 的 `noteSchedule`。",
         "",
@@ -331,7 +331,11 @@ function seed(): void {
       ].join("\n"),
       [
         thinking("两个互不相关的改动，可以并行。", 1),
-        read("webview/src/panels/SidePanel.tsx", "export function SidePanel({ … }) {\n  …\n}", 2),
+        read(
+          "frontend/webview/src/panels/SidePanel.tsx",
+          "export function SidePanel({ … }) {\n  …\n}",
+          2,
+        ),
         ...explore(
           "Find where the wake-up time is computed",
           "yoke/src/drivers/claude/session.ts:1635 noteSchedule: at = now + delaySeconds; the CLI's result says the real delay.",
@@ -365,7 +369,7 @@ function seed(): void {
         "唤醒时间修好了：`yoke/src/drivers/claude/session.ts:1635` 改成读 CLI 的 tool result（`in 93s`），" +
           "被拒绝的调用不再算作已安排。",
         "",
-        "测试：`service/tests/unit/claude-session.test.ts`，snap `service/tests/snap/claude/wakeup-interrupt.snap.md` 两行时间变了，" +
+        "测试：`node/tests/unit/claude-session.test.ts`，snap `node/tests/snap/claude/wakeup-interrupt.snap.md` 两行时间变了，" +
           "和 CLI 自己说的 12:51 / 12:53 对得上。",
       ].join("\n"),
       origin(wake, "worker"),
@@ -380,7 +384,7 @@ function seed(): void {
     ),
     user(
       12,
-      "Progress:\n\nsheet 头部改到 44px，`webview/src/styles.css` 里加了 `--touch`。还差文件工具栏的按钮，预计半小时。",
+      "Progress:\n\nsheet 头部改到 44px，`frontend/webview/src/styles.css` 里加了 `--touch`。还差文件工具栏的按钮，预计半小时。",
       origin(mobile, "worker"),
     ),
   ];
@@ -410,16 +414,16 @@ function seed(): void {
         "| 文件工具栏按钮 | 24px | 36px |",
         "| 目录行高 | 30px | 44px |",
         "",
-        "改动在 `webview/src/styles.css` 和 `webview/src/panels/SidePanel.tsx:62`。测试：",
+        "改动在 `frontend/webview/src/styles.css` 和 `frontend/webview/src/panels/SidePanel.tsx:62`。测试：",
         "",
         "```bash",
         "npx vitest run tests/agent-popover.test.tsx tests/files-panel.test.tsx",
         "```",
       ].join("\n"),
       [
-        read("webview/src/styles.css", "…", 1),
+        read("frontend/webview/src/styles.css", "…", 1),
         edit(
-          "webview/src/styles.css",
+          "frontend/webview/src/styles.css",
           ".side-panel-close {\n  width: 26px;\n  height: 26px;",
           ".side-panel-close {\n  width: var(--touch, 26px);\n  height: var(--touch, 26px);",
           2,
@@ -469,11 +473,7 @@ function seed(): void {
           "const delay = Number(/\\(in (\\d+)s\\)/.exec(result)?.[1] ?? input.delaySeconds ?? 0);",
           2,
         ),
-        bash(
-          "npm test -w service",
-          " Test Files  23 passed (23)\n      Tests  316 passed (316)",
-          3,
-        ),
+        bash("npm test -w node", " Test Files  23 passed (23)\n      Tests  316 passed (316)", 3),
         report("finish_task", "唤醒时间改为读 CLI 的 tool result，测试通过。", 4),
       ],
       61_800,
@@ -490,8 +490,8 @@ function seed(): void {
     reply(
       routesAgent,
       150,
-      "已修复并提交，见 `service/src/server/local/http.ts` 的 `sendRaw`。",
-      [bash("npm test -w service", "Tests  316 passed (316)", 1)],
+      "已修复并提交，见 `server/local/http.ts` 的 `sendRaw`。",
+      [bash("npm test -w node", "Tests  316 passed (316)", 1)],
       40_100,
     ),
   ];

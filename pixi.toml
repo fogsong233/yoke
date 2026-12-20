@@ -12,19 +12,14 @@ setup = "npm ci"
 check = "npm run check"
 smoke-codex = "npm run smoke:codex --"
 # Webview UI
-dev-webview = { cmd = "npm run dev", cwd = "webview" }
-build-webview = { cmd = "npm run build", cwd = "webview" }
+dev-webview = { cmd = "npm run dev", cwd = "frontend/webview" }
+build-webview = { cmd = "npm run build", cwd = "frontend/webview" }
 
-# Server bundle
-build-service = { cmd = "npm run build", cwd = "service" }
-
-# Build everything (server needs dist/webview to serve)
-build = { depends-on = ["build-webview", "build-service"] }
+build = "npm run build"
 
 # Run the server (serves HTTP + WS on :9800)
 serve = { cmd = "node dist/server.js", depends-on = ["build"] }
 
-# Tests (server + webview)
 test = "npm test"
 
 # Formatting

@@ -1,0 +1,23 @@
+{
+  "name": "agent-team-server",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json && tsc -p cloudflare"
+  },
+  "dependencies": {
+    "@iarna/toml": "^2.2.5",
+    "toml-eslint-parser": "^0.10.1",
+    "ws": "^8.20.0",
+    "zod": "^4.6.5",
+    "agent-team-wire": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.8.0",
+    "vitest": "^4.1.10"
+  }
+}

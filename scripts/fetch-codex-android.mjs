@@ -12,7 +12,7 @@ const integrity =
   "UKpOueFYuSQzb9g004tLHgrGbTTBSQ9NVU5AOLxI+urQkaXayKKrEUj5SJtnmdmm8ADSboSICNIT3EUplwoXPA==";
 const member = "package/vendor/aarch64-unknown-linux-musl/bin/codex";
 const destination = fileURLToPath(
-  new URL("../android/app/src/main/jniLibs/arm64-v8a/libcodex.so", import.meta.url),
+  new URL("../frontend/android/app/src/main/jniLibs/arm64-v8a/libcodex.so", import.meta.url),
 );
 
 async function verifyArchive(path) {

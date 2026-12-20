@@ -1,0 +1,740 @@
+import { TaskSearches } from "../core/task-search";
+import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import { remoteEndpoint } from "../core/workspace/transfer";
+import { iceProvider, type IceOptions } from "agent-team-wire/transport/ice";
+import type { IceProvider } from "agent-team-wire/transport/signal";
+import { sharedDevice } from "../core/files";
+import { ServerCore } from "../core/center";
+import {
+  BrowserPeers,
+  browserAccess,
+  browserPrincipal,
+  peerResourcesChanged,
+  type BrowserSession,
+} from "../core/browser-peers";
+import { SurfaceSessions } from "../core/surface-sessions";
+import type { SurfaceRouter } from "../core/surface";
+import { surfaceSnapshotReply } from "agent-team-wire/protocol/surface";
+import { historyOf } from "./workspace/state";
+import { localUploads } from "./uploads";
+import { RemoteHost } from "../core/remote";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { scopedSettings } from "./config/settings";
+import * as http from "http";
+import type { AddressInfo } from "net";
+import * as os from "os";
+import * as fs from "fs";
+import * as path from "path";
+import { spawn } from "child_process";
+import { WebSocketServer, WebSocket } from "ws";
+import { Workspace } from "../core/workspace/workspace";
+import { loadConfig } from "./config/config";
+import { completeDirs } from "./repo/dirs";
+import { type SearchHit } from "../core/workspace/history";
+import { Auth } from "./auth";
+import { HttpHandler } from "./http";
+import { SystemMonitor } from "./system";
+import { Libraries } from "../core/libraries";
+import { diskCache } from "./cache";
+
+import { LocalWorkspaces, type Reply } from "./workspace/local";
+import type { LocalExecution, LocalExecutionFactory } from "./execution";
+// Protocol-level ping cadence; a client that misses one round is dropped.
+const HEARTBEAT_INTERVAL_MS = 30_000;
+const HIDDEN_BROWSER_HEARTBEAT_MS = 120_000;
+export class LocalCenter extends LocalWorkspaces {
+  private libraries?: Libraries;
+  private readonly httpServer: http.Server;
+  // The port it listens on, once it does: the one the system chose for 0.
+  readonly listening: Promise<number>;
+  private readonly wss: WebSocketServer;
+  private uiClients = new Set<WebSocket>();
+  private statusTimer: ReturnType<typeof setInterval> | null = null;
+  private quotaTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  // Clients that answered the last protocol-level ping. Mobile browsers drop
+  // sockets without a close frame (screen off, network switch); without this
+  // the server keeps writing into a dead socket forever.
+  private alive = new WeakSet<WebSocket>();
+  private hiddenBrowsers = new WeakMap<WebSocket, number>();
+  private readonly auth: Auth;
+  private readonly peers: BrowserPeers;
+  private readonly http: HttpHandler;
+  private readonly execution?: LocalExecution;
+  private system = new SystemMonitor();
+  private readonly searches: TaskSearches;
+  private readonly core: ServerCore;
+  private readonly ice: IceProvider;
+  private readonly surfaces = new SurfaceSessions<WebSocket>();
+  private localSurface?: ReturnType<LocalExecution["openSurface"]>;
+  private surfaceDevice?: ReturnType<SurfaceRouter["connectDevice"]>;
+
+  constructor(
+    port: number,
+    baseDir: string,
+    webDir: string,
+    createExecution?: LocalExecutionFactory,
+    ice: IceOptions = {},
+  ) {
+    super(baseDir, (limits) => this.execution?.quota.noteCodex(limits));
+    this.ice = iceProvider(ice);
+    if (this.config.node.enabled) {
+      if (!createExecution) throw Error("Local execution requires the combined build");
+      const execution = (this.execution = createExecution({
+        baseDir,
+        scope: this.transferScope.signal,
+        ice: this.ice,
+        config: () => this.config,
+        modelsChanged: () =>
+          this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() }),
+        hasLocalAgents: (backend) => this.hasLocalAgents(backend),
+      }));
+      execution.shares.configure(this.config.node.shares, this.transferScope.signal);
+      this.localFiles = execution.endpoint;
+      for (const [id, cfg] of Object.entries(this.config.hosts))
+        this.hostRegistry.register(execution.host(id, cfg.label));
+      void execution.browser.init(this.config.browser).catch((e: unknown) => {
+        console.error("[browser] setup failed:", e instanceof Error ? e.message : String(e));
+      });
+    }
+    this.searches = new TaskSearches({
+      projects: this.projects,
+      tasks: this.workspaces,
+      remote: (id) => this.remote(id),
+      local: (id) =>
+        this.hostRegistry.get(id)?.type === "local" ? this.execution?.shares : undefined,
+      library: () => this.libraries,
+    });
+    this.initHosts();
+    this.core = new ServerCore({
+      workspaces: this.workspaces,
+      projects: this.projects,
+      describe: (w) => this.listInfo(w),
+      publishGit: (w) =>
+        this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
+    });
+    this.auth = new Auth(() => this.config.auth);
+    this.peers = new BrowserPeers(
+      (id, access) => {
+        const w = this.workspaces.get(id) ?? this.libraries?.resource(id, false);
+        if (!w?.cwd) return;
+        const { cwd, hostId, archivedAt } = w;
+        const host = this.hostRegistry.get(hostId);
+        if (!host?.connected) throw new DeviceUnavailable(503);
+        const principal = browserPrincipal(access, hostId);
+        const filesAt = (root: string) => {
+          const endpoint =
+            host instanceof RemoteHost
+              ? remoteEndpoint(host, root, id, principal)
+              : host.type === "local"
+                ? this.localFiles?.(root, id, principal)
+                : undefined;
+          if (!endpoint) throw new DeviceUnavailable(503);
+          return endpoint;
+        };
+        return { cwd, hostId, archivedAt, endpoint: filesAt(cwd), downloadAt: filesAt };
+      },
+      (hostId) => !!this.hostRegistry.get(hostId)?.connected,
+      (target) => {
+        const host = this.hostRegistry.get(target.device);
+        if (!host?.connected) return;
+        const local = this.execution?.shares;
+        if (host.type === "local" && local)
+          return sharedDevice(target, undefined, {
+            shares: local.list(),
+            read: (q) => local.read(q),
+            endpoint: (ref, principal) =>
+              local.endpoint(ref, principal, this.transferScope.signal, this.ice),
+          });
+        return sharedDevice(target, this.remote(target.device));
+      },
+      (id) => {
+        if (!this.surfaces.router.available(id)) return;
+        const surface = this.localSurface;
+        if (surface && this.hostRegistry.get(id)?.type === "local")
+          return {
+            device: this.transferScope.signal,
+            ice: this.ice,
+            pool: (owner, command) => surface.signal(owner, command),
+          };
+        return this.remote(id)?.surfacePeer();
+      },
+    );
+    this.configureSurface();
+    this.watchConfig();
+
+    this.http = new HttpHandler(
+      this.auth,
+      webDir,
+      this.uploadsDir,
+      baseDir,
+      (id) => this.workspaces.get(id)?.cwd ?? this.libraries?.resource(id, false)?.cwd,
+      (id) => this.diffBase(id),
+      (id) => this.projects.paths(id),
+      undefined,
+      (id) => {
+        const project = this.workspaces.get(id)?.projectLink?.projectId;
+        return project && this.projects.paths(project)?.notesDir;
+      },
+      (id, project) =>
+        this.remote(
+          (project ? this.projects.get(id)?.hostId : this.workspaces.get(id)?.hostId) ??
+            this.libraries?.resource(id, project)?.hostId ??
+            "local",
+        ),
+      async (id, body) => {
+        if (id === null)
+          return scopedSettings(
+            baseDir,
+            this.hostRegistry.getAll().some((h) => h.type === "remote") || !this.config.node.enabled
+              ? "center"
+              : "all",
+            body,
+            this.modelsForHost(),
+          );
+        const h = this.target(id);
+        const remote = this.remote(h.id);
+        return remote
+          ? remote.request("settings", { body })
+          : scopedSettings(baseDir, "device", body, this.modelsForHost(h.id));
+      },
+      () => this.libraries,
+      (id) => this.cachedDiffBase(this.workspaces.get(id)),
+      this.peers,
+    );
+    this.httpServer = http.createServer((req, res) => this.http.handle(req, res));
+    this.wss = new WebSocketServer({
+      noServer: true,
+      // History pages and stream events are highly repetitive JSON; deflate
+      // cuts them several-fold, which matters most on mobile links.
+      perMessageDeflate: { threshold: 1024 },
+    });
+    this.httpServer.on("upgrade", (req, socket, head) => {
+      const node = req.url === "/api/node";
+      const id = String(req.headers["x-agent-node"] ?? "");
+      const remote = node ? this.remote(id) : undefined;
+      const hash = Object.hasOwn(this.config.nodes, id) && this.config.nodes[id].tokenHash;
+      const token = /^Bearer ([-_a-zA-Z0-9]{43,})$/.exec(req.headers.authorization ?? "")?.[1];
+      const allowed = node
+        ? remote &&
+          hash &&
+          token &&
+          !req.headers.origin &&
+          timingSafeEqual(Buffer.from(hash, "hex"), createHash("sha256").update(token).digest())
+        : !req.headers["x-agent-node"] &&
+          !req.headers.authorization &&
+          this.auth.isAuthenticated(req) &&
+          (!req.headers.origin ||
+            ["https://", "http://"].some((s) => req.headers.origin === s + req.headers.host));
+      if (!allowed) {
+        socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      const browserSession = !node && this.auth.transferSession(req);
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        if (remote) {
+          remote.channel.attach(ws, {
+            clientKeepalive: req.headers["x-agent-node-keepalive"] === "channel-ack",
+          });
+        } else if (browserSession) this.onConnect(ws, browserSession);
+        else ws.terminate();
+      });
+    });
+    this.restoreState({ missing: (id) => this.newRemote(id, id) });
+    for (const id of Object.keys(this.config.nodes)) this.attachLibrary(this.remote(id)!);
+    this.startMaintenance();
+
+    const host = process.env.AGENT_TEAM_HOST || "0.0.0.0";
+    this.listening = new Promise((resolve) =>
+      this.httpServer.listen(port, host, () => {
+        const bound = (this.httpServer.address() as AddressInfo).port;
+        console.log(`Agent Team server listening on http://${host}:${bound}`);
+        resolve(bound);
+      }),
+    );
+  }
+
+  private initHosts() {
+    const registry = this.hostRegistry;
+    for (const [id, c] of Object.entries(this.config.nodes))
+      registry.register(this.newRemote(id, c.label));
+    console.log(
+      `Hosts: ${registry
+        .getAll()
+        .map((h) => `${h.id} (${h.type})`)
+        .join(", ")}`,
+    );
+  }
+
+  protected remote(id: string) {
+    const h = this.hostRegistry.get(id);
+    return h instanceof RemoteHost ? h : undefined;
+  }
+  private newRemote(id: string, label: string) {
+    const h = new RemoteHost(id, label, localUploads(this.uploadsDir), () => {
+      this.searches.changed(h);
+      this.libraries?.changed(h);
+      this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
+      this.core.connectionChanged(h);
+    });
+    this.searches.attach(h);
+    h.attachSurfaces(this.surfaces.router, (host, message) =>
+      historyOf(this.baseDir).recordNodeMessage(host, message),
+    );
+    h.ice = this.ice;
+    return h;
+  }
+
+  private configureSurface() {
+    this.surfaceDevice?.disconnect();
+    this.surfaceDevice = undefined;
+    const config = this.config.liveBrowser;
+    const host = this.hostRegistry.getAll().find((host) => host.type === "local");
+    if (!config?.enabled || !host || !this.execution) return;
+    const surface = this.execution.openSurface(
+      host.id,
+      config,
+      (message) => this.surfaceDevice?.receive(message),
+      () => this.configureSurface(),
+    );
+    this.localSurface = surface;
+    this.surfaceDevice = this.surfaces.router.connectDevice({
+      hostId: host.id,
+      notify: (message) => {
+        const result = surface.handle(message)?.then(() => {});
+        if (message.type === "surface_human_input") void result?.catch(() => {});
+        else return result;
+      },
+      snapshot: async (message) => surfaceSnapshotReply.parse(await surface.handle(message)),
+      close: () => {
+        this.localSurface = undefined;
+        surface.close();
+      },
+    });
+    surface.announce();
+  }
+  private attachLibrary(h: RemoteHost) {
+    this.libraries ??= new Libraries(
+      diskCache(this.baseDir),
+      (msg) => this.broadcastUI(msg),
+      (key) => this.workspaces.has(key) || !!this.projects.get(key),
+      (images) => {
+        if (images.length > 8) throw Error("Too many attachments");
+        const out: Record<string, string> = {};
+        let total = 0;
+        for (const item of images) {
+          const url = (item as { url?: unknown })?.url;
+          if (
+            typeof url !== "string" ||
+            !/^uploads\/\d+-[a-z0-9]+\.(?:jpe?g|png|gif|webp)$/i.test(url)
+          )
+            throw Error("Invalid attachment");
+          const file = path.join(this.uploadsDir, path.basename(url));
+          const stat = fs.lstatSync(file);
+          total += stat.size;
+          if (!stat.isFile() || stat.size > 5 * 1024 * 1024 || total > 8 * 1024 * 1024)
+            throw Error("Invalid attachment");
+          out[url] = fs.readFileSync(file).toString("base64");
+        }
+        return out;
+      },
+    );
+    this.libraries.attach(h);
+  }
+  protected refreshPr(w: Workspace) {
+    if (w.task) return;
+    const host = this.remote(w.hostId);
+    if (host) this.core.requestPrRefresh(host, w.cwd);
+    else this.git.requestPrRefresh(w.cwd);
+  }
+  protected refreshQuotaIfStale(): void {
+    if (this.uiClients.size > 0) this.execution?.quota.refreshIfStale();
+  }
+
+  private getSystemStatus(): Record<string, unknown> {
+    return {
+      type: "system_status",
+      ...this.system.snapshot(),
+      quota: this.execution?.quota.entries ?? [],
+    };
+  }
+
+  private broadcastSystemStatus(): void {
+    const visible = [...this.uiClients].filter((ws) => !this.hiddenBrowsers.has(ws));
+    if (visible.length === 0) return;
+    const data = JSON.stringify(this.getSystemStatus());
+    for (const ws of visible) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+    }
+  }
+
+  private scanVisibleGit(): void {
+    void this.git.scan();
+    for (const h of this.hostRegistry.getAll()) {
+      if (!(h instanceof RemoteHost) || !h.connected) continue;
+      this.core.scan(h);
+    }
+  }
+
+  private async diffBase(id: string): Promise<string | null | undefined> {
+    const w = this.workspaces.get(id);
+    if (!w) return;
+    const cached = this.cachedDiffBase(w);
+    if (cached !== undefined) return cached;
+    try {
+      return (await this.git.refresh(w.cwd)).pr?.base;
+    } catch {
+      return w.pr?.base;
+    }
+  }
+
+  private cachedDiffBase(w?: Workspace): string | null | undefined {
+    return w?.git ? (w.pr?.base ?? null) : w?.pr?.base;
+  }
+
+  private startClientPolling(): void {
+    this.heartbeatTimer = setInterval(() => this.sweepDeadClients(), HEARTBEAT_INTERVAL_MS);
+    this.statusTimer = setInterval(() => this.broadcastSystemStatus(), 3000);
+    this.branchTimer = setInterval(() => this.scanVisibleGit(), 3000);
+    if (this.execution) this.quotaTimer = setInterval(() => this.refreshQuotaIfStale(), 60_000);
+    this.scanVisibleGit();
+  }
+
+  private stopClientPolling(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.statusTimer) clearInterval(this.statusTimer);
+    if (this.branchTimer) {
+      clearInterval(this.branchTimer);
+      this.clearGitState();
+      this.core.clearGit();
+    }
+    if (this.quotaTimer) clearInterval(this.quotaTimer);
+    this.heartbeatTimer = this.statusTimer = this.branchTimer = this.quotaTimer = null;
+  }
+
+  private sendJson(ws: WebSocket, msg: unknown): void {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  }
+
+  protected broadcastUI(msg: unknown): void {
+    if (peerResourcesChanged(msg)) this.peers?.revalidate();
+    if (this.uiClients.size === 0) return;
+    const data = JSON.stringify(msg);
+    for (const ws of this.uiClients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+    }
+  }
+
+  private sweepDeadClients(): void {
+    const now = Date.now();
+    for (const ws of this.uiClients) {
+      if (!this.alive.has(ws)) {
+        ws.terminate();
+        continue;
+      }
+      const nextPing = this.hiddenBrowsers.get(ws);
+      if (nextPing !== undefined) {
+        if (now < nextPing) continue;
+        this.hiddenBrowsers.set(ws, now + HIDDEN_BROWSER_HEARTBEAT_MS);
+      }
+      this.alive.delete(ws);
+      ws.ping();
+    }
+  }
+
+  private onConnect(ws: WebSocket, session: BrowserSession): void {
+    this.uiClients.add(ws);
+    this.surfaces.connect(
+      ws,
+      {
+        canWatch: () => session.allowed(),
+        canControl: (surface, _holder, workspaceId) => {
+          if (!session.allowed()) return false;
+          if (!workspaceId) return true;
+          const workspace =
+            this.workspaces.get(workspaceId) ?? this.libraries?.resource(workspaceId, false);
+          return workspace?.hostId === surface.hostId && !workspace.archivedAt;
+        },
+        bindPeer: (target, ref, tier) =>
+          this.peers.bindSurface(browserAccess(session, ref.page), target, ref, tier),
+      },
+      (message) =>
+        new Promise<void>((resolve, reject) => {
+          if (!session.allowed() || ws.readyState !== WebSocket.OPEN) {
+            reject(Error("Browser connection closed"));
+            return;
+          }
+          ws.send(JSON.stringify(message), (error) => (error ? reject(error) : resolve()));
+        }),
+      () => ws.terminate(),
+    );
+    if (this.uiClients.size === 1) this.history.warm();
+    this.alive.add(ws);
+    ws.on("pong", () => this.alive.add(ws));
+    // ws emits 'error' for frames it cannot parse (invalid UTF-8, bad
+    // opcode); unhandled, that is an uncaught exception that kills every turn.
+    ws.on("error", () => ws.terminate());
+
+    ws.on("message", (raw) => {
+      try {
+        const buf = Buffer.isBuffer(raw)
+          ? raw
+          : Array.isArray(raw)
+            ? Buffer.concat(raw)
+            : Buffer.from(raw);
+        const msg = JSON.parse(buf.toString()) as Record<string, unknown>;
+        if (msg.type === "browser_visibility" && typeof msg.visible === "boolean") {
+          if (msg.visible) {
+            if (this.hiddenBrowsers.delete(ws)) this.sendJson(ws, this.getSystemStatus());
+          } else if (!this.hiddenBrowsers.has(ws)) {
+            this.hiddenBrowsers.set(ws, Date.now() + HIDDEN_BROWSER_HEARTBEAT_MS);
+          }
+          return;
+        }
+        const reply: Reply = (body) => this.sendJson(ws, body);
+        if (this.surfaces.route(ws, msg)) return;
+        if (this.searches.route(ws, msg, reply)) return;
+        const routed = this.libraries?.route(msg, reply);
+        if (routed) void this.route(reply, () => routed);
+        else void this.handleMessage(reply, msg);
+      } catch (e) {
+        this.sendJson(ws, { type: "error", message: `Invalid message: ${String(e)}` });
+      }
+    });
+
+    ws.on("close", () => {
+      this.surfaces.disconnect(ws);
+      this.searches.close(ws);
+      this.uiClients.delete(ws);
+      if (this.uiClients.size === 0) this.stopClientPolling();
+    });
+
+    this.projects.showAllAwaiting();
+    this.sendJson(ws, {
+      ...this.core.init(
+        this.hostRegistry.getAllInfo(),
+        {
+          accounts: Object.keys(this.config.accounts),
+          defaultAccount: this.defaultAccount,
+          commands: this.commands,
+          hosts: this.config.hosts,
+          archiveAfterDays: this.config.workspace.archive_after_days,
+          capabilities: { browserVisibility: true },
+        },
+        this.libraries,
+      ),
+      buildId: this.http.buildId(),
+    });
+    this.sendJson(ws, this.getSystemStatus());
+    this.refreshQuotaIfStale();
+    if (this.uiClients.size === 1) this.startClientPolling();
+  }
+
+  private handleMessage(ws: Reply, msg: Record<string, unknown>) {
+    switch (msg.type) {
+      case "list_dirs":
+        void this.route(ws, async () => {
+          const h = this.target(msg.hostId as string | undefined);
+          const remote = this.remote(h.id);
+          const prefix = typeof msg.prefix === "string" ? msg.prefix : "";
+          ws({
+            type: "dirs",
+            hostId: h.id,
+            prefix,
+            dirs: remote ? await remote.request("dirs", { cwd: prefix }) : completeDirs(prefix),
+          });
+        });
+        return;
+
+      case "search": {
+        const query = (msg.query as string) ?? "";
+        this.search(query)
+          .catch((e: unknown) => {
+            console.error("[search]", e);
+            return [];
+          })
+          .then((hits) => ws({ type: "search_results", query, hits }))
+          .catch(() => {});
+        return;
+      }
+
+      case "set_default_account":
+        {
+          const h = this.target(msg.hostId as string | undefined);
+          const remote = this.remote(h.id);
+          if (remote) {
+            void this.route(ws, () => remote.request("account", { account: msg.account }));
+            return;
+          }
+          this.setDefaultAccount(ws, (msg.account as string | null) ?? null);
+        }
+        return;
+
+      case "refresh_models": {
+        const requestedHostId = typeof msg.hostId === "string" ? msg.hostId : undefined;
+        void this.route(ws, async () => {
+          let resolvedHostId = requestedHostId;
+          try {
+            const h = this.target(requestedHostId);
+            resolvedHostId = h.id;
+            const remote = this.remote(h.id);
+            if (remote) {
+              await remote.request("refresh_models", {});
+            } else {
+              await this.execution?.models.refresh();
+            }
+            this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
+            ws({ type: "models_refreshed", hostId: h.id, ok: true });
+          } catch (e) {
+            ws({
+              type: "models_refreshed",
+              hostId: resolvedHostId,
+              ok: false,
+              error: e instanceof Error ? e.message : "Failed to refresh models",
+            });
+            throw e;
+          }
+        });
+        return;
+      }
+
+      case "restart_server":
+        this.restartServer();
+        return;
+
+      // Application-level liveness probe: browsers cannot see ws ping/pong
+      // frames, so the client sends its own and expects a reply.
+      case "ping":
+        ws({ type: "pong" });
+        return;
+
+      default:
+        return this.handleWorkspaceMessage(ws, msg);
+    }
+  }
+  private setDefaultAccount(ws: Reply, account: string | null): void {
+    if (account && !this.config.accounts[account]) {
+      ws({ type: "error", message: `Unknown account: ${account}` });
+      return;
+    }
+    this.defaultAccount = account;
+    this.updateSettings({ defaultAccount: account });
+    this.reapplyAccountEnv();
+    this.broadcastUI({ type: "default_account", account });
+  }
+
+  // Hot-reload config.toml: accounts/providers/presets apply live (the port
+  // and auth cookie secret need a restart). watchFile (polling) survives the
+  // atomic rename-writes editors do, unlike fs.watch.
+  private watchConfig(): void {
+    const configPath = path.join(this.baseDir, "config.toml");
+    fs.watchFile(configPath, { interval: 2000 }, () => {
+      try {
+        const next = loadConfig(this.baseDir);
+        if (next.node.enabled !== this.config.node.enabled || !next.serverEnabled)
+          throw Error("Role change requires restart");
+        for (const h of this.hostRegistry.getAll())
+          if (
+            h instanceof RemoteHost &&
+            this.config.nodes[h.id]?.tokenHash !== next.nodes[h.id]?.tokenHash
+          ) {
+            h.channel.close();
+            if (!next.nodes[h.id]) this.libraries?.detach(h);
+          }
+        for (const [id, c] of Object.entries(next.nodes)) {
+          const remote = this.remote(id);
+          if (remote) remote.label = c.label;
+          else if (!this.hostRegistry.get(id))
+            this.hostRegistry.register(this.newRemote(id, c.label));
+          if (!this.config.nodes[id]) this.attachLibrary(this.remote(id)!);
+        }
+        const surfaceChanged =
+          JSON.stringify(this.config.liveBrowser) !== JSON.stringify(next.liveBrowser);
+        this.config = next;
+        if (surfaceChanged) this.configureSurface();
+        this.execution?.shares.configure(next.node.shares, this.transferScope.signal);
+        this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
+      } catch (e) {
+        this.execution?.shares.configure(undefined, this.transferScope.signal);
+        this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
+        this.broadcastUI({
+          type: "error",
+          message: "config.toml reload failed. Check the configuration on the center.",
+        });
+        return;
+      }
+      if (this.defaultAccount && !this.config.accounts[this.defaultAccount]) {
+        this.defaultAccount = null;
+        this.updateSettings({ defaultAccount: null });
+        this.broadcastUI({ type: "default_account", account: null });
+      }
+      this.reapplyAccountEnv();
+      if (this.execution)
+        void this.execution.browser.apply(this.config.browser).catch((e: unknown) => {
+          console.error("[browser] reload failed:", e instanceof Error ? e.message : String(e));
+        });
+      this.execution?.quota.invalidate();
+      this.refreshQuotaIfStale();
+      this.broadcastUI({
+        type: "config_update",
+        accounts: Object.keys(this.config.accounts),
+        defaultAccount: this.defaultAccount,
+      });
+      console.log("[config] reloaded config.toml");
+    });
+  }
+
+  private restartServer(): void {
+    console.log("[restart] Stopping active turns and persisting all state before restart...");
+    for (const ws of this.workspaces.values()) {
+      try {
+        ws.abortAll("restart");
+      } catch (e) {
+        console.error(`[restart] ${ws.id}:`, e);
+      }
+    }
+    this.persistAll();
+    this.broadcastUI({ type: "error", message: "Server is restarting..." });
+
+    const script = `#!/bin/bash
+sleep 1
+systemctl --user restart agent-team-server
+`;
+    const tmpScript = path.join(os.tmpdir(), "agent-team-restart.sh");
+    fs.writeFileSync(tmpScript, script, { mode: 0o755 });
+
+    const child = spawn("bash", [tmpScript], {
+      windowsHide: true,
+      detached: true,
+      stdio: "ignore",
+    });
+    child.unref();
+
+    console.log("[restart] Detached restart script launched, shutting down...");
+    setTimeout(() => process.exit(0), 500);
+  }
+
+  // What was said, in every history.
+  private async search(query: string): Promise<SearchHit[]> {
+    const [local, devices] = await Promise.all([
+      this.searchLocal(query),
+      this.libraries?.search(query) ?? [],
+    ]);
+    return [...local, ...devices].sort((a, b) => b.timestamp - a.timestamp).slice(0, 50);
+  }
+
+  close(): void {
+    this.stopClientPolling();
+    this.searches.close();
+    this.surfaces.close();
+    this.peers.close();
+    for (const h of this.hostRegistry.getAll()) if (h instanceof RemoteHost) h.channel.close();
+    this.execution?.browser.close();
+    this.execution?.models.close();
+    fs.unwatchFile(path.join(this.baseDir, "config.toml"));
+    this.closeWorkspaces();
+    this.libraries?.close();
+    this.wss.close();
+    this.httpServer.close();
+  }
+}

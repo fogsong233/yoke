@@ -9,6 +9,9 @@ LOG="$HOME/.cache/agent-team-deploy.log"
 mkdir -p "$(dirname "$LOG")"
 {
   echo "=== $(date) build $(git rev-parse --short HEAD)"
+  if [[ ! -f node_modules/agent-team-wire/package.json ]]; then
+    npm install --prefer-offline --no-audit --no-fund || exit 1
+  fi
   npm run build 2>&1 || exit 1
   echo "=== build ok, restarting"
   if [[ "$(systemctl --user show -p LoadState --value agent-team-server 2>/dev/null)" == loaded ]]; then

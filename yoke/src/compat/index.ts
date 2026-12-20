@@ -30,3 +30,13 @@ export {
   type StdioServer,
 } from "../mcp/native-tools";
 export { AcpConnection } from "../acp/connection";
+export { agyBinary } from "../drivers/agy/executable";
+export { codexBinary } from "../drivers/codex/executable";
+export {
+  ProcessGroup,
+  processGroups,
+  signalGroup,
+  spawnBash,
+  type BashOptions,
+} from "../platform/process-group";
+export type * from "../drivers/shared/session-state";

@@ -1,0 +1,781 @@
+{
+  "models": [
+    {
+      "id": "claude-opus-5-5",
+      "label": "Claude Opus 5.5",
+      "backend": "claude",
+      "effort": "xhigh",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000
+    },
+    {
+      "id": "claude-fable-5-2",
+      "label": "Claude Fable 5.2",
+      "backend": "claude",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000
+    },
+    {
+      "id": "claude-fable-5",
+      "label": "Claude Fable 5",
+      "backend": "claude",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000
+    },
+    {
+      "id": "claude-opus-5[1m]",
+      "label": "Claude Opus 5",
+      "backend": "claude",
+      "effort": "xhigh",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000
+    },
+    {
+      "id": "claude-opus-4-8[1m]",
+      "label": "Claude Opus 4.8",
+      "backend": "claude",
+      "effort": "xhigh",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "label": "DeepSeek V4 Pro",
+      "backend": "claude",
+      "effortLevels": []
+    },
+    {
+      "id": "deepseek-v4-flash",
+      "label": "DeepSeek V4 Flash",
+      "backend": "claude",
+      "effortLevels": []
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "label": "GPT-6.3 Astra",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6.3-astra[1m]",
+      "label": "GPT-6.3 Astra (1M)",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "label": "GPT-6.2 Sol",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 500000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6.2-sol[1m]",
+      "label": "GPT-6.2 Sol (1M)",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "label": "GPT-6.1 Terra",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 500000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6.1-terra[1m]",
+      "label": "GPT-6.1 Terra (1M)",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "cursor/composer-2.5",
+      "label": "Composer 2.5",
+      "backend": "cursor",
+      "effortLevels": [],
+      "cursorParams": {
+        "fast": true
+      }
+    },
+    {
+      "id": "cursor/grok-4.7",
+      "label": "Grok 4.7",
+      "backend": "cursor",
+      "defaultEffort": "high",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "cursorParams": {
+        "effort": "reasoning_effort",
+        "fast": true
+      }
+    },
+    {
+      "id": "cursor/gemini-4-argon",
+      "label": "Gemini 4 Argon",
+      "backend": "cursor",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "cursorParams": {
+        "effort": "reasoning_effort"
+      }
+    },
+    {
+      "id": "cursor/gemini-3.8-flash",
+      "label": "Gemini 3.8 Flash",
+      "backend": "cursor",
+      "defaultEffort": "high",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "cursorParams": {
+        "effort": "reasoning_effort"
+      }
+    },
+    {
+      "id": "cursor/kimi-k3",
+      "label": "Kimi K3",
+      "backend": "cursor",
+      "defaultEffort": "max",
+      "effortLevels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "cursorParams": {
+        "effort": "reasoning"
+      }
+    },
+    {
+      "id": "cursor/glm-5p3",
+      "label": "GLM 5.3",
+      "backend": "cursor",
+      "defaultEffort": "max",
+      "effortLevels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "cursorParams": {
+        "effort": "reasoning"
+      }
+    },
+    {
+      "id": "cursor/deepseek-v41-flash-1017",
+      "label": "DeepSeek V4.1 Flash",
+      "backend": "cursor",
+      "defaultEffort": "max",
+      "effortLevels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "cursorParams": {
+        "effort": "reasoning_effort"
+      }
+    },
+    {
+      "id": "qoder/auto",
+      "label": "Auto",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/fast",
+      "label": "Fast",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/qmodel_latest",
+      "label": "Qwen4-Max",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/qmodel_38max",
+      "label": "Qwen3.8-Max",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/qfmodel",
+      "label": "Qwen3.8-Flash",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/mmodel_latest",
+      "label": "MiniMax-M4",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/jmodel",
+      "label": "Step-5",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/dmodel",
+      "label": "DeepSeek-V4-Pro",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/dfmodel",
+      "label": "DeepSeek-Flash",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/gmodel_latest",
+      "label": "GLM-5.4",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/gmodel",
+      "label": "GLM-5.3",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/gfmodel",
+      "label": "GLM-5.3-Flash",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/kmodel_latest",
+      "label": "Kimi-K3.1-Pro",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/mmodel",
+      "label": "MiniMax-M3.1-Flash",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "qoder/xmodel",
+      "label": "MiMo-V2.6-Pro",
+      "backend": "qoder",
+      "effortLevels": []
+    },
+    {
+      "id": "agy/gemini-4-carbon",
+      "label": "Gemini 4 Carbon",
+      "backend": "agy",
+      "effort": "high",
+      "defaultEffort": "high",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    {
+      "id": "agy/gemini-4-neon",
+      "label": "Gemini 4 Neon",
+      "backend": "agy",
+      "defaultEffort": "high",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "id": "agy/gemini-4-hydrogen",
+      "label": "Gemini 4 Hydrogen",
+      "backend": "agy",
+      "defaultEffort": "high",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    }
+  ],
+  "legacy": [
+    {
+      "id": "gpt-6.2-astra",
+      "label": "GPT-6.2 Astra",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6.2-astra[1m]",
+      "label": "GPT-6.2 Astra (1M)",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6.1-sol",
+      "label": "GPT-6.1 Sol",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 500000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6.1-sol[1m]",
+      "label": "GPT-6.1 Sol (1M)",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6-astra",
+      "label": "GPT-6 Astra",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6-astra[1m]",
+      "label": "GPT-6 Astra (1M)",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6-sol",
+      "label": "GPT-6 Sol",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6-sol[1m]",
+      "label": "GPT-6 Sol (1M)",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6-luna",
+      "label": "GPT-6 Luna",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-6-luna[1m]",
+      "label": "GPT-6 Luna (1M)",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-5.6-sol",
+      "label": "GPT-5.6 Sol",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-5.6-sol[1m]",
+      "label": "GPT-5.6 Sol (1M)",
+      "backend": "codex",
+      "defaultEffort": "low",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-5.6-terra",
+      "label": "GPT-5.6 Terra",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-5.6-terra[1m]",
+      "label": "GPT-5.6 Terra (1M)",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-5.6-luna",
+      "label": "GPT-5.6 Luna",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-5.6-luna[1m]",
+      "label": "GPT-5.6 Luna (1M)",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 872000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "gpt-5.5",
+      "label": "GPT-5.5",
+      "backend": "codex",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "contextWindow": 272000,
+      "fastTier": "priority"
+    },
+    {
+      "id": "agy/gemini-4-argon",
+      "label": "Gemini 4 Argon",
+      "backend": "agy",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    {
+      "id": "agy/gemini-3.8-flash",
+      "label": "Gemini 3.8 Flash",
+      "backend": "agy",
+      "defaultEffort": "medium",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    {
+      "id": "claude-opus-5-5[1m]",
+      "label": "Claude Opus 5.5",
+      "backend": "claude",
+      "effort": "xhigh",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000
+    },
+    {
+      "id": "claude-fable-5-1[1m]",
+      "label": "Claude Fable 5.1",
+      "backend": "claude",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000
+    },
+    {
+      "id": "claude-fable-5-1",
+      "label": "Claude Fable 5.1",
+      "backend": "claude",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000
+    },
+    {
+      "id": "claude-opus-4-6",
+      "label": "Claude Opus 4.6",
+      "backend": "claude",
+      "effort": "high",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "contextWindow": 200000
+    },
+    {
+      "id": "claude-sonnet-4-6",
+      "label": "Claude Sonnet 4.6",
+      "backend": "claude",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "contextWindow": 200000
+    },
+    {
+      "id": "claude-haiku-4-5-20251001",
+      "label": "Claude Haiku 4.5",
+      "backend": "claude",
+      "effortLevels": [],
+      "contextWindow": 200000
+    },
+    {
+      "id": "claude-opus-5",
+      "label": "Claude Opus 5",
+      "backend": "claude",
+      "effort": "xhigh",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 200000
+    }
+  ]
+}

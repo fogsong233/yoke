@@ -1,5 +1,5 @@
 // Record a snap fixture against the real backend: runs the fixture's steps
-// (service/tests/snap/<backend>/<name>.ts) and writes the raw SDK frames,
+// (node/tests/snap/<backend>/<name>.ts) and writes the raw SDK frames,
 // interleaved with step markers, to <name>.jsonl next to it.
 //
 // Usage: npm run capture -- <claude|codex|cursor|agy|qoder> <name...>
@@ -24,16 +24,12 @@ import {
   RECORD_EFFORT,
   panelTools,
   tapeTrim,
-} from "../service/tests/snap/fixture.ts";
-import {
-  AppServerClient,
-  spawnAppServer,
-  type Transport,
-} from "../service/src/node/session/codex-rpc.ts";
-import { codexBinary } from "../service/src/node/platform/executables.ts";
+} from "../node/tests/snap/fixture.ts";
+import { AppServerClient, spawnAppServer, type Transport } from "../node/src/session/codex-rpc.ts";
+import { codexBinary } from "../node/src/platform/executables.ts";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const SNAP = path.join(ROOT, "service", "tests", "snap");
+const SNAP = path.join(ROOT, "node", "tests", "snap");
 const PAUSE_MS = 30_000;
 const MAX_PER_RUN = 4;
 // A request can hang ~2 min before the CLI times it out and retries.
@@ -485,8 +481,8 @@ async function cursorDriver(
   extra: Record<string, unknown> = {},
 ): Promise<Driver> {
   const { Agent, Cursor } = await import("@cursor/sdk");
-  const { AGENT_DEFAULTS } = await import("../service/src/node/session/cursor.ts");
-  const { cursorModel } = await import("../service/src/config/presets.ts");
+  const { AGENT_DEFAULTS } = await import("../node/src/session/cursor.ts");
+  const { cursorModel } = await import("agent-team-wire/presets");
   type SDKAgent = import("@cursor/sdk").SDKAgent;
   type Run = import("@cursor/sdk").Run;
   type SDKCustomTool = import("@cursor/sdk").SDKCustomTool;
@@ -670,10 +666,10 @@ function agyFrame(m: unknown): unknown {
 // requests the replayed session must write: every line both ways, and what
 // its timers and panel tasks did (the replay calls it at these marks).
 async function agyDriver(tape: Tape, model: string, fixture: Fixture): Promise<Driver> {
-  const { AgySession } = await import("../service/src/node/session/agy.ts");
-  const { agyBinary } = await import("../service/src/node/platform/executables.ts");
-  const { spawnAgy } = await import("../service/src/node/session/acp.ts");
-  const { findSubagentConversation } = await import("../service/src/node/session/agy-store.ts");
+  const { AgySession } = await import("../node/src/session/agy.ts");
+  const { agyBinary } = await import("../node/src/platform/executables.ts");
+  const { spawnAgy } = await import("../node/src/session/acp.ts");
+  const { findSubagentConversation } = await import("../node/src/session/agy-store.ts");
   const version = `agy ${execFileSync(agyBinary(), ["--version"], { encoding: "utf-8" }).trim()}`;
   let lastAt = Date.now();
   let results = 0;
@@ -876,7 +872,7 @@ function materialize(backend: Backend, files: Fixture["files"]): void {
 }
 
 async function qoderDriver(tape: Tape, model: string, fixture: Fixture): Promise<Driver> {
-  const { QoderSession } = await import("../service/src/node/session/qoder.ts");
+  const { QoderSession } = await import("../node/src/session/qoder.ts");
   const session = new QoderSession({ cwd: path.resolve(RECORD_CWD), backend: "qoder", model });
   if (fixture.tools) session.setPanelTools(panelTools(fixture.tools, fixture.instructions));
   session.on("frame", (frame: Record<string, unknown>) => {

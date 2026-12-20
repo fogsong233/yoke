@@ -1,0 +1,57 @@
+import type { BrowserConfig, LiveBrowserConfig, NodeConfig } from "agent-team-wire/config";
+import type { QuotaEntry } from "agent-team-wire/protocol/device";
+import type { Host } from "agent-team-wire/protocol/host";
+import type { RateLimitSnapshot } from "agent-team-wire/protocol/session";
+import type { ShareRef, SharedRead } from "agent-team-wire/protocol/shares";
+import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
+import type { SurfacePeerEndpoint } from "../core/browser-peers";
+import type { ShareSearch } from "../core/task-search";
+import type { IceProvider } from "agent-team-wire/transport/signal";
+import type { AppConfig } from "./config/config";
+
+export type LocalExecution = {
+  shares: ShareSearch & {
+    configure(shares: NodeConfig["shares"], connection: AbortSignal): void;
+    read(query: SharedRead): Promise<unknown>;
+    endpoint(
+      ref: ShareRef,
+      principal: string,
+      connection: AbortSignal,
+      ice: IceProvider,
+    ): TransferEndpoint;
+  };
+  endpoint: (cwd: string, id?: string, principal?: string) => TransferEndpoint;
+  host(id: string, label: string): Host;
+  models: { refresh(): Promise<unknown>; close(): void };
+  quota: {
+    readonly entries: QuotaEntry[];
+    noteCodex(limits: RateLimitSnapshot): void;
+    refreshIfStale(): void;
+    invalidate(): void;
+  };
+  browser: {
+    init(config: BrowserConfig | null): Promise<void>;
+    apply(config: BrowserConfig | null): Promise<void>;
+    close(): void;
+  };
+  openSurface(
+    hostId: string,
+    config: LiveBrowserConfig,
+    publish: (message: Record<string, unknown>) => void,
+    failed: () => void,
+  ): {
+    signal: SurfacePeerEndpoint["pool"];
+    announce(): void;
+    close(): void;
+    handle(message: unknown): Promise<unknown> | void;
+  };
+};
+
+export type LocalExecutionFactory = (context: {
+  baseDir: string;
+  scope: AbortSignal;
+  ice: IceProvider;
+  config: () => AppConfig;
+  modelsChanged: () => void;
+  hasLocalAgents: (backend: "agy" | "qoder") => boolean;
+}) => LocalExecution;

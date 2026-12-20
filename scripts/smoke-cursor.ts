@@ -6,8 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import type { StreamEvent } from "../service/src/protocol/session.ts";
-import { CursorSession } from "../service/src/node/session/cursor.ts";
+import type { StreamEvent } from "agent-team-wire/protocol/session";
+import { CursorSession } from "../node/src/session/cursor.ts";
 
 const [model, effort] = process.argv.slice(2);
 if (!model?.startsWith("cursor/")) {

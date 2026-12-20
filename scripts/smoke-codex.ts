@@ -3,9 +3,9 @@
 // Usage: npm run smoke:codex -- <slug> [effort]
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import type { StreamEvent } from "../service/src/protocol/session.ts";
-import { CodexSession } from "../service/src/node/session/codex.ts";
-import { codexBinary } from "../service/src/node/platform/executables.ts";
+import type { StreamEvent } from "agent-team-wire/protocol/session";
+import { CodexSession } from "../node/src/session/codex.ts";
+import { codexBinary } from "../node/src/platform/executables.ts";
 
 const [slug, effort] = process.argv.slice(2);
 if (!slug) {

@@ -7,8 +7,8 @@ export default tseslint.config(
     ignores: [
       "node_modules/",
       "**/dist/",
-      "android/.gradle*/",
-      "android/app/build/",
+      "frontend/android/.gradle*/",
+      "frontend/android/app/build/",
       "**/node_modules/",
       "uploads/",
       ".agent-team/",
@@ -29,7 +29,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["webview/**/*.{ts,tsx}"],
+    files: ["frontend/webview/**/*.{ts,tsx}"],
     plugins: { "react-hooks": reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,

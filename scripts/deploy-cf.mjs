@@ -53,7 +53,7 @@ function deploy(args) {
     "Pushed",
     tag,
     "for",
-    head + ". Check the deploy cloudflare workflow in GitHub Actions for completion.",
+    head + ". Check .github/workflows/cloudflare.yml in GitHub Actions for completion.",
   );
 }
 

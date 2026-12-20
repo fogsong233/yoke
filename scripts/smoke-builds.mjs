@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
@@ -14,6 +22,7 @@ const password = token();
 const secret = token();
 const center = join(root, "server");
 const device = join(root, "node");
+const combined = join(root, "combined");
 
 function launch(entry, dir) {
   const env = {
@@ -37,7 +46,43 @@ function launch(entry, dir) {
   return child;
 }
 
+async function originOf(server) {
+  let output = "";
+  for await (const data of server.stdout.iterator({ destroyOnReturn: false })) {
+    output += data;
+    const origin = output.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+    if (origin) {
+      server.stdout.resume();
+      return origin;
+    }
+  }
+  throw Error("Center did not start");
+}
+
+async function verifyWebview(origin, webview) {
+  const response = await fetch(origin + "/login", {
+    method: "POST",
+    body: new URLSearchParams({ username: "probe", password }),
+    redirect: "manual",
+  });
+  const cookie = response.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(cookie, "Login failed");
+  const page = await fetch(origin, { headers: { cookie }, redirect: "manual" });
+  assert.equal(page.status, 200);
+  assert.equal(await page.text(), readFileSync(join(webview, "index.html"), "utf8"));
+  return cookie;
+}
+
 async function verify() {
+  for (const file of [
+    "dist/history-worker.js",
+    "dist/node/node.js",
+    "dist/node/history-worker.js",
+    "dist/node/package.json",
+    "dist/node/package-lock.json",
+    "dist/node/skills/browser-control/SKILL.md",
+  ])
+    accessSync(resolve(file));
   mkdirSync(center);
   for (const file of ["package.json", "server.js", "history-worker.js", "webview"])
     cpSync(resolve("dist/server", file), join(center, file), { recursive: true });
@@ -60,26 +105,8 @@ async function verify() {
     ].join("\n"),
     { mode: 0o600 },
   );
-  const server = launch(join(center, "server.js"), center);
-  let origin;
-  let output = "";
-  for await (const data of server.stdout.iterator({ destroyOnReturn: false })) {
-    output += data;
-    origin = output.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
-    if (origin) break;
-  }
-  server.stdout.resume();
-  assert.ok(origin, "Standalone center did not start");
-  const response = await fetch(origin + "/login", {
-    method: "POST",
-    body: new URLSearchParams({ username: "probe", password }),
-    redirect: "manual",
-  });
-  const cookie = response.headers.get("set-cookie")?.split(";")[0];
-  assert.ok(cookie, "Login failed");
-  const page = await fetch(origin, { headers: { cookie }, redirect: "manual" });
-  assert.equal(page.status, 200);
-  assert.equal(await page.text(), readFileSync(join(center, "webview", "index.html"), "utf8"));
+  const origin = await originOf(launch(join(center, "server.js"), center));
+  const cookie = await verifyWebview(origin, join(center, "webview"));
   const url = origin.replace("http:", "ws:");
   writeFileSync(
     join(device, "config.toml"),
@@ -119,6 +146,18 @@ async function verify() {
   } finally {
     ws.terminate();
   }
+
+  mkdirSync(combined);
+  const config = readFileSync(join(center, "config.toml"), "utf8");
+  writeFileSync(
+    join(combined, "config.toml"),
+    config.replace("[node]\nenabled=false", "[node]\nenabled=true"),
+    {
+      mode: 0o600,
+    },
+  );
+  const local = await originOf(launch(resolve("dist/server.js"), combined));
+  await verifyWebview(local, resolve("dist/webview"));
 }
 
 let timeout;
@@ -129,7 +168,9 @@ try {
       timeout = setTimeout(() => reject(Error("Build smoke timeout")), 20000);
     }),
   ]);
-  console.log("Standalone center served the built UI and accepted the portable node.");
+  console.log(
+    "Combined and standalone centers served the built UI. The standalone center accepted the portable node.",
+  );
 } finally {
   clearTimeout(timeout);
   for (const child of children.reverse()) {
