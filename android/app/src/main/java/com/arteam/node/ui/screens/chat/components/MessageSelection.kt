@@ -43,8 +43,14 @@ internal fun MessageSelection(
     val clipboard = remember(system) { SelectionClipboard(system) }
     val quote by rememberUpdatedState(onQuote)
     val copyAll by rememberUpdatedState(onCopyAll)
-    val toolbar = remember(view, clipboard) {
-        MessageToolbar(view, { copy -> clipboard.quote(copy, quote) }, { copyAll() })
+    val focus = LocalFocusManager.current
+    val toolbar = remember(view, clipboard, focus) {
+        MessageToolbar(view, { copy -> clipboard.quote(copy, quote) }) {
+            // Copy all bypasses SelectionContainer's copy action. Release its handles too,
+            // otherwise a feedback recomposition opens the floating toolbar again.
+            focus.clearFocus()
+            copyAll()
+        }
     }
     DisposableEffect(toolbar) { onDispose { toolbar.hide() } }
     CompositionLocalProvider(LocalClipboardManager provides clipboard, LocalTextToolbar provides toolbar) {

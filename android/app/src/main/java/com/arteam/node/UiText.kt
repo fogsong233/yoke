@@ -316,10 +316,20 @@ internal object UiText {
     fun tap_to_load(p0: Any?) = if (chinese) "${p0} · 点按加载" else "${p0} · tap to load"
     fun n_chars(p0: Any?) = if (chinese) "\n…（${p0} 个字符）" else "\n… (${p0} chars)"
     fun thinking_label(p0: Any?) = if (chinese) "${p0} 条思考" else "${p0} thinking"
-    fun tool_s(p0: Any?) = if (chinese) "${p0} 次工具调用" else "${p0} tool(s)"
+    private fun count(n: Int, unit: String) = if (n == 1) "1 $unit" else "$n $unit" + "s"
+    fun toolCalls(n: Int) = if (chinese) "$n 次工具调用" else count(n, "tool call")
+    fun results(n: Int) = if (chinese) "$n 个结果" else count(n, "result")
+    fun errors(n: Int) = if (chinese) "$n 个错误" else count(n, "error")
+    fun otherEvents(n: Int) = if (chinese) "$n 个其他事件" else "$n other"
+    fun characters(n: Int) = when {
+        n > 1000 -> Math.round(n / 1000.0).toString() + if (chinese) " 千字符" else "k chars"
+        chinese -> "$n 个字符"
+        else -> count(n, "char")
+    }
+    fun tools(n: Int) = if (chinese) "$n 次工具调用" else count(n, "tool")
     fun text(p0: Any?) = if (chinese) "${p0} 段文字" else "${p0} text"
-    fun subagent_s(p0: Any?) = if (chinese) "${p0} 个子智能体" else "${p0} subagent(s)"
-    fun event_s(p0: Any?) = if (chinese) "${p0} 个事件" else "${p0} event(s)"
+    fun subagents(n: Int) = if (chinese) "$n 个子智能体" else count(n, "subagent")
+    fun events(n: Int) = if (chinese) "$n 个事件" else count(n, "event")
     fun k_tokens_tools(p0: Any?, p1: Any?) = if (chinese) "${p0} 千词元 · ${p1} 次工具调用" else "${p0}k tokens · ${p1} tools"
     fun using(p0: Any?) = if (chinese) "正在使用 ${p0}" else "using ${p0}"
     val less get() = if (chinese) "收起" else "Less"

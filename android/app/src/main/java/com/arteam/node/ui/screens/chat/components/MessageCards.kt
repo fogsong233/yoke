@@ -1509,12 +1509,12 @@ private fun SubAgentItem(
             val nestedN = TimelineEngine.foldSubagents(allInner).size
             listOfNotNull(
                 if (thinkN > 0) UiText.thinking_label(thinkN) else null,
-                if (toolN > 0) UiText.tool_s(toolN) else null,
+                if (toolN > 0) UiText.tools(toolN) else null,
                 if (textN > 0) UiText.text(textN) else null,
-                if (nestedN > 0) UiText.subagent_s(nestedN) else null,
+                if (nestedN > 0) UiText.subagents(nestedN) else null,
             ).joinToString(" · ")
         } else if (totalCount > 0) {
-            UiText.event_s(totalCount)
+            UiText.events(totalCount)
         } else {
             ""
         }
