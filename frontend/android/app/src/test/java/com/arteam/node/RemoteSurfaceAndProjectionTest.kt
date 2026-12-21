@@ -196,7 +196,7 @@ class RemoteSurfaceAndProjectionTest {
             remote.confirm(promptToken.get(), true)
             assertNull(grantError)
             val granted = requireNotNull(leases.current())
-            assertEquals("Remaining TTL must deduct pre-display + user wait time", 50L, granted.deadline - elapsedMs)
+            assertEquals("Remaining TTL must deduct pre-display + user wait time", 50L, requireNotNull(granted.deadline) - elapsedMs)
 
             val input = json(
                 "hostId" to "android-1", "surfaceId" to SCREEN_ID, "leaseId" to "lease-short",

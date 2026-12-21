@@ -5,32 +5,37 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
-internal data class ToolScope(val permit: LeasePermit?, val active: () -> Boolean)
-
-internal data class AndroidSnapshot(val tree: JSONObject, val frame: ScreenFrame? = null)
+internal data class ToolScope(val turn: AiControlTurn?, val active: () -> Boolean)
 
 internal interface ComputerUse {
-    fun snapshot(screenshot: Boolean, allowed: () -> Boolean): CompletableFuture<AndroidSnapshot>
-    fun act(permit: LeasePermit, action: ScreenAction, allowed: () -> Boolean): CompletableFuture<Boolean>
+    fun snapshot(options: AndroidSnapshotOptions, call: AiControlCall): CompletableFuture<AndroidSnapshot>
+    fun act(action: ScreenAction, call: AiControlCall): CompletableFuture<Boolean>
+    fun listApps(query: String?, call: AiControlCall): CompletableFuture<JSONObject>
+    fun launchApp(packageName: String?, appName: String?, call: AiControlCall): CompletableFuture<JSONObject>
 }
 
 internal class LocalMcpServer(
     private val driver: ComputerUse,
     private val documents: ScopedDocuments,
     private val scope: ToolScope,
-    private val callTimeoutMs: Long = 4_000,
+    private val callTimeoutMs: Long = 100_000,
     private val panel: PanelGrant? = null,
     private val uploads: Map<String, File> = emptyMap(),
     private val shell: AndroidShell? = null,
-    private val liveLease: ((LeasePermit) -> Boolean)? = null,
+    private val control: AiToolAccess? = null,
 ) : Closeable {
-    private val listener = LoopbackListener(4, ::handle)
+    private val listener = LoopbackListener(8, ::handle)
+    private val closed = AtomicBoolean()
+    private val inFlight = ConcurrentHashMap<Any, AtomicBoolean>()
     private val token = loopbackSecret()
     val endpoint = McpEndpoint("http://${listener.address}/mcp", token)
 
@@ -73,7 +78,16 @@ internal class LocalMcpServer(
                 output.http("400 Bad Request")
                 return
             }
-            val reply = respond(request)
+            socket.soTimeout = 2
+            val reply = respond(request) {
+                try {
+                    input.read() != -1
+                } catch (_: SocketTimeoutException) {
+                    true // No extra bytes, and the peer has not closed the connection.
+                } catch (_: java.io.IOException) {
+                    false
+                }
+            }
             if (reply == null) output.http("202 Accepted")
             else output.http("200 OK", reply.toString().toByteArray(), "Content-Type: application/json\r\n")
         } catch (_: IllegalArgumentException) {
@@ -83,14 +97,17 @@ internal class LocalMcpServer(
         }
     }
 
-    internal fun respond(request: JSONObject): JSONObject? {
+    internal fun respond(request: JSONObject, connected: () -> Boolean = { true }): JSONObject? {
         val id = request.opt("id")
         val method = request.string("method")
         if (request.string("jsonrpc") != "2.0" || method == null ||
             (id != null && id !is Number && id !is String)
         ) return error(null, -32600, "Invalid Request")
-        if (id == null) return null
         val params = request.optJSONObject("params") ?: JSONObject()
+        if (id == null) {
+            if (method == "notifications/cancelled") params.opt("requestId")?.let { inFlight[it]?.set(false) }
+            return null
+        }
         val result = when (method) {
             "initialize" -> json(
                 "protocolVersion" to (params.string("protocolVersion")?.takeIf { it in VERSIONS } ?: VERSIONS.last()),
@@ -99,7 +116,16 @@ internal class LocalMcpServer(
             )
             "ping" -> json()
             "tools/list" -> json("tools" to (panel?.schema ?: TOOLS))
-            "tools/call" -> call(params)
+            "tools/call" -> {
+                val active = AtomicBoolean(true)
+                if (inFlight.putIfAbsent(id, active) != null) return error(id, -32600, "Duplicate active request ID")
+                try {
+                    call(params, { active.get() && !closed.get() && scope.active() }, connected)
+                } finally {
+                    active.set(false)
+                    inFlight.remove(id, active)
+                }
+            }
             "resources/list" -> json("resources" to jsonArray(emptyList()))
             "resources/templates/list" -> json("resourceTemplates" to jsonArray(emptyList()))
             else -> return error(id, -32601, "Method not found")
@@ -107,39 +133,60 @@ internal class LocalMcpServer(
         return json("jsonrpc" to "2.0", "id" to id, "result" to result)
     }
 
-    private fun call(params: JSONObject): JSONObject {
+    private fun call(params: JSONObject, active: () -> Boolean, connected: () -> Boolean): JSONObject {
         val arguments = params.optJSONObject("arguments") ?: json()
         return try {
-            check(scope.active()) { "No active Codex turn" }
+            check(active()) { "No active Codex turn" }
+            val name = params.requiredString("name")
+            fun <T> controlCall(
+                phase: AiControlPhase, afterTip: String? = null, execute: (AiControlCall) -> CompletableFuture<T>,
+            ): T {
+                val intent = arguments.requiredString("intent")
+                val turn = checkNotNull(scope.turn) { "No Android conversation for this tool request" }
+                val access = checkNotNull(control) { "Android Computer Use is unavailable" }
+                return awaitCall(active, connected) {
+                    access.run(turn, AiToolIntent(name, intent.trim(), phase, afterTip), it, execute)
+                }
+            }
             val content = if (panel != null) {
-                listOf(textContent(panel.invoke(params.requiredString("name"), arguments)))
-            } else when (params.string("name")) {
+                listOf(textContent(panel.invoke(name, arguments)))
+            } else when (name) {
                 "android_snapshot" -> {
-                    fun allowed() = liveLease == null || scope.permit?.let { it.holder == LeaseHolder.AI && liveLease.invoke(it) } == true
-                    check(allowed()) { "An AI control lease is required" }
-                    val screenshot = (arguments.opt("screenshot") as? Boolean) == true
-                    val snapshot = awaitCall { active -> driver.snapshot(screenshot) { active() && allowed() } }
-                    check(allowed()) { "AI control lease expired" }
+                    val width = if (arguments.has("maxWidth")) requireNotNull(arguments.integer("maxWidth")
+                        ?.takeIf { it in 1..AndroidSnapshotOptions.MAX_WIDTH }) { "Invalid maxWidth" }.toInt() else 1_280
+                    val options = AndroidSnapshotOptions(
+                        arguments.boolean("screenshot", true), arguments.boolean("includeTree", true),
+                        arguments.boolean("annotate", false), width,
+                    )
+                    val snapshot = controlCall(AiControlPhase.OBSERVING) { driver.snapshot(options, it) }
                     listOfNotNull(
                         textContent(snapshot.tree.toString()),
-                        snapshot.frame?.let {
+                        snapshot.jpeg?.let {
                             json("type" to "image", "mimeType" to "image/jpeg",
-                                "data" to Base64.getEncoder().encodeToString(it.data))
+                                "data" to Base64.getEncoder().encodeToString(it))
                         },
                     )
                 }
                 "android_act" -> {
-                    val permit = requireNotNull(scope.permit) { "This turn has no AI control lease" }
-                    check(permit.holder == LeaseHolder.AI) { "This turn has no AI control lease" }
                     val action = ScreenAction.parse(arguments, human = false)
-                    check(awaitCall { driver.act(permit, action, it) }) {
-                        "Control lease is invalid or Android could not perform the action"
+                    check(controlCall(AiControlPhase.ACTING, arguments.optionalString("afterTip")) { driver.act(action, it) }) {
+                        "Android could not perform the action. Check the current screen and protected controls."
                     }
                     listOf(textContent(json("ok" to true).toString()))
                 }
+                "android_list_apps" -> {
+                    val query = arguments.optionalString("query")
+                    listOf(textContent(controlCall(AiControlPhase.OBSERVING) { driver.listApps(query, it) }.toString()))
+                }
+                "android_launch_app" -> {
+                    val packageName = arguments.optionalString("packageName")
+                    val appName = arguments.optionalString("appName")
+                    require(packageName != null || appName != null) { "Provide packageName or appName" }
+                    listOf(textContent(controlCall(AiControlPhase.ACTING) { driver.launchApp(packageName, appName, it) }.toString()))
+                }
                 "android_shell" -> {
                     val runner = checkNotNull(shell) { "No shell for this session" }
-                    val reply = runner.run(arguments.requiredString("command", 48 * 1024), scope.active)
+                    val reply = runner.run(arguments.requiredString("command", 48 * 1024), active)
                     listOf(textContent(reply.toString()))
                 }
                 "android_files_list" -> listOf(textContent(documents.list(arguments.string("path") ?: "").toString()))
@@ -150,16 +197,20 @@ internal class LocalMcpServer(
                     val path = arguments.requiredString("path", 2_048)
                     val upload = uploads[path]
                     val file = if (upload == null) documents.read(path)
-                        else ScopedDocuments({ upload.parentFile }, scope.active).read(upload.name)
+                        else ScopedDocuments({ upload.parentFile }, active).read(upload.name)
                     listOf(textContent(file.toString()))
                 }
                 else -> throw IllegalArgumentException("Unknown Android tool")
             }
-            check(scope.active()) { "Codex turn has ended" }
+            check(active()) { "Codex turn has ended or the request was cancelled" }
             json("content" to jsonArray(content))
         } catch (error: Exception) {
             if (error is InterruptedException) Thread.currentThread().interrupt()
-            val reason = when (val cause = error.cause ?: error) {
+            var cause: Throwable = error
+            while ((cause is java.util.concurrent.CompletionException || cause is java.util.concurrent.ExecutionException) &&
+                cause.cause != null
+            ) cause = requireNotNull(cause.cause)
+            val reason = when (cause) {
                 is IllegalArgumentException, is IllegalStateException -> cause.message
                 else -> "Android tool request failed"
             }
@@ -167,19 +218,32 @@ internal class LocalMcpServer(
         }
     }
 
-    private fun <T> awaitCall(start: (() -> Boolean) -> CompletableFuture<T>): T {
-        val active = AtomicBoolean(true)
+    private fun <T> awaitCall(
+        requestActive: () -> Boolean, connected: () -> Boolean, start: (() -> Boolean) -> CompletableFuture<T>,
+    ): T {
+        val waiting = AtomicBoolean(true)
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(callTimeoutMs)
-        val pending = start { active.get() && System.nanoTime() - deadline < 0 && scope.active() }
-        return try {
-            pending.get((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+        val pending = start { waiting.get() && System.nanoTime() - deadline < 0 && requestActive() }
+        try {
+            while (true) {
+                check(requestActive() && connected()) { "Android tool request was cancelled" }
+                val remaining = deadline - System.nanoTime()
+                check(remaining > 0) { "Android tool request timed out" }
+                try {
+                    return pending.get(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS)
+                } catch (_: TimeoutException) {
+                    // Observe turn completion, MCP cancellation and transport closure while awaiting phone consent.
+                }
+            }
         } finally {
-            active.set(false)
+            waiting.set(false)
             pending.cancel(false)
         }
     }
 
-    override fun close() = listener.close()
+    override fun close() {
+        if (closed.compareAndSet(false, true)) listener.close()
+    }
 
     companion object {
         private val VERSIONS = listOf("2025-03-26", "2025-06-18", "2025-11-25")
@@ -197,24 +261,51 @@ internal class LocalMcpServer(
 
         private fun property(type: String, description: String) = json("type" to type, "description" to description)
 
+        private fun JSONObject.boolean(name: String, default: Boolean): Boolean =
+            if (!has(name)) default else requireNotNull(opt(name) as? Boolean) { "Invalid $name" }
+
+        private fun JSONObject.optionalString(name: String) = if (has(name)) requiredString(name).trim() else null
+
+        private val intent = property("string", "Short, user-facing purpose shown on the phone. Required.")
         private val path = property("string", "Path relative to the shared storage root or current private project. For uploads, read only the exact path provided this turn.")
         private val TOOLS = jsonArray(listOf(
-            tool("android_snapshot", "Read the current Android accessibility tree. Request an image only when needed.",
-                json("screenshot" to property("boolean", "Capture a single JPEG (triggers on-demand screen share if needed)."))),
-            tool("android_act", "Use the current AI control lease to interact with the Android surface.",
+            tool("android_snapshot", "Observe the Android screen. Image pixels and original screen coordinates are related by image.scaleX and image.scaleY.",
                 json(
-                    "action" to property("string", "click, tap, swipe, type, key, or scroll."),
+                    "intent" to intent,
+                    "screenshot" to property("boolean", "Capture a JPEG. Defaults to true.").put("default", true),
+                    "includeTree" to property("boolean", "Include accessibility nodes. Defaults to true.").put("default", true),
+                    "annotate" to property("boolean", "Draw numbered Set-of-Mark boxes and attach somId to visible targets when both image and tree are enabled.")
+                        .put("default", false),
+                    "maxWidth" to property("integer", "Maximum JPEG width in pixels.").put("minimum", 1)
+                        .put("maximum", AndroidSnapshotOptions.MAX_WIDTH).put("default", 1_280),
+                ), "intent"),
+            tool("android_act", "Interact with the phone using original screen coordinates, or a nodeId from the latest snapshot.",
+                json(
+                    "intent" to intent,
+                    "afterTip" to property("string", "Short expected result shown on the phone after a successful action."),
+                    "action" to property("string", "tap, double_tap, long_press, swipe, drag, scroll, pinch, click, type, key, or wait."),
                     "nodeId" to property("string", "Prefer a nodeId from the latest snapshot for click or type."),
-                    "x" to property("number", "Display X in pixels."),
-                    "y" to property("number", "Display Y in pixels."),
-                    "x1" to property("number", "Swipe start X."), "y1" to property("number", "Swipe start Y."),
-                    "x2" to property("number", "Swipe end X."), "y2" to property("number", "Swipe end Y."),
-                    "durationMs" to property("integer", "Swipe duration in milliseconds."),
+                    "x" to property("number", "Original screen X. For type, tap to focus when nodeId is absent."),
+                    "y" to property("number", "Original screen Y."),
+                    "x1" to property("number", "Swipe or drag start X."), "y1" to property("number", "Swipe or drag start Y."),
+                    "x2" to property("number", "Swipe or drag end X."), "y2" to property("number", "Swipe or drag end Y."),
+                    "durationMs" to property("integer", "Gesture duration, or required wait duration (max 5000 ms)."),
+                    "holdMs" to property("integer", "Drag hold before moving."),
+                    "cx" to property("number", "Pinch center X."), "cy" to property("number", "Pinch center Y."),
+                    "startSpan" to property("number", "Starting distance between the two fingers in screen pixels."),
+                    "endSpan" to property("number", "Ending distance between the two fingers in screen pixels."),
                     "text" to property("string", "Text to enter."),
-                    "key" to property("string", "Android key such as Back, Home, Recents or Enter."),
+                    "clear" to property("boolean", "Replace existing text. Defaults to false."),
+                    "submit" to property("boolean", "Send IME Enter after typing. Defaults to false."),
+                    "key" to property("string", "Home, Back, Recents, Notifications, QuickSettings, Enter, Backspace, or Delete."),
                     "deltaX" to property("number", "Horizontal scroll distance."),
                     "deltaY" to property("number", "Vertical scroll distance."),
-                ), "action"),
+                ), "intent", "action"),
+            tool("android_list_apps", "List up to 80 launchable apps. The optional query matches app names or package names.",
+                json("intent" to intent, "query" to property("string", "Substring to filter by.")), "intent"),
+            tool("android_launch_app", "Open a launchable app and report the foreground package. Supply packageName or an unambiguous appName.",
+                json("intent" to intent, "packageName" to property("string", "Exact Android package."),
+                    "appName" to property("string", "App label or an unambiguous substring.")), "intent"),
             tool("android_shell", "Run /system/bin/sh in the current workspace. Supports python3, edits, network and shell scripts. Returns exitCode and combined output. Timeout 50 seconds.",
                 json("command" to property("string", "Shell script, including here-documents if needed.")), "command"),
             tool("android_files_list", "List files. An empty path lists the shared storage root or the current private project.",

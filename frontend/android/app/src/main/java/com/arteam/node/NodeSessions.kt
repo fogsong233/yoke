@@ -22,12 +22,13 @@ internal class NodeSessions(
     private val message: (NodeMessage) -> Unit,
     private val startRuntime: ((ToolScope, (RpcFrame.Notification) -> Unit, () -> Unit) -> CodexRuntime)? = null,
     private val vpnSocket: ((java.net.InetAddress, Int) -> java.net.Socket)? = null,
+    private val aiControl: AiControlCoordinator? = null,
     accountChanged: (CodexStatus) -> Unit,
 ) : AutoCloseable {
     private data class TurnInput(val workspace: String, val request: String, val text: String)
 
     private class Work(
-        val permit: LeasePermit?,
+        val controlTurn: AiControlTurn?,
         val connected: () -> Boolean,
         val input: TurnInput?,
     ) {
@@ -61,7 +62,7 @@ internal class NodeSessions(
         workspaceId: String,
         requestId: String,
         prompt: String,
-        permit: LeasePermit?,
+        controlTurn: AiControlTurn?,
         connected: () -> Boolean,
         selection: CodexSelection,
         reply: (JSONObject) -> Unit,
@@ -87,7 +88,7 @@ internal class NodeSessions(
         }
         check(accounts.status.login == null) { UiText.finish_or_cancel_codex_sign_in_first }
         val options = accounts.status.catalog.resolve(selection)
-        val work = begin(permit, connected, UiText.starting_codex, input)
+        val work = begin(controlTurn, connected, UiText.starting_codex, input)
         worker.execute {
             try {
                 val (stored, fresh) = store.beginTurn(workspaceId, requestId, prompt)
@@ -99,6 +100,11 @@ internal class NodeSessions(
                 }
                 work.prompt = stored
                 changed(stored)
+                main.post {
+                    if (running === work && work.active.get() && work.connected()) {
+                        work.controlTurn?.let { aiControl?.turnStarted(it) }
+                    }
+                }
                 val hash = MessageDigest.getInstance("SHA-256").digest(workspaceId.toByteArray())
                     .joinToString("") { "%02x".format(it) }
                 val cwd = File(paths.home, "workspaces/$hash")
@@ -120,6 +126,9 @@ internal class NodeSessions(
                     options.effort?.let { put("effort", it) }
                 }).optJSONObject("turn")
                 work.turnId = requireNotNull(turn?.string("id")) { "Codex returned no turn ID" }
+                if (turn?.string("status") in listOf("completed", "interrupted", "failed")) {
+                    event(work, RpcFrame.Notification("turn/completed", json("threadId" to threadId, "turn" to turn)))
+                }
                 main.post { if (running === work) progress(true, UiText.codex_is_working) }
             } catch (error: Exception) {
                 work.accepted.completeExceptionally(error)
@@ -130,9 +139,9 @@ internal class NodeSessions(
         }
     }
 
-    private fun begin(permit: LeasePermit?, connected: () -> Boolean, status: String, input: TurnInput? = null): Work {
+    private fun begin(turn: AiControlTurn?, connected: () -> Boolean, status: String, input: TurnInput): Work {
         check(!closed.get() && running == null) { "A Codex task is already active" }
-        return Work(permit, connected, input).also {
+        return Work(turn, connected, input).also {
             running = it
             progress(true, status)
         }
@@ -161,13 +170,13 @@ internal class NodeSessions(
     private fun open(work: Work, cwd: File): CodexRuntime {
         stopRuntime()
         check(work.active.get() && !closed.get()) { "Task was stopped" }
-        val scope = ToolScope(work.permit) { work.active.get() && work.connected() && !closed.get() }
+        val scope = ToolScope(work.controlTurn) { work.active.get() && work.connected() && !closed.get() }
         val notification: (RpcFrame.Notification) -> Unit = { schedule { event(work, it) } }
         val exited = { schedule { finish(work, "Codex exited before the turn finished") } }
         val current = startRuntime?.invoke(scope, notification, exited) ?: run {
             val proxy = newProxy()
             val mcp = try {
-                LocalMcpServer(driver, documents, scope, shell = AndroidShell(cwd, paths, proxy))
+                LocalMcpServer(driver, documents, scope, shell = AndroidShell(cwd, paths, proxy), control = aiControl)
             } catch (error: Exception) {
                 proxy.close()
                 throw error
@@ -217,6 +226,7 @@ internal class NodeSessions(
         if (work.finished) return
         work.finished = true
         work.active.set(false)
+        main.post { work.controlTurn?.let { aiControl?.turnEnded(it) } }
         try {
             work.prompt?.let { store.finishTurn(it, error)?.let(::changed) }
         } finally {
@@ -253,9 +263,11 @@ internal class NodeSessions(
         }
     }
 
-    fun interrupt() {
+    fun interrupt(session: AiControlSession? = null) {
         val work = running ?: return
+        if (session != null && work.controlTurn?.session != session) return
         work.active.set(false)
+        work.controlTurn?.let { aiControl?.turnEnded(it) }
         runtime.get()?.close()
         schedule { finish(work, "Codex task was stopped") }
     }

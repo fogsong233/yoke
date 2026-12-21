@@ -21,12 +21,16 @@ internal class RemoteNodeSessions(
     private val defaults: () -> CodexSelection,
     private val progress: () -> Unit,
     private val quota: (JSONObject) -> Unit,
+    private val owner: () -> String = { "center" },
+    private val aiControl: AiControlCoordinator? = null,
+    private val revokeLegacy: (LeasePermit) -> Unit = {},
 ) {
     private val sessions = mutableMapOf<String, Entry>()
     private var limits = CodexLimits()
     val busy get() = sessions.values.any { it.running != null }
 
     private inner class Entry(val id: String, val workspace: String?, val state: JSONObject) {
+        val controlSession = AiControlSession(owner(), id, workspace ?: id, remote = true)
         val config = state.getJSONObject("config").apply { remove("providerEnv") }
         val task = config.opt("task") == true
         val usage get() = state.getJSONObject("usage")
@@ -60,7 +64,10 @@ internal class RemoteNodeSessions(
                 require((method == "restore_task") == entry.task && state.optJSONObject("usage") != null) { "Invalid session" }
                 if (id !in sessions) sessions[id] = entry
             }
-            "destroy" -> sessions.remove(id)?.running?.finish(null)
+            "destroy" -> sessions.remove(id)?.let {
+                it.running?.finish(null)
+                closeControl(it)
+            }
             "action" -> {
                 val entry = requireNotNull(sessions[id]) { "No such session" }
                 return action(entry, request.requiredString("action"), request.getJSONArray("args"), reply)
@@ -84,6 +91,7 @@ internal class RemoteNodeSessions(
                 val next = Turn(s)
                 s.turn = number
                 s.running = next
+                aiControl?.turnStarted(next.controlTurn)
                 next.send(text, files)
                 s.publish("runState", "working")
                 progress()
@@ -99,9 +107,15 @@ internal class RemoteNodeSessions(
                     true
                 }
             }
-            "abort" -> { turn?.finish(null); null }
+            "abort" -> {
+                turn?.finish(null)
+                // Center also aborts idle sessions when archiving a workspace.
+                closeControl(s)
+                null
+            }
             "sessionId" -> {
                 check(turn == null)
+                if (s.state.string("sessionId") != value) closeControl(s)
                 s.state.put("sessionId", value as? String ?: JSONObject.NULL)
                 s.context = null
                 null
@@ -131,6 +145,11 @@ internal class RemoteNodeSessions(
         reply(result, null)
     }
 
+    private fun closeControl(entry: Entry) {
+        aiControl?.closeSession(entry.controlSession)
+        entry.workspace?.let(permit)?.let(revokeLegacy)
+    }
+
     private inner class Turn(val entry: Entry) {
         private val worker = Executors.newSingleThreadExecutor()
         private val started = System.currentTimeMillis()
@@ -140,7 +159,7 @@ internal class RemoteNodeSessions(
         private val requestTools = entry.tools
         private val cwd = entry.config.string("cwd").orEmpty()
         private val saved = entry.state.string("sessionId")
-        private val lease = entry.workspace?.let(permit)
+        val controlTurn = AiControlTurn(entry.controlSession, entry.workspace?.let(permit))
         private val fast = entry.config.optBoolean("fast")
         private val fallback = defaults()
         val selection = CodexSelection(entry.config.string("model") ?: fallback.model,
@@ -174,7 +193,7 @@ internal class RemoteNodeSessions(
                     }
                     val input = input(text, files)
                     check(valid())
-                    val server = open(RemoteLaunch(directory, home, ToolScope(lease, ::valid), grant, uploads,
+                    val server = open(RemoteLaunch(directory, home, ToolScope(controlTurn) { valid() && !interrupt }, grant, uploads,
                         { frame -> schedule { notification(frame) } },
                         { schedule { finish(stream("error", "Codex exited before the turn finished")) } }))
                     runtime = server
@@ -255,6 +274,7 @@ internal class RemoteNodeSessions(
         fun interrupt() {
             if (interrupt) return
             interrupt = true
+            aiControl?.turnEnded(controlTurn)
             worker.execute {
                 if (valid()) runCatching {
                     requireNotNull(runtime).request("turn/interrupt", json("threadId" to threadId, "turnId" to requireNotNull(turnId)))
@@ -279,6 +299,7 @@ internal class RemoteNodeSessions(
         fun finish(terminal: JSONObject?) {
             if (!live) return
             live = false
+            aiControl?.turnEnded(controlTurn)
             runtime?.close()
             worker.execute {
                 try {
@@ -315,7 +336,10 @@ internal class RemoteNodeSessions(
     fun disconnect() {
         val old = sessions.values.toList()
         sessions.clear()
-        old.forEach { it.running?.finish(null) }
+        old.forEach {
+            it.running?.finish(null)
+            aiControl?.closeSession(it.controlSession)
+        }
         limits = CodexLimits()
     }
 }

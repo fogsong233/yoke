@@ -18,6 +18,8 @@ internal enum class SurfaceTier(val wire: String, val watchFps: Double, val take
 
 internal data class ScreenBounds(val x: Int, val y: Int, val width: Int, val height: Int) {
     fun wire() = json("x" to x, "y" to y, "w" to width, "h" to height)
+    fun contains(point: ScreenPoint) =
+        point.x >= x && point.x < x + width && point.y >= y && point.y < y + height
 }
 
 internal data class ScreenPoint(val x: Float, val y: Float) {
@@ -44,36 +46,77 @@ internal fun screenSurface(
 
 internal sealed interface ScreenAction {
     data class Click(val nodeId: String?, val point: ScreenPoint?) : ScreenAction
+    data class DoubleTap(val point: ScreenPoint) : ScreenAction
+    data class LongPress(val point: ScreenPoint, val durationMs: Long) : ScreenAction
     data class Swipe(val from: ScreenPoint, val to: ScreenPoint, val durationMs: Long) : ScreenAction
-    data class Text(val nodeId: String?, val text: String) : ScreenAction
-    data class Key(val key: String) : ScreenAction
+    data class Drag(val from: ScreenPoint, val to: ScreenPoint, val holdMs: Long, val durationMs: Long) : ScreenAction
+    data class Pinch(val center: ScreenPoint, val startSpan: Float, val endSpan: Float, val durationMs: Long) : ScreenAction
+    data class Text(
+        val nodeId: String?, val text: String, val point: ScreenPoint? = null,
+        val clear: Boolean = false, val submit: Boolean = false,
+    ) : ScreenAction
+    data class Key(val key: String) : ScreenAction {
+        val navigation get() = key.lowercase(java.util.Locale.ROOT) in NAVIGATION_KEYS
+    }
     data class Scroll(val point: ScreenPoint, val dx: Float, val dy: Float) : ScreenAction
+    data class Wait(val durationMs: Long) : ScreenAction
     data object Move : ScreenAction
 
     companion object {
         fun parse(input: JSONObject, human: Boolean): ScreenAction {
             val type = input.requiredString(if (human) "type" else "action")
-            fun point(x: String = "x", y: String = "y") = ScreenPoint(
-                requireNotNull(input.number(x)) { "Invalid $x" }.toFloat(),
-                requireNotNull(input.number(y)) { "Invalid $y" }.toFloat(),
-            )
-            val nodeId = if (human) null else input.string("nodeId")
+            fun number(name: String) = requireNotNull(input.number(name)?.toFloat()?.takeIf(Float::isFinite)) {
+                "Invalid $name"
+            }
+            fun point(x: String = "x", y: String = "y") = ScreenPoint(number(x), number(y))
+            fun time(name: String = "durationMs", default: Long? = null, min: Long = 1, max: Long = 2_000): Long {
+                val value = if (input.has(name)) input.integer(name) else default
+                return requireNotNull(value?.takeIf { it >= 0 }) { "Invalid $name" }.coerceIn(min, max)
+            }
+            fun flag(name: String): Boolean = if (!input.has(name)) false else
+                requireNotNull(input.opt(name) as? Boolean) { "Invalid $name" }
+            val nodeId = if (!human && input.has("nodeId")) input.requiredString("nodeId") else null
+            if (human) require(type in HUMAN_ACTIONS) { "Unsupported screen action" }
             return when (type) {
                 "click", "tap" -> {
                     require(input.string("button") in listOf(null, "left")) { "Unsupported mouse button" }
-                    Click(nodeId, if (input.has("x") || nodeId == null) point() else null)
+                    if (human || type == "tap") Click(null, point())
+                    else Click(requireNotNull(nodeId) { "click requires nodeId. For screen coordinates use tap." }, null)
                 }
-                "swipe" -> Swipe(point("x1", "y1"), point("x2", "y2"),
-                    (input.integer("durationMs") ?: 300).coerceIn(1, 2_000))
-                "text", "type" -> Text(nodeId, requireNotNull(input.string("text")?.takeIf { it.length <= 16_384 }) { "Invalid text" })
-                "key" -> Key(input.requiredString("key"))
+                "double_tap" -> DoubleTap(point())
+                "long_press" -> LongPress(point(), time(default = 700, min = 500))
+                "swipe" -> Swipe(point("x1", "y1"), point("x2", "y2"), time(default = 300))
+                "drag" -> Drag(point("x1", "y1"), point("x2", "y2"),
+                    time("holdMs", default = 600, min = 0), time(default = 400))
+                "pinch" -> {
+                    val start = number("startSpan")
+                    val end = number("endSpan")
+                    require(start > 0 && end > 0) { "Pinch spans must be positive" }
+                    Pinch(point("cx", "cy"), start, end, time(default = 350))
+                }
+                "text", "type" -> Text(
+                    nodeId, requireNotNull(input.string("text")?.takeIf { it.length <= 16_384 }) { "Invalid text" },
+                    if (!human && nodeId == null && (input.has("x") || input.has("y"))) point() else null,
+                    !human && flag("clear"), !human && flag("submit"),
+                )
+                "key" -> Key(input.requiredString("key").also {
+                    require(human || it.lowercase(java.util.Locale.ROOT) in NAVIGATION_KEYS + EDIT_KEYS) {
+                        "Unsupported Android key"
+                    }
+                })
                 "nav" -> Key(input.requiredString("action"))
-                "scroll" -> Scroll(point(), requireNotNull(input.number("deltaX")).toFloat(),
-                    requireNotNull(input.number("deltaY")).toFloat())
+                "scroll" -> Scroll(point(), number("deltaX"), number("deltaY"))
+                "wait" -> Wait(time(min = 0, max = 5_000))
                 "move" -> Move
                 else -> throw IllegalArgumentException("Unsupported screen action")
             }
         }
+
+        private val NAVIGATION_KEYS = setOf(
+            "home", "back", "escape", "browserback", "recents", "appswitch", "notifications", "quicksettings",
+        )
+        private val EDIT_KEYS = setOf("enter", "backspace", "delete")
+        private val HUMAN_ACTIONS = setOf("click", "tap", "swipe", "text", "type", "key", "nav", "scroll", "move")
     }
 }
 

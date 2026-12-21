@@ -5,6 +5,16 @@ import java.util.Locale
 /** Local UI copy only. Keep wire values, user content and server messages unchanged. */
 internal object UiText {
     val chinese get() = Locale.getDefault().language == "zh"
+    val ai_control_scope get() = if (chinese) "AI 控屏默认授权" else "Default AI control permission"
+    val ai_control_confirm_each_time get() = if (chinese) "每次请求先在手机上确认，默认选中此范围。"
+        else "Review requests on the phone with this scope selected."
+    val ai_control_automatic get() = if (chinese) "手机已解锁且急停可用时自动允许 AI 看屏与操作。"
+        else "Allow AI to view and act when the phone is unlocked and the Stop control is available."
+    fun aiScope(scope: AiControlScope) = when (scope) {
+        AiControlScope.THIS_TURN -> if (chinese) "本回合" else "This turn"
+        AiControlScope.THIS_SESSION -> if (chinese) "本会话" else "This session"
+        AiControlScope.ALWAYS_ALLOW -> if (chinese) "以后默认允许" else "Always allow"
+    }
     val plugin_view get() = if (chinese) "视图" else "View"
     val plugin_chat get() = if (chinese) "对话" else "Chat"
     val plugin_loading get() = if (chinese) "正在加载视图…" else "Loading view…"

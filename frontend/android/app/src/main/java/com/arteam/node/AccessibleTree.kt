@@ -14,6 +14,8 @@ internal data class AccessibleNode(
     val visible: Boolean,
     val password: Boolean,
     val bounds: ScreenBounds,
+    val longClickable: Boolean = false,
+    val scrollable: Boolean = false,
 ) {
     fun wire() = json(
         "nodeId" to nodeId,
@@ -22,6 +24,8 @@ internal data class AccessibleNode(
         "className" to className?.take(120),
         "clickable" to clickable,
         "editable" to editable,
+        "longClickable" to longClickable,
+        "scrollable" to scrollable,
         "enabled" to enabled,
         "bounds" to bounds.wire(),
     )

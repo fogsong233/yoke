@@ -81,6 +81,13 @@ internal class NodeStore(context: Context, name: String = "node.db") :
         transaction { setSetting(it, "trust_center_control", enabled.toString()) }
     }
 
+    fun aiControlScope(): AiControlScope =
+        AiControlScope.parse(setting(readableDatabase, "ai_control_scope")) ?: AiControlScope.THIS_TURN
+
+    fun setAiControlScope(scope: AiControlScope) {
+        transaction { setSetting(it, "ai_control_scope", scope.name) }
+    }
+
     fun shareSystemAudio(): Boolean = setting(writableDatabase, "share_system_audio") == "true"
 
     fun setShareSystemAudio(enabled: Boolean) {

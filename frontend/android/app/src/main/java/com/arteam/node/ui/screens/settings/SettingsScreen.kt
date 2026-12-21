@@ -104,6 +104,7 @@ import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -201,6 +202,7 @@ internal fun SettingsRootScreen(
     onSaveModel: (CodexSelection) -> Unit,
     onSaveCenter: (JSONObject) -> Unit,
     onStopProjection: () -> Unit,
+    onAiControlScope: (AiControlScope) -> Unit,
     onToggleTrustControl: (Boolean) -> Unit,
     onToggleShareAudio: (Boolean) -> Unit,
     onAccessibility: () -> Unit,
@@ -250,6 +252,7 @@ internal fun SettingsRootScreen(
                 developerHint = developerHint,
                 onBack = onBack,
                 onStopProjection = onStopProjection,
+                onAiControlScope = onAiControlScope,
                 onToggleTrustControl = onToggleTrustControl,
                 onToggleShareAudio = onToggleShareAudio,
                 onAccessibility = onAccessibility,
@@ -1010,6 +1013,7 @@ private fun PermissionsSettingsPage(
     developerHint: String?,
     onBack: () -> Unit,
     onStopProjection: () -> Unit,
+    onAiControlScope: (AiControlScope) -> Unit,
     onToggleTrustControl: (Boolean) -> Unit,
     onToggleShareAudio: (Boolean) -> Unit,
     onAccessibility: () -> Unit,
@@ -1021,6 +1025,7 @@ private fun PermissionsSettingsPage(
 ) {
     val permissions = state?.permissions
     val audioSupported = Build.VERSION.SDK_INT >= 29
+    var chooseAiScope by remember { mutableStateOf(false) }
     SettingsSubScaffold(UiText.screen_sharing_and_permissions, onBack) {
         if (permissions == null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1043,6 +1048,13 @@ private fun PermissionsSettingsPage(
                 } else null,
                 enabled = false,
                 onClick = {},
+            )
+            SettingsDivider()
+            SettingsNavRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = UiText.ai_control_scope,
+                summary = UiText.aiScope(state.aiControlScope),
+                onClick = { chooseAiScope = true },
             )
             SettingsDivider()
             SettingsSwitchRow(
@@ -1124,6 +1136,31 @@ private fun PermissionsSettingsPage(
                 )
             }
         }
+    }
+    if (chooseAiScope && state != null) {
+        var scope by remember(state.aiControlScope) { mutableStateOf(state.aiControlScope) }
+        AlertDialog(
+            onDismissRequest = { chooseAiScope = false },
+            title = { Text(UiText.ai_control_scope) },
+            text = {
+                Column {
+                    for (choice in AiControlScope.entries) {
+                        Row(Modifier.fillMaxWidth().clickable { scope = choice }, verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = choice == scope, onClick = { scope = choice })
+                            Text(UiText.aiScope(choice))
+                        }
+                    }
+                    Text(if (scope == AiControlScope.ALWAYS_ALLOW) UiText.ai_control_automatic else UiText.ai_control_confirm_each_time)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    chooseAiScope = false
+                    onAiControlScope(scope)
+                }) { Text(UiText.save_changes) }
+            },
+            dismissButton = { TextButton(onClick = { chooseAiScope = false }) { Text(UiText.cancel) } },
+        )
     }
 }
 
