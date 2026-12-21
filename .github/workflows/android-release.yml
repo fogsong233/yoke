@@ -108,7 +108,7 @@ jobs:
       - name: Build ARM64 Python runtime
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld qemu-user-static
+          sudo apt-get install -y clang lld qemu-user-binfmt
           python3 scripts/fetch-python-android.py
       - name: Fetch ARM64 Codex runtime
         run: node scripts/fetch-codex-android.mjs

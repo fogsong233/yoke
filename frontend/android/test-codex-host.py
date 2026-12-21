@@ -70,22 +70,37 @@ class Probe(http.server.BaseHTTPRequestHandler):
 
 
 def run(root, api):
-    qemu = shutil.which("qemu-aarch64-static") or shutil.which("qemu-aarch64")
-    if not qemu:
-        raise SystemExit("qemu-user required")
     host = "libcodexmode_host.so"
     with zipfile.ZipFile(sys.argv[1]) as apk:
         for name in ("libcodex.so", host):
             with apk.open("lib/arm64-v8a/" + name) as src, (root / name).open("wb") as dst:
                 shutil.copyfileobj(src, dst)
-    # QEMU user-mode needs a trampoline for child execve on hosts without binfmt_misc.
-    host_err = root / "host.stderr"
-    (root / host).rename(root / "host.arm64")
-    (root / host).write_text(
-        f'#!/bin/sh\nexec {shlex.quote(qemu)} {shlex.quote(str(root / "host.arm64"))} "$@" 2>>{shlex.quote(str(host_err))}\n'
-    )
     (root / host).chmod(0o700)
     (root / "libcodex.so").chmod(0o700)
+    direct = False
+    try:
+        direct = subprocess.run(
+            [root / "libcodex.so", "--version"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        ).returncode == 0
+    except OSError:
+        direct = False
+    host_err = root / "host.stderr"
+    if direct:
+        prefix = []
+    else:
+        qemu = shutil.which("qemu-aarch64-static") or shutil.which("qemu-aarch64")
+        if not qemu:
+            raise SystemExit("qemu-user required")
+        # QEMU user-mode needs a trampoline for child execve on hosts without binfmt_misc.
+        (root / host).rename(root / "host.arm64")
+        (root / host).write_text(
+            f'#!/bin/sh\nexec {shlex.quote(qemu)} {shlex.quote(str(root / "host.arm64"))} "$@" 2>>{shlex.quote(str(host_err))}\n'
+        )
+        (root / host).chmod(0o700)
+        prefix = [qemu]
     (root / "tmp").mkdir()
     url = f"http://127.0.0.1:{api.server_port}"
     api.calls = []
@@ -98,8 +113,8 @@ def run(root, api):
                 f'mcp_servers.android.url="{url}/mcp"', 'mcp_servers.android.required=true',
                 'mcp_servers.android.default_tools_approval_mode="approve"', 'approval_policy="never"',
                 'features.code_mode=false', 'features.code_mode_only=true']
-    cmd = [qemu, root / "libcodex.so", "exec", "--skip-git-repo-check", "--ephemeral",
-           "--disable", "shell_tool", "--disable", "unified_exec", "-m", "gpt-5.4"]
+    cmd = prefix + [root / "libcodex.so", "exec", "--skip-git-repo-check", "--ephemeral",
+                    "--disable", "shell_tool", "--disable", "unified_exec", "-m", "gpt-5.4"]
     for setting in settings:
         cmd.extend(["-c", setting])
     subprocess.run(cmd + ["test"], env=env, cwd=root, timeout=100, stdin=subprocess.DEVNULL, check=True)
