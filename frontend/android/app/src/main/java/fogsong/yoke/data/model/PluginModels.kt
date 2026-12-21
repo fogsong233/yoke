@@ -18,13 +18,20 @@ internal data class PluginWidgetState(
     val revision: Long,
     val tree: JSONObject,
     val preview: Boolean,
+    val hash: String,
+    val webApp: JSONObject? = null,
+    val lastActionId: String? = null,
 ) {
     companion object {
         fun parse(obj: JSONObject?): PluginWidgetState? {
             val id = obj?.optStringOrNull("id") ?: return null
-            val ui = obj.optJSONObject("ui")?.takeIf { it.optString("kind") == "ui" } ?: return null
-            val tree = ui.optJSONObject("tree") ?: return null
-            return PluginWidgetState(id, obj.optLong("revision"), tree, obj.optBoolean("preview"))
+            val ui = obj.optJSONObject("ui") ?: return null
+            val webApp = ui.takeIf { it.optString("kind") == "web_app" }
+            val hash = obj.optString("hash")
+            if (webApp != null && !hash.matches(Regex("[0-9a-f]{64}"))) return null
+            val tree = if (webApp != null) JSONObject() else ui.optJSONObject("tree") ?: return null
+            return PluginWidgetState(id, obj.optLong("revision"), tree, obj.optBoolean("preview"), hash,
+                webApp, obj.optStringOrNull("lastActionId"))
         }
     }
 }
@@ -44,11 +51,16 @@ internal data class PluginWorkspaceState(
     val probes: List<PluginProbe>,
     val approvals: List<JSONObject>,
     val view: PluginWidgetState?,
+    val hash: String? = null,
+    val triggers: List<JSONObject> = emptyList(),
+    val webAssets: JSONObject? = null,
+    val actionReply: JSONObject? = null,
 ) {
     companion object {
         fun parse(obj: JSONObject): PluginWorkspaceState? {
             val id = obj.optStringOrNull("workspaceId") ?: return null
-            val plugin = obj.optJSONObject("summary")?.optJSONObject("plugin")
+            val summary = obj.optJSONObject("summary")
+            val plugin = summary?.optJSONObject("plugin")
             return PluginWorkspaceState(
                 workspaceId = id,
                 commands = plugin?.optJSONArray("commands")?.toObjects { command ->
@@ -58,9 +70,21 @@ internal data class PluginWorkspaceState(
                 probes = plugin?.optJSONArray("probes")?.toObjects(PluginProbe::parse).orEmpty(),
                 approvals = obj.optJSONArray("approvals")?.toObjects { it }.orEmpty(),
                 view = PluginWidgetState.parse(obj.optJSONObject("view")),
+                hash = summary?.optStringOrNull("hash"),
+                triggers = plugin?.optJSONArray("triggerStates")?.toObjects { it }.orEmpty(),
             )
         }
     }
+}
+
+internal fun applyPluginAssets(state: CenterUiState, frame: JSONObject): CenterUiState {
+    val id = frame.optStringOrNull("workspaceId") ?: return state
+    val page = state.pluginStates[id] ?: return state
+    val view = page.view ?: return state
+    val bundle = frame.optJSONObject("bundle") ?: return state
+    if (view.webApp == null || view.id != frame.optString("widgetId") || view.hash != frame.optString("hash"))
+        return state
+    return state.copy(pluginStates = state.pluginStates + (id to page.copy(webAssets = bundle)))
 }
 
 internal fun applyPluginPatch(state: CenterUiState, frame: JSONObject): CenterUiState {

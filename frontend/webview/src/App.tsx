@@ -88,7 +88,20 @@ export function App() {
     <NavigationContext.Provider value={nav}>
       <SurfaceProvider center={server.surfaceCenter}>
         <PluginContext.Provider
-          value={{ workspaceId: connected ? pluginWsId : undefined, send: sendPlugin }}
+          value={{
+            workspaceId: connected && !pluginWs?.archivedAt ? pluginWsId : undefined,
+            send: sendPlugin,
+            webApp: server.pluginWebApp,
+            actionReply: server.pluginActionReply,
+            sendChat: async (text, send) => {
+              if (!pluginWsId || pluginWs?.archivedAt || (send && !connected)) return false;
+              if (send) return server.sendMessage(pluginWsId, text);
+              const composer = controllers.composer;
+              const draft = composer.currentText().trimEnd();
+              composer.setText(draft ? draft + "\n\n" + text : text);
+              return true;
+            },
+          }}
         >
           <WidgetsContext.Provider value={theme.widgets ?? {}}>
             {Root ? (

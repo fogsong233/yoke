@@ -123,6 +123,61 @@ internal fun PluginProbes(state: PluginWorkspaceState, online: Boolean, send: (J
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PluginTriggers(state: PluginWorkspaceState, online: Boolean, send: (JSONObject) -> Boolean) {
+    val hash = state.hash ?: return
+    if (state.triggers.isEmpty()) return
+    val bloom = LocalBloomColors.current
+    var open by remember(state.workspaceId) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        PluginButton(UiText.plugin_triggers + " (${state.triggers.size})", selected = open) { open = !open }
+        if (!open) return@Column
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (trigger in state.triggers) {
+                val id = trigger.optString("id")
+                val enabled = trigger.optBoolean("enabled")
+                val running = trigger.optInt("running")
+                val gate = trigger.optJSONObject("lastGate")
+                val worker = trigger.optJSONObject("lastWorker")
+                fun request(operation: String) {
+                    send(JSONObject().put("type", "plugin_trigger").put("workspaceId", state.workspaceId)
+                        .put("hash", hash).put("triggerId", id).put("operation", operation))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(trigger.optString("label", id), color = bloom.ink, fontWeight = FontWeight.SemiBold)
+                    Text(listOfNotNull(
+                        trigger.optString("type").replace('_', ' '),
+                        if (enabled) UiText.plugin_trigger_on else UiText.plugin_trigger_off,
+                        UiText.plugin_trigger_running.takeIf { running > 0 },
+                        UiText.plugin_trigger_cooldown.takeIf { trigger.optLong("cooldownUntil") > System.currentTimeMillis() },
+                    ).joinToString(" · "), color = bloom.dim, style = MaterialTheme.typography.labelMedium)
+                    if (gate != null) {
+                        val label = if (gate.optBoolean("dryRun")) UiText.plugin_trigger_dry_run else UiText.plugin_trigger_gate
+                        val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(gate.optLong("at")))
+                        Text(listOf(label, UiText.plugin_trigger_outcome(gate.optString("outcome")), time,
+                            gate.optString("summary")).filter { it.isNotBlank() }.joinToString(" · "),
+                            color = bloom.dim, style = MaterialTheme.typography.labelMedium, maxLines = 3)
+                    }
+                    if (worker != null) Text(
+                        UiText.plugin_trigger_worker + " · " + UiText.plugin_trigger_outcome(worker.optString("outcome")),
+                        color = bloom.dim, style = MaterialTheme.typography.labelMedium,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PluginButton(if (enabled) UiText.plugin_trigger_disable else UiText.plugin_trigger_enable, online) {
+                            request(if (enabled) "disable" else "enable")
+                        }
+                        PluginButton(UiText.plugin_trigger_test, online && running == 0) { request("test") }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun PluginApprovals(state: PluginWorkspaceState, online: Boolean, send: (JSONObject) -> Boolean) {
     val bloom = LocalBloomColors.current

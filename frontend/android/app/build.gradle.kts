@@ -161,6 +161,7 @@ tasks.matching { it.name == "testDebugUnitTest" }.configureEach { dependsOn(veri
 android {
     sourceSets.getByName("main").res.srcDir(bloomFontRes)
     sourceSets.getByName("main").res.srcDir(iconResources)
+    sourceSets.getByName("main").assets.srcDir(rootProject.projectDir.resolveSibling("plugin-sandbox"))
     namespace = "fogsong.yoke"
     compileSdk = 34
     buildToolsVersion = "34.0.0"

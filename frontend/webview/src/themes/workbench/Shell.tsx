@@ -1,5 +1,6 @@
 import {
   PluginApprovals,
+  PluginTriggers,
   PluginProbes,
   PluginWorkspace,
   usePluginPresentation,
@@ -544,6 +545,11 @@ export function Shell(props: ThemeProps) {
           ) : activeWs ? (
             <>
               <PluginApprovals
+                state={pluginState}
+                send={server.sendPlugin}
+                online={server.connected}
+              />
+              <PluginTriggers
                 state={pluginState}
                 send={server.sendPlugin}
                 online={server.connected}

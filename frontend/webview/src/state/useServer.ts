@@ -1,6 +1,9 @@
 import {
   pluginState,
+  webAppResponse,
+  widgetActionReply,
   widgetPatch,
+  type WebAppResponse,
   type Widget,
   type WorkspaceView,
 } from "agent-team-wire/protocol/plugin";
@@ -491,6 +494,8 @@ export function useServer() {
   const [pluginsEnabled, setPluginsEnabled] = useState(false);
   const [pluginStates, setPluginStates] = useState<Record<string, z.infer<typeof pluginState>>>({});
   const [pluginChange, setPluginChange] = useState<{ projectId?: string; workspaceId?: string }>();
+  const [pluginWebApp, setPluginWebApp] = useState<WebAppResponse>();
+  const [pluginActionReply, setPluginActionReply] = useState<z.infer<typeof widgetActionReply>>();
   const [accounts, setAccounts] = useState<string[]>([]);
   const [defaultAccount, setDefaultAccountState] = useState<string | null>(null);
   const [hosts, setHosts] = useState<HostInfo[]>([]);
@@ -700,6 +705,17 @@ export function useServer() {
             projectId: typeof msg.projectId === "string" ? msg.projectId : undefined,
             workspaceId: typeof msg.workspaceId === "string" ? msg.workspaceId : undefined,
           });
+          break;
+        }
+        case "plugin_web_app": {
+          const app = webAppResponse.safeParse(msg).data;
+          if (app) setPluginWebApp(app);
+          break;
+        }
+        case "widget_action_reply":
+        case "widget_action_error": {
+          const response = widgetActionReply.safeParse(msg).data;
+          if (response) setPluginActionReply(response);
           break;
         }
         case "widget_patch": {
@@ -1471,6 +1487,8 @@ export function useServer() {
 
   return {
     pluginStates,
+    pluginWebApp,
+    pluginActionReply,
     pluginChange,
     pluginsEnabled,
     sendPlugin: send,

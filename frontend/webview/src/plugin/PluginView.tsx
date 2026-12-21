@@ -4,12 +4,15 @@ import type { z } from "zod";
 import type {
   pluginClientRequest,
   pluginState,
+  widgetActionReply,
   UiNode,
+  WebAppResponse,
   Widget,
 } from "agent-team-wire/protocol/plugin";
 import { MdBlock } from "../chat/markdown";
 import type { Message, Workspace } from "../state/useServer";
 import { ConfirmDialog } from "../workspace/dialogs";
+import { WebAppView } from "./WebAppView";
 import "./plugin.css";
 
 type Request = z.infer<typeof pluginClientRequest>;
@@ -17,7 +20,13 @@ type State = z.infer<typeof pluginState>;
 type Json = z.infer<ReturnType<typeof import("zod").z.json>>;
 type Send = (request: Request) => boolean;
 
-export const PluginContext = createContext<{ workspaceId?: string; send: Send } | null>(null);
+export const PluginContext = createContext<{
+  workspaceId?: string;
+  send: Send;
+  webApp?: WebAppResponse;
+  actionReply?: z.infer<typeof widgetActionReply>;
+  sendChat?: (text: string, send: boolean) => Promise<boolean>;
+} | null>(null);
 
 export function usePluginPresentation(workspace?: Workspace) {
   const binding = workspace?.view;
@@ -156,6 +165,71 @@ export function PluginApprovals({
   );
 }
 
+export function PluginTriggers({
+  state,
+  online,
+  send,
+}: {
+  state?: State;
+  online: boolean;
+  send: Send;
+}) {
+  const triggers = state?.summary.plugin?.triggerStates;
+  const hash = state?.summary.hash;
+  if (!state || !hash || !triggers?.length) return null;
+  return (
+    <details className="plugin-triggers plugin-card">
+      <summary>Triggers ({triggers.length})</summary>
+      {triggers.map((trigger) => {
+        const gate = trigger.lastGate;
+        const worker = trigger.lastWorker;
+        const request = (operation: "enable" | "disable" | "test") =>
+          send({
+            type: "plugin_trigger",
+            workspaceId: state.workspaceId,
+            hash,
+            triggerId: trigger.id,
+            operation,
+          });
+        return (
+          <div key={trigger.id} className="plugin-trigger">
+            <strong>{trigger.label ?? trigger.id}</strong>
+            <span>
+              {trigger.type.replaceAll("_", " ")} · {trigger.enabled ? "Enabled" : "Disabled"}
+              {trigger.running > 0 && " · " + trigger.running + " running"}
+              {!!trigger.cooldownUntil && trigger.cooldownUntil > Date.now() && " · Cooling down"}
+            </span>
+            {gate && (
+              <span>
+                {gate.dryRun ? "Dry run" : "Gate"} · {gate.outcome} ·{" "}
+                {new Date(gate.at).toLocaleString()}
+                {gate.summary && " · " + gate.summary}
+              </span>
+            )}
+            {worker && <span>Worker · {worker.outcome}</span>}
+            <div className="plugin-actions">
+              <button
+                type="button"
+                disabled={!online}
+                onClick={() => request(trigger.enabled ? "disable" : "enable")}
+              >
+                {trigger.enabled ? "Disable" : "Enable"}
+              </button>
+              <button
+                type="button"
+                disabled={!online || trigger.running > 0}
+                onClick={() => request("test")}
+              >
+                Test gate
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </details>
+  );
+}
+
 export function PluginWorkspace({
   state,
   onChat,
@@ -165,6 +239,7 @@ export function PluginWorkspace({
   onChat: () => void;
   messages?: readonly Message[];
 }) {
+  const gateway = useContext(PluginContext);
   const transcript = (
     <section aria-label="Recent conversation" className="plugin-chat-embed">
       {(messages ?? [])
@@ -182,9 +257,23 @@ export function PluginWorkspace({
     </section>
   );
   return (
-    <section className="plugin-workspace-view" aria-label="Workspace view">
+    <section
+      className="plugin-workspace-view"
+      data-web-app={state?.view?.ui.kind === "web_app" ? "" : undefined}
+      aria-label="Workspace view"
+    >
       {state?.view ? (
-        <PluginWidget widget={state.view} chat={transcript} />
+        state.view.ui.kind === "web_app" ? (
+          <WebAppView
+            key={state.view.id}
+            widget={state.view}
+            ui={state.view.ui}
+            gateway={gateway}
+            onChat={onChat}
+          />
+        ) : (
+          <PluginWidget widget={state.view} chat={transcript} />
+        )
       ) : (
         <p role="status">{state ? "View unavailable" : "Loading view…"}</p>
       )}
@@ -219,6 +308,7 @@ export function PluginWidget({ widget, chat }: { widget: Widget; chat?: ReactNod
   const context = useContext(PluginContext);
   const [confirmation, setConfirmation] = useState<{ node: ActionNode; value?: Json }>();
   const actionIds = useRef(new Map<string, string>());
+  if (widget.ui.kind !== "ui") return null;
   const submit = (node: ActionNode, value?: Json, confirmed?: true) => {
     if (!context?.workspaceId || widget.preview) return;
     const key = JSON.stringify([widget.id, widget.revision, node.id, value]);

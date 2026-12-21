@@ -4,6 +4,7 @@ package fogsong.yoke.runtime
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.WorkspaceInfo
 import fogsong.yoke.data.model.PluginWorkspaceState
+import fogsong.yoke.data.model.applyPluginAssets
 import fogsong.yoke.data.model.applyPluginPatch
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -11,6 +12,26 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PluginProtocolTest {
+    @Test fun webAppBundleMustMatchWorkspaceWidgetAndApprovedHash() {
+        val hash = "a".repeat(64)
+        val page = requireNotNull(PluginWorkspaceState.parse(JSONObject("""
+            {"workspaceId":"cockpit","summary":{"hash":"$hash","plugin":{
+              "triggerStates":[{"id":"schedule","enabled":false,"running":0,"type":"cron"}]
+            }},"view":{"id":"view:app","hash":"$hash","revision":0,
+              "ui":{"kind":"web_app","viewId":"app","actions":[]}}}
+        """)))
+        assertEquals(false, page.triggers.single().getBoolean("enabled"))
+        val state = CenterUiState(pluginStates = mapOf("cockpit" to page))
+        val assets = JSONObject("""
+            {"workspaceId":"cockpit","widgetId":"view:app","hash":"wrong","bundle":{
+              "entry":"index.html","assets":{"index.html":"PHA+aGk8L3A+"}
+            }}
+        """)
+        assertEquals(state, applyPluginAssets(state, assets))
+        val updated = applyPluginAssets(state, assets.put("hash", hash))
+        assertEquals("index.html", updated.pluginStates.getValue("cockpit").webAssets?.getString("entry"))
+    }
+
     @Test fun restoresViewAndUpdatesPersistedCardAndPageInPlace() {
         val workspace = requireNotNull(WorkspaceInfo.parse(JSONObject("""
             {"id":"cockpit","view":{"viewId":"ops","mode":"fullscreen"},"messages":[

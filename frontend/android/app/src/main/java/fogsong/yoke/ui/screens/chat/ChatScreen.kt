@@ -35,9 +35,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import fogsong.yoke.ui.screens.chat.components.PluginWidget
+import fogsong.yoke.ui.screens.chat.components.PluginWebView
 import fogsong.yoke.ui.screens.chat.components.PluginMessage
 import fogsong.yoke.ui.screens.chat.components.PluginApprovals
 import fogsong.yoke.ui.screens.chat.components.PluginProbes
+import fogsong.yoke.ui.screens.chat.components.PluginTriggers
 import fogsong.yoke.ui.screens.chat.components.PluginButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -80,6 +82,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -435,19 +438,36 @@ internal fun ChatScreen(
                         PluginProbes(pluginState, state.connected && (host?.connected != false), onPluginRequest)
                     }
                     PluginApprovals(pluginState, state.connected && (host?.connected != false), onPluginRequest)
+                    PluginTriggers(pluginState, state.connected && (host?.connected != false), onPluginRequest)
                 }
                 if (workspace != null && viewMode != null) {
+                    val widget = pluginState?.view
+                    val pluginOnline = state.connected && (host?.connected != false) && !workspace.isArchived
                     Surface(
                         color = bloom.pane, shape = BloomShape(18.dp),
                         modifier = Modifier.fillMaxWidth().weight(if (viewMode == "split") .75f else 1f),
                     ) {
-                        Column(
+                        if (widget?.webApp != null) key(widget.id) {
+                            PluginWebView(
+                                widget, workspace.id, pluginState.webAssets, pluginState.actionReply,
+                                pluginOnline, onPluginRequest,
+                                sendChat = { text, explicit ->
+                                    if (explicit) onSendMessage(workspace, text, emptyList(), null, null)
+                                    else {
+                                        onDraftChange(listOf(latestDraft.trimEnd(), text).filter { it.isNotEmpty() }.joinToString("\n\n"))
+                                        showPluginChat = true
+                                        composerExpanded = true
+                                        true
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                            )
+                        } else Column(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(13.dp).navigationBarsPadding(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val widget = pluginState?.view
                             if (widget == null) Text(if (pluginState == null) UiText.plugin_loading else UiText.plugin_unavailable)
-                            else PluginWidget(widget, workspace.id, state.connected && (host?.connected != false), onPluginRequest) {
+                            else PluginWidget(widget, workspace.id, pluginOnline, onPluginRequest) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     for (entry in allMessages.filter { it.kind != "system" && it.content.isNotBlank() }.takeLast(5)) {
                                         val author = workspace.agents.firstOrNull { it.id == entry.agentId }?.name

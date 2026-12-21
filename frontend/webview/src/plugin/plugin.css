@@ -14,6 +14,28 @@
   padding: clamp(12px, 3vw, 28px);
   background: var(--pane, var(--wb-bg, transparent));
 }
+.plugin-workspace-view[data-web-app] {
+  padding: 0;
+  display: flex;
+}
+.plugin-web-app {
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  flex: 1;
+}
+.plugin-triggers {
+  flex-shrink: 0;
+  max-height: 28vh;
+  overflow: auto;
+  margin: 4px 14px;
+}
+.plugin-trigger {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
 [data-plugin-layout="split"] > .plugin-workspace-view {
   flex: 0 1 44%;
   border-bottom: 1px solid var(--line, var(--wb-border, #8884));

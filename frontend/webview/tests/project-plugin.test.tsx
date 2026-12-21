@@ -1,11 +1,13 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { pluginState, widget, widgetAction } from "agent-team-wire/protocol/plugin";
+import { pluginState, webAppResponse, widget, widgetAction } from "agent-team-wire/protocol/plugin";
 import {
   PluginApprovals,
   PluginContext,
   PluginProbes,
+  PluginTriggers,
   PluginWidget,
+  PluginWorkspace,
   ViewToggle,
 } from "../src/plugin/PluginView";
 
@@ -43,6 +45,68 @@ describe("native project plugins", () => {
       revision: 2,
       nodeId: "run",
       confirmed: true,
+    });
+  });
+
+  it("requests the bound web app and exposes the signed trigger controls", () => {
+    const send = vi.fn<(request: unknown) => boolean>(() => true);
+    const hash = "c".repeat(64);
+    const state = pluginState.parse({
+      type: "plugin_state",
+      workspaceId: "board",
+      summary: {
+        hash,
+        plugin: {
+          id: "ops",
+          version: "1",
+          commands: [],
+          views: [],
+          probes: [],
+          triggerStates: [
+            {
+              id: "check",
+              type: "cron",
+              enabled: true,
+              running: 0,
+              lastGate: { at: 1, dryRun: true, outcome: "skipped" },
+            },
+          ],
+        },
+      },
+      approvals: [],
+      view: {
+        id: "web",
+        hash,
+        revision: 0,
+        ui: { kind: "web_app", viewId: "dashboard", actions: [] },
+      },
+    });
+    const mount = (webApp?: unknown) => (
+      <PluginContext.Provider
+        value={{ workspaceId: "board", send, webApp: webAppResponse.safeParse(webApp).data }}
+      >
+        <PluginWorkspace state={state} onChat={() => {}} />
+        <PluginTriggers state={state} online send={send} />
+      </PluginContext.Provider>
+    );
+    const { rerender } = render(mount());
+    const request = { type: "plugin_web_app", workspaceId: "board", widgetId: "web", hash };
+    expect(send).toHaveBeenCalledWith(request);
+    const bundle = { entry: "index.html", assets: { "index.html": "PHA+aGk8L3A+" } };
+    rerender(mount({ ...request, hash: "d".repeat(64), bundle }));
+    expect(screen.queryByTitle("dashboard")).toBeNull();
+    rerender(mount({ ...request, bundle }));
+    const slot = screen.getByTitle("dashboard");
+    expect(slot.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(slot.getAttribute("srcdoc")).toContain("connect-src 'none'");
+    fireEvent.click(screen.getByText("Triggers (1)"));
+    fireEvent.click(screen.getByRole("button", { name: "Test gate" }));
+    expect(send).toHaveBeenCalledWith({
+      type: "plugin_trigger",
+      workspaceId: "board",
+      hash,
+      triggerId: "check",
+      operation: "test",
     });
   });
 

@@ -1,5 +1,6 @@
 import {
   PluginApprovals,
+  PluginTriggers,
   PluginProbes,
   PluginWorkspace,
   usePluginPresentation,
@@ -1238,6 +1239,11 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
               </div>
 
               <PluginApprovals
+                state={pluginState}
+                send={server.sendPlugin}
+                online={connected && !missingDevice}
+              />
+              <PluginTriggers
                 state={pluginState}
                 send={server.sendPlugin}
                 online={connected && !missingDevice}

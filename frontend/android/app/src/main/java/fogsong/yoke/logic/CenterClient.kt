@@ -506,7 +506,18 @@ internal class CenterClient(
             "plugin_state" -> {
                 val plugin = PluginWorkspaceState.parse(msg) ?: return
                 mutableState.update { cur ->
-                    cur.copy(pluginStates = cur.pluginStates + (plugin.workspaceId to plugin))
+                    val old = cur.pluginStates[plugin.workspaceId]
+                    val restored = if (old?.view?.id == plugin.view?.id && old?.view?.hash == plugin.view?.hash)
+                        plugin.copy(webAssets = old?.webAssets, actionReply = old?.actionReply) else plugin
+                    cur.copy(pluginStates = cur.pluginStates + (plugin.workspaceId to restored))
+                }
+            }
+            "plugin_web_app" -> mutableState.update { fogsong.yoke.data.model.applyPluginAssets(it, msg) }
+            "widget_action_reply", "widget_action_error" -> {
+                val id = msg.optString("workspaceId")
+                mutableState.update { cur ->
+                    val page = cur.pluginStates[id] ?: return@update cur
+                    cur.copy(pluginStates = cur.pluginStates + (id to page.copy(actionReply = msg)))
                 }
             }
             "plugin_changed" -> {
