@@ -17,6 +17,7 @@ import { RemoteHost } from "../core/remote";
 import { BrowserPeers, browserAccess as peerAccess, browserPrincipal } from "../core/browser-peers";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import { sharedDevice } from "../core/files";
+import { installFiles } from "../core/login-brand";
 import { remoteEndpoint } from "../core/workspace/transfer";
 import { binary, resources, type RegisteredNodeEntry, type RegisteredNodesApi } from "./http";
 import { Panel } from "./panel";
@@ -70,13 +71,6 @@ function deny() {
     },
   });
 }
-
-const installFiles = new Set([
-  "/manifest.webmanifest",
-  "/icons/apple-touch-icon.png",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-]);
 
 export default {
   async fetch(request: WorkerRequest, env: Env): Promise<WorkerResponse> {

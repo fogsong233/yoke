@@ -1,13 +1,13 @@
 package com.arteam.node
 
 internal object NodeIpc {
-    const val START = "com.arteam.node.START"
-    const val EMERGENCY_STOP = "com.arteam.node.EMERGENCY_STOP"
-    const val PROJECTION = "com.arteam.node.PROJECTION"
-    const val PROJECTION_DENIED = "com.arteam.node.PROJECTION_DENIED"
-    const val STOP_PROJECTION = "com.arteam.node.STOP_PROJECTION"
-    const val REMOTE_DECISION = "com.arteam.node.REMOTE_DECISION"
-    const val LOGIN_MODE = "com.arteam.node.LOGIN_MODE"
+    const val START = BuildConfig.APPLICATION_ID + ".START"
+    const val EMERGENCY_STOP = BuildConfig.APPLICATION_ID + ".EMERGENCY_STOP"
+    const val PROJECTION = BuildConfig.APPLICATION_ID + ".PROJECTION"
+    const val PROJECTION_DENIED = BuildConfig.APPLICATION_ID + ".PROJECTION_DENIED"
+    const val STOP_PROJECTION = BuildConfig.APPLICATION_ID + ".STOP_PROJECTION"
+    const val REMOTE_DECISION = BuildConfig.APPLICATION_ID + ".REMOTE_DECISION"
+    const val LOGIN_MODE = BuildConfig.APPLICATION_ID + ".LOGIN_MODE"
     const val DESCRIBE = 1
     const val READY = 2
     const val CONNECT = 3

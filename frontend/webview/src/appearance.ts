@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { useServer } from "./state/useServer";
+import { tones } from "./themes/bloom/manifest";
 import { PHONE } from "./viewport/viewport";
 
 export const fonts = {
@@ -115,7 +116,7 @@ function read(): Partial<Preferences> | undefined {
       typeof raw.tone === "number" &&
       Number.isInteger(raw.tone) &&
       raw.tone >= 0 &&
-      raw.tone <= 3
+      raw.tone < tones.length
     )
       prefs.tone = raw.tone;
     if (typeof raw.night === "boolean") prefs.night = raw.night;

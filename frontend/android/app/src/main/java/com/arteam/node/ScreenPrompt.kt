@@ -155,7 +155,7 @@ internal fun ScreenPromptCard(prompt: ScreenPrompt, waiting: Boolean, decide: (B
                 }
                 Text(prompt.title, style = MaterialTheme.typography.headlineSmall)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(prompt.origin.ifBlank { UiText.arteam_local }, style = MaterialTheme.typography.titleSmall,
+                    Text(prompt.origin.ifBlank { UiText.yoke_local }, style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary)
                     prompt.workspace?.let {
                         Text(UiText.workspace(it), style = MaterialTheme.typography.bodySmall,

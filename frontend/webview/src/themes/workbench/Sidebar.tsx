@@ -9,12 +9,14 @@ import {
   type ReactNode,
 } from "react";
 import type { ThemeProps } from "../../appearance";
+import { BRAND_NAME } from "../../core/brand";
 import { workerDevices } from "../../core/conversation";
 import { deviceLabel } from "../../core/device-label";
 import { formatRelative } from "../../format";
 import type { WorkspaceGroup } from "../../sidebar/groups";
 import type { Project, Workspace } from "../../state/useServer";
 import { SurfaceContext } from "../../surface/surface-context";
+import { YokeLogo } from "../../ui/YokeLogo";
 import { agentState, isAgentActive } from "../../workspace/agents";
 import { viewLabels, type SidebarView } from "./ActivityBar";
 import { WbIcon } from "./icons";
@@ -523,6 +525,10 @@ export function Sidebar({
         hidden={!open}
       >
         <aside className="wb-sidebar" aria-label={viewLabels[view]} id="wb-primary-sidebar">
+          <div className="wb-side-brand">
+            <YokeLogo />
+            {BRAND_NAME}
+          </div>
           <header className="wb-side-head">
             {view === "projects" ? (
               <nav className="wb-breadcrumb" aria-label="Project breadcrumb">

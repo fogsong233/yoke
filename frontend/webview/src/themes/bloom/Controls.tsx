@@ -38,19 +38,17 @@ export function BloomOptions() {
     <>
       <div className="bloom-preview">
         <div className="bloom-colors">
-          {tones.map((name, i) => (
+          {tones.map(({ name, swatch }, i) => (
             <button
               key={name}
               aria-label={name}
               aria-pressed={tone === i}
               onClick={(e) => reveal(e, { tone: i })}
             >
-              <span style={{ background: ["#5351dc", "#007865", "#ae3a78", "#aa5411"][i] }}>
-                {tone === i && <BloomIcon name="check" />}
-              </span>
+              <span style={{ background: swatch }}>{tone === i && <BloomIcon name="check" />}</span>
             </button>
           ))}
-          <span>{tones[tone]}</span>
+          <span>{tones[tone].name}</span>
           <button
             aria-label="Reset color to theme default"
             disabled={prefs.tone === undefined}

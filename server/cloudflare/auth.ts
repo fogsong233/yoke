@@ -9,6 +9,7 @@ import type {
 } from "@cloudflare/workers-types";
 import { limitedBody } from "./http";
 import type { BrowserSession } from "../core/browser-peers";
+import { loginBrand, loginHead } from "../core/login-brand";
 
 declare const Response: typeof ResponseClass;
 
@@ -68,14 +69,10 @@ function form(logout: boolean, failed = false) {
     `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>${label} · Agent Team</title>
-<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-<style>
-*{box-sizing:border-box}body{margin:0;display:grid;place-items:center;min-height:100dvh;background:#0d1117;color:#e6edf3;font:16px system-ui}
-form{display:grid;gap:18px;width:min(90vw,360px);background:#161b22;border:1px solid #30363d;border-radius:14px;padding:30px}
-h1{font-size:22px;margin:0}label{display:grid;gap:8px;font-size:14px}input,button{font:16px system-ui;color:inherit;background:#0d1117;border:1px solid #586475;border-radius:8px;padding:10px}button{background:#238636;border:0;color:white;font-weight:600;cursor:pointer}p{color:#ff9898;margin:0}
-</style></head><body>
-<form method="post" action="${action}"><h1>Agent Team</h1>
+<title>${label} · Yoke</title>
+${loginHead}
+</head><body>
+<form method="post" action="${action}">${loginBrand}
 ${failed ? '<p role="alert">Incorrect password. Please try again.</p>' : ""}
 ${logout ? "" : '<label>Panel password<input name="password" type="password" autocomplete="current-password" required autofocus></label>'}
 <button type="submit">${label}</button></form></body></html>`,

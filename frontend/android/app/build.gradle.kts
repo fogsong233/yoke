@@ -166,7 +166,7 @@ android {
     buildToolsVersion = "34.0.0"
 
     defaultConfig {
-        applicationId = "com.arteam.node"
+        applicationId = "fogsong.yoke"
         minSdk = 26
         targetSdk = 34
         versionCode = resolvedVersionCode
@@ -200,6 +200,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 

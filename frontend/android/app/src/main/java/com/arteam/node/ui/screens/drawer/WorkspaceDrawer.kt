@@ -1,5 +1,6 @@
 package com.arteam.node.ui.screens.drawer
 
+import com.arteam.node.R
 import com.arteam.node.UiText
 import com.arteam.node.ui.components.bloomSheetScroll
 import com.arteam.node.ui.components.PendingRemoval
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +82,7 @@ import com.arteam.node.data.model.WorkspaceInfo
 import com.arteam.node.ui.components.BloomActivityGlyph
 import com.arteam.node.ui.components.BloomArtIcon
 import com.arteam.node.ui.components.BloomUsagePanel
+import com.arteam.node.ui.components.YokeLogo
 import com.arteam.node.ui.components.classifyActivityPhase
 import com.arteam.node.ui.screens.chat.components.BloomSheetDragHandle
 import com.arteam.node.ui.screens.chat.components.BloomStartEntryCard
@@ -94,7 +97,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Exact Web Bloom Drawer (`Sidebar.tsx` + `DrawerGroup.tsx` + `drawer.css`):
- * - Clover `mark` button (opens quick Bloom `LookSheet`!), "Workspaces" title, `devices`, `settings`, `close`
+ * - Yoke mark and name, quick appearance, devices, settings and close
  * - Live inline Search bar (`BasicTextField`) + `46dp` `17dp`-radius `--accent` `+` Start button
  * - Live search results right inside the drawer (tap jumps straight to workspace + messageId!)
  * - Conversations (`temporary`), Projects (`view_kanban` mark, Lead + Workers + per-project folded Archived),
@@ -181,7 +184,6 @@ internal fun WorkspaceDrawerSheet(
         shape = BloomShape(topEnd = 28.dp, bottomEnd = 28.dp),
     ) {
         Column(modifier = Modifier.fillMaxHeight().systemBarsPadding()) {
-            // 1. Exact Web Bloom `.sidebar-header`: Clover mark (opens LookSheet!) + "Workspaces" + devices + settings + close
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -194,7 +196,7 @@ internal fun WorkspaceDrawerSheet(
                 val markRotate by animateFloatAsState(
                     targetValue = if (markPressed) 32f else 0f,
                     animationSpec = tween(260, easing = BloomEase),
-                    label = "clover_rot",
+                    label = "brand_rotation",
                 )
                 Box(
                     modifier = Modifier
@@ -203,11 +205,9 @@ internal fun WorkspaceDrawerSheet(
                         .clickable(interactionSource = markInteraction, indication = null) { onOpenAppearance() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    BloomArtIcon(
-                        name = "mark",
-                        size = 34.dp,
-                        tint = bloom.accent,
-                        modifier = Modifier.rotate(markRotate),
+                    YokeLogo(
+                        modifier = Modifier.width(30.dp).height(24.dp).rotate(markRotate),
+                        contentDescription = UiText.appearance,
                     )
                 }
                 Row(
@@ -216,7 +216,7 @@ internal fun WorkspaceDrawerSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = UiText.workspaces,
+                        text = stringResource(R.string.app_name),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.35).sp,

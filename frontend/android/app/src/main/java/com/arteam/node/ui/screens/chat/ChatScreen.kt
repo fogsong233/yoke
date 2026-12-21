@@ -1001,7 +1001,7 @@ private fun BloomChatHeader(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = workspace?.name ?: "Arteam",
+                    text = workspace?.name ?: "Yoke",
                     fontSize = 19.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.35).sp,

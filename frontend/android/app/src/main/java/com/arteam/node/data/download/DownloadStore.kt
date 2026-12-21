@@ -422,7 +422,7 @@ internal class DownloadStore(
         entry.contentUri?.let { return runCatching { Uri.parse(it) }.getOrNull() }
         val file = safeDownloadFile(entry.localPath)?.takeIf { it.isFile } ?: return null
         return runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         }.getOrNull()
     }
 
@@ -603,7 +603,7 @@ internal class DownloadStore(
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Arteam")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Yoke")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = context.contentResolver

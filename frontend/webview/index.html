@@ -18,6 +18,12 @@
       :root[data-theme="bloom"]:not([data-night="1"]):has(#root:empty) {
         background: #f5f5fd;
       }
+      :root[data-theme="bloom"][data-tone="4"][data-night="0"]:has(#root:empty) {
+        background: #f7f7f7;
+      }
+      :root[data-theme="bloom"][data-tone="4"][data-night="1"]:has(#root:empty) {
+        background: #191919;
+      }
       @media (max-width: 768px), (max-height: 500px) {
         :root:not(
             [data-theme="one-dark"],
@@ -26,6 +32,12 @@
             [data-night="1"]
           ):has(#root:empty) {
           background: #f5f5fd;
+        }
+        :root:not([data-theme])[data-tone="4"][data-night="0"]:has(#root:empty) {
+          background: #f7f7f7;
+        }
+        :root:not([data-theme])[data-tone="4"][data-night="1"]:has(#root:empty) {
+          background: #191919;
         }
       }
     </style>
@@ -36,7 +48,7 @@
         const data = document.documentElement.dataset;
         if (typeof prefs?.theme === "string") data.theme = prefs.theme;
         if (prefs) {
-          data.tone = [0, 1, 2, 3].includes(prefs.tone) ? prefs.tone : 0;
+          data.tone = [0, 1, 2, 3, 4].includes(prefs.tone) ? prefs.tone : 0;
           data.night = prefs.night === true ? 1 : 0;
         }
       } catch {}
@@ -47,6 +59,7 @@
     <meta name="apple-mobile-web-app-title" content="__APP_NAME__" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="yoke-icon.svg" />
     <title>__APP_NAME__</title>
   </head>
   <body>

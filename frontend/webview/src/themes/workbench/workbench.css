@@ -254,6 +254,23 @@
   background: var(--bg-chrome);
 }
 
+.wb-root .wb-side-brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 16px;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wb-root .wb-side-brand [data-yoke-logo] {
+  flex: none;
+  width: 20px;
+}
+
 .wb-root .wb-side-head {
   display: flex;
   flex: 0 0 var(--tabbar-h);

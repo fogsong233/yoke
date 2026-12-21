@@ -66,12 +66,19 @@ async function adaptHostName(binary) {
   const replacement = Buffer.from(androidHost);
   if (original.length !== replacement.length) throw new Error("Invalid host name width");
   let count = 0;
-  for (let i = bytes.indexOf(original); i !== -1; i = bytes.indexOf(original, i + original.length)) {
+  for (
+    let i = bytes.indexOf(original);
+    i !== -1;
+    i = bytes.indexOf(original, i + original.length)
+  ) {
     replacement.copy(bytes, i);
     count++;
   }
-  if (count !== 3 || createHash("sha256").update(bytes).digest("hex") !==
-      "ef161da2c75d77c3f2d87938fc56d0ad4814f52db545e2cefe99593bd8a698a7") {
+  if (
+    count !== 3 ||
+    createHash("sha256").update(bytes).digest("hex") !==
+      "ef161da2c75d77c3f2d87938fc56d0ad4814f52db545e2cefe99593bd8a698a7"
+  ) {
     throw new Error("Unexpected Codex ARM64 host lookup layout");
   }
   await writeFile(binary, bytes);
@@ -119,7 +126,10 @@ try {
   try {
     const stagedBinary = join(stage, "libcodex.so");
     const stagedHost = join(stage, androidHost);
-    for (const [name, output] of [["codex", stagedBinary], [host, stagedHost]]) {
+    for (const [name, output] of [
+      ["codex", stagedBinary],
+      [host, stagedHost],
+    ]) {
       await extract(archive, `${binDir}/${name}`, output);
       await verifyExecutable(output);
       await chmod(output, 0o755);

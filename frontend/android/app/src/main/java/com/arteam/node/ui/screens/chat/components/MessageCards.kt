@@ -129,7 +129,7 @@ internal fun StartEmptyStage(
         BloomArtIcon("mark", size = 56.dp, tint = bloom.accent)
         Spacer(Modifier.height(16.dp))
         Text(
-            text = "Arteam",
+            text = "Yoke",
             fontSize = 26.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.4).sp,

@@ -209,7 +209,7 @@ internal class MainActivity : ComponentActivity() {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         CircularProgressIndicator(strokeWidth = 3.dp)
                                         Spacer(Modifier.height(14.dp))
-                                        Text(UiText.starting_arteam, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(UiText.starting_yoke, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
@@ -721,7 +721,7 @@ private fun NativeSetupScreen(
             contentAlignment = Alignment.TopCenter,
         ) {
             Column(modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
-                Text("Arteam", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                Text("Yoke", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     UiText.after_saving_the_app_will_open_directly,

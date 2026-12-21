@@ -3,7 +3,9 @@ package com.arteam.node
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.AdaptiveIconDrawable
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,6 +18,22 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class YokeLogoTest {
+    @Test fun installedIdentityUsesTheLauncherAndPackageScopedIpc() {
+        val app = RuntimeEnvironment.getApplication()
+        val id = BuildConfig.APPLICATION_ID
+        assertTrue(id == "fogsong.yoke" || id == "fogsong.yoke.probe")
+        assertEquals(id, app.packageName)
+        assertEquals("Yoke", app.getString(app.applicationInfo.labelRes))
+        assertTrue(app.getDrawable(app.applicationInfo.icon) is AdaptiveIconDrawable)
+        assertTrue(app.getDrawable(R.mipmap.ic_launcher_round) is AdaptiveIconDrawable)
+        val provider = checkNotNull(app.packageManager.resolveContentProvider("$id.files", 0))
+        assertEquals(id, provider.packageName)
+        assertFalse(provider.exported)
+        assertTrue(provider.grantUriPermissions)
+        assertEquals("$id.START", NodeIpc.START)
+        assertEquals("$id.PROJECTION", NodeIpc.PROJECTION)
+    }
+
     private fun render(id: Int, width: Int, height: Int): Bitmap {
         val drawable = checkNotNull(RuntimeEnvironment.getApplication().getDrawable(id))
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)

@@ -110,7 +110,6 @@ const icons: Record<string, ReactNode> = {
     <path d="M3 4.2a1.2 1.2 0 0 1 1.2-1.2h7.6A1.2 1.2 0 0 1 13 4.2v5.4a1.2 1.2 0 0 1-1.2 1.2H6.4L3.6 13v-2.2H3z" />
   ),
   layers: <path d="M8 2.8l5.5 3-5.5 3-5.5-3zM2.5 8.5L8 11.5l5.5-3" />,
-  brand: <path d="M3.33 13 8 3l4.67 10M5.47 9.47h5.06" />,
   more: <path d="M3.5 8h.1m4.35 0h.1m4.35 0h.1" strokeWidth="2" />,
   trash: <path d="M2.8 4.6h10.4m-7-2h3.6m2.4 2-.8 8.7H4.6l-.8-8.7M6.6 6.6v4.6m2.8-4.6v4.6" />,
 };

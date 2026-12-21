@@ -127,15 +127,15 @@ jobs:
         run: |
           set -euo pipefail
           : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64 in Actions secrets}"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/arteam-release.p12"
-          chmod 600 "$RUNNER_TEMP/arteam-release.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/yoke-release.p12"
+          chmod 600 "$RUNNER_TEMP/yoke-release.p12"
 
       - name: Build signed release APK
         working-directory: frontend/android
         env:
           ANDROID_REQUIRE_CODEX: "true"
           ANDROID_REQUIRE_RELEASE_SIGNING: "true"
-          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/arteam-release.p12
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/yoke-release.p12
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -150,18 +150,21 @@ jobs:
 
       - name: Clean temporary keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/arteam-release.p12"
+        run: rm -f "$RUNNER_TEMP/yoke-release.p12"
 
-      - name: Verify APK signature, alignment, Codex and Python
+      - name: Verify Yoke APK identity, signature, alignment, Codex and Python
         id: package
         run: |
           set -euo pipefail
           SRC="frontend/android/app/build/outputs/apk/release/app-release.apk"
           OUT_DIR="dist-android"
-          APK_NAME="arteam-android-${{ steps.version.outputs.name }}-arm64-v8a.apk"
+          APK_NAME="yoke-android-${{ steps.version.outputs.name }}-arm64-v8a.apk"
           mkdir -p "$OUT_DIR"
           cp "$SRC" "$OUT_DIR/$APK_NAME"
 
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$OUT_DIR/$APK_NAME" > "$RUNNER_TEMP/yoke-apk-badging.txt"
+          grep -q "^package: name='fogsong\.yoke' " "$RUNNER_TEMP/yoke-apk-badging.txt"
+          grep -q "^application-label:'Yoke'$" "$RUNNER_TEMP/yoke-apk-badging.txt"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$OUT_DIR/$APK_NAME"
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -v 4 "$OUT_DIR/$APK_NAME" > /dev/null
 
@@ -186,7 +189,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: arteam-android-${{ steps.version.outputs.name }}
+          name: yoke-android-${{ steps.version.outputs.name }}
           path: dist-android/
           if-no-files-found: error
 
@@ -197,7 +200,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.version.outputs.tag }}"
-          NAME="Arteam Android v${{ steps.version.outputs.name }}"
+          NAME="Yoke Android v${{ steps.version.outputs.name }}"
           NOTES=$(cat <<EOF
           Signed ARM64 Android release APK built by GitHub Actions.
 

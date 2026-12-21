@@ -72,9 +72,9 @@ class SettingsPresentationTest {
         assertEquals("共享中", requested.copy(projection = true).sharingLabel)
         assertEquals(requested, DevicePermissions.parse(requested.wire(native = true)))
         assertFalse(requested.wire(native = false).has("projectionPending"))
-        assertEquals("Arteam", nodeNotificationTitle(false, null))
-        assertEquals("Arteam · 远程接管中 · 屏幕共享中", nodeNotificationTitle(true, LeaseHolder.HUMAN))
-        assertEquals("Arteam · AI 控制中", nodeNotificationTitle(false, LeaseHolder.AI))
+        assertEquals("Yoke", nodeNotificationTitle(false, null))
+        assertEquals("Yoke · 远程接管中 · 屏幕共享中", nodeNotificationTitle(true, LeaseHolder.HUMAN))
+        assertEquals("Yoke · AI 控制中", nodeNotificationTitle(false, LeaseHolder.AI))
     }
 
     @Test fun diagnosticDisplayAndCopyExcludePairingLoginAndProxyCredentials() {

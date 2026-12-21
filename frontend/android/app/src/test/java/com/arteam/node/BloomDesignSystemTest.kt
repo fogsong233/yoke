@@ -2,6 +2,7 @@ package com.arteam.node
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.arteam.node.data.auth.BloomTone
 import com.arteam.node.data.model.AgentInfo
@@ -46,7 +47,7 @@ class BloomDesignSystemTest {
 
 
     @Test
-    fun allFourBloomPalettesMatchWebTokensAndSeparateBgFromPane() {
+    fun bloomPalettesMatchWebTokensAndSeparateBgFromPane() {
         for (tone in BloomTone.entries) {
             for (dark in listOf(false, true)) {
                 val p = bloomPalette(tone, dark)
@@ -65,6 +66,19 @@ class BloomDesignSystemTest {
         assertEquals(Color(0xFF0B1D18), jadeDark.bg)
         assertEquals(Color(0xFF1F2523), jadeDark.pane)
         assertEquals(Color(0xFF34E5C0), jadeDark.accent)
+    }
+
+    @Test
+    fun monoPaletteKeepsTextAndActionsAtHighContrastInBothModes() {
+        assertEquals(BloomTone.MONO, BloomTone.fromIndex(4))
+        for (dark in listOf(false, true)) {
+            val palette = bloomPalette(BloomTone.MONO, dark)
+            for ((foreground, background) in listOf(palette.ink to palette.pane, palette.on to palette.accent)) {
+                val light = maxOf(foreground.luminance(), background.luminance())
+                val shade = minOf(foreground.luminance(), background.luminance())
+                assertTrue((light + 0.05f) / (shade + 0.05f) >= 7f)
+            }
+        }
     }
 
     @Test

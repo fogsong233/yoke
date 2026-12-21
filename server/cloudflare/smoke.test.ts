@@ -114,6 +114,10 @@ void test("Cloudflare authenticates both sockets and restores history and queued
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   assert.equal((await fetch(origin)).status, 401);
+  const loginPage = await (await fetch(origin + "/login")).text();
+  assert.match(loginPage, /<title>Sign in · Yoke<\/title>/);
+  assert.match(loginPage, /yoke-mark-dark\.svg/);
+  assert.match(loginPage, /yoke-mark-light\.svg/);
   const login = await fetch(origin + "/login", {
     method: "POST",
     redirect: "manual",
@@ -126,11 +130,23 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   assert.equal((await fetch(origin + "/.agent-team/session", { headers })).status, 400);
   const manifest = await fetch(origin + "/manifest.webmanifest");
   assert.equal(manifest.status, 200);
-  assert.equal(((await manifest.json()) as { display: string }).display, "standalone");
-  for (const icon of ["apple-touch-icon", "icon-192", "icon-512"]) {
+  const installed = (await manifest.json()) as {
+    display: string;
+    name: string;
+    short_name: string;
+  };
+  assert.equal(installed.display, "standalone");
+  assert.equal(installed.name, "Yoke");
+  assert.equal(installed.short_name, "Yoke");
+  for (const icon of ["apple-touch-icon", "icon-192", "icon-512", "icon-maskable-512"]) {
     const image = await fetch(origin + "/icons/" + icon + ".png");
     assert.equal(image.status, 200);
     assert.equal(image.headers.get("content-type"), "image/png");
+  }
+  for (const icon of ["yoke-icon", "yoke-mark-dark", "yoke-mark-light"]) {
+    const image = await fetch(origin + "/" + icon + ".svg");
+    assert.equal(image.status, 200);
+    assert.equal(image.headers.get("content-type"), "image/svg+xml");
   }
   for (const path of ["/icons/other.png", "/index.html", "/api/settings", "/assets/unknown.js"])
     assert.equal((await fetch(origin + path)).status, 401);

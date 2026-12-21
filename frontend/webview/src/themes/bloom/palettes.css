@@ -147,4 +147,40 @@
     --ok: #65cc9f;
     --error: #ffa7a7;
   }
+  :root[data-theme="bloom"][data-tone="4"][data-night="0"] {
+    --bg: #f3f3f3;
+    --pane: #fff;
+    --soft: #f7f7f7;
+    --pale: #e8e8e8;
+    --rule: #c8c8c8;
+    --ink: #000;
+    --dim: #444;
+    --mute: #595959;
+    --accent: #000;
+    --strong: #000;
+    --on: #fff;
+    --sel: #dedede;
+    --selink: #000;
+    --spark: #696969;
+    --ok: #006747;
+    --error: #b54047;
+  }
+  :root[data-theme="bloom"][data-tone="4"][data-night="1"] {
+    --bg: #000;
+    --pane: #101010;
+    --soft: #191919;
+    --pale: #292929;
+    --rule: #484848;
+    --ink: #fff;
+    --dim: #c4c4c4;
+    --mute: #a0a0a0;
+    --accent: #fff;
+    --strong: #fff;
+    --on: #000;
+    --sel: #333;
+    --selink: #fff;
+    --spark: #b8b8b8;
+    --ok: #65cc9f;
+    --error: #ffa7a7;
+  }
 }

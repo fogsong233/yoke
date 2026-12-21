@@ -31,7 +31,7 @@ internal class ProjectionPromptNotification(private val context: Context) {
 
     init {
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, UiText.arteam_screen_sharing_request, NotificationManager.IMPORTANCE_HIGH),
+            NotificationChannel(CHANNEL, UiText.yoke_screen_sharing_request, NotificationManager.IMPORTANCE_HIGH),
         )
         dismiss()
     }
@@ -58,7 +58,7 @@ internal class ProjectionPromptNotification(private val context: Context) {
         val notice = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle(prompt.title)
-            .setContentText(prompt.origin.ifBlank { UiText.arteam_local })
+            .setContentText(prompt.origin.ifBlank { UiText.yoke_local })
             .setContentIntent(review)
             .setDeleteIntent(deny)
             .setVisibility(Notification.VISIBILITY_PRIVATE)

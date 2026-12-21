@@ -419,7 +419,7 @@ internal class SettingsActivity : ComponentActivity() {
     private fun copyDiagnostics(lines: List<String>) {
         if (lines.isEmpty()) return
         val clipboard = getSystemService(ClipboardManager::class.java)
-        clipboard.setPrimaryClip(ClipData.newPlainText(UiText.arteam_diagnostics, lines.joinToString("\n")))
+        clipboard.setPrimaryClip(ClipData.newPlainText(UiText.yoke_diagnostics, lines.joinToString("\n")))
         toast(UiText.diagnostics_copied)
     }
 

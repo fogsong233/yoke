@@ -1,5 +1,5 @@
 #!/bin/bash
-# Start the Agent Team server.
+# Start the Yoke server.
 # Builds a PATH from common install locations so systemd can find node.
 export PATH="$HOME/.pixi/envs/nodejs/bin:$HOME/.pixi/envs/default/bin:$HOME/.pixi/bin:$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 

@@ -1,6 +1,7 @@
 import type { ThemeProps } from "../../appearance";
 import { useEffect } from "react";
 import { BRAND_NAME } from "../../core/brand";
+import { YokeLogo } from "../../ui/YokeLogo";
 import { WbIcon } from "./icons";
 
 export function Titlebar({
@@ -72,8 +73,8 @@ export function Titlebar({
           aria-expanded={menuOpen}
           onClick={onMenu}
         >
-          <WbIcon name="brand" />
-          <span className="wb-clip">{BRAND_NAME}</span>
+          <YokeLogo />
+          {!primaryOpen && <span className="wb-clip">{BRAND_NAME}</span>}
         </button>
       </div>
       <button

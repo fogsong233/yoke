@@ -353,7 +353,7 @@ internal class ProjectionCapture(
                 val existing = display
                 if (existing == null) {
                     display = active.createVirtualDisplay(
-                        "Arteam surface", vw, vh, metrics.densityDpi,
+                        "Yoke surface", vw, vh, metrics.densityDpi,
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, activeVideo, null, worker,
                     )
                 } else {
@@ -399,7 +399,7 @@ internal class ProjectionCapture(
             next.setOnImageAvailableListener(::onImage, worker)
             val existing = display
             if (existing == null) {
-                display = active.createVirtualDisplay("Arteam surface", w, h, metrics.densityDpi,
+                display = active.createVirtualDisplay("Yoke surface", w, h, metrics.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.surface, null, worker)
             } else {
                 existing.resize(w, h, metrics.densityDpi)

@@ -237,6 +237,46 @@ internal fun bloomPalette(tone: BloomTone, dark: Boolean): BloomColors = when (t
         warning = Color(0xFF915100),
         isDark = false,
     )
+
+    BloomTone.MONO -> if (dark) BloomColors(
+        bg = Color.Black,
+        pane = Color(0xFF101010),
+        soft = Color(0xFF191919),
+        pale = Color(0xFF292929),
+        rule = Color(0xFF484848),
+        ink = Color.White,
+        dim = Color(0xFFC4C4C4),
+        mute = Color(0xFFA0A0A0),
+        accent = Color.White,
+        strong = Color.White,
+        on = Color.Black,
+        sel = Color(0xFF333333),
+        selink = Color.White,
+        spark = Color(0xFFB8B8B8),
+        ok = Color(0xFF65CC9F),
+        error = Color(0xFFFFA7A7),
+        warning = Color(0xFFFFC890),
+        isDark = true,
+    ) else BloomColors(
+        bg = Color(0xFFF3F3F3),
+        pane = Color.White,
+        soft = Color(0xFFF7F7F7),
+        pale = Color(0xFFE8E8E8),
+        rule = Color(0xFFC8C8C8),
+        ink = Color.Black,
+        dim = Color(0xFF444444),
+        mute = Color(0xFF595959),
+        accent = Color.Black,
+        strong = Color.Black,
+        on = Color.White,
+        sel = Color(0xFFDEDEDE),
+        selink = Color.Black,
+        spark = Color(0xFF696969),
+        ok = Color(0xFF006747),
+        error = Color(0xFFB54047),
+        warning = Color(0xFF915100),
+        isDark = false,
+    )
 }
 
 private fun dynamicBloomPalette(scheme: ColorScheme, dark: Boolean): BloomColors = BloomColors(

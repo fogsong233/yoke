@@ -1,5 +1,11 @@
 import type { Theme } from "../../appearance";
-export const tones = ["Iris", "Jade", "Rose", "Amber"];
+export const tones = [
+  { name: "Iris", swatch: "#5351dc" },
+  { name: "Jade", swatch: "#007865" },
+  { name: "Rose", swatch: "#ae3a78" },
+  { name: "Amber", swatch: "#aa5411" },
+  { name: "Monochrome", swatch: "#151515" },
+];
 export default {
   id: "bloom",
   name: "Bloom",

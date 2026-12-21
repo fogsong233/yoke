@@ -1922,6 +1922,7 @@
     .bloom-colors {
       padding: 8px;
       gap: 0;
+      flex-wrap: wrap;
       color: var(--dim);
       font-size: var(--fs-meta);
     }

@@ -1,6 +1,6 @@
 # Cloudflare 面板登录
 
-浏览器访问站点根路径，未登录的 HTML 导航会转到 `/login`。在密码框输入 Worker Secret `PANEL_TOKEN`。请使用独立的随机密钥，并且只在可信的 HTTPS 站点输入。面板仍为单用户模式，登录者可操作所有注册设备。公开安装资源仅包括 `/manifest.webmanifest`、`/icons/apple-touch-icon.png`、`/icons/icon-192.png` 和 `/icons/icon-512.png`。
+浏览器访问站点根路径，未登录的 HTML 导航会转到 `/login`。在密码框输入 Worker Secret `PANEL_TOKEN`。请使用独立的随机密钥，并且只在可信的 HTTPS 站点输入。面板仍为单用户模式，登录者可操作所有注册设备。未登录时可加载 PWA 清单、Yoke 登录标记、网站图标和主屏幕安装图标。
 
 ## 会话和注销
 

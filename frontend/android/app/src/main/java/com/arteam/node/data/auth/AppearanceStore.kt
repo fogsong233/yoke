@@ -11,7 +11,8 @@ internal enum class BloomTone(val index: Int, val label: String, val swatchHex: 
     IRIS(0, "Iris", 0xFF5351DC),
     JADE(1, "Jade", 0xFF007865),
     ROSE(2, "Rose", 0xFFAE3A78),
-    AMBER(3, "Amber", 0xFFAA5411);
+    AMBER(3, "Amber", 0xFFAA5411),
+    MONO(4, "Mono", 0xFF151515);
 
     companion object {
         fun fromIndex(index: Int) = entries.firstOrNull { it.index == index } ?: IRIS

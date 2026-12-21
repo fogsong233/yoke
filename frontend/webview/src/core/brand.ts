@@ -1,1 +1,1 @@
-export const BRAND_NAME = "Arteam";
+export const BRAND_NAME = "Yoke";

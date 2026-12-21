@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import type * as http from "http";
 import type { AuthConfig } from "./config/config";
 import type { BrowserSession } from "../core/browser-peers";
+import { loginBrand, loginHead } from "../core/login-brand";
 
 import { LOGIN_BODY_LIMIT } from "./config/settings";
 
@@ -69,12 +70,7 @@ export class Auth {
           res.end();
         } else {
           res.setHeader("Content-Type", "text/html; charset=utf-8");
-          res.end(
-            LOGIN_PAGE.replace(
-              "<!--ERROR-->",
-              '<p style="color:#ff6b6b;margin:0 0 16px">用户名或密码错误</p>',
-            ),
-          );
+          res.end(LOGIN_PAGE.replace("<!--ERROR-->", '<p role="alert">用户名或密码错误</p>'));
         }
       });
       return;
@@ -125,31 +121,16 @@ function parseCookies(header: string | undefined): Record<string, string> {
 }
 
 const LOGIN_PAGE = `<!DOCTYPE html>
-<html><head>
+<html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="manifest" href="manifest.webmanifest">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Agents">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<title>Login — Agent Team</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{background:#0d1117;color:#c9d1d9;font-family:-apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}
-form{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:32px;width:320px}
-h2{text-align:center;margin-bottom:24px;font-size:20px;color:#e6edf3}
-label{display:block;font-size:13px;margin-bottom:6px;color:#8b949e}
-input{width:100%;padding:10px 12px;border:1px solid #30363d;border-radius:6px;background:#0d1117;color:#c9d1d9;font-size:15px;margin-bottom:16px;outline:none}
-input:focus{border-color:#58a6ff}
-button{width:100%;padding:10px;border:none;border-radius:6px;background:#238636;color:#fff;font-size:15px;font-weight:600;cursor:pointer}
-button:active{background:#2ea043}
-</style>
+<title>Sign in · Yoke</title>
+${loginHead}
 </head><body>
 <form method="POST" action="login">
-<h2>Agent Team</h2>
+${loginBrand}
 <!--ERROR-->
-<label>Username</label><input name="username" autocomplete="username" required>
-<label>Password</label><input name="password" type="password" autocomplete="current-password" required>
-<button type="submit">Login</button>
+<label>Username<input name="username" autocomplete="username" required></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+<button type="submit">Sign in</button>
 </form>
 </body></html>`;

@@ -162,6 +162,11 @@ it("shares Bloom colors, mode and typography between settings, the quick sheet a
     expect(screen.getByLabelText("Rose").getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByLabelText("Reset mode to theme default"));
     expect(root.dataset).toMatchObject({ tone: "2", night: "0" });
+    fireEvent.click(screen.getByLabelText("Monochrome"));
+    expect(root.dataset).toMatchObject({ tone: "4", night: "0" });
+    expect(JSON.parse(stored)).toMatchObject({ tone: 4 });
+    fireEvent(window, new StorageEvent("storage", { key: "agent-team.appearance" }));
+    expect(screen.getByLabelText("Monochrome").getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByText("Reset defaults"));
     expect(JSON.parse(stored)).toEqual({ theme: "bloom" });
     fireEvent.click(screen.getByText("Done"));

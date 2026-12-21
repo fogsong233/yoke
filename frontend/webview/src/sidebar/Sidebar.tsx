@@ -19,6 +19,8 @@ import { SystemStatusPanel, type SidebarStatus } from "./SystemStatusPanel";
 import { DrawerGroup, WorkspaceRow } from "./DrawerGroup";
 import { getAppearance } from "../appearance";
 import { deviceLabel } from "../core/device-label";
+import { BRAND_NAME } from "../core/brand";
+import { YokeLogo } from "../ui/YokeLogo";
 import "./conversations.css";
 
 function DrawerNotice({ unread, awaits }: { unread: number; awaits: boolean }) {
@@ -639,11 +641,12 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
             aria-label={getAppearance().theme.name + " appearance"}
             onClick={p.onAppearance}
           >
-            <ThemeIcon name="mark" />
+            {expressive ? <YokeLogo /> : <ThemeIcon name="mark" />}
           </button>
         )}
         <span className="sidebar-title">
-          Workspaces {!p.connected && <span className="disconnected">offline</span>}
+          {expressive ? BRAND_NAME : "Workspaces"}{" "}
+          {!p.connected && <span className="disconnected">offline</span>}
         </span>
         <span className="sidebar-actions">
           {p.onDevices && (

@@ -1,4 +1,6 @@
-# Arteam Android
+# Yoke Android
+
+正式应用包名为 `fogsong.yoke`。已安装的 Arteam 与 Yoke 使用各自的 Android 私有数据和系统授权。可在 Yoke 中连接原有 Center，继续访问 Center 上的项目和历史。
 
 ## 创建会话与工作区
 
@@ -38,7 +40,7 @@ Linux 或 macOS 在 `frontend/android/` 运行 `./gradlew testDebugUnitTest asse
 
 在 Linux 安装 qemu-user 后，运行 `python3 frontend/android/test-codex-host.py <APK路径>`。发布流程也会从 APK 取出两个 ARM64 程序，以本地模拟模型和 MCP 服务验证 Code Mode 调用、主机 Python 计算和模拟截图回包。真机无障碍授权和 Android 内置 Python 仍须在设备验证。
 
-Python 构建使用 Python 3、Clang 和支持 ELF 的 LLD。运行 `python scripts/fetch-python-android.py` 下载并校验 CPython 3.14.4，也可传入本地官方压缩包路径。原生库和启动器由系统从 APK 安装，标准库首次使用时解压到应用私有目录。可用 `-PisolatedDebug=true` 构建独立的 `com.arteam.node.probe` 测试包。
+Python 构建使用 Python 3、Clang 和支持 ELF 的 LLD。运行 `python scripts/fetch-python-android.py` 下载并校验 CPython 3.14.4，也可传入本地官方压缩包路径。原生库和启动器由系统从 APK 安装，标准库首次使用时解压到应用私有目录。可用 `-PisolatedDebug=true` 构建独立的 `fogsong.yoke.probe` 测试包。
 
 Gradle 的 JVM 代理设置独立于 `HTTP_PROXY` 和 `HTTPS_PROXY`。本机网络需要代理访问 Google Maven 时，可在 PowerShell 中从已有代理配置派生参数。下面的配置让 Maven Central 保持直连。
 
@@ -53,7 +55,7 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 ## 设备配置
 
-首次启动未配置 Center URL 时显示 Jetpack Compose Material 3 引导页，可填写 Center URL、本机设备名、设备 ID 和节点 Token。本机调试也支持 `http://127.0.0.1` 和 `http://localhost`。配置保存后全部本地持久化，后续冷启动自动全屏直达 Arteam 网页；仅在主帧加载出错时展示简洁错误页。设备 ID 与节点 Token 必须对应 Center 预先登记的同一台设备。Cloudflare Center 使用 `NODE_HASHES` 登记设备 ID 和 Token 的摘要，设备列表使用 Center 登记的 ID。本机设备名显示在 Android 设置中。
+首次启动未配置 Center URL 时显示 Jetpack Compose Material 3 引导页，可填写 Center URL、本机设备名、设备 ID 和节点 Token。本机调试也支持 `http://127.0.0.1` 和 `http://localhost`。配置保存后持久化到本机，后续冷启动进入 Yoke 原生工作区。设备 ID 与节点 Token 必须对应 Center 预先登记的同一台设备。Cloudflare Center 使用 `NODE_HASHES` 登记设备 ID 和 Token 的摘要，设备列表使用 Center 登记的 ID。本机设备名显示在 Android 设置中。
 
 保存后，Node 使用 `/api/node` 的认证 WebSocket，完成双向 Channel 握手并收到能力上报确认后显示「已在线」。节点空闲时发送 WebSocket 心跳。断线后按指数退避重连，使用新连接标识让 Center 恢复会话，避免重复执行旧回合或重放旧控制命令。
 
@@ -67,7 +69,7 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 远程用户接管与 AI 控制需要单独确认。手机上会显示请求来源、控制时长和确认倒计时。AI 控制还需允许显示悬浮急停条。两类确认页都在 `:node` 进程内校验当前请求，取消、超时或撤销后旧授权结果失效。已提交的 Android 原生动作由系统执行，滑动手势以最长 50 ms 的片段逐步派发。
 
-原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center（无 WebView），内置加密持久化会话 Cookie、Bloom 表达性主题（4 套色板、深浅色、Material You 动态取色与阅读字号）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕快照接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Arteam` 并经 `FileProvider` 打开或分享）。
+原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center（无 WebView），内置加密持久化会话 Cookie、Bloom 表达性主题（五套色板，含高对比黑白，另有深浅色、Material You 动态取色和阅读字号设置）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕快照接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Yoke` 并经 `FileProvider` 打开或分享）。
 
 手机上线后自动登记 `android:screen`，设备面板显示「查看屏幕」入口。展开后才订阅观看。其他设备使用 Snapshot 模式，手机允许投屏后自动获取首帧，随后可手动刷新。收起预览会结束该观看者的订阅。注册信息、画面与输入使用 `geometryEpoch` 区分屏幕布局，旋转后丢弃旧画面与旧坐标。手机撤销控制权时通知 Center 释放相应租约。断链时回收远程观看和控制状态。
 

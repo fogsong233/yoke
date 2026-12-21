@@ -156,7 +156,7 @@ internal fun DownloadsScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = UiText.completed_files_use_downloads_arteam(DownloadFileHelper.formatBytes(completedBytes)),
+                            text = UiText.completed_files_use_downloads_yoke(DownloadFileHelper.formatBytes(completedBytes)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

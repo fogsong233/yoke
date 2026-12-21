@@ -254,7 +254,7 @@ export class LocalCenter extends LocalWorkspaces {
     this.listening = new Promise((resolve) =>
       this.httpServer.listen(port, host, () => {
         const bound = (this.httpServer.address() as AddressInfo).port;
-        console.log(`Agent Team server listening on http://${host}:${bound}`);
+        console.log(`Yoke server listening on http://${host}:${bound}`);
         resolve(bound);
       }),
     );

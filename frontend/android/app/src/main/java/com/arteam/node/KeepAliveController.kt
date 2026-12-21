@@ -23,7 +23,7 @@ internal class KeepAliveController(
     private var center = CenterPhase.UNCONFIGURED
 
     init {
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Arteam Node", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Yoke", NotificationManager.IMPORTANCE_LOW))
     }
 
     fun foreground(capturing: Boolean) {
@@ -112,7 +112,7 @@ internal class KeepAliveController(
 }
 
 internal fun nodeNotificationTitle(sharing: Boolean, holder: LeaseHolder?): String = listOfNotNull(
-    "Arteam",
+    "Yoke",
     when (holder) {
         LeaseHolder.AI -> UiText.ai_in_control
         LeaseHolder.HUMAN -> UiText.under_remote_control

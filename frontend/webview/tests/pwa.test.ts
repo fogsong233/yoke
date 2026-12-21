@@ -7,7 +7,7 @@ import { PHONE } from "../src/viewport/viewport";
 
 // The install-to-home-screen path is all static metadata; keep it from
 // silently regressing.
-const icons = import.meta.glob("../public/icons/*.png");
+const icons = import.meta.glob(["../public/icons/*.png", "../public/yoke-icon.svg"]);
 
 describe("PWA metadata", () => {
   it("paints the device default only while the app root is empty", () => {
@@ -21,6 +21,13 @@ describe("PWA metadata", () => {
         .at(-1)?.[2];
     expect(paint(false)).toBe("#181818");
     expect(paint(true)).toBe("#f5f5fd");
+    page.documentElement.dataset.tone = "4";
+    page.documentElement.dataset.night = "0";
+    expect(paint(true)).toBe("#f7f7f7");
+    page.documentElement.dataset.night = "1";
+    expect(paint(true)).toBe("#191919");
+    delete page.documentElement.dataset.tone;
+    delete page.documentElement.dataset.night;
     page.documentElement.dataset.theme = "workbench";
     expect(paint(true)).toBe("#f5f5fd");
     page.getElementById("root")!.append(page.createElement("main"));
@@ -43,12 +50,20 @@ describe("PWA metadata", () => {
       'name="apple-mobile-web-app-status-bar-style" content="black-translucent"',
     );
     expect(html).toContain('rel="apple-touch-icon" href="icons/apple-touch-icon.png"');
+    expect(html).toContain('rel="icon" type="image/svg+xml" sizes="any" href="yoke-icon.svg"');
     expect(html).toContain("viewport-fit=cover");
   });
 
-  it("ships a standalone manifest with relative paths and both icons", () => {
+  it("ships a standalone manifest with relative paths and separate maskable artwork", () => {
     expect(manifest.display).toBe("standalone");
     expect(manifest.start_url).toBe("./");
+    expect(manifest.name).toBe("Yoke");
+    expect(manifest.icons).toContainEqual({
+      src: "icons/icon-maskable-512.png",
+      sizes: "512x512",
+      type: "image/png",
+      purpose: "maskable",
+    });
     const shipped = Object.keys(icons).map((k) => k.replace("../public/", ""));
     for (const icon of manifest.icons) expect(shipped).toContain(icon.src);
     expect(shipped).toContain("icons/apple-touch-icon.png");

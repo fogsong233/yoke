@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Arteam</string>
+    <string name="app_name">Yoke</string>
     <string name="accessibility_description">Reads interface elements and performs actions only after you grant time-limited control. Revoke control at any time from the notification or emergency stop overlay.</string>
 </resources>

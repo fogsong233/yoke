@@ -5,6 +5,7 @@ import { peerClientHeader } from "agent-team-wire/transport/pool-signal";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import type { Libraries } from "../core/libraries";
 import { requestFile } from "../core/files";
+import { installFiles } from "../core/login-brand";
 import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "agent-team-wire/protocol/files";
 import type { RemoteHost } from "../core/remote";
 import * as crypto from "crypto";
@@ -135,7 +136,7 @@ export class HttpHandler {
         }
         // Install metadata must be fetchable without a session: iOS reads the
         // manifest and icons when adding to the home screen.
-        const publicAsset = pathname === "/manifest.webmanifest" || pathname.startsWith("/icons/");
+        const publicAsset = installFiles.has(pathname) || pathname.startsWith("/icons/");
         if (!publicAsset && !this.auth.isAuthenticated(req)) {
           res.statusCode = 302;
           res.setHeader("Location", "login");

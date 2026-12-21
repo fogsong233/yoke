@@ -106,7 +106,7 @@ internal fun CenterLoginScreen(
         ) {
             BloomMarkIcon(size = 58.dp, tint = bloom.accent)
             Text(
-                text = UiText.sign_in_to_arteam,
+                text = UiText.sign_in_to_yoke,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = (-0.3).sp,

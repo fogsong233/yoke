@@ -14,7 +14,7 @@ internal class RemoteControlNotification(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, UiText.arteam_control_request, NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, UiText.yoke_control_request, NotificationManager.IMPORTANCE_HIGH))
         dismiss()
     }
 

@@ -60,6 +60,14 @@ async function originOf(server) {
 }
 
 async function verifyWebview(origin, webview) {
+  const login = await fetch(origin + "/login");
+  assert.equal(login.status, 200);
+  assert.match(await login.text(), /<title>Sign in · Yoke<\/title>/);
+  for (const asset of ["yoke-icon.svg", "yoke-mark-dark.svg", "yoke-mark-light.svg"]) {
+    const response = await fetch(origin + "/" + asset, { redirect: "manual" });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), readFileSync(join(webview, asset), "utf8"));
+  }
   const response = await fetch(origin + "/login", {
     method: "POST",
     body: new URLSearchParams({ username: "probe", password }),

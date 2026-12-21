@@ -73,9 +73,8 @@
       margin-left: auto;
       gap: 0;
     }
-    .ui-brand .bloom-icon {
-      width: 34px;
-      height: 34px;
+    .ui-brand [data-yoke-logo] {
+      width: 30px;
     }
     .drawer-diagnostics {
       display: flex;
