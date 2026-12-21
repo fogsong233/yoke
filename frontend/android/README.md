@@ -65,9 +65,9 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 「屏幕共享与系统权限」可检查共享状态，管理无障碍、悬浮急停、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`）和通知。「诊断与高级」提供脱敏诊断日志及复制按钮、API Key 登录和电池优化设置。Android 14 或更新的版本还提供「停用子进程限制」入口，系统未公开该开关值时请在开发者选项中确认。[Android 开源项目设置实现](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/src/com/android/settings/development/PhantomProcessPreferenceController.java)
 
-屏幕共享平时处于待命状态。开启远程画面或视觉截屏时，手机上会显示本次请求，后台优先通过通知提醒。点击「继续共享」后还需通过系统授权。共享中可从本机设置或通知栏「停止共享」。最后一个观看者和视觉任务结束、锁屏或急停时会释放 `MediaProjection`、`VirtualDisplay` 与 `ImageReader`，前台服务类型切回仅 `dataSync`。
+屏幕共享平时处于待命状态。远程画面或 AI 截屏回退到 `MediaProjection` 时，手机会显示共享请求。点击「继续共享」后还需系统授权。共享中可从本机设置或通知栏「停止共享」。最后一个观看者和需要共享的授权结束、锁屏或急停时会释放 `MediaProjection`、`VirtualDisplay` 与 `ImageReader`，前台服务类型切回 `dataSync`。
 
-远程用户接管与 AI 控制需要单独确认。手机上会显示请求来源、控制时长和确认倒计时。AI 控制还需允许显示悬浮急停条。两类确认页都在 `:node` 进程内校验当前请求，取消、超时或撤销后旧授权结果失效。已提交的 Android 原生动作由系统执行，滑动手势以最长 50 ms 的片段逐步派发。
+AI 首次调用看屏、操作或应用管理工具时会等待手机确认。用户可允许本回合、本会话，或显式开启「以后默认允许」。Android 11 及以上优先通过无障碍服务截屏，控屏期间可从左上角悬浮按钮急停。远程用户手动接管仍走 Surface 授权。[Computer Use 工具与 Stage 2 接线指南](COMPUTER-USE.md)
 
 原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center（无 WebView），内置加密持久化会话 Cookie、Bloom 表达性主题（五套色板，含高对比黑白，另有深浅色、Material You 动态取色和阅读字号设置）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕快照接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Yoke` 并经 `FileProvider` 打开或分享）。
 
@@ -78,12 +78,12 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 在新建对话或项目时选择已在线的手机。Android 仅支持 Codex，可在手机设置或网页设备设置中修改默认模型和推理档位。Center 保存消息历史。每个活跃回合单独启动手机上的 Codex app-server，最多同时运行四个回合。结束、销毁或断链后立即回收对应进程、工具授权与临时附件，下一回合用已保存的线程 ID 恢复。
 
 - 项目目录以共享存储为根，未授予所有文件访问权限时改用应用私有的 `filesDir/workspaces`。新建项目允许在已有父目录下创建最后一级文件夹。Inspector 可查看授权范围内的文件。手机能识别 `.git` 目录，未内置 Git 和 GitHub CLI。
-- 项目会话可使用 Center 授予的面板工具和本机 Android 工具。文件工具在私有项目中只能读取当前项目，在共享存储中实时检查系统权限。AI 查看或操作屏幕还需手机批准有效的控制租约。上传附件按回合保存在应用私有缓存中。
-- 独立对话在获权时使用共享存储的 `Arteam/conversations/<会话标识>`，否则使用 `filesDir/tasks/<标识摘要>/workspace`。临时对话和目录项目均可发送图片、通过 Android MCP 读写授权目录中的文本文件，并通过当前会话申请 AI 控屏。操作前在设备页面申请两分钟租约，在手机上确认并开启无障碍服务和悬浮急停。面板工具按角色授权。凭证、配置与 Codex 线程记录始终留在私有目录。
+- 项目会话可使用 Center 授予的面板工具和本机 Android 工具。文件工具在私有项目中只能读取当前项目，在共享存储中实时检查系统权限。上传附件按回合保存在应用私有缓存中。
+- 独立对话在获权时使用共享存储的 `Arteam/conversations/<会话标识>`，否则使用 `filesDir/tasks/<标识摘要>/workspace`。临时对话和目录项目均可发送图片、通过 Android MCP 读写授权目录中的文本文件，并在工具调用时向手机申请 AI 控屏。面板工具按角色授权。凭证、配置与 Codex 线程记录始终留在私有目录。
 
 手机与桌面采用单用户信任模型。仅在信任的设备和中心上使用。每个工作区有独立的工作目录。`android_shell` 在该目录中调用 `/system/bin/sh`，可执行 `python3`、编辑文件和访问网络。单次命令限时 50 秒，合并返回前 48 KiB 的标准输出和错误。默认 HTTP 代理过滤私网地址，命令仍具有应用账号的文件和网络权限，可绕过代理并访问该账号的其他目录。
 
-活跃任务期间，通知展示 Codex 进度，可按需持有 CPU 和 Wi-Fi 锁。任务结束后释放锁。同机接口启动的 Codex 空闲 60 秒后关闭。SQLite 在同一事务中写入同机对话消息和待同步记录。Node 重启时会标记被打断的回合，下一次提交会恢复已保存的线程，控制权需重新授权。
+活跃任务期间，通知展示 Codex 进度，可按需持有 CPU 和 Wi-Fi 锁。任务结束后释放锁并关闭本回合的 Codex 进程。SQLite 在同一事务中写入同机对话消息和待同步记录。Node 重启时会标记被打断的回合，下一次提交会恢复已保存的线程，并使用手机上保存的授权默认值。
 
 ## 同机接口
 
@@ -96,6 +96,7 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 | 请求 `type`                          | 字段                                          | 响应                                                                                   |
 | ------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `node_turn_start`                    | `workspaceId`、`requestId`、`text`            | `node_turn_accepted` 带 `message` 和 `duplicate`。后续持久化记录以 `node_message` 推送 |
+| `node_turn_interrupt`、`node_session_close` | `workspaceId` | 中断回合或关闭会话。关闭时撤销该会话的控屏授权 |
 | `node_history`                       | `workspaceId`、可选 `afterSeq` 和 `requestId` | `result.messages`，每页最多 6 条                                                       |
 | `node_files_list`、`node_files_read` | 共享存储相对 `path`、可选 `requestId`         | `result` 包含目录项或最多 64 KiB 文件内容                                              |
 | `node_sync_pull`                     | 可选 `afterSeq` 和 `requestId`                | `result.messages`，每页最多 6 条待同步消息                                             |

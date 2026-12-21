@@ -7,6 +7,7 @@ internal object NodeIpc {
     const val PROJECTION_DENIED = BuildConfig.APPLICATION_ID + ".PROJECTION_DENIED"
     const val STOP_PROJECTION = BuildConfig.APPLICATION_ID + ".STOP_PROJECTION"
     const val REMOTE_DECISION = BuildConfig.APPLICATION_ID + ".REMOTE_DECISION"
+    const val AI_CONTROL_DECISION = BuildConfig.APPLICATION_ID + ".AI_CONTROL_DECISION"
     const val LOGIN_MODE = BuildConfig.APPLICATION_ID + ".LOGIN_MODE"
     const val DESCRIBE = 1
     const val READY = 2
@@ -31,6 +32,8 @@ internal object NodeIpc {
     const val CANCEL_CONSENT = 22
     const val SETTINGS_SET_TRUST_CONTROL = 23
     const val SETTINGS_SET_SHARE_AUDIO = 24
+    const val SETTINGS_SET_AI_CONTROL_SCOPE = 25
+    const val AI_CONTROL_REVIEW = 26
     const val LIFETIME = "lifetime"
     const val PAYLOAD_LIMIT = 196_608
 }

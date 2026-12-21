@@ -18,6 +18,17 @@ import org.robolectric.annotation.Config
 class NodeStoreTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
 
+    @Test fun aiScopeDefaultsToTheCurrentTurnAndPersistsExplicitChoices() {
+        val name = "ai-control.db"
+        NodeStore(app, name).use { store ->
+            assertEquals(AiControlScope.THIS_TURN, store.aiControlScope())
+        }
+        for (scope in AiControlScope.entries.reversed()) {
+            NodeStore(app, name).use { it.setAiControlScope(scope) }
+            NodeStore(app, name).use { assertEquals(scope, it.aiControlScope()) }
+        }
+    }
+
     @Test fun messageThreadAndOutboxRecoverWithoutResubmittingInterruptedTurn() {
         val name = "recover.db"
         val original = NodeStore(app, name)

@@ -473,9 +473,9 @@ internal class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.62f),
                         ) {
-                            ScreenPromptCard(prompt.details, waiting = false) { allowed ->
+                            ScreenPromptCard(prompt.details, waiting = false, decide = { allowed ->
                                 if (consentPrompt === prompt) dismissConsent(allowed)
-                            }
+                            })
                         }
                     }
                 }
@@ -584,6 +584,10 @@ internal class MainActivity : ComponentActivity() {
                 val token = data.getString("token") ?: return true
                 val opened = resumed && runCatching { startActivity(projectionReview(this, token)) }.isSuccess
                 if (!opened) runCatching { startService(projectionDenied(this, token)) }
+            }
+            NodeIpc.AI_CONTROL_REVIEW -> {
+                val token = data.getString("token") ?: return true
+                if (resumed) runCatching { startActivity(controlReview(this, token)) }
             }
             NodeIpc.DISCONNECT -> closeNativePage()
             NodeIpc.NATIVE_STATUS -> toast(data.getString("text").orEmpty())

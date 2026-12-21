@@ -111,11 +111,18 @@ class BatteryOptimizationTest {
         val destroyed = AtomicInteger()
         val failAwait = AtomicReference(false)
         val driver = object : ComputerUse {
-            override fun snapshot(screenshot: Boolean, allowed: () -> Boolean) =
-                java.util.concurrent.CompletableFuture.failedFuture<AndroidSnapshot>(IllegalStateException("unused"))
-            override fun act(permit: LeasePermit, action: ScreenAction, allowed: () -> Boolean) =
-                java.util.concurrent.CompletableFuture.failedFuture<Boolean>(IllegalStateException("unused"))
+            override fun snapshot(options: AndroidSnapshotOptions, call: AiControlCall) = error("unused")
+            override fun act(action: ScreenAction, call: AiControlCall) = error("unused")
+            override fun listApps(query: String?, call: AiControlCall) =
+                java.util.concurrent.CompletableFuture.completedFuture(json("apps" to jsonArray(emptyList())))
+            override fun launchApp(packageName: String?, appName: String?, call: AiControlCall) = error("unused")
         }
+        var prompt: PendingAiConsent? = null
+        val overlay = TestAiOverlay()
+        val leases = ControlLeases(android.os.SystemClock::elapsedRealtime)
+        val aiControl = AiControlCoordinator(main, leases, overlay, AiControlScope.THIS_TURN, {},
+            { null }, { false }, { request, _, _ -> prompt = request }, { prompt = null })
+        val toolResult = AtomicReference<JSONObject?>()
 
         class FakeCodexProcess : Process() {
             private val input = ByteArrayOutputStream()
@@ -141,7 +148,13 @@ class BatteryOptimizationTest {
             main, store, paths, driver, ScopedDocuments({ root }, { false }),
             progress = { busy, status -> events.add(busy to status) },
             message = {},
-            startRuntime = { _, _, _ ->
+            aiControl = aiControl,
+            startRuntime = { scope, _, _ ->
+                LocalMcpServer(driver, ScopedDocuments({ root }, { false }), scope, control = aiControl).use { mcp ->
+                    toolResult.set(mcp.respond(json("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call",
+                        "params" to json("name" to "android_list_apps", "arguments" to json("intent" to "Find a local app"))))
+                        ?.getJSONObject("result"))
+                }
                 val proxy = LocalProxy(emptySet(), {})
                 CodexRuntime(proxy, null, {}, {}, {}, { FakeCodexProcess() }).also { createdRuntime.set(it) }
             },
@@ -149,13 +162,21 @@ class BatteryOptimizationTest {
         )
         try {
             val reply = AtomicReference<JSONObject>()
-            sessions.submit("ws-1", "req-1", "hello", null, { true }, CodexSelection(), reply::set)
+            val turn = AiControlTurn(AiControlSession("local", "ws-1", "ws-1"), null)
+            sessions.submit("ws-1", "req-1", "hello", turn, { true }, CodexSelection(), reply::set)
             // Wait until the turn fails (FakeCodexProcess returns EOF on initialize) and finish() runs.
             val deadline = System.nanoTime() + 5_000_000_000L
             while (events.none { !it.first } && System.nanoTime() < deadline) {
                 looper.idle()
+                prompt?.let {
+                    assertNull(toolResult.get())
+                    assertEquals("ws-1", it.workspaceId)
+                    aiControl.decide(it.requestId, AiControlScope.THIS_TURN)
+                }
                 Thread.sleep(10)
             }
+            assertFalse(requireNotNull(toolResult.get()).optBoolean("isError"))
+            assertNull(leases.current())
             assertNotNull("startRuntime must have been invoked", createdRuntime.get())
             assertTrue("Runtime must be destroyed immediately on turn finish", stopped.await(2, TimeUnit.SECONDS))
             assertTrue("destroy() should have been called", destroyed.get() >= 1)

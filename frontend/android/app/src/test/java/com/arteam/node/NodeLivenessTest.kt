@@ -7,6 +7,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import java.io.FileDescriptor
+import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -115,6 +116,30 @@ class NodeLivenessTest {
         val errors = client.replies.filter { it.string("type") == "node_error" }
         assertEquals(List(3) { "Surface geometry changed" }, errors.map { it.string("error") })
         assertEquals(lease, leases.current())
+    }
+
+    @Test fun cancelledAiCaptureWithdrawsItsProjectionPromptAndKeepsTheSessionLease() = withConnection { client ->
+        val leases: ControlLeases = ReflectionHelpers.getField(client.node, "leases")
+        val notice: ProjectionPromptNotification = ReflectionHelpers.getField(client.node, "projectionNotice")
+        val permit = leases.grantScopedAi("workspace").permit
+        fun awaitProjection() = ReflectionHelpers.callInstanceMethod<CompletableFuture<Unit>>(
+            client.node, "awaitVisualProjection", ReflectionHelpers.ClassParameter.from(Function0::class.java) { true },
+        )
+
+        val first = awaitProjection()
+        assertTrue(notice.pending)
+        first.cancel(false)
+        client.idle()
+        assertFalse(notice.pending)
+        assertTrue(leases.live(permit))
+
+        client.request(client.surface("surface_watch").put("tier", "server"))
+        client.idle()
+        val watched = awaitProjection()
+        assertTrue(notice.pending)
+        watched.cancel(false)
+        client.idle()
+        assertTrue(notice.pending)
     }
 
     private class Connection(

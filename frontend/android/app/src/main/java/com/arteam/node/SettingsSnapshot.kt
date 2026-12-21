@@ -89,6 +89,7 @@ internal data class SettingsSnapshot(
     val busy: Boolean,
     val trustCenterControl: Boolean = false,
     val shareSystemAudio: Boolean = false,
+    val aiControlScope: AiControlScope = AiControlScope.THIS_TURN,
 ) {
     fun wire(native: Boolean): JSONObject {
         val model = codex.catalog.resolve(selection)
@@ -105,6 +106,7 @@ internal data class SettingsSnapshot(
                 put("selection", selection.wire())
                 put("trustCenterControl", trustCenterControl)
                 put("shareSystemAudio", shareSystemAudio)
+                put("aiControlScope", aiControlScope.name)
             }
         }
     }
@@ -123,6 +125,7 @@ internal data class SettingsSnapshot(
                 value.optBoolean("busy"),
                 value.optBoolean("trustCenterControl"),
                 value.optBoolean("shareSystemAudio"),
+                AiControlScope.parse(value.string("aiControlScope")) ?: AiControlScope.THIS_TURN,
             )
         }
     }

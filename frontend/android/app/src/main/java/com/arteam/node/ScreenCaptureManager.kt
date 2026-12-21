@@ -115,6 +115,9 @@ internal open class ScreenCaptureManager(
     open fun snapshot(tier: SurfaceTier, allowed: () -> Boolean): CompletableFuture<ScreenFrame?> =
         active.get()?.snapshot(tier, allowed) ?: CompletableFuture.completedFuture(null)
 
+    open fun visualSnapshot(allowed: () -> Boolean): CompletableFuture<VisualFrame?> =
+        active.get()?.visualSnapshot(allowed) ?: CompletableFuture.completedFuture(null)
+
     fun stop() {
         epoch.incrementAndGet()
         active.getAndSet(null)?.close()
@@ -147,7 +150,8 @@ internal class ProjectionCapture(
     private var captureSeq = 0L
     private var sourceWidth = 0
     private var sourceHeight = 0
-    private val pending = mutableListOf<SnapshotRequest>()
+    private val pending = mutableListOf<SnapshotRequest<ScreenFrame>>()
+    private val visual = mutableListOf<SnapshotRequest<VisualFrame>>()
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
@@ -165,10 +169,10 @@ internal class ProjectionCapture(
     private val endBurst = Runnable { updateDemand() }
     private val flushFrame = Runnable { flushAvailableFrame() }
 
-    private data class SnapshotRequest(
-        val tier: SurfaceTier,
+    private data class SnapshotRequest<T>(
+        val tier: SurfaceTier?,
         val allowed: () -> Boolean,
-        val future: CompletableFuture<ScreenFrame?>,
+        val future: CompletableFuture<T?>,
     ) {
         lateinit var timeout: Runnable
     }
@@ -295,38 +299,50 @@ internal class ProjectionCapture(
         if (remaining > 0 && isCurrent(generation)) worker.postDelayed(endBurst, remaining)
     }
 
-    fun snapshot(tier: SurfaceTier, allowed: () -> Boolean): CompletableFuture<ScreenFrame?> {
-        val future = CompletableFuture<ScreenFrame?>()
+    fun snapshot(tier: SurfaceTier, allowed: () -> Boolean) = requestSnapshot(pending, tier, allowed)
+
+    fun visualSnapshot(allowed: () -> Boolean) = requestSnapshot(visual, null, allowed)
+
+    private fun <T> requestSnapshot(
+        requests: MutableList<SnapshotRequest<T>>,
+        tier: SurfaceTier?,
+        allowed: () -> Boolean,
+    ): CompletableFuture<T?> {
+        val future = CompletableFuture<T?>()
         val valid = { isCurrent(generation) && allowed() }
         val posted = worker.post {
-            if (projection == null || pending.size >= 8 || !valid()) {
+            if (projection == null || pending.size + visual.size >= 8 || !valid() || future.isCancelled) {
                 future.complete(null)
             } else {
                 val request = SnapshotRequest(tier, valid, future)
                 request.timeout = Runnable {
-                    completeSnapshot(request, null)
+                    completeSnapshot(requests, request, null)
                     updateDemand()
                 }
-                pending.add(request)
+                requests.add(request)
                 worker.postDelayed(request.timeout, 2_500)
-                updateDemand()
+                // A fresh reader gets a frame even when the display is static with the overlay hidden.
+                updateDemand(refreshReader = tier == null)
             }
         }
+        future.whenComplete { _, _ -> if (future.isCancelled) worker.post { updateDemand() } }
         if (!posted) future.complete(null)
         return future
     }
 
-    private fun completeSnapshot(request: SnapshotRequest, frame: ScreenFrame?) {
-        if (!pending.remove(request)) return
+    private fun <T> completeSnapshot(requests: MutableList<SnapshotRequest<T>>, request: SnapshotRequest<T>, frame: T?) {
+        if (!requests.remove(request)) return
         worker.removeCallbacks(request.timeout)
-        request.future.complete(frame)
+        if (!request.future.complete(frame) && frame is VisualFrame) frame.bitmap.recycle()
     }
 
-    private fun updateDemand() {
+    private fun updateDemand(refreshReader: Boolean = false) {
         worker.removeCallbacks(flushFrame)
         val active = projection ?: return
         if (!isCurrent(generation)) return
-        pending.filter { !it.allowed() || it.future.isCancelled }.forEach { completeSnapshot(it, null) }
+        pending.filter { !it.allowed() || it.future.isCancelled }.forEach { completeSnapshot(pending, it, null) }
+        visual.filter { !it.allowed() || it.future.isCancelled }.forEach { completeSnapshot(visual, it, null) }
+        val requested = pending.isNotEmpty() || visual.isNotEmpty()
         val now = SystemClock.elapsedRealtime()
         val metrics = displayMetrics(context)
         val width = metrics.widthPixels.coerceAtLeast(1)
@@ -336,7 +352,7 @@ internal class ProjectionCapture(
 
         // Zero-copy GPU path: when a WebRTC hardware VideoTrack is active and no snapshot
         // readback is pending, drive the single VirtualDisplay directly into SurfaceTexture.
-        if (activeVideo != null && activeProfile != null && pending.isEmpty()) {
+        if (activeVideo != null && activeProfile != null && !requested) {
             detachReader()
             val (vw, vh) = activeProfile.scaledSize(width, height)
             if (displayOnVideo && activeVideoWidth == vw && activeVideoHeight == vh &&
@@ -367,7 +383,7 @@ internal class ProjectionCapture(
             return
         }
 
-        val wanted = pacer.wantsCapture(now, pending.isNotEmpty())
+        val wanted = pacer.wantsCapture(now, requested)
         if (!wanted) {
             detachReader()
             if (displayOnVideo) {
@@ -380,7 +396,9 @@ internal class ProjectionCapture(
         val scale = minOf(1.0, 1280.0 / width, 2160.0 / height)
         val w = (width * scale).roundToInt().coerceAtLeast(1)
         val h = (height * scale).roundToInt().coerceAtLeast(1)
-        if (!displayOnVideo && reader?.width == w && reader?.height == h && sourceWidth == width && sourceHeight == height) {
+        if (!refreshReader && !displayOnVideo && reader?.width == w && reader?.height == h &&
+            sourceWidth == width && sourceHeight == height
+        ) {
             if (latestImage != null) {
                 val next = pacer.nextFrameAt(now)
                 if (next != null) worker.postDelayed(flushFrame, (next - now).coerceAtLeast(0))
@@ -428,10 +446,15 @@ internal class ProjectionCapture(
             val now = SystemClock.elapsedRealtime()
             val due = pacer.due(now)
             val shots = if (newImage) pending.filter { it.allowed() && !it.future.isCancelled } else emptyList()
-            if (due.isEmpty() && shots.isEmpty()) return
+            val images = if (newImage) visual.filter { it.allowed() && !it.future.isCancelled } else emptyList()
+            if (due.isEmpty() && shots.isEmpty() && images.isEmpty()) return
             val bitmap = bitmap(image)
             try {
-                for (tier in (due + shots.map { it.tier }).distinct()) {
+                images.forEach {
+                    val pixels = if (it.allowed()) bitmap.copy(Bitmap.Config.ARGB_8888, false) else null
+                    completeSnapshot(visual, it, pixels?.let { VisualFrame(it, sourceWidth, sourceHeight) })
+                }
+                for (tier in (due + shots.mapNotNull { it.tier }).distinct()) {
                     val current = shots.filter { it.tier == tier }
                     val scale = minOf(1.0, tier.width.toDouble() / bitmap.width)
                     val sized = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt(),
@@ -442,7 +465,7 @@ internal class ProjectionCapture(
                             val result = encode(sized, tier)
                             if (changed && isCurrent(generation)) frame(generation, result)
                             current.forEach {
-                                completeSnapshot(it, result.takeIf { _ -> it.allowed() })
+                                completeSnapshot(pending, it, result.takeIf { _ -> it.allowed() })
                             }
                         }
                     } finally {
@@ -454,7 +477,8 @@ internal class ProjectionCapture(
             }
         } catch (_: RuntimeException) {
             discardFrame()
-            pending.toList().forEach { completeSnapshot(it, null) }
+            pending.toList().forEach { completeSnapshot(pending, it, null) }
+            visual.toList().forEach { completeSnapshot(visual, it, null) }
         } finally {
             updateDemand()
         }
@@ -564,7 +588,8 @@ internal class ProjectionCapture(
             runCatching { callback?.let { old?.unregisterCallback(it) } }
             callback = null
             runCatching { old?.stop() }
-            pending.toList().forEach { completeSnapshot(it, null) }
+            pending.toList().forEach { completeSnapshot(pending, it, null) }
+            visual.toList().forEach { completeSnapshot(visual, it, null) }
             scratch = ByteBuffer.allocate(0)
         } finally {
             thread.quitSafely()

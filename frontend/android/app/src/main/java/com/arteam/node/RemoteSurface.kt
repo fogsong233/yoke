@@ -36,7 +36,7 @@ internal class RemoteSurface(
     private val canOffer: () -> Boolean,
     private val capture: ScreenCaptureManager,
     private val driver: AndroidDriver,
-    private val overlay: EmergencyOverlay,
+    private val overlay: AiControlOverlayContract,
     private val leases: ControlLeases,
     private val consentPrompt: (String, CenterLeaseOffer) -> Boolean,
     private val dismissConsent: () -> Unit,
@@ -72,6 +72,7 @@ internal class RemoteSurface(
     private val expire = Runnable { cancelConsent("Android control confirmation expired", reset = true) }
     val waitingForConsent get() = pending != null
     val isWatching: Boolean get() = link?.viewer?.watch != null
+    val sessionOwner: String get() = requireNotNull(link?.owner) { "Center surface disconnected" }
 
     fun permitForTurn(workspace: String): LeasePermit? {
         val current = link?.takeIf { it.open && center.isLinkAlive } ?: return null

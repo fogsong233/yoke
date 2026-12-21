@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +50,7 @@ internal data class ScreenPrompt(
     val workspace: String? = null,
     val ttlMs: Long = 0,
     val aiCapture: Boolean = false,
+    val aiConsent: PendingAiConsent? = null,
 ) {
     val title get() = when (controller) {
         LeaseHolder.AI -> UiText.allow_ai_to_control_this_phone
@@ -56,7 +58,7 @@ internal data class ScreenPrompt(
         null -> if (aiCapture) UiText.allow_ai_to_view_the_screen else UiText.share_your_phone_screen
     }
 
-    val description get() = when (controller) {
+    val description get() = aiConsent?.intent ?: when (controller) {
         null -> UiText.after_confirmation_your_entire_screen_will_be
         else -> {
             val seconds = (ttlMs + 999) / 1_000
@@ -83,8 +85,10 @@ internal class PromptSlot {
 
 internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : ComponentActivity() {
     private var settled = false
+    private var counted = false
     protected val token get() = intent.getStringExtra("token")
     protected abstract fun decide(allow: Boolean)
+    protected open fun decideScope(scope: AiControlScope?) = decide(scope != null)
     protected open val waiting: Boolean get() = false
 
     protected fun finishOnce(deliver: (ScreenPrompt) -> Unit) {
@@ -97,6 +101,22 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
     override fun onDestroy() {
         if (isFinishing && !settled) decide(false)
         super.onDestroy()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (slot.match(token) != null) {
+            counted = true
+            visibleReviews++
+        }
+    }
+
+    override fun onStop() {
+        if (counted) {
+            counted = false
+            visibleReviews--
+        }
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -116,14 +136,22 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
             if (prompt == null) {
                 LaunchedEffect(Unit) { finish() }
             } else ArteamTheme {
-                ScreenPromptCard(prompt, waiting, ::decide)
+                ScreenPromptCard(prompt, waiting, ::decide, ::decideScope)
             }
         }
+    }
+
+    companion object {
+        private var visibleReviews = 0
+        val reviewVisible: Boolean get() = visibleReviews > 0
     }
 }
 
 @Composable
-internal fun ScreenPromptCard(prompt: ScreenPrompt, waiting: Boolean, decide: (Boolean) -> Unit) {
+internal fun ScreenPromptCard(
+    prompt: ScreenPrompt, waiting: Boolean, decide: (Boolean) -> Unit,
+    decideScope: (AiControlScope?) -> Unit = { decide(it != null) },
+) {
     var remaining by remember(prompt.token) { mutableStateOf(prompt.remainingSeconds(SystemClock.elapsedRealtime())) }
     LaunchedEffect(prompt.token) {
         while (remaining > 0) {
@@ -132,6 +160,8 @@ internal fun ScreenPromptCard(prompt: ScreenPrompt, waiting: Boolean, decide: (B
         }
         decide(false)
     }
+    val ai = prompt.aiConsent
+    var scope by remember(prompt.token) { mutableStateOf(ai?.suggestedScope ?: AiControlScope.THIS_TURN) }
     Box(
         modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         contentAlignment = Alignment.Center,
@@ -163,16 +193,28 @@ internal fun ScreenPromptCard(prompt: ScreenPrompt, waiting: Boolean, decide: (B
                     }
                 }
                 Text(prompt.description, style = MaterialTheme.typography.bodyMedium)
+                if (ai != null) {
+                    for (choice in ai.scopes) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = choice == scope, onClick = { scope = choice })
+                            Text(UiText.aiScope(choice))
+                        }
+                    }
+                    if (scope == AiControlScope.ALWAYS_ALLOW) {
+                        Text(UiText.ai_control_automatic, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(onClick = { decide(false) }) { Text(UiText.decline) }
-                    Button(onClick = { decide(true) }, enabled = remaining > 0 && !waiting) {
+                    Button(onClick = { if (ai == null) decide(true) else decideScope(scope) }, enabled = remaining > 0 && !waiting) {
                         Text(when {
                             waiting -> UiText.waiting_for_system_confirmation
                             prompt.controller == null -> UiText.continue_sharing
+                            ai != null -> UiText.aiScope(scope)
                             else -> UiText.allow_this_session
                         })
                     }

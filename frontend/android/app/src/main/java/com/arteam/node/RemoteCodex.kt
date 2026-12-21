@@ -158,7 +158,7 @@ internal class RemoteCodex(
     private val driver: ComputerUse,
     private val documents: ScopedDocuments,
     private val projectDocuments: (File) -> ScopedDocuments,
-    private val liveLease: (LeasePermit) -> Boolean,
+    private val aiControl: AiToolAccess,
 ) {
     fun open(launch: RemoteLaunch): RemoteRuntime {
         val task = launch.taskHome
@@ -171,7 +171,7 @@ internal class RemoteCodex(
                 ScopedDocuments(DocumentScope(launch.directory) { launch.scope.active() })
             } else projectDocuments(launch.directory)
             android = LocalMcpServer(driver, files, launch.scope,
-                uploads = launch.uploads.files, liveLease = liveLease,
+                uploads = launch.uploads.files, control = aiControl,
                 shell = AndroidShell(launch.directory, runtimePaths, endpoint))
             if (launch.panel != null) panel = LocalMcpServer(driver, documents, launch.scope, panel = launch.panel)
             val login = if (task != null) TaskLogin(paths, proxy, launch.scope) else null

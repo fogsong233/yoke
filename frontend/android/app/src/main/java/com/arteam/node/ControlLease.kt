@@ -17,8 +17,8 @@ internal data class ControlLease(
     val permit: LeasePermit,
     val workspaceId: String?,
     val grantedAt: Long,
-    val expiresAt: Long,
-    val deadline: Long,
+    val expiresAt: Long?,
+    val deadline: Long?,
 ) {
     fun wire() = json(
         "leaseId" to permit.leaseId,
@@ -36,10 +36,12 @@ internal class ControlLeases(
     @Volatile private var lease: ControlLease? = null
 
     // MCP performs checks on IO threads too. Only the node looper may mutate a lease.
-    fun live(permit: LeasePermit): Boolean = lease?.let { it.permit == permit && elapsed() < it.deadline } == true
+    fun live(permit: LeasePermit): Boolean = lease?.let { it.permit == permit && !expired(it) } == true
+
+    private fun expired(lease: ControlLease) = lease.deadline?.let { elapsed() >= it } == true
 
     fun current(): ControlLease? {
-        if (lease?.let { elapsed() >= it.deadline } == true) revoke()
+        if (lease?.let(::expired) == true) revoke()
         return lease
     }
 
@@ -51,19 +53,32 @@ internal class ControlLeases(
         prepare: () -> Unit = {},
     ): ControlLease {
         require(ttlMs > 0) { "Lease duration must be positive" }
+        return issue(owner, holder, workspaceId, ttlMs.coerceAtMost(MAX_TTL_MS), prepare)
+    }
+
+    // Scoped MCP leases use an internal owner and are never sent to a Surface viewer.
+    fun grantScopedAi(workspaceId: String): ControlLease =
+        issue("mcp:${UUID.randomUUID()}", LeaseHolder.AI, workspaceId, null, {})
+
+    private fun issue(
+        owner: String,
+        holder: LeaseHolder,
+        workspaceId: String?,
+        ttl: Long?,
+        prepare: () -> Unit,
+    ): ControlLease {
         val existing = current()
         require(existing?.permit?.holder != LeaseHolder.HUMAN ||
             (holder == LeaseHolder.HUMAN && existing.permit.owner == owner)
         ) { "A human already holds control" }
         prepare()
-        val ttl = ttlMs.coerceAtMost(MAX_TTL_MS)
         val grantedAt = wallClock()
         val fresh = ControlLease(
             LeasePermit(owner, UUID.randomUUID().toString(), holder),
             workspaceId,
             grantedAt,
-            grantedAt + ttl,
-            elapsed() + ttl,
+            ttl?.let { grantedAt + it },
+            ttl?.let { elapsed() + it },
         )
         lease = fresh
         changed(fresh)
@@ -72,11 +87,9 @@ internal class ControlLeases(
 
     fun permits(permit: LeasePermit): Boolean = current()?.permit == permit
 
-    // Tool calls may resolve a newly approved lease from an MCP worker. Never revoke
-    // or run the node looper's change callbacks from this read path.
-    fun forTurn(owner: String, workspaceId: String): LeasePermit? = lease?.takeIf {
-        elapsed() < it.deadline && it.permit.owner == owner && it.permit.holder == LeaseHolder.AI &&
-            (it.workspaceId == null || it.workspaceId == workspaceId)
+    fun forTurn(owner: String, workspaceId: String): LeasePermit? = current()?.takeIf {
+        it.permit.owner == owner && it.permit.holder == LeaseHolder.AI &&
+            it.workspaceId == workspaceId
     }?.permit
 
     fun revoke(owner: String? = null, leaseId: String? = null): Boolean {

@@ -22,8 +22,12 @@ class Probe(http.server.BaseHTTPRequestHandler):
             result = dict(protocolVersion=request["params"]["protocolVersion"], capabilities={"tools": {}},
                           serverInfo=dict(name="android", version="1"))
         elif method == "tools/list":
-            result = dict(tools=[dict(name=name, description=name, inputSchema={"type": "object"})
-                                 for name in ("android_shell", "android_snapshot")])
+            result = dict(tools=[
+                dict(name="android_shell", description="android_shell", inputSchema={"type": "object"}),
+                dict(name="android_snapshot", description="android_snapshot", inputSchema={
+                    "type": "object", "properties": {"intent": {"type": "string"}}, "required": ["intent"],
+                }),
+            ])
         elif method == "tools/call":
             name = request["params"]["name"]
             self.server.calls.append(name)
@@ -31,6 +35,7 @@ class Probe(http.server.BaseHTTPRequestHandler):
                 # Fixed interpreter probe only. Never execute data from a request.
                 value = subprocess.check_output([sys.executable, "-I", "-c", "print(61873 * 13)"], text=True)
             else:
+                assert request["params"]["arguments"]["intent"] == "Inspect the test screen"
                 value = "snapshot-fixture"
             result = dict(content=[dict(type="text", text=value)])
         else:
@@ -60,7 +65,7 @@ class Probe(http.server.BaseHTTPRequestHandler):
             self.server.output = ""
             item = dict(type="custom_tool_call", id="ct1", call_id="call1", name="exec",
                         input="text(await tools.mcp__android__android_shell({}));"
-                              "text(await tools.mcp__android__android_snapshot({}))")
+                              'text(await tools.mcp__android__android_snapshot({intent:"Inspect the test screen"}))')
         else:
             self.server.output = json.dumps([i for i in request["input"] if i.get("type") == "custom_tool_call_output"])
             item = dict(type="message", role="assistant", id="msg", content=[dict(type="output_text", text="done")])

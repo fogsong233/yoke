@@ -31,7 +31,7 @@ class ControlLeaseTest {
         val lease = leases.grant("page", LeaseHolder.AI, null, Long.MAX_VALUE)
         assertEquals(100L + ControlLeases.MAX_TTL_MS, lease.deadline)
         assertEquals(200L + ControlLeases.MAX_TTL_MS, lease.expiresAt)
-        elapsed = lease.deadline - 1
+        elapsed = requireNotNull(lease.deadline) - 1
         wall = 10L
         assertTrue(leases.permits(lease.permit))
         elapsed++

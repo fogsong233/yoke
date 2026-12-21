@@ -77,6 +77,7 @@ internal class AndroidNodeService(
     private val createCapture: (Context, (Long, ScreenFrame) -> Unit, (Long, Boolean) -> Unit) -> ScreenCaptureManager =
         ::ScreenCaptureManager,
     private val createPeerFactory: ((Context, ScreenCaptureManager) -> PeerConnectionFactoryAdapter)? = null,
+    private val createOverlay: (Context, () -> Unit) -> AiControlOverlayContract = ::EmergencyOverlay,
 ) : Service() {
     private class Client(
         val reply: Messenger,
@@ -122,11 +123,13 @@ internal class AndroidNodeService(
     private lateinit var center: CenterConnection
     private lateinit var remote: RemoteSurface
     private lateinit var projectionNotice: ProjectionPromptNotification
+    private lateinit var controlNotice: RemoteControlNotification
+    private lateinit var aiControl: AiControlCoordinator
     private var centerStatus = CenterStatus()
     private lateinit var selection: CodexSelection
     private lateinit var documents: ScopedDocuments
     private lateinit var driver: AndroidDriver
-    private lateinit var overlay: EmergencyOverlay
+    private lateinit var overlay: AiControlOverlayContract
     private lateinit var capture: ScreenCaptureManager
     private lateinit var peerPool: AndroidPeerPool
     private lateinit var keepAlive: KeepAliveController
@@ -164,7 +167,10 @@ internal class AndroidNodeService(
     private val appOpsListener = AppOpsManager.OnOpChangedListener { _, _ ->
         main.post {
             if (!destroyed) {
-                if (!Settings.canDrawOverlays(this)) leases.revoke()
+                if (!Settings.canDrawOverlays(this)) {
+                    aiControl.reset("Android emergency overlay permission was removed")
+                    leases.revoke()
+                }
                 publishSettings()
             }
         }
@@ -192,6 +198,7 @@ internal class AndroidNodeService(
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 interactive = false
                 cancelLocalConsent()
+                aiControl.suspendControl("Android screen was locked")
                 leases.revoke()
                 remote.cancelConsent("Android screen was locked", reset = true)
                 clearProjectionPrompt()
@@ -243,7 +250,24 @@ internal class AndroidNodeService(
             { hasAllFilesAccess(this) },
         )
         projectionNotice = ProjectionPromptNotification(this)
-        overlay = EmergencyOverlay(this, ::emergency)
+        controlNotice = RemoteControlNotification(this)
+        overlay = createOverlay(this, ::emergency)
+        aiControl = AiControlCoordinator(main, leases, overlay, store.aiControlScope(), { scope ->
+            store.setAiControlScope(scope)
+            main.post { publishSettings() }
+        },
+            setupProblem = {
+                when {
+                    !screenUnlocked() -> "Unlock the Android phone before granting control"
+                    ArteamAccessibilityService.instance == null -> "Enable the Yoke accessibility service before granting control"
+                    !Settings.canDrawOverlays(this) -> "Enable the Yoke emergency overlay before granting control"
+                    else -> null
+                }
+            },
+            blocked = ::controlPromptsBlocking,
+            present = ::presentAiConsent,
+            dismiss = controlNotice::dismiss,
+        )
         capture = createCapture(this, { generation, frame ->
             main.post { if (capture.isCurrent(generation)) pushFrame(frame) }
         }, { generation, enabled ->
@@ -252,17 +276,14 @@ internal class AndroidNodeService(
             }
         })
         driver = AndroidDriver(this, main, leases, capture, overlay, {
-            consent != null || remote.waitingForConsent || projectionNotice.pending ||
-                authorizingProjection || (authorizedProjection != null && !projection)
+            controlPromptsBlocking() || aiControl.waitingForConsent
         }, { action ->
             val packet = json("type" to "surface_overlay", "hostId" to hostId,
                 "coordinateSpace" to "viewport", "overlay" to action)
             sendWatchers(packet)
             remote.trace(packet)
             if (::peerPool.isInitialized) peerPool.sendOverlay(packet)
-        }, {
-            requestProjectionOnDemand()
-        })
+        }, ::awaitVisualProjection)
         val peerFactory = createPeerFactory?.invoke(this, capture) ?: WebRtcPeerFactory(this, capture)
         peerPool = AndroidPeerPool(
             factory = peerFactory,
@@ -295,7 +316,7 @@ internal class AndroidNodeService(
                 keepAlive.task(busy, if (execution.busy) UiText.codex_is_handling_a_center_task else status)
                 syncBusyState()
             }
-        }, ::publishMessage, vpnSocket = ::openVpnSocket) { account ->
+        }, ::publishMessage, vpnSocket = ::openVpnSocket, aiControl = aiControl) { account ->
             if (!destroyed) {
                 if (!busy) {
                     val active = account.login != null
@@ -311,17 +332,17 @@ internal class AndroidNodeService(
             main, { centerCapabilities(defaultSelection(), quota) }, ::centerChanged, ::centerCall,
             onLinkLost = { if (::remote.isInitialized) remote.markDisconnected() },
         )
-        val remoteNotification = RemoteControlNotification(this)
         remote = RemoteSurface(
             main, center, { hostId },
             { screenSurface(hostId, geometry, true, null, "", projectionStatus(), currentStreamMode()) },
             { geometryEpoch }, { projection }, { foreground },
-            { consent == null && ArteamAccessibilityService.instance != null }, capture, driver, overlay, leases,
+            { consent == null && !aiControl.waitingForConsent && ArteamAccessibilityService.instance != null },
+            capture, driver, overlay, leases,
             { token, offer ->
                 (offer.holder != LeaseHolder.AI || Settings.canDrawOverlays(this)) &&
-                    remoteNotification.show(token, offer, centerConfig.address?.origin.orEmpty())
+                    controlNotice.show(token, offer, centerConfig.address?.origin.orEmpty())
             },
-            remoteNotification::dismiss, ::frameDelivery,
+            { controlNotice.dismiss() }, ::frameDelivery,
             onWatchChanged = { watching ->
                 if (!watching) releaseCaptureIfIdle()
                 updateDisplayTracking()
@@ -330,7 +351,7 @@ internal class AndroidNodeService(
             trustCenterControl = { trustCenterControl },
             onPeersBound = { bindings -> peerPool.bindSurfacePeers(bindings) },
         )
-        val codex = RemoteCodex(paths, { sessions.newProxy() }, driver, documents, workspaces::documents, leases::live)
+        val codex = RemoteCodex(paths, { sessions.newProxy() }, driver, documents, workspaces::documents, aiControl)
         execution = RemoteNodeSessions(workspaces, File(cacheDir, "center-uploads"), { main.post(it) },
             openRemote ?: codex::open, center::event, center::call, { center.isLinkAlive && !destroyed }, remote::permitForTurn,
             ::defaultSelection, {
@@ -338,7 +359,8 @@ internal class AndroidNodeService(
                     keepAlive.task(busy, if (busy) UiText.codex_is_working else UiText.waiting_for_tasks)
                     syncBusyState()
                 }
-            }, { quota = it; center.publishCapabilities() })
+            }, { quota = it; center.publishCapabilities() }, { remote.sessionOwner }, aiControl,
+            { leases.revoke(it.owner, it.leaseId) })
         connectivity.registerDefaultNetworkCallback(networks, main)
         defaultNetwork = connectivity.activeNetwork
         updateNetwork(defaultNetwork)
@@ -347,6 +369,7 @@ internal class AndroidNodeService(
         ArteamAccessibilityService.changed = { available ->
             if (!available) {
                 cancelLocalConsent()
+                aiControl.reset("Android accessibility was disabled")
                 leases.revoke()
                 remote.cancelConsent("Android accessibility was disabled", reset = true)
             }
@@ -416,6 +439,14 @@ internal class AndroidNodeService(
             remote.confirm(intent.getStringExtra("token"), intent.getBooleanExtra("allowed", false))
             return START_STICKY
         }
+        if (intent?.action == NodeIpc.AI_CONTROL_DECISION) {
+            val scope = if (intent.getBooleanExtra("allowed", false)) {
+                AiControlScope.parse(intent.getStringExtra("scope")) ?: return START_STICKY
+            } else null
+            aiControl.decide(intent.getStringExtra("token"), scope)
+            publishSettings()
+            return START_STICKY
+        }
         if (intent?.action == NodeIpc.PROJECTION_DENIED) {
             if (projectionNotice.accepts(intent.getStringExtra("token"))) clearProjectionPrompt()
             return START_STICKY
@@ -451,6 +482,7 @@ internal class AndroidNodeService(
             }
             NodeIpc.STOP_PROJECTION -> {
                 cancelLocalConsent()
+                aiControl.reset("Android screen sharing stopped")
                 remote.cancelConsent("Android screen sharing stopped", reset = true)
                 clearProjectionPrompt()
                 leases.revoke()
@@ -462,10 +494,14 @@ internal class AndroidNodeService(
     }
 
     private fun hasCaptureDemand(): Boolean {
+        val aiActive = leases.current()?.permit?.holder == LeaseHolder.AI
+        return hasWatchDemand() || aiActive
+    }
+
+    private fun hasWatchDemand(): Boolean {
         val localWatching = clients.values.any { it.connected && it.visible && it.requestedTier != null }
         val webrtcWatching = ::peerPool.isInitialized && peerPool.hasActiveMediaPeers()
-        val aiActive = leases.current()?.permit?.holder == LeaseHolder.AI
-        return localWatching || remote.isWatching || webrtcWatching || aiActive
+        return localWatching || remote.isWatching || webrtcWatching
     }
 
     private fun audioCaptureAvailable(): Boolean =
@@ -488,6 +524,50 @@ internal class AndroidNodeService(
         projection -> "active"
         projectionNotice.pending || authorizingProjection -> "requesting"
         else -> "idle"
+    }
+
+    private fun controlPromptsBlocking() = consent != null || remote.waitingForConsent ||
+        projectionNotice.pending || authorizingProjection || (authorizedProjection != null && !projection) ||
+        ScreenPromptActivity.reviewVisible
+
+    private fun presentAiConsent(request: PendingAiConsent, deadline: Long, session: AiControlSession) {
+        val origin = if (session.remote) centerConfig.address?.origin.orEmpty() else ""
+        controlNotice.showAi(request, deadline, origin)
+        if (!screenUnlocked()) return
+        val client = clients.values.firstOrNull { it.connected && it.visible }
+        if (client != null && send(client.reply, NodeIpc.AI_CONTROL_REVIEW) {
+                putString("token", request.requestId)
+            }) return
+        ArteamAccessibilityService.instance?.let { service ->
+            runCatching {
+                service.startActivity(controlReview(service, request.requestId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+
+    private fun awaitVisualProjection(allowed: () -> Boolean): java.util.concurrent.CompletableFuture<Unit> {
+        val result = java.util.concurrent.CompletableFuture<Unit>()
+        val wasPending = projectionNotice.pending
+        if (!projection) requestProjectionOnDemand()
+        val requested = projectionNotice.pendingToken.takeUnless { wasPending }
+        result.whenComplete { _, _ ->
+            if (result.isCancelled && requested != null) main.post {
+                if (projectionNotice.accepts(requested) && !hasWatchDemand()) clearProjectionPrompt()
+            }
+        }
+        val deadline = SystemClock.elapsedRealtime() + PROMPT_TIMEOUT_MS
+        fun poll() {
+            if (result.isDone) return
+            when {
+                !allowed() || destroyed -> result.cancel(false)
+                projection && !ScreenPromptActivity.reviewVisible -> result.complete(Unit)
+                (!projection && projectionStatus() == "idle") || SystemClock.elapsedRealtime() >= deadline ->
+                    result.completeExceptionally(IllegalStateException("Android screen sharing was declined or timed out. Allow it on the phone to capture an image."))
+                else -> main.postDelayed(::poll, 60)
+            }
+        }
+        poll()
+        return result
     }
 
     private fun requestProjectionOnDemand() {
@@ -540,7 +620,14 @@ internal class AndroidNodeService(
         var controlRequest = msg.what == NodeIpc.CONFIRM
         try {
             when (msg.what) {
-                NodeIpc.DESCRIBE -> describe(reply)
+                NodeIpc.DESCRIBE -> {
+                    describe(reply)
+                    if (!ScreenPromptActivity.reviewVisible && screenUnlocked()) {
+                        aiControl.state.value.pending?.let { pending ->
+                            send(reply, NodeIpc.AI_CONTROL_REVIEW) { putString("token", pending.requestId) }
+                        }
+                    }
+                }
                 NodeIpc.CONNECT -> connect(
                     reply,
                     requireNotNull(page),
@@ -622,6 +709,11 @@ internal class AndroidNodeService(
                     store.setShareSystemAudio(enabled)
                     shareSystemAudio = enabled
                     publishState()
+                    publishSettings()
+                }
+                NodeIpc.SETTINGS_SET_AI_CONTROL_SCOPE -> {
+                    val scope = requireNotNull(AiControlScope.parse(data.getString("scope"))) { "Unknown Android control scope" }
+                    aiControl.setPolicy(scope)
                     publishSettings()
                 }
                 NodeIpc.BRIDGE_STATUS -> if (client != null) {
@@ -809,6 +901,7 @@ internal class AndroidNodeService(
         busy,
         trustCenterControl = trustCenterControl,
         shareSystemAudio = shareSystemAudio,
+        aiControlScope = aiControl.policy,
     )
 
     private fun observeUi(reply: Messenger): UiObserver = uiObservers.getOrPut(reply.binder) {
@@ -894,6 +987,7 @@ internal class AndroidNodeService(
             send(client.reply, NodeIpc.DISCONNECT) { putString("page", client.id) }
         }
         if (consent?.client === client) cancelLocalConsent()
+        aiControl.disconnect(client.id)
         leases.revoke(owner = client.id)
         client.requestedTier = null
         client.viewer.select(null)
@@ -971,13 +1065,23 @@ internal class AndroidNodeService(
                 require(client.workspaces.size < 64 || workspace in client.workspaces)
                 client.workspaces.add(workspace)
                 sessions.submit(workspace, request.requiredString("requestId"), request.requiredString("text", NodeStore.TEXT_LIMIT),
-                    leases.forTurn(client.id, workspace), { client.connected }, selection) { body ->
+                    AiControlTurn(localSession(client, workspace), leases.forTurn(client.id, workspace)), { client.connected }, selection) { body ->
                     send(client, body.put("requestId", request.string("requestId")))
+                }
+            }
+            "node_turn_interrupt", "node_session_close" -> {
+                val session = localSession(client, request.requiredString("workspaceId"))
+                sessions.interrupt(session)
+                if (type == "node_session_close") {
+                    aiControl.closeSession(session)
+                    leases.forTurn(client.id, session.workspaceId)?.let { leases.revoke(it.owner, it.leaseId) }
                 }
             }
             else -> throw IllegalArgumentException("Unknown Android Node message")
         }
     }
+
+    private fun localSession(client: Client, workspace: String) = AiControlSession(client.id, workspace, workspace)
 
     private fun JSONObject.cursor() = (integer("afterSeq") ?: 0L).coerceAtLeast(0)
     private fun records(records: List<NodeMessage>) = jsonArray(records.map(NodeMessage::wire))
@@ -1020,7 +1124,8 @@ internal class AndroidNodeService(
         require(workspace == null || (workspace.length in 1..256 && workspace.none(Char::isWhitespace)))
         val ttl = requireNotNull(request.integer("ttlMs")?.takeIf { it > 0 }).coerceAtMost(ControlLeases.MAX_TTL_MS)
         val previous = consent
-        check(!remote.waitingForConsent && (previous == null || SystemClock.elapsedRealtime() >= previous.deadline)) {
+        check(!remote.waitingForConsent && !aiControl.waitingForConsent &&
+            (previous == null || SystemClock.elapsedRealtime() >= previous.deadline)) {
             "A control confirmation is already pending"
         }
         val next = Consent(client, UUID.randomUUID().toString(), holder, workspace, ttl, SystemClock.elapsedRealtime() + PROMPT_TIMEOUT_MS)
@@ -1083,7 +1188,8 @@ internal class AndroidNodeService(
         controlActive = lease != null
         ArteamAccessibilityService.instance?.observeControl(controlActive)
         if (lease?.permit?.holder != LeaseHolder.AI) overlay.hide()
-        if (lease != null) main.postDelayed(leaseClock, (lease.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        lease?.deadline?.let { main.postDelayed(leaseClock, (it - SystemClock.elapsedRealtime()).coerceAtLeast(0)) }
+        aiControl.leaseChanged(lease)
         capture.humanControl(lease?.permit?.holder == LeaseHolder.HUMAN)
         keepAlive.control(lease?.permit?.holder)
         if (lease == null) releaseCaptureIfIdle()
@@ -1094,9 +1200,11 @@ internal class AndroidNodeService(
     }
 
     private fun revokeControl(): Boolean {
+        val hadControl = leases.current() != null
+        aiControl.reset("Android emergency stop")
         cancelLocalConsent()
         remote.cancelConsent("Android emergency stop", reset = true)
-        return leases.revoke()
+        return leases.revoke() || hadControl
     }
 
     private fun emergency() {
@@ -1140,7 +1248,7 @@ internal class AndroidNodeService(
         authorizedProjection = generation
         if (!projection) {
             if (consent?.holder == LeaseHolder.HUMAN) cancelLocalConsent()
-            leases.revoke()
+            if (leases.current()?.permit?.holder == LeaseHolder.HUMAN) leases.revoke()
             clients.values.forEach { it.viewer.clearPending() }
             remote.clearCapture()
         }
@@ -1278,6 +1386,7 @@ internal class AndroidNodeService(
         main.removeCallbacks(leaseClock)
         clearConsent()
         clearProjectionPrompt()
+        aiControl.reset("Android node stopped")
         unregisterReceiver(powerChanges)
         connectivity.unregisterNetworkCallback(networks)
         updateDisplayTracking()
@@ -1287,6 +1396,7 @@ internal class AndroidNodeService(
         remote.disconnect()
         if (::peerPool.isInitialized) peerPool.close()
         leases.revoke()
+        driver.close()
         capture.close()
         overlay.hide()
         center.close()

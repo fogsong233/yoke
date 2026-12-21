@@ -37,10 +37,12 @@ class SettingsSnapshotTest {
                 batteryExempt = false,
                 childProcessUnrestricted = null,
             ),
-            false,
+            false, aiControlScope = AiControlScope.ALWAYS_ALLOW,
         )
         val native = snapshot.wire(native = true)
         assertEquals(snapshot, SettingsSnapshot.parse(native))
+        native.remove("aiControlScope")
+        assertEquals(AiControlScope.THIS_TURN, SettingsSnapshot.parse(native).aiControlScope)
         val public = snapshot.wire(native = false)
         assertEquals("online", public.getJSONObject("center").string("state"))
         assertEquals("default", public.getJSONObject("codex").string("defaultModel"))

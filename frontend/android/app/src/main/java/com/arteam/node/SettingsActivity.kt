@@ -255,6 +255,7 @@ internal class SettingsActivity : ComponentActivity() {
                         send(NodeIpc.SETTINGS_SAVE_CENTER) { putString("text", payload.toString()) }
                     },
                     onStopProjection = { startNode(NodeIpc.STOP_PROJECTION) },
+                    onAiControlScope = { scope -> send(NodeIpc.SETTINGS_SET_AI_CONTROL_SCOPE) { putString("scope", scope.name) } },
                     onToggleTrustControl = ::toggleTrustControl,
                     onToggleShareAudio = ::toggleShareAudio,
                     onAccessibility = guide::accessibility,

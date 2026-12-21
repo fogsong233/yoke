@@ -13,11 +13,14 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSettings
+import org.robolectric.util.ReflectionHelpers
 
 // Real Channel, RemoteHost, Cloudflare Panel, SQLite store, Workspace and Android
 // service. Substitute only the ARM executable and Android's media projection.
@@ -32,8 +35,10 @@ class AndroidCenterProbeTest {
         val output = process.inputStream.bufferedReader()
         val resumed = AtomicInteger()
         val stopped = AtomicInteger()
+        val aiTools = AtomicInteger()
         var shots = 0
         var controller: ServiceController<AndroidNodeService>? = null
+        val accessibility = Robolectric.buildService(ArteamAccessibilityService::class.java).create()
         try {
             val port = output.readLine().toInt()
             val config = CenterConfig(CenterAddress.parse("http://127.0.0.1:$port"), "phone", "Phone", "x".repeat(43))
@@ -43,7 +48,9 @@ class AndroidCenterProbeTest {
                 val storage = AndroidWorkspaces(context, store)
                 assertTrue(storage.cwd("~/").isDirectory)
             }
-            val node = AndroidNodeService(openRemote = { launch ->
+            ShadowSettings.setCanDrawOverlays(true)
+            lateinit var node: AndroidNodeService
+            node = AndroidNodeService(openRemote = { launch ->
                 object : RemoteRuntime {
                     private var thread = UUID.randomUUID().toString()
                     private val turn = UUID.randomUUID().toString()
@@ -75,7 +82,19 @@ class AndroidCenterProbeTest {
                                 if (text == "panel") {
                                     check(launch.taskHome == null)
                                     check(requireNotNull(launch.panel).invoke("list_objectives", json()).isNotEmpty())
-                                } else check(launch.taskHome != null && launch.scope.permit == null)
+                                    check(launch.scope.turn?.legacyPermit == null)
+                                    val access: AiControlCoordinator = ReflectionHelpers.getField(node, "aiControl")
+                                    val driver: AndroidDriver = ReflectionHelpers.getField(node, "driver")
+                                    LocalMcpServer(driver, ScopedDocuments({ null }, { false }), launch.scope, control = access).use { mcp ->
+                                        val result = mcp.respond(json("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call",
+                                            "params" to json("name" to "android_list_apps",
+                                                "arguments" to json("intent" to "Find launchable apps on the phone"))))
+                                            ?.getJSONObject("result")
+                                        check(result != null && !result.optBoolean("isError")) { result.toString() }
+                                        check(JSONObject(result.getJSONArray("content").getJSONObject(0).getString("text")).has("apps"))
+                                        aiTools.incrementAndGet()
+                                    }
+                                } else check(launch.taskHome != null && launch.scope.turn?.legacyPermit == null)
                                 delta(text)
                                 if (text !in listOf("wait", "abort", "interrupt")) {
                                     delta(" reply")
@@ -114,16 +133,27 @@ class AndroidCenterProbeTest {
                             System.currentTimeMillis(), 1, 1, jpeg, 1, screen.widthPixels, screen.heightPixels))
                     }
                 }
-            })
+            }, createOverlay = { _, _ -> TestAiOverlay() })
             controller = ServiceController.of(node, null).create()
+            ReflectionHelpers.callInstanceMethod<Unit>(accessibility.get(), "onServiceConnected")
             node.onStartCommand(Intent(NodeIpc.START), 0, 1)
             val manager = context.getSystemService(NotificationManager::class.java)
             var promptAt: Long? = null
             var approved = false
+            var aiApproved = false
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(50)
             while (process.isAlive && System.nanoTime() < deadline) {
                 shadowOf(Looper.getMainLooper()).idle()
                 val notice = manager.activeNotifications.firstOrNull { it.notification.channelId == "arteam-projection" }
+                val control = manager.activeNotifications.firstOrNull { it.notification.channelId == "arteam-control" }
+                if (!aiApproved && control != null) {
+                    assertEquals(0, aiTools.get())
+                    assertEquals("Find launchable apps on the phone", control.notification.extras.getCharSequence("android.text"))
+                    val token = shadowOf(control.notification.contentIntent).savedIntent.getStringExtra("token")
+                    node.onStartCommand(Intent(NodeIpc.AI_CONTROL_DECISION).putExtra("token", token)
+                        .putExtra("allowed", true).putExtra("scope", AiControlScope.THIS_SESSION.name), 0, 2)
+                    aiApproved = true
+                }
                 if (notice != null && !approved) {
                     val now = System.nanoTime()
                     val start = promptAt ?: now.also { promptAt = it }
@@ -143,10 +173,14 @@ class AndroidCenterProbeTest {
             assertEquals(4, resumed.get())
             assertEquals(6, stopped.get())
             assertTrue(approved)
+            assertTrue(aiApproved)
+            assertEquals(1, aiTools.get())
             assertEquals(1, shots)
             assertFalse(manager.activeNotifications.any { it.notification.channelId == "arteam-projection" })
         } finally {
             controller?.destroy()
+            accessibility.destroy()
+            ShadowSettings.setCanDrawOverlays(false)
             process.destroyForcibly()
         }
     }
