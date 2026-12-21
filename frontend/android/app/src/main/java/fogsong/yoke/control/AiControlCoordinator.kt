@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.asStateFlow
 internal data class AiControlSession(val owner: String, val sessionId: String, val workspaceId: String, val remote: Boolean = false)
 
 /** One identity per MCP server, even when the conversation resumes the same Codex thread. */
-internal class AiControlTurn(val session: AiControlSession, val legacyPermit: LeasePermit?)
+internal class AiControlTurn(val session: AiControlSession, val legacyPermit: LeasePermit?) {
+    val chat by lazy { ControlChat() }
+}
 
 internal data class AiToolIntent(
     val toolName: String,
@@ -33,7 +35,7 @@ internal interface AiToolAccess {
     ): CompletableFuture<T>
 }
 
-/** Owns authorization and serializes the four device tools on the node looper. */
+/** Owns authorization and serializes the device tools on the node looper. */
 internal class AiControlCoordinator(
     private val main: Handler,
     private val leases: ControlLeases,
@@ -79,6 +81,17 @@ internal class AiControlCoordinator(
     private var grant: Grant? = null
     private var prompt: Prompt? = null
     private var approval: Approval? = null
+    private var visibleTurn: AiControlTurn? = null
+    private fun bind(turn: AiControlTurn?) {
+        visibleTurn = turn
+        overlay.bindChat(turn?.chat)
+    }
+
+    private fun release(turn: AiControlTurn) {
+        if (visibleTurn === turn) bind(null)
+        turn.chat.close()
+    }
+
     private var running: Work<*>? = null
     private var runningPermit: LeasePermit? = null
     private var runningFuture: CompletableFuture<*>? = null
@@ -93,6 +106,7 @@ internal class AiControlCoordinator(
 
     fun turnEnded(turn: AiControlTurn) {
         if (!turns.remove(turn)) return
+        release(turn)
         turnConsents.remove(turn)
         cancelWork("Codex turn ended or was interrupted") { it === turn }
         if (grant?.let { it.turn === turn && it.scope != AiControlScope.THIS_SESSION } == true) revokeGrant()
@@ -108,6 +122,7 @@ internal class AiControlCoordinator(
 
     private fun closeMatchingSessions(reason: String, matches: (AiControlSession) -> Boolean) {
         sessionConsents.removeAll(matches)
+        turns.filter { matches(it.session) }.forEach(::release)
         turns.removeAll { matches(it.session) }
         turnConsents.removeAll { matches(it.session) }
         cancelWork(reason) { matches(it.session) }
@@ -115,12 +130,14 @@ internal class AiControlCoordinator(
     }
 
     fun reset(reason: String) {
+        turns.forEach(::release)
         turns.clear()
         sessionConsents.clear()
         suspendControl(reason)
     }
 
     fun suspendControl(reason: String) {
+        bind(null)
         turnConsents.clear()
         cancelWork(reason) { true }
         revokeAiLease()
@@ -277,6 +294,7 @@ internal class AiControlCoordinator(
             wallClock() + (work.deadline - elapsed()).coerceAtLeast(0),
             policy.takeUnless { it == AiControlScope.ALWAYS_ALLOW } ?: AiControlScope.THIS_TURN,
         )
+        bind(null)
         prompt = Prompt(work, details)
         render(AiControlUiState(AiControlPhase.WAITING_CONSENT, intent = work.tool.intent, pending = details))
         present(details, work.deadline, work.turn.session)
@@ -284,6 +302,7 @@ internal class AiControlCoordinator(
 
     private fun <T> start(work: Work<T>, permit: LeasePermit) {
         queue.removeFirst()
+        bind(work.turn)
         running = work
         runningPermit = permit
         main.removeCallbacks(clearTip)

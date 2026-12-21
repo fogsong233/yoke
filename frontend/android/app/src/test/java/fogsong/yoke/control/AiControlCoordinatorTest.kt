@@ -17,6 +17,12 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 internal class TestAiOverlay : AiControlOverlayContract {
+    var bound: ControlChat? = null
+    override fun bindChat(chat: ControlChat?) {
+        bound?.onChange = null
+        bound = chat
+        chat?.onChange = {}
+    }
     var shown = false
     var attached = true
     var region = ScreenBounds(8, 8, 35, 30)
@@ -81,6 +87,34 @@ class AiControlCoordinatorTest {
             assertTrue(pending.isDone)
             return assertThrows(ExecutionException::class.java) { pending.get() }.cause!!.message.orEmpty()
         }
+    }
+
+    @Test fun phoneQuestionPausesActionsAndCannotCrossSessionOrSurviveStop() {
+        val f = Fixture(AiControlScope.ALWAYS_ALLOW)
+        val turn = f.start()
+        val request = ControlChat.Question("When?", listOf("Now", "Later"), false)
+        fun ask() = f.control.run(turn, AiToolIntent("android_ask_user", "Choose time", AiControlPhase.OBSERVING),
+            { true }) { turn.chat.ask(request) }.also { f.idle() }
+        val answer = ask()
+        val queued = f.run(turn)
+        assertSame(turn.chat, f.overlay.bound)
+        assertFalse(queued.isDone)
+        assertFalse(turn.chat.answer(request.copy(), "Now"))
+        assertTrue(turn.chat.answer(request, "Later"))
+        f.idle()
+        assertEquals("Later", answer.get())
+        assertTrue(queued.isDone)
+        val pending = ask()
+        f.control.turnEnded(turn)
+        f.idle()
+        assertTrue(pending.isCompletedExceptionally)
+        assertFalse(turn.chat.answer(request, "Now"))
+        assertNull(f.overlay.bound)
+        val other = f.start(AiControlSession("other", "new", "workspace-2"))
+        f.run(other)
+        assertSame(other.chat, f.overlay.bound)
+        assertTrue(other.chat.lines.isEmpty())
+        f.control.reset("Stop")
     }
 
     @Test fun aToolWaitsForThePhoneAndTurnScopeExpiresAtTurnEnd() {

@@ -52,6 +52,8 @@ class AndroidCenterProbeTest {
         val resumed = AtomicInteger()
         val stopped = AtomicInteger()
         val aiTools = AtomicInteger()
+        val phone = TestAiOverlay()
+        val phoneMessages = AtomicInteger()
         var shots = 0
         var controller: ServiceController<AndroidNodeService>? = null
         val accessibility = Robolectric.buildService(ArteamAccessibilityService::class.java).create()
@@ -108,11 +110,17 @@ class AndroidCenterProbeTest {
                                             ?.getJSONObject("result")
                                         check(result != null && !result.optBoolean("isError")) { result.toString() }
                                         check(JSONObject(result.getJSONArray("content").getJSONObject(0).getString("text")).has("apps"))
+                                        val answer = mcp.respond(json("jsonrpc" to "2.0", "id" to 2, "method" to "tools/call",
+                                            "params" to json("name" to "android_ask_user",
+                                                "arguments" to json("intent" to "Choose a time", "question" to "When?",
+                                                    "choices" to org.json.JSONArray().put("Now").put("Later")))))!!
+                                            .getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("text")
+                                        check(JSONObject(answer).getString("answer") == "Later")
                                         aiTools.incrementAndGet()
                                     }
                                 } else check(launch.taskHome != null && launch.scope.turn?.legacyPermit == null)
                                 delta(text)
-                                if (text !in listOf("wait", "abort", "interrupt")) {
+                                if (text !in listOf("wait", "abort", "interrupt", "panel")) {
                                     delta(" reply")
                                     complete("completed")
                                 }
@@ -120,6 +128,12 @@ class AndroidCenterProbeTest {
                             }
                             "turn/steer" -> {
                                 check(params.string("expectedTurnId") == turn)
+                                if (params.getJSONArray("input").getJSONObject(0).getString("text") == "From overlay") {
+                                    phoneMessages.incrementAndGet()
+                                    delta(" reply")
+                                    complete("completed")
+                                    return json()
+                                }
                                 event("item/started", json("item" to json("id" to "second", "type" to "userMessage",
                                     "clientId" to params.getString("clientUserMessageId"))))
                                 delta("steered reply")
@@ -149,7 +163,7 @@ class AndroidCenterProbeTest {
                             System.currentTimeMillis(), 1, 1, jpeg, 1, screen.widthPixels, screen.heightPixels))
                     }
                 }
-            }, createOverlay = { _, _ -> TestAiOverlay() })
+            }, createOverlay = { _, _ -> phone })
             controller = ServiceController.of(node, null).create()
             ReflectionHelpers.callInstanceMethod<Unit>(accessibility.get(), "onServiceConnected")
             node.onStartCommand(Intent(NodeIpc.START), 0, 1)
@@ -160,6 +174,16 @@ class AndroidCenterProbeTest {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(50)
             while (process.isAlive && System.nanoTime() < deadline) {
                 shadowOf(Looper.getMainLooper()).idle()
+                phone.bound?.let { chat ->
+                    chat.question?.let { question ->
+                        assertEquals(listOf("Now", "Later"), question.choices)
+                        assertTrue(chat.answer(question, "Later"))
+                    }
+                    if (!chat.sending && chat.lines.lastOrNull()?.let { !it.user && it.text == "panel" } == true) {
+                        chat.draft = "From overlay"
+                        chat.send()
+                    }
+                }
                 val notice = manager.activeNotifications.firstOrNull { it.notification.channelId == "arteam-projection" }
                 val control = manager.activeNotifications.firstOrNull { it.notification.channelId == "arteam-control" }
                 if (!aiApproved && control != null) {
@@ -191,6 +215,7 @@ class AndroidCenterProbeTest {
             assertTrue(approved)
             assertTrue(aiApproved)
             assertEquals(1, aiTools.get())
+            assertEquals(1, phoneMessages.get())
             assertEquals(1, shots)
             assertFalse(manager.activeNotifications.any { it.notification.channelId == "arteam-projection" })
         } finally {

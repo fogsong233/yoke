@@ -116,7 +116,24 @@ internal class NodeSessions(
                 changed(stored)
                 main.post {
                     if (running === work && work.active.get() && work.connected()) {
-                        work.controlTurn?.let { aiControl?.turnStarted(it) }
+                        work.controlTurn?.let { turn ->
+                            aiControl?.turnStarted(turn)
+                            turn.chat.user(prompt)
+                            turn.chat.steer = { message, done ->
+                                schedule {
+                                    val key = java.util.UUID.randomUUID().toString()
+                                    val ok = runCatching {
+                                        check(work.active.get() && work.connected() && !work.finished)
+                                        requireNotNull(runtime.get()).request("turn/steer", json(
+                                            "threadId" to requireNotNull(work.threadId), "expectedTurnId" to requireNotNull(work.turnId),
+                                            "clientUserMessageId" to key, "input" to jsonArray(listOf(json(
+                                                "type" to "text", "text" to message, "text_elements" to jsonArray(emptyList()))))))
+                                    }.isSuccess
+                                    if (ok) runCatching { changed(store.interjection(workspaceId, key, message)) }
+                                    main.post { done(ok) }
+                                }
+                            }
+                        }
                     }
                 }
                 val hash = MessageDigest.getInstance("SHA-256").digest(workspaceId.toByteArray())
@@ -208,6 +225,7 @@ internal class NodeSessions(
 
     private fun event(work: Work, event: RpcFrame.Notification) {
         if (work.finished || work.threadId == null || event.params.string("threadId") != work.threadId) return
+        if (event.params.string("turnId") == work.turnId) work.controlTurn?.chat?.receive(event)
         when (event.method) {
             "item/completed" -> {
                 if (event.params.string("turnId") != work.turnId) return

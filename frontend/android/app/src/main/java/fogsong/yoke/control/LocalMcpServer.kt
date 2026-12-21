@@ -187,6 +187,22 @@ internal class LocalMcpServer(
                         },
                     )
                 }
+                "android_ask_user" -> {
+                    val question = arguments.requiredString("question", 512).trim()
+                    val choices = if (!arguments.has("choices")) emptyList() else {
+                        val values = arguments.getJSONArray("choices")
+                        require(values.length() in 2..4) { "Provide two to four choices or omit choices" }
+                        List(values.length()) { (values.get(it) as String).trim() }.also { options ->
+                            require(options.distinct().size == options.size && options.all { it.length in 1..60 })
+                        }
+                    }
+                    val request = ControlChat.Question(question, choices, arguments.boolean("multiple", false))
+                    val answer = controlCall(AiControlPhase.OBSERVING) { call ->
+                        check(call.allowed())
+                        requireNotNull(scope.turn).chat.ask(request)
+                    }
+                    listOf(textContent(json("answer" to answer).toString()))
+                }
                 "android_act" -> {
                     val action = ScreenAction.parse(arguments, human = false)
                     check(controlCall(AiControlPhase.ACTING, arguments.optionalString("afterTip")) { driver.act(action, it) }) {
@@ -299,6 +315,10 @@ internal class LocalMcpServer(
                     "maxWidth" to property("integer", "Maximum JPEG width in pixels.").put("minimum", 1)
                         .put("maximum", AndroidSnapshotOptions.MAX_WIDTH).put("default", 1_280),
                 ), "intent"),
+            tool("android_ask_user", "Pause and ask the person on the phone for a decision. Accepts a typed reply or a selection. Cancellation is never approval.",
+                json("intent" to intent, "question" to property("string", "A concise question in the user’s language."),
+                    "choices" to json("type" to "array", "items" to json("type" to "string"), "minItems" to 2, "maxItems" to 4),
+                    "multiple" to property("boolean", "Allow multiple choices.")), "intent", "question"),
             tool("android_act", "Interact with the phone using original screen coordinates, or a nodeId from the latest snapshot.",
                 json(
                     "intent" to intent,

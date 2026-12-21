@@ -48,6 +48,7 @@ class ScreenPromptTest {
             assertTrue("attached=" + stop.isAttachedToWindow + " shown=" + stop.isShown + " laid=" + stop.isLaidOut, overlay.ready())
             assertEquals(stop.width, overlay.stopRegion()?.width)
             assertTrue(stop.width < panel.width)
+            assertEquals(panel.width, overlay.interactionRegion()?.width)
             val point = ScreenPoint(20f, 10f)
             cues.layout(0, 0, 320, 500)
             val canvas = android.graphics.Canvas(android.graphics.Bitmap.createBitmap(320, 500, android.graphics.Bitmap.Config.ARGB_8888))

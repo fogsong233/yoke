@@ -176,9 +176,9 @@ internal open class AndroidDriver(
             }
             val first = plan.fingers.first()
             fun safe(): Boolean {
-                val stop = if (ai) overlay.stopRegion() ?: return false else null
+                val protectedArea = if (ai) overlay.interactionRegion() ?: return false else null
                 return display == size() && rotation == rotation() &&
-                    (stop == null || plan.fingers.none { it.intersects(stop) }) &&
+                    (protectedArea == null || plan.fingers.none { it.intersects(protectedArea) }) &&
                     service.controlWindowAllowed(plan.fingers) && allowed()
             }
             if (!safe()) return CompletableFuture.completedFuture(false)

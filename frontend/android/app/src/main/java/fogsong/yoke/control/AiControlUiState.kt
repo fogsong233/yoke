@@ -51,12 +51,15 @@ internal data class AiControlUiState(
 
 /** All callbacks and screen coordinates belong to the node's main looper and default display. */
 internal interface AiControlOverlayContract {
+    fun bindChat(chat: ControlChat?) {}
     fun show(): Boolean
     fun hide()
     fun ready(): Boolean
     fun render(state: AiControlUiState)
     fun updateAnchor(offsetXDp: Int, offsetYDp: Int)
     fun stopRegion(): ScreenBounds?
+    /** AI gestures must also avoid the local user's chat and unsent reply. */
+    fun interactionRegion(): ScreenBounds? = stopRegion()
 
     /** Start capture after the overlay is out of the composition. Always restore it on completion. */
     fun <T> withOverlayHidden(

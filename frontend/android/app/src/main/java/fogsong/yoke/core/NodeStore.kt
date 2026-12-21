@@ -141,6 +141,9 @@ internal class NodeStore(context: Context, name: String = "node.db") :
             }
         }
 
+    fun interjection(workspaceId: String, key: String, text: String): NodeMessage =
+        transaction { db -> insert(db, workspaceId, "user", key, text) }
+
     fun assistant(workspaceId: String, itemId: String, text: String): List<NodeMessage> =
         transaction { db ->
             val result = mutableListOf<NodeMessage>()

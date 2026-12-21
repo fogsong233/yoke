@@ -194,6 +194,21 @@ internal class RemoteNodeSessions(
         }
 
         fun send(text: String, files: JSONObject?) {
+            if (aiControl != null) {
+                controlTurn.chat.user(text)
+                controlTurn.chat.steer = { message, doneSending ->
+                    worker.execute {
+                        val ok = runCatching {
+                            check(valid() && !interrupt)
+                            requireNotNull(runtime).request("turn/steer", json("threadId" to requireNotNull(threadId),
+                                "expectedTurnId" to requireNotNull(turnId),
+                                "clientUserMessageId" to java.util.UUID.randomUUID().toString(),
+                                "input" to input(message, null)))
+                        }.isSuccess
+                        post { doneSending(ok) }
+                    }
+                }
+            }
             entry.stopped = done
             worker.execute {
                 try {
@@ -279,6 +294,7 @@ internal class RemoteNodeSessions(
                 }.isSuccess
                 post {
                     if (!accepted) mapper.pending.remove(id)
+                    else if (aiControl != null) controlTurn.chat.user(text)
                     reply(accepted, null)
                 }
             }
@@ -303,6 +319,7 @@ internal class RemoteNodeSessions(
             if (turnId != null && id != null && turnId != id) return
             if (frame.method == "turn/started") turnId = id
             try {
+                if (aiControl != null) controlTurn.chat.receive(frame)
                 mapper.receive(frame, entry.usage)?.let(::finish)
             } catch (_: Exception) {
                 finish(stream("error", "Invalid Codex event"))

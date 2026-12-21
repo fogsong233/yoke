@@ -2,7 +2,7 @@
 
 ## 调用与授权
 
-`NodeSessions` 和 `RemoteNodeSessions` 都把会话标识和本回合身份传给 `LocalMcpServer`。四个控屏工具在调用时经 `AiControlCoordinator` 串行获取租约。手机端用通知和确认页显示 `intent`、工作区、请求来源和倒计时。请求最多等待 60 秒。同一回合排队的工具在允许后继续执行。拒绝、超时、回合中断、HTTP 取消或设备断链会结束对应的等待。
+`NodeSessions` 和 `RemoteNodeSessions` 都把会话标识和本回合身份传给 `LocalMcpServer`。控屏工具在调用时经 `AiControlCoordinator` 串行获取租约。手机端用通知和确认页显示 `intent`、工作区、请求来源和倒计时。请求最多等待 60 秒。同一回合排队的工具在允许后继续执行。拒绝、超时、回合中断、HTTP 取消或设备断链会结束对应的等待。
 
 | 默认范围       | 用户确认后的有效期                                                                                                 |
 | -------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -16,6 +16,7 @@
 
 | 工具                 | 参数和结果                                                                                                                                                                                                                                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `android_ask_user` | 必填 `intent` 与 `question`。可传 2 至 4 个不重复的 `choices`，用 `multiple=true` 开启多选。用户也能输入补充说明。工具等待当前手机的回答，返回 `answer`。超时、退出、急停或断线均不代表用户允许。 |
 | `android_snapshot`   | 必填 `intent`。默认返回 JPEG 和无障碍树。可传 `screenshot=false`、`includeTree=false`、`annotate=true`、`maxWidth`。顶层 `width`、`height` 和 `bounds` 使用原屏像素，JPEG 尺寸和原屏到 JPEG 的横纵比例在 `image` 中。将图中的 X、Y 分别除以 `image.scaleX`、`image.scaleY` 即得到操作坐标。开启图像和树时可生成编号框，其 `somId` 对应结果节点。 |
 | `android_act`        | 必填 `intent` 和 `action`，可传 `afterTip`。支持 `tap`、`double_tap`、`long_press`、`swipe`、`drag`、`scroll`、`pinch`、`click`、`type`、`key` 和最多 5000 毫秒的 `wait`。两指缩放以中心和前后指间距定义。旧 `nodeId` 可重新快照或改用坐标点击。                                                                                                 |
 | `android_list_apps`  | 必填 `intent`。可传 `query`，按应用名或包名过滤，最多返回 80 个可启动应用。                                                                                                                                                                                                                                                                      |
@@ -25,6 +26,10 @@
 
 API 30 及以上优先用无障碍服务抓取默认显示屏。遇到系统截屏频率限制会短暂退避并重试一次。API 26–29 或无障碍截图不可用时走现有的 `MediaProjection` 全屏授权。取消截屏时，专为该次截屏发起的共享确认会随请求关闭。两个路径都在读取像素前暂时隐藏 Yoke 悬浮层。若截屏前后的前台窗口或屏幕方向发生变化，工具会要求重新截屏。系统安全窗口、权限确认页和 Yoke 本身的屏幕内容继续受到保护，Home、Recents、Notifications、QuickSettings 和应用启动仍可执行。 [Android AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService.html)
 
+## 悬浮对话
+
+点击左上角的当前意图可展开最近一轮问答，向上滚动查看本回合较早的内容。点铅笔开始写消息。普通插话通过 `turn/steer` 发给当前执行的 Codex 回合，回执前保留草稿。回答问题走单独的工具回包，不会重复插话。切换执行者会收起面板，不会把问题或草稿带入其他会话。
+
 ## 控屏与授权界面
 
 源码路径相对于 `app/src/main/java/fogsong/yoke/`。注册组件保留在根包，授权和显示逻辑位于 `control/`。
@@ -32,7 +37,7 @@ API 30 及以上优先用无障碍服务抓取默认显示屏。遇到系统截�
 | 入口                                                             | 用途                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `control/AiControlUiState.kt`、`control/AiControlCoordinator.kt` | `state` 是 Node 主线程上的只读 `StateFlow<AiControlUiState>`。`phase` 给出 `IDLE`、`WAITING_CONSENT`、`OBSERVING` 或 `ACTING`。`scope` 是当前租约范围，`pending` 是请求详情，`cue` 是动作目标与时长。成功后短暂保留 `afterTip`。                                                                |
-| `control/EmergencyOverlay.kt`、`control/ControlCueView.kt`       | 实现 `AiControlOverlayContract`，由 `AndroidNodeService` 创建。用 `render(state)` 渲染意图及动作，用 `updateAnchor` 设置离左上边缘的 dp 偏移。`stopRegion()` 返回屏幕像素坐标中的可点击区域。`show()` 添加窗口，`ready()` 仅在 Stop 已可点击时返回真。Stop 按钮继续使用构造函数传入的急停回调。 |
+| `control/EmergencyOverlay.kt`、`control/ControlCueView.kt`、`control/ControlPanel.kt`、`control/ControlChat.kt`       | 实现 `AiControlOverlayContract`，由 `AndroidNodeService` 创建。用 `render(state)` 渲染意图及动作，用 `updateAnchor` 设置离左上边缘的 dp 偏移。`stopRegion()` 返回屏幕像素坐标中的可点击区域。`show()` 添加窗口，`ready()` 仅在 Stop 已可点击时返回真。Stop 按钮继续使用构造函数传入的急停回调。 |
 | `EmergencyOverlay.withOverlayHidden`                             | 隐去该渲染器的所有视觉层，等窗口提交后才调用截屏回调。成功、失败或取消时都恢复可见性。实现需转发取消，并在画面迟到时调用 `onDiscard`。视觉动画使用 `AiVisualTarget` 的点、矩形、路径或两指中心，坐标与 `stopRegion()` 一致，触摸由底层应用继续接收。                                            |
 | `RemoteConsentActivity.kt`、`control/ScreenPrompt.kt`            | `ScreenPrompt.aiConsent` 提供含 `requestId`、`workspaceId`、`intent`、`toolName`、`expiresAt` 和范围选项的 `PendingAiConsent`。`expiresAt` 用 Unix 毫秒显示，Node 用单调时钟判定有效期。用户操作通过 `decideScope(scope)` 回传，`null` 表示拒绝。                                               |
 | `SettingsActivity.kt`、`ui/screens/settings/SettingsScreen.kt`   | `SettingsSnapshot.aiControlScope` 提供默认设置。通过 `NodeIpc.SETTINGS_SET_AI_CONTROL_SCOPE` 写入选中的枚举值。设置页确认由用户操作触发。                                                                                                                                                       |

@@ -1,14 +1,9 @@
 package fogsong.yoke.control
 
-import fogsong.yoke.core.UiText
 import fogsong.yoke.surface.ScreenBounds
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -16,7 +11,6 @@ import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.*
 
 import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
@@ -25,11 +19,10 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
     AiControlOverlayContract {
     private val windows = context.getSystemService(WindowManager::class.java)
     private val main = Handler(Looper.getMainLooper())
-    private var capsule: LinearLayout? = null
+    private var capsule: ControlPanel? = null
     private var cues: ControlCueView? = null
-    private var phase: TextView? = null
-    private var detail: TextView? = null
-    private var view: Button? = null
+    private var view: View? = null
+    override fun bindChat(chat: ControlChat?) { capsule?.bind(chat) }
     private var offsetX = 12
     private var offsetY = 12
     private var captureDepth = 0
@@ -41,52 +34,17 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
         if (!Settings.canDrawOverlays(context)) return false
         if (view != null) return true
         val layer = ControlCueView(context)
-        val panel = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
-            setPadding(dp(18), dp(4), dp(4), dp(4))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(32).toFloat()
-                setColor(0xff151515.toInt())
-                setStroke(dp(1), 0x55ffffff)
+        val panel = ControlPanel(context, revokeLease) { open, edit ->
+            capsule?.let { root ->
+                val params = root.layoutParams as WindowManager.LayoutParams
+                params.width = if (open) minOf(dp(350), context.resources.displayMetrics.widthPixels - dp(24))
+                    else WindowManager.LayoutParams.WRAP_CONTENT
+                params.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    (if (edit) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                windows.updateViewLayout(root, params)
             }
-            elevation = dp(5).toFloat()
         }
-        fun label(size: Float, color: Int) = TextView(context).apply {
-            textSize = size
-            setTextColor(color)
-            setSingleLine()
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            includeFontPadding = false
-        }
-        val labels = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            phase = label(12f, 0xffcccccc.toInt()).also { addView(it) }
-            detail = label(14f, -1).also { addView(it) }
-            setPadding(0, 0, dp(10), 0)
-        }
-        panel.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
-        val button = Button(context).apply {
-            contentDescription = UiText.stop_ai_control_and_screen_sharing_now
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            textSize = 15f
-            isAllCaps = false
-            minHeight = dp(48)
-            text = UiText.stop_ai
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            setTextColor(-1)
-            backgroundTintList = null
-            background = RippleDrawable(ColorStateList.valueOf(0x22FFFFFF), GradientDrawable().apply {
-                cornerRadius = dp(28).toFloat()
-                setColor(0xffbf2935.toInt())
-            }, null)
-            elevation = dp(6).toFloat()
-            filterTouchesWhenObscured = true
-            setOnClickListener { revokeLease() }
-        }
-        panel.addView(button, dp(96), dp(48))
         val visualParams = WindowManager.LayoutParams(
             -1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -97,7 +55,7 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
             if (android.os.Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
         }
         val params = WindowManager.LayoutParams(
-            minOf(dp(308), context.resources.displayMetrics.widthPixels - dp(24)), dp(56),
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -118,7 +76,7 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
             cues = layer
             windows.addView(panel, params)
             capsule = panel
-            view = button
+            view = panel.stop
             updateVisibility()
             render(state)
             true
@@ -133,16 +91,19 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
         return ScreenBounds(location[0], location[1], button.width, button.height)
     }
 
+    override fun interactionRegion(): ScreenBounds? {
+        val panel = capsule?.takeIf { ready() && it.isLaidOut } ?: return null
+        val location = IntArray(2).also(panel::getLocationOnScreen)
+        return ScreenBounds(location[0], location[1], panel.width, panel.height)
+    }
+
     override fun render(state: AiControlUiState) {
         this.state = state
         if (state.phase == AiControlPhase.WAITING_CONSENT && capsule == null) {
             show()
             return
         }
-        phase?.text = "●  " + UiText.aiPhase(state.phase)
-        val text = if (state.phase == AiControlPhase.IDLE) state.afterTip else state.intent ?: state.pending?.intent
-        detail?.text = text
-        detail?.visibility = if (text.isNullOrBlank()) View.GONE else View.VISIBLE
+        capsule?.render(state)
         cues?.render(state)
     }
 
@@ -199,11 +160,10 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
     }
 
     override fun hide() {
+        capsule?.bind(null)
         listOfNotNull(capsule, cues).forEach { runCatching { windows.removeViewImmediate(it) } }
         capsule = null
         cues = null
-        phase = null
-        detail = null
         view = null
     }
 }
