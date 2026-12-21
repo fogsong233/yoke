@@ -1,5 +1,6 @@
 import { randomBytes } from "crypto";
 import { EventEmitter } from "events";
+import { IdleReaper } from "../shared/idle-reaper";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -346,6 +347,40 @@ export class AgySession extends EventEmitter {
   private launch?: NativeLaunch;
   private exit?: Promise<void>;
   private starts = 0;
+  private idleResume = false;
+  private unfollowedChild = false;
+  private readonly reaper = new IdleReaper(
+    () =>
+      !!this.client &&
+      !this.client.closed &&
+      !!this.sessionId &&
+      this.usage.turns > 0 &&
+      !this.busy &&
+      this.state === "idle" &&
+      !this.connecting &&
+      !this.client.hasPendingWork &&
+      !this.mcp?.hasPendingWork &&
+      !this.loading &&
+      !this.waiting.size &&
+      !this.questionPending &&
+      !this.heldPrompt &&
+      !this.outside &&
+      !this.background.size &&
+      !this.runningChildren &&
+      !this.unfollowedChild &&
+      ![...this.tasks.values()].some((task) => !task.end) &&
+      !this.wakeDue &&
+      !this.waking,
+    () => {
+      this.idleResume = true;
+      this.closeProcess(true);
+      return this.exit;
+    },
+  );
+
+  setIdleReapMs(ms: number): void {
+    this.reaper.configure(ms);
+  }
 
   get startupEpoch() {
     return this.starts;
@@ -372,6 +407,8 @@ export class AgySession extends EventEmitter {
     super();
     this.config = config;
     this.models = models;
+    this.on("runState", this.reaper.refresh);
+    this.on("backgroundTasks", this.reaper.refresh);
   }
 
   get isRunning(): boolean {
@@ -527,11 +564,15 @@ export class AgySession extends EventEmitter {
       return Promise.resolve(this.client);
     }
     if (!this.connecting) {
-      const opening = this.open();
+      const opening: Promise<AcpConnection> = this.reaper.start(
+        () => this.open(),
+        () => this.connecting === opening,
+      );
       this.connecting = opening;
       void opening
         .finally(() => {
           if (this.connecting === opening) this.connecting = null;
+          this.reaper.refresh();
         })
         .catch(() => {});
     }
@@ -563,6 +604,7 @@ export class AgySession extends EventEmitter {
           ? this.onRequest(method, params)
           : Promise.reject(new Error("This session's agy is shutting down.")),
       close: (reason) => this.onClose(rpc, reason),
+      activity: this.reaper.refresh,
     });
     client = rpc;
     this.client = rpc;
@@ -586,6 +628,7 @@ export class AgySession extends EventEmitter {
         } catch (e) {
           if (rpc !== this.client) throw new Error("agy was replaced while starting.");
           if (isNotFound(e)) {
+            if (this.idleResume) throw e;
             this.discardLostConversation();
           } else if (e instanceof RpcRequestError && RESUME_FAILED.test(e.message)) {
             res = await this.reload(rpc, params);
@@ -595,6 +638,8 @@ export class AgySession extends EventEmitter {
         }
       }
       if (rpc !== this.client) throw new Error("agy was replaced while starting.");
+      if (this.idleResume && res?.sessionId && res.sessionId !== this.sessionId)
+        throw new Error("agy resumed a different conversation");
       if (!this.sessionId) {
         this.context = undefined;
         this.resetMediaTracking();
@@ -605,6 +650,7 @@ export class AgySession extends EventEmitter {
       }
       this.applied = {};
       this.noteConfig(res?.configOptions);
+      this.idleResume = false;
     } catch (e) {
       if (this.client === rpc) this.closeProcess();
       else rpc.close();
@@ -642,6 +688,7 @@ export class AgySession extends EventEmitter {
           (this.constructor as typeof AgySession).hooks?.lazyMcp !== true,
         );
         this.mcp = mcp;
+        mcp.onSettled = this.reaper.refresh;
         await mcp.listen();
       }
       server = this.mcp.command("panel");
@@ -703,6 +750,7 @@ export class AgySession extends EventEmitter {
     } catch (e) {
       if (client !== this.client) throw new Error("agy was replaced while starting.");
       if (isNotFound(e)) {
+        if (this.idleResume) throw e;
         this.discardLostConversation();
         return null;
       }
@@ -712,6 +760,7 @@ export class AgySession extends EventEmitter {
     }
     if (client !== this.client) throw new Error("agy was replaced while starting.");
     if (!conversation(updates).some((i) => i.kind === "user")) {
+      if (this.idleResume) throw Error("agy resumed without the earlier conversation");
       this.conversationEpoch++;
       this.warnLostConversation();
       this.resetMediaTracking();
@@ -723,10 +772,11 @@ export class AgySession extends EventEmitter {
 
   // The panel's tasks outlive the process; a `run` call waiting on its
   // command ends with agy's.
-  private closeProcess(): void {
+  private closeProcess(graceful = false): void {
     const client = this.client;
     if (client?.exited) this.exit = client.exited;
     this.client = null;
+    this.unfollowedChild = false;
     this.drainLog = null;
     this.connecting = null;
     this.mcp?.close();
@@ -744,7 +794,8 @@ export class AgySession extends EventEmitter {
     this.stopCalls();
     this.calls.clear();
     this.answers = [];
-    client?.close();
+    client?.close(graceful);
+    this.reaper.refresh();
   }
 
   private onClose(client: AcpConnection, reason: string): void {
@@ -941,6 +992,7 @@ export class AgySession extends EventEmitter {
     // agy offers no way to stop a subagent: its card stops following it.
     const child = this.children.get(taskId);
     if (child && !child.done) {
+      this.unfollowedChild = true;
       this.endChild(taskId, child, "stopped");
       return;
     }
@@ -1292,6 +1344,7 @@ export class AgySession extends EventEmitter {
       .catch(() => {})
       .finally(() => {
         if (this.loading === loading) this.loading = null;
+        this.reaper.refresh();
       });
     this.loading = loading;
   }

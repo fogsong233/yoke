@@ -10,6 +10,7 @@ import type {
 } from "../shared/session-state";
 import { createHash } from "crypto";
 import { EventEmitter } from "events";
+import { IdleReaper } from "../shared/idle-reaper";
 import * as os from "os";
 import { z } from "zod";
 import { NativeMcpSocket } from "../../mcp/native-tools";
@@ -134,6 +135,34 @@ export class CodexSession extends EventEmitter {
   private launch?: NativeLaunch;
   private exit?: Promise<void>;
   private starts = 0;
+  private idleResume = false;
+  private goalMayRun?: boolean;
+  private readonly runningCommands = new Set<string>();
+  private readonly runningAgents = new Set<string>();
+  private readonly reaper = new IdleReaper(
+    () =>
+      !!this.client &&
+      !this.client.closed &&
+      !!this.sessionId &&
+      this.usage.turns > 0 &&
+      !this.busy &&
+      !(this.goalMayRun ?? this.config.goal) &&
+      !this.connecting &&
+      !this.client.hasPendingWork &&
+      !this.bridge?.socket.hasPendingWork &&
+      !this.openTools.size &&
+      !this.runningCommands.size &&
+      !this.runningAgents.size,
+    () => {
+      this.idleResume = true;
+      this.closeProcess(true);
+      return this.exit;
+    },
+  );
+
+  setIdleReapMs(ms: number): void {
+    this.reaper.configure(ms);
+  }
 
   get startupEpoch() {
     return this.starts;
@@ -156,6 +185,7 @@ export class CodexSession extends EventEmitter {
     super();
     this.config = config;
     this.models = models;
+    this.on("runState", this.reaper.refresh);
   }
 
   get isRunning(): boolean {
@@ -202,6 +232,7 @@ export class CodexSession extends EventEmitter {
   }
 
   setGoal(goal: string | null): void {
+    if (goal) this.goalMayRun = true;
     this.config.goal = goal ?? undefined;
   }
 
@@ -249,11 +280,15 @@ export class CodexSession extends EventEmitter {
       return Promise.resolve(this.client);
     }
     if (!this.connecting) {
-      const opening = this.open();
+      const opening: Promise<AppServerClient> = this.reaper.start(
+        () => this.open(),
+        () => this.connecting === opening,
+      );
       this.connecting = opening;
       void opening
         .finally(() => {
           if (this.connecting === opening) this.connecting = null;
+          this.reaper.refresh();
         })
         .catch(() => {});
     }
@@ -279,6 +314,7 @@ export class CodexSession extends EventEmitter {
           ? this.onRequest(method, params)
           : Promise.reject(new Error("This session's app-server is shutting down.")),
       close: (reason) => this.onClose(client, reason),
+      activity: this.reaper.refresh,
     });
     this.client = client;
     try {
@@ -296,6 +332,7 @@ export class CodexSession extends EventEmitter {
       const threadId = await this.openThread(client);
       if (client !== this.client) throw new Error("The app-server was replaced while starting.");
       this.sessionId = threadId;
+      this.idleResume = false;
     } catch (e) {
       if (this.client === client) this.detach();
       client.close();
@@ -350,6 +387,7 @@ export class CodexSession extends EventEmitter {
         // MCP startup errors can also contain "thread not found". Only
         // Codex's own missing rollout response warrants a new thread.
         if (
+          this.idleResume ||
           client !== this.client ||
           !(e instanceof RpcRequestError) ||
           e.error.code !== -32600 ||
@@ -433,6 +471,7 @@ export class CodexSession extends EventEmitter {
         : null,
     );
     this.bridge = { name, socket, revoked: false };
+    socket.onSettled = this.reaper.refresh;
     await socket.listen();
     const { command, args } = socket.command(name);
     return {
@@ -641,18 +680,21 @@ export class CodexSession extends EventEmitter {
     if (this.busy) this.endTurn();
   }
 
-  private closeProcess(): void {
+  private closeProcess(graceful = false): void {
     const client = this.client;
     if (client?.exited) this.exit = client.exited;
     this.detach();
     this.connecting = null;
     this.stopSubagents();
-    client?.close();
+    client?.close(graceful);
   }
 
   private detach(): void {
     this.client = null;
     this.closeBridge();
+    this.runningCommands.clear();
+    this.runningAgents.clear();
+    this.reaper.refresh();
   }
 
   private closeBridge(): void {
@@ -831,12 +873,41 @@ export class CodexSession extends EventEmitter {
   }
 
   private onNotification(method: string, params: Record<string, unknown>): void {
+    const item = params.item as ThreadItem | undefined;
+    if (item?.type === "commandExecution") {
+      if (
+        method === "item/started" ||
+        (method === "item/completed" && item.exitCode == null && item.status === "completed")
+      )
+        this.runningCommands.add(item.id);
+      else if (method === "item/completed" && (item.exitCode != null || item.status === "declined"))
+        this.runningCommands.delete(item.id);
+    }
+    if (item?.type === "subAgentActivity") {
+      if (item.kind === "started" || item.kind === "interacted")
+        this.runningAgents.add(item.agentThreadId);
+      else this.runningAgents.delete(item.agentThreadId);
+    }
+    if (method === "item/completed" && item?.type === "collabAgentToolCall") {
+      for (const id of item.receiverThreadIds ?? []) {
+        if (item.tool === "closeAgent") this.runningAgents.delete(id);
+        else if (!this.subagents.get(id)?.done) this.runningAgents.add(id);
+      }
+    }
     const threadId = params.threadId as string | undefined;
     if (threadId && threadId !== this.sessionId) {
       this.onSubagentNotification(threadId, method, params);
       return;
     }
     switch (method) {
+      case "thread/goal/updated": {
+        const status = asRecord(params.goal).status;
+        this.goalMayRun = status !== "complete" && status !== "completed";
+        break;
+      }
+      case "thread/goal/cleared":
+        this.goalMayRun = false;
+        break;
       case "turn/started": {
         const turn = params.turn as CodexTurn;
         if (!this.busy) {

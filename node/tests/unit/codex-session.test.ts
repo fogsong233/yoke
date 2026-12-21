@@ -697,6 +697,70 @@ const echoTools = (handler: (args: Record<string, unknown>) => Promise<string>):
 });
 
 describe("codex app-server session", () => {
+  it("reaps after subagents and tool requests finish, then waits for exit before resuming", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let finish!: () => void;
+    let answer!: (text: string) => void;
+    const stopped = new Promise<void>((resolve) => (finish = resolve));
+    const pending = new Promise<string>((resolve) => (answer = resolve));
+    const close = vi.fn();
+    CodexSession.hooks = {
+      transport: () => {
+        const wire = server.transport();
+        return { ...wire, exited: stopped, close };
+      },
+    };
+    const { session } = makeSession();
+    session.setIdleReapMs(1000);
+    session.setPanelTools(echoTools(() => pending));
+    try {
+      await session.send("first");
+      const subagent = {
+        id: "activity",
+        type: "subAgentActivity",
+        kind: "started",
+        agentThreadId: "child",
+        agentPath: "/child",
+      };
+      server.item("started", subagent);
+      server.completeTurn();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(close).not.toHaveBeenCalled();
+
+      const call = {
+        namespace: "panel",
+        threadId: "thr_1",
+        tool: "echo",
+        arguments: { text: "still working" },
+      };
+      const response = server.request("item/tool/call", call);
+      server.item("started", { ...subagent, kind: "completed" });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(close).not.toHaveBeenCalled();
+      answer("done");
+      await response;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(close).toHaveBeenCalledExactlyOnceWith(true);
+      expect(session.sessionId).toBe("thr_1");
+      expect(session.usage.turns).toBe(1);
+
+      const sending = session.send("second");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.connections).toBe(1);
+      finish();
+      await sending;
+      expect(server.sent("thread/start")).toHaveLength(1);
+      expect(server.sent("thread/resume")).toEqual([
+        expect.objectContaining({ threadId: "thr_1" }),
+      ]);
+      expect(await server.request("item/tool/call", call)).toMatchObject({ success: true });
+    } finally {
+      finish();
+      session.abort();
+      vi.useRealTimers();
+    }
+  });
+
   it("declares the panel tools when the thread starts and answers their calls", async () => {
     const { session } = makeSession();
     session.setPanelTools(

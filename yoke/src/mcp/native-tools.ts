@@ -74,6 +74,12 @@ export class NativeMcpSocket {
   private sockets = new Set<net.Socket>();
   private closed = false;
   private codexThreadId?: () => string | null;
+  private pending = 0;
+  onSettled?: () => void;
+
+  get hasPendingWork(): boolean {
+    return this.pending > 0;
+  }
 
   static forCodex(threadId: string | (() => string | null), tools: () => NativeToolset | null) {
     const socket = new NativeMcpSocket(tools);
@@ -154,11 +160,17 @@ export class NativeMcpSocket {
         return;
       }
       if (msg.id == null || !msg.method) return;
-      void this.answer(msg.method, msg.params ?? {}).then(
-        (result) => reply(msg.id, { result }),
-        (e: Error & { code?: number }) =>
-          reply(msg.id, { error: { code: e.code ?? -32603, message: e.message } }),
-      );
+      this.pending++;
+      void this.answer(msg.method, msg.params ?? {})
+        .then(
+          (result) => reply(msg.id, { result }),
+          (e: Error & { code?: number }) =>
+            reply(msg.id, { error: { code: e.code ?? -32603, message: e.message } }),
+        )
+        .finally(() => {
+          this.pending--;
+          this.onSettled?.();
+        });
     });
   }
 

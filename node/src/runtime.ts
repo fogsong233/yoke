@@ -34,7 +34,10 @@ export interface DeviceServices {
   files: PrivateFiles;
   localEndpoint: LocalEndpoint;
   repo: DeviceRepository;
-  loadConfig(base: string): DeviceConfig & { serverEnabled: boolean };
+  loadConfig(base: string): DeviceConfig & {
+    serverEnabled: boolean;
+    node: DeviceConfig["node"] & { idle_reap_sec?: number };
+  };
   loadDefaultAccount(base: string): string | null;
   saveDefaultAccount(base: string, account: string | null): void;
   settings(base: string, input: unknown, models: readonly ModelOption[]): unknown;

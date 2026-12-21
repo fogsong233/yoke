@@ -248,6 +248,7 @@ function markUncertain(msg: Message) {
   msg.content += "\n\n*[Device connection reset. Verify delivery before retrying.]*";
 }
 export interface WorkspaceCallbacks {
+  onSessionActivity?: (wsId: string) => boolean;
   lookupMessage?: (workspaceId: string, messageId: string) => Message | undefined;
   onNewMessage: (wsId: string, msg: Message) => void;
   onStreamEvent: (wsId: string, msg: Message, event: StreamEvent) => void;
@@ -575,7 +576,7 @@ export class Workspace {
   }
 
   setMessages(messages: Message[]): void {
-    for (const m of messages) if (m.events) normalizeEvents(m.events);
+    for (const m of messages) if (m.events && normalizeEvents(m.events)) this.changed.add(m.id);
     this.messages = messages;
     this.messagesLoaded = true;
     const last = messages[messages.length - 1];
@@ -735,7 +736,7 @@ export class Workspace {
   private createEventHandler(agentId: string): (event: StreamEvent) => void {
     return (event: StreamEvent, aborted = false) => {
       const entry = this.agents.get(agentId);
-      if (!entry) return;
+      if (!entry || this.cb?.onSessionActivity?.(this.id) === false) return;
 
       // Route subagent events to the message containing their subagent_start,
       // even if that message was already finalized. This prevents orphaned
@@ -988,7 +989,8 @@ export class Workspace {
       this.cb?.onCommandsChanged?.(this.id, cmds);
     });
     session.on("rateLimit", (info: { rateLimitType?: string; resetsAt?: number }) => {
-      this.cb?.onRateLimit?.(this.id, agentId, info);
+      if (this.cb?.onSessionActivity?.(this.id) !== false)
+        this.cb?.onRateLimit?.(this.id, agentId, info);
     });
     session.on("steered", (inputId: string, aborted?: boolean) =>
       this.steered(agentId, inputId, aborted === true),
@@ -1010,7 +1012,9 @@ export class Workspace {
       const entry = this.agents.get(agentId);
       if (entry) this.cb?.onAgentUpdated?.(this.id, this.agentInfo(entry), true);
     });
-    session.on("wakeDue", () => this.dequeueNext(agentId));
+    session.on("wakeDue", () => {
+      if (this.cb?.onSessionActivity?.(this.id) !== false) this.dequeueNext(agentId);
+    });
     session.on("runState", (state: RunState) => {
       const entry = this.agents.get(agentId);
       if (entry) entry.runState = state;
@@ -2140,8 +2144,8 @@ export class Workspace {
     ws.archivedAt = state.archivedAt ?? null;
     ws.projectLink = state.projectLink;
     ws.unseen = state.unread ?? 0;
-    // No messages: the history could not be read, and a save must not
-    // write an empty one over it.
+    // An unloaded history stays on disk. A save must never replace it
+    // with the empty array used until it is loaded.
     ws.messagesLoaded = state.messages !== undefined;
     const cut = new Set<string>();
     ws.messages = (state.messages ?? []).map((m) => {

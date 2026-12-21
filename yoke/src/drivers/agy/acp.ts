@@ -157,9 +157,9 @@ export function spawnAgy(opts: {
   return {
     ...transport,
     drainLog: () => log.drain(),
-    close: () => {
+    close: (graceful) => {
       stopLog();
-      transport.close();
+      transport.close(graceful);
     },
   };
 }

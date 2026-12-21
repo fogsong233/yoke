@@ -78,11 +78,14 @@ function walk(events: StreamEvent[], depth: number, out: Entry[]): void {
     return out.length - 1;
   };
   for (const e of events) {
+    // Old tool events may omit their body. The index can read them before
+    // a workspace loads and normalizes its transcript.
+    const content = typeof e.content === "string" ? e.content : "";
     switch (e.kind) {
       case "text":
         // In the conversation itself this is the message's own text.
-        if (depth > 0 && e.content.trim()) {
-          out.push({ kind: "said", role: "subagent", tool: null, depth, text: e.content });
+        if (depth > 0 && content.trim()) {
+          out.push({ kind: "said", role: "subagent", tool: null, depth, text: content });
         }
         break;
       case "thinking":
@@ -90,7 +93,7 @@ function walk(events: StreamEvent[], depth: number, out: Entry[]): void {
         break;
       case "tool_use": {
         const tool = toolOf(e);
-        const call = add("tool_call", callText(e.content) || tool || "", tool, -1, e.durationMs);
+        const call = add("tool_call", callText(content) || tool || "", tool, -1, e.durationMs);
         if (e.toolUseId) tools.set(e.toolUseId, { tool, call });
         add("tool_output", e.toolResult?.replace(ANSI, ""), tool, call);
         break;
@@ -98,7 +101,7 @@ function walk(events: StreamEvent[], depth: number, out: Entry[]): void {
       case "tool_result": {
         // Only kept on its own when its call was not found.
         const of = e.toolUseId ? tools.get(e.toolUseId) : undefined;
-        add("tool_output", e.content.replace(ANSI, ""), of?.tool ?? null, of?.call ?? -1);
+        add("tool_output", content.replace(ANSI, ""), of?.tool ?? null, of?.call ?? -1);
         break;
       }
       case "error":

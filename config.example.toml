@@ -30,6 +30,9 @@ archive_after_days = 14
 # See docs/distributed-hosts.md for enrollment and TLS.
 [node]
 enabled = true
+# Reclaim idle Codex and agy processes after this many seconds on this device.
+# The next turn resumes the same thread. 0 keeps processes warm (default).
+# idle_reap_sec = 900
 # With server.enabled = false, supply these on the execution device:
 # Set portable = true to serve this device's local workspaces to a trusted center.
 # portable = true

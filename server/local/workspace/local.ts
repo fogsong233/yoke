@@ -47,6 +47,7 @@ import { Host, HostRegistry } from "agent-team-wire/protocol/host";
 import { resolveWorkspacePath } from "../repo/dirs";
 import { GitScanner } from "../repo/scanner";
 import { HistoryService, sidebarHits } from "./history-service";
+import type { HistoryDb } from "./history-db";
 import { summarizeMessages } from "../../core/workspace/summary";
 import { localProjects } from "../project/local";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
@@ -141,7 +142,6 @@ export abstract class LocalWorkspaces {
   protected abstract remote(id: string): RemoteDevice | undefined;
   protected abstract refreshPr(w: Workspace): void;
   protected startMaintenance() {
-    this.history.changed();
     this.sweepArchives();
     this.archiveTimer = setInterval(() => {
       this.sweepArchives();
@@ -917,6 +917,8 @@ export abstract class LocalWorkspaces {
     index?: ReturnType<typeof libraryIndex>;
     missing?: (id: string) => Host;
   }): void {
+    const before = Date.now() - DORMANT_HISTORY_MS;
+    const contexts = new Map<string, Array<ReturnType<HistoryDb["lastContext"]>>>();
     const states = loadAll(
       this.baseDir,
       (id) => this.hostRegistry.get(id)?.type === "local",
@@ -933,6 +935,33 @@ export abstract class LocalWorkspaces {
           }
         : undefined,
       index?.headers,
+      (state) => {
+        const link = state.projectLink;
+        if (
+          this.hostRegistry.get(state.hostId || "local")?.type !== "local" ||
+          Math.max(state.createdAt, state.lastActivityAt ?? 0) > before ||
+          (link && !this.projects.get(link.projectId)) ||
+          (link?.role === "worker" && link.unreported !== true) ||
+          state.agents.some(
+            (a) => a.pausedUntil !== undefined || a.session.pendingTaskNotes?.length || a.delivered,
+          )
+        )
+          return false;
+        try {
+          const history = historyOf(this.baseDir);
+          const last = history.dormantAt(state.id, before);
+          if (last === undefined) return false;
+          contexts.set(
+            state.id,
+            state.agents.map((a) => history.lastContext(state.id, a.id)),
+          );
+          state.lastActivityAt = Math.max(state.lastActivityAt ?? 0, last);
+          return true;
+        } catch {
+          // Let the regular loader report the disk error and protect the history.
+          return false;
+        }
+      },
     );
     if (states.length === 0) return;
 
@@ -944,7 +973,13 @@ export abstract class LocalWorkspaces {
           agent.session.config.providerEnv = this.sessionEnv(agent.model, agent.account);
         }
       const workspace = Workspace.fromState(wsState, this.hostRegistry, this.makeCallbacks());
-      if (workspace.isArchived) workspace.unloadMessages();
+      const savedContexts = contexts.get(workspace.id);
+      if (savedContexts) {
+        this.dormantHistories.add(workspace.id);
+        wsState.agents.forEach(({ id }, n) => {
+          workspace.agents.get(id)!.lastContext = savedContexts[n];
+        });
+      } else if (workspace.isArchived) workspace.unloadMessages();
       else if (!workspace.messagesLoaded) this.startupUnreadable.add(workspace.id);
       this.workspaces.set(workspace.id, workspace);
       // Turns the stop cut short are written (and searchable) right away.
@@ -962,7 +997,10 @@ export abstract class LocalWorkspaces {
     for (const workspace of this.workspaces.values()) {
       if (workspace.isArchived) continue;
       for (const [agentId, entry] of workspace.agents) {
-        if (entry.retryPending || (!workspace.messagesLoaded && !this.remote(workspace.hostId))) {
+        if (
+          entry.retryPending ||
+          (this.startupUnreadable.has(workspace.id) && !this.remote(workspace.hostId))
+        ) {
           const delay = workspace.messagesLoaded ? (entry.pausedUntil ?? 0) - Date.now() : 1000;
           this.scheduleRetry(workspace.id, agentId, delay);
         } else if (
@@ -976,19 +1014,6 @@ export abstract class LocalWorkspaces {
 
     this.projects.archiveShelved();
     this.projects.recheckWorkers();
-    const dormantBefore = Date.now() - DORMANT_HISTORY_MS;
-    for (const state of states) {
-      if (
-        state.messages?.length &&
-        state.messages.every(
-          (m) => m.kind && m.status !== "streaming" && m.status !== "queued" && !m.steering,
-        )
-      ) {
-        const workspace = this.workspaces.get(state.id);
-        if (workspace && this.canReleaseHistory(workspace, dormantBefore))
-          this.releaseHistory(workspace);
-      }
-    }
     const archived = [...this.workspaces.values()].filter((w) => w.isArchived).length;
     console.log(`Restored ${this.workspaces.size} workspace(s), ${archived} archived`);
   }
@@ -1380,6 +1405,10 @@ export abstract class LocalWorkspaces {
 
   private makeCallbacks(): WorkspaceCallbacks {
     return {
+      onSessionActivity: (id) => {
+        const w = this.workspaces.get(id);
+        return !w || !this.dormantHistories.has(id) || this.ensureLoaded(w);
+      },
       onNewMessage: (wsId, msg) => {
         const w = this.workspaces.get(wsId);
         if (w && this.remote(w.hostId) && (msg.status === "queued" || msg.status === "streaming"))

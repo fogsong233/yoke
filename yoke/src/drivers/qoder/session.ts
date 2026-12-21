@@ -1,4 +1,5 @@
 import { launchDaemon } from "./daemon";
+import { IdleReaper } from "../shared/idle-reaper";
 import type { SessionConfig, SessionState, StreamEvent } from "../shared/session-state";
 import { EventEmitter } from "node:events";
 import type { SDKMessage } from "@qodercn-ai/qodercn-agent-sdk";
@@ -75,11 +76,21 @@ export class QoderSession extends EventEmitter {
   private daemonGeneration = 0;
   private starts = 0;
   private verified?: Daemon;
+  private readonly reaper = new IdleReaper(
+    () => !!this.verified && !!this.daemon && !this.active,
+    () => this.stopped(),
+  );
   constructor(private config: SessionConfig) {
     super();
   }
   get isRunning() {
     return !!this.active;
+  }
+  get canReleaseHistory() {
+    return !this.active && !this.daemon;
+  }
+  setIdleReapMs(ms: number): void {
+    this.reaper.configure(ms);
   }
   get startupEpoch() {
     return this.starts;
@@ -107,7 +118,10 @@ export class QoderSession extends EventEmitter {
       }
     }
     check();
-    const next = (this.daemon ??= startQoderDaemon(this.launch));
+    const next = (this.daemon ??= this.reaper.start(
+      () => startQoderDaemon(this.launch),
+      () => generation === this.daemonGeneration,
+    ));
     try {
       const instance = await next;
       check();
@@ -116,6 +130,7 @@ export class QoderSession extends EventEmitter {
         this.verified = instance;
         this.starts++;
       }
+      this.reaper.refresh();
     } catch (error) {
       if (this.daemon === next) await this.stopped().catch(() => {});
       throw error;
@@ -180,7 +195,11 @@ export class QoderSession extends EventEmitter {
     if (this.daemon) await this.ready();
     if (abortController.signal.aborted) return;
     const retained = this.daemon;
-    const daemon = await (retained ?? startQoderDaemon(this.launch));
+    const daemon = await (retained ??
+      this.reaper.start(
+        () => startQoderDaemon(this.launch),
+        () => !abortController.signal.aborted,
+      ));
     try {
       if (abortController.signal.aborted) return;
       const q = query({
@@ -222,6 +241,7 @@ export class QoderSession extends EventEmitter {
     if (this.active) throw new Error("Session is busy");
     const controller = new AbortController();
     this.active = controller;
+    this.reaper.refresh();
     const start = Date.now();
     this.emit("runState", "working");
     const send = (event: StreamEvent) => this.emit("event", event);
@@ -312,6 +332,7 @@ export class QoderSession extends EventEmitter {
           true,
         );
       this.active = null;
+      this.reaper.refresh();
       this.usage.turns++;
       this.usage.duration_ms += Date.now() - start;
       send(
