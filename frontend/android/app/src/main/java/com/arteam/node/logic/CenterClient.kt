@@ -17,7 +17,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -103,7 +105,22 @@ internal class CenterClient(
     private val pendingEvents = ArrayList<StreamMerger.PendingStreamEvent>()
     private var flushScheduled = false
     private val pendingDetailRefetches = LinkedHashSet<String>()
-    private val pendingSends = ConcurrentHashMap<String, String>()
+    private var readySocket: WebSocket? = null
+    private class PendingSend(val workspace: String, val echo: ((ChatMessage) -> Boolean)? = null) {
+        val accepted = CompletableDeferred<Boolean>()
+    }
+    private val pendingSends = ConcurrentHashMap<String, PendingSend>()
+    private val confirmedEchoes = linkedSetOf<Pair<String, String>>()
+
+    private fun needsSendAck(wsId: String) =
+        sendAckSupported || state.value.workspaceById(wsId)?.portable == true
+
+    private fun cancelSends() {
+        readySocket = null
+        val pending = pendingSends.values.toList()
+        pendingSends.clear()
+        pending.forEach { it.accepted.complete(false) }
+    }
     @Volatile
     private var activeWorkspaceId: String? = null
     private var probeInFlight = false
@@ -200,7 +217,7 @@ internal class CenterClient(
         main.removeCallbacks(flushTask)
         flushScheduled = false
         pendingEvents.clear()
-        pendingSends.clear()
+        cancelSends()
         probeInFlight = false
         val old = socket
         socket = null
@@ -252,6 +269,7 @@ internal class CenterClient(
                     main.post {
                         if (socket !== webSocket) return@post
                         if (code == 401 || code == 403) {
+                            cancelSends()
                             cancelLookups(UiText.disconnected)
                             socket = null
                             probeInFlight = false
@@ -282,14 +300,14 @@ internal class CenterClient(
         probeInFlight = false
         main.removeCallbacks(probeTask)
         val hadPendingSends = pendingSends.isNotEmpty()
-        pendingSends.clear()
+        cancelSends()
         mutableState.update { cur ->
             cur.copy(
                 connected = false,
                 taskSearch = null,
                 refreshingModels = emptySet(),
                 hosts = cur.hosts.map { if (it.metrics != null) it.copy(metrics = null) else it },
-                lastError = if (hadPendingSends && code != 1000 && code != 1008) UiText.disconnected_check_whether_your_message_arrived else cur.lastError,
+                lastError = if (hadPendingSends) UiText.disconnected_check_whether_your_message_arrived else cur.lastError,
             )
         }
         if (code == 1008) {
@@ -326,6 +344,7 @@ internal class CenterClient(
                 main.post {
                     main.removeCallbacks(reconnectTask)
                     socket?.close(1000, "auth required")
+                    cancelSends()
                     cancelLookups(UiText.disconnected)
                     socket = null
                     mutableState.update { it.copy(connected = false, authRequired = true) }
@@ -431,6 +450,7 @@ internal class CenterClient(
     private fun handleMessage(msg: JSONObject) {
         when (msg.optString("type")) {
             "init" -> {
+                readySocket = socket
                 val cfg = msg.optJSONObject("config") ?: JSONObject()
                 visibilitySupported = cfg.optJSONObject("capabilities")?.optBoolean("browserVisibility") == true
                 if (visibilitySupported && !foreground) {
@@ -664,6 +684,13 @@ internal class CenterClient(
             "new_message" -> {
                 val wsId = msg.optStringOrNull("workspaceId") ?: return
                 val message = ChatMessage.parse(msg.optJSONObject("message")) ?: return
+                val key = "echo:$wsId"
+                val pending = pendingSends[key]
+                if (pending?.echo?.invoke(message) == true && confirmedEchoes.add(wsId to message.id)) {
+                    if (confirmedEchoes.size > 128) confirmedEchoes.remove(confirmedEchoes.first())
+                    pendingSends.remove(key, pending)
+                    pending.accepted.complete(true)
+                }
                 mutableState.update { cur ->
                     cur.copy(
                         workspaces = cur.workspaces.map { w ->
@@ -904,13 +931,17 @@ internal class CenterClient(
             "error" -> {
                 val err = msg.optStringOrNull("message") ?: msg.optStringOrNull("error") ?: UiText.serverFailure
                 // Generic Center errors do not identify their originating command.
+                pendingSends.values.singleOrNull()?.takeIf { it.echo != null }?.accepted?.complete(false)
                 mutableState.update { it.copy(lastError = err) }
             }
             "pong" -> Unit
             "send_ack" -> {
-                val clientId = msg.optStringOrNull("clientId")
-                if (clientId != null) pendingSends.remove(clientId)
-                val ok = !msg.has("ok") || msg.optBoolean("ok", true)
+                val clientId = msg.optStringOrNull("clientId") ?: return
+                val pending = pendingSends[clientId] ?: return
+                if (pending.echo != null || pending.workspace != msg.optStringOrNull("workspaceId")) return
+                val ok = msg.opt("ok") as? Boolean ?: return
+                pendingSends.remove(clientId, pending)
+                pending.accepted.complete(ok)
                 if (!ok) {
                     val err = msg.optStringOrNull("error")?.takeIf { it.isNotBlank() } ?: UiText.could_not_send_message
                     mutableState.update { it.copy(lastError = err) }
@@ -1017,6 +1048,77 @@ internal class CenterClient(
         quote: JSONObject? = null,
         deliveryMode: String? = null,
     ): Boolean {
+        val key = if (needsSendAck(wsId)) UUID.randomUUID().toString() else null
+        if (key != null) pendingSends[key] = PendingSend(wsId)
+        return enqueueMessage(wsId, content, target, images, quote, deliveryMode, key)
+    }
+
+    // OkHttp accepting a frame only means it was queued locally. Keep the draft
+    // until the same connection confirms delivery, including after image upload.
+    suspend fun sendDraft(
+        wsId: String, content: String, quote: JSONObject? = null, deliveryMode: String? = null,
+        upload: suspend () -> List<MessageImage>? = { emptyList() },
+    ): Boolean {
+        val connection = socket
+        fun available(): Boolean {
+            val current = state.value
+            val workspace = current.workspaceById(wsId)
+            if (connection != null && connection === socket && connection === readySocket &&
+                current.connected && workspace != null && current.hostById(workspace.hostId)?.connected != false
+            ) return true
+            mutableState.update { it.copy(lastError = UiText.offline_message_not_sent) }
+            return false
+        }
+        if (!available()) return false
+        val images = upload() ?: return false
+        if (!available()) return false
+        val clientId = if (needsSendAck(wsId)) UUID.randomUUID().toString() else null
+        val key = clientId ?: "echo:$wsId"
+        // Local project plugins publish a system result instead of echoing the
+        // command. Supply the request ID ourselves so only its result can confirm it.
+        val pluginId = if (clientId == null && quote == null && images.isEmpty() &&
+            state.value.projectPlugins && content.trimStart().startsWith("/") &&
+            state.value.pluginStates[wsId]?.commands?.any { command ->
+                content.trimStart().drop(1).takeWhile { !it.isWhitespace() } == command.name
+            } == true
+        ) UUID.randomUUID().toString() else null
+        val pending = when {
+            clientId != null -> PendingSend(wsId)
+            pluginId != null -> PendingSend(wsId) { it.kind == "system" && it.id == "plugin:$pluginId" && it.status == MessageStatus.DONE }
+            else -> PendingSend(wsId) { it.matchesDraft(content, images, quote) }
+        }
+        if (pendingSends.putIfAbsent(key, pending) != null) return false
+        return try {
+            val sent = if (pluginId == null) {
+                enqueueMessage(wsId, content, null, images, quote, deliveryMode, clientId)
+            } else {
+                sendJson(JSONObject().put("type", "plugin_command").put("workspaceId", wsId)
+                    .put("content", content).put("requestId", pluginId))
+            }
+            if (!sent) return false
+            withTimeoutOrNull(20_000L) { pending.accepted.await() } ?: run {
+                mutableState.update { it.copy(lastError = UiText.deliveryUnconfirmed) }
+                false
+            }
+        } finally {
+            pendingSends.remove(key, pending)
+        }
+    }
+
+    private fun ChatMessage.matchesDraft(text: String, files: List<MessageImage>, quote: JSONObject?): Boolean {
+        if (kind != "user" || from != null || content != text || images != files) return false
+        if (status != MessageStatus.DONE && status != MessageStatus.QUEUED) return false
+        if (forwardRef?.messageId == quote?.optStringOrNull("messageId")) return true
+        // Local command echoes may omit the quote (web delivery.ts).
+        if (quote == null || forwardRef != null || files.isNotEmpty() || status != MessageStatus.DONE) return false
+        val command = text.replaceFirst(Regex("(?:^|\\s)@\\S+\\s*"), " ").trim()
+        return Regex("^/(usage|cost|context)$|^/(model|effort|fast|goal)( |$)").containsMatchIn(command)
+    }
+
+    private fun enqueueMessage(
+        wsId: String, content: String, target: String?, images: List<MessageImage>, quote: JSONObject?,
+        deliveryMode: String?, clientId: String?,
+    ): Boolean {
         val payload = JSONObject()
             .put("type", "send_message")
             .put("workspaceId", wsId)
@@ -1025,11 +1127,7 @@ internal class CenterClient(
         if (images.isNotEmpty()) payload.put("images", JSONArray(images.map(MessageImage::toJson)))
         if (quote != null) payload.put("quote", quote)
         if (deliveryMode == "queue") payload.put("delivery", "queue")
-        val clientId = if (sendAckSupported) UUID.randomUUID().toString() else null
-        if (clientId != null) {
-            payload.put("clientId", clientId)
-            pendingSends[clientId] = wsId
-        }
+        if (clientId != null) payload.put("clientId", clientId)
         val ok = sendJson(payload)
         if (!ok) {
             if (clientId != null) pendingSends.remove(clientId)

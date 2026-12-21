@@ -215,7 +215,9 @@ internal fun ChatScreen(
     }
     var showUpgradeSheet by remember(workspace?.id) { mutableStateOf(false) }
     var refreshing by remember(workspace?.id) { mutableStateOf(false) }
-    var sending by remember { mutableStateOf(false) }
+    var sending by remember(workspace?.id) { mutableStateOf(false) }
+    val sendScope = androidx.compose.runtime.key(workspace?.id) { rememberCoroutineScope() }
+    val latestDraft by androidx.compose.runtime.rememberUpdatedState(draftText)
     var holdFeedback by remember { mutableStateOf<String?>(null) }
 
     // Capture the release point before measuring the destination list.
@@ -350,15 +352,22 @@ internal fun ChatScreen(
                 .put("content", it.content)
         }
         sending = true
-        scope.launch {
-            val ok = onSendMessage(workspace, finalContent, files, quoteJson, deliveryMode)
-            sending = false
+        sendScope.launch {
+            val ok = try {
+                onSendMessage(workspace, finalContent, files, quoteJson, deliveryMode)
+            } finally {
+                sending = false
+            }
             if (ok) {
                 following = true
                 onClearHighlight()
-                onDraftChange("")
-                chatViewModel.clearAfterSend()
-                composerExpanded = false
+                val unchanged = latestDraft == draftText
+                if (unchanged) onDraftChange("")
+                chatViewModel.clearAfterSend(files, quotedMessage)
+                val remaining = chatViewModel.uiState.value
+                if (unchanged && remaining.pendingAttachments.isEmpty() && remaining.quotedMessage == null) {
+                    composerExpanded = false
+                }
                 listState.animateScrollToItem(0)
             }
         }

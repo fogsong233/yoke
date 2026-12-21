@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import com.arteam.node.ui.components.YokeLogo
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
@@ -41,7 +43,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import com.arteam.node.ui.screens.drawer.BloomDrawerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -207,7 +208,7 @@ internal class MainActivity : ComponentActivity() {
                             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                                 Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.Center) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        CircularProgressIndicator(strokeWidth = 3.dp)
+                                        YokeLogo(Modifier.width(70.dp).height(56.dp))
                                         Spacer(Modifier.height(14.dp))
                                         Text(UiText.starting_yoke, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -347,16 +348,18 @@ internal class MainActivity : ComponentActivity() {
                                                         onLoadSubagentEvents = centerClient::loadSubagentEvents,
                                                         onCancelSubagent = centerClient::cancelSubagent,
                                                         onSendMessage = { ws, text, atts, quote, mode ->
-                                                            val uploaded = ArrayList<MessageImage>()
-                                                            for (att in atts) {
-                                                                val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
-                                                                val img = res.getOrNull() ?: run {
-                                                                    toast(res.exceptionOrNull()?.message ?: UiText.image_upload_failed)
-                                                                    return@ChatScreen false
+                                                            centerClient.sendDraft(ws.id, text, quote, mode) {
+                                                                val uploaded = ArrayList<MessageImage>()
+                                                                for (att in atts) {
+                                                                    val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
+                                                                    val img = res.getOrNull() ?: run {
+                                                                        toast(res.exceptionOrNull()?.message ?: UiText.image_upload_failed)
+                                                                        return@sendDraft null
+                                                                    }
+                                                                    uploaded.add(img)
                                                                 }
-                                                                uploaded.add(img)
+                                                                uploaded
                                                             }
-                                                            centerClient.sendMessage(ws.id, text, images = uploaded, quote = quote, deliveryMode = mode)
                                                         },
                                                         onPluginRequest = centerClient::sendJson,
                                                         onForwardMessage = centerClient::forwardMessage,
@@ -721,6 +724,8 @@ private fun NativeSetupScreen(
             contentAlignment = Alignment.TopCenter,
         ) {
             Column(modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+                YokeLogo(Modifier.width(60.dp).height(48.dp))
+                Spacer(Modifier.height(10.dp))
                 Text("Yoke", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(

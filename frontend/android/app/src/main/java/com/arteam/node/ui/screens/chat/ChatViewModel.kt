@@ -57,8 +57,13 @@ internal class ChatViewModel : ViewModel() {
         }
     }
 
-    fun clearAfterSend() {
-        mutableUi.update { it.copy(pendingAttachments = emptyList(), quotedMessage = null) }
+    fun clearAfterSend(files: List<PendingAttachment>, quote: ChatMessage?) {
+        mutableUi.update { current ->
+            current.copy(
+                pendingAttachments = current.pendingAttachments.filterNot { file -> files.any { it === file } },
+                quotedMessage = current.quotedMessage?.takeUnless { it === quote },
+            )
+        }
     }
 
     fun resetForWorkspaceChange() {

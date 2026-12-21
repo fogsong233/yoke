@@ -85,6 +85,7 @@ import com.arteam.node.logic.markdown.FileRefMatcher
 import com.arteam.node.logic.markdown.MdBlock
 import com.arteam.node.ui.components.BloomActivityGlyph
 import com.arteam.node.ui.components.BloomArtIcon
+import com.arteam.node.ui.components.YokeLogo
 import com.arteam.node.ui.components.BloomCodeBlockCard
 import com.arteam.node.ui.components.BloomModelMeter
 import com.arteam.node.ui.components.BloomPhase
@@ -108,7 +109,7 @@ import kotlinx.coroutines.delay
 private val MENTION_PREFIX_REGEX = Regex("^@(\\S+)(\\s+|$)")
 
 /**
- * Exact Bloom Start stage (`start.css` + `Art.tsx` duotone `mark`, `conversation`, `project`).
+ * Yoke start stage with Bloom conversation and project actions.
  */
 @Composable
 internal fun StartEmptyStage(
@@ -126,7 +127,7 @@ internal fun StartEmptyStage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        BloomArtIcon("mark", size = 56.dp, tint = bloom.accent)
+        YokeLogo(Modifier.width(70.dp).height(56.dp))
         Spacer(Modifier.height(16.dp))
         Text(
             text = "Yoke",

@@ -126,6 +126,7 @@ internal object UiText {
     fun sign_in_failed_http(p0: Any?) = if (chinese) "登录失败（HTTP ${p0}）" else "Sign-in failed (HTTP ${p0})"
     val could_not_send_message get() = if (chinese) "消息发送失败" else "Could not send message"
     val offline_message_not_sent get() = if (chinese) "未连接，消息未发送" else "Offline. Message not sent"
+    val deliveryUnconfirmed get() = if (chinese) "未确认送达，草稿已保留。重试前请先检查对话。" else "Delivery unconfirmed. Draft kept. Check the chat before retrying."
     val starting_yoke get() = if (chinese) "正在启动 Yoke…" else "Starting Yoke…"
     val starting_local_node_try_again_shortly get() = if (chinese) "本机节点正在启动，请稍候重试" else "Starting local node. Try again shortly"
     val image_upload_failed get() = if (chinese) "图片上传失败" else "Image upload failed"

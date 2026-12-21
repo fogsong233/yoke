@@ -28,6 +28,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -196,6 +198,92 @@ class AuditRegressionTest {
             assertTrue(sent.optString("clientId").isNotBlank())
 
             awaitCondition { client.state.value.lastError == "agent busy" }
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    @Test fun draftWaitsForMatchingReceiptAndSurvivesRejectionOrDisconnect() = runBlocking {
+        val server = MockWebServer()
+        val sent = CopyOnWriteArrayList<JSONObject>()
+        lateinit var channel: WebSocket
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                channel = webSocket
+                webSocket.send(baseInitJson())
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = JSONObject(text)
+                if (frame.optString("type") in listOf("send_message", "plugin_command")) sent.add(frame)
+            }
+        }))
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        try {
+            assertFalse(client.sendDraft("w1", "offline") { error("Must not upload offline") })
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.initialized }
+            fun send() = async(Dispatchers.Unconfined) { client.sendDraft("w1", "draft") }
+            fun ack(id: String, ok: Boolean, workspace: String = "w1") {
+                channel.send(json("type" to "send_ack", "clientId" to id, "workspaceId" to workspace,
+                    "ok" to ok, "error" to "offline device").toString())
+            }
+            val rejected = send()
+            awaitCondition { sent.size == 1 }
+            assertFalse(rejected.isCompleted)
+            val first = sent.single().getString("clientId")
+            ack(first, true, "wrong")
+            ack(first, false)
+            awaitCondition { rejected.isCompleted }
+            assertFalse(rejected.await())
+            assertEquals("offline device", client.state.value.lastError)
+            val accepted = send()
+            awaitCondition { sent.size == 2 }
+            ack(first, false)
+            ack(sent.last().getString("clientId"), true)
+            awaitCondition { accepted.isCompleted }
+            assertTrue(accepted.await())
+
+            channel.send(JSONObject(baseInitJson()).put("hosts", JSONArray().put(
+                json("id" to "h1", "connected" to false))).toString())
+            awaitCondition { client.state.value.hostById("h1")?.connected == false }
+            assertFalse(client.sendDraft("w1", "not sent") { error("Must not upload to offline host") })
+            val local = JSONObject(baseInitJson(sendAck = false))
+            local.getJSONObject("config").getJSONObject("capabilities").put("projectPlugins", true)
+            channel.send(local.toString())
+            awaitCondition { client.state.value.hostById("h1") == null }
+            val legacy = send()
+            awaitCondition { sent.size == 3 }
+            assertFalse(sent.last().has("clientId"))
+            fun echo(id: String, text: String) {
+                channel.send(json("type" to "new_message", "workspaceId" to "w1", "message" to
+                    json("kind" to "user", "id" to id, "content" to text, "status" to "queued")).toString())
+            }
+            echo("m1", "other")
+            awaitCondition { client.state.value.workspaceById("w1")?.messages?.lastOrNull()?.id == "m1" }
+            assertFalse(legacy.isCompleted)
+            echo("m2", "draft")
+            awaitCondition { legacy.isCompleted }
+            assertTrue(legacy.await())
+            channel.send(json("type" to "plugin_state", "workspaceId" to "w1",
+                "summary" to json("plugin" to json("commands" to JSONArray().put(json("id" to "check"))))).toString())
+            awaitCondition { client.state.value.pluginStates["w1"]?.commands?.size == 1 }
+            val plugin = async(Dispatchers.Unconfined) { client.sendDraft("w1", "/check") }
+            awaitCondition { sent.size == 4 }
+            assertEquals("plugin_command", sent.last().getString("type"))
+            val request = sent.last().getString("requestId")
+            channel.send(json("type" to "new_message", "workspaceId" to "w1", "message" to
+                json("kind" to "system", "id" to "plugin:$request", "status" to "done")).toString())
+            awaitCondition { plugin.isCompleted }
+            assertTrue(plugin.await())
+            val lost = send()
+            awaitCondition { sent.size == 5 }
+            echo("m2", "draft")
+            channel.close(1000, "lost")
+            awaitCondition { lost.isCompleted }
+            assertFalse(lost.await())
         } finally {
             client.close()
             shadowOf(Looper.getMainLooper()).idle()

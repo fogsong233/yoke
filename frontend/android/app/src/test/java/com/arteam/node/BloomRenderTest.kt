@@ -747,6 +747,26 @@ class BloomRenderTest {
         }
     }
 
+    @Test fun yokeStartPage() = draw("yokeStart") {
+        com.arteam.node.ui.screens.chat.components.StartEmptyStage(true, {}, {}, {})
+    }
+
+    @Test fun receiptOnlyRemovesTheSubmittedAttachmentsAndQuote() {
+        val vm = com.arteam.node.ui.screens.chat.ChatViewModel()
+        val original = com.arteam.node.ui.screens.chat.PendingAttachment(android.net.Uri.parse("content://a"), "a")
+        val added = com.arteam.node.ui.screens.chat.PendingAttachment(android.net.Uri.parse("content://b"), "b")
+        val quote = ChatMessage("q", "user", content = "first")
+        val newer = ChatMessage("new", "user", content = "second")
+        vm.addAttachments(listOf(original))
+        vm.setQuotedMessage(quote)
+        val submitted = vm.uiState.value
+        vm.addAttachments(listOf(added))
+        vm.setQuotedMessage(newer)
+        vm.clearAfterSend(submitted.pendingAttachments, submitted.quotedMessage)
+        assertEquals(listOf(added), vm.uiState.value.pendingAttachments)
+        assertEquals(newer, vm.uiState.value.quotedMessage)
+    }
+
     @Test fun chatAndSentPortal() {
         var pages = 0
         val thread = ws.copy(hasMore = true, messages = listOf(
@@ -808,23 +828,64 @@ class BloomRenderTest {
             edgeSwipe(155f)
             assertEquals(1f, drawer.fraction, .01f)
         }) {
-            val loader = androidx.compose.runtime.remember {
-                ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
-            }
             BloomDrawer(drawer, !blocked.value, {}) {
-                ChatScreen(state, thread, AppearancePrefs(), loader, "", onDraftChange = {}, onOpenDrawer = {},
-                    onOpenBoard = {}, onOpenFiles = { _, _, _ -> }, onNewChat = {}, onNewProject = {},
-                    onLoadOlder = { _, before -> assertEquals(12345L, before); pages++ }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
-                    onLoadSubagentEvents = { _, _, _ -> }, onCancelSubagent = { _, _, _ -> },
-                    onSendMessage = { _, _, _, _, _ -> true }, onForwardMessage = { _, _, _ -> },
-                    onAddAgent = { _, _, _, _, _, _ -> }, onRemoveAgent = { _, _ -> }, onClearContext = { _, _ -> },
-                    onGrantSearch = { _, _, _ -> }, onCancelSearch = {}, onRetrySearch = {}, onOpenShared = { _, _ -> },
-                    onExtractImages = { _, _, _ -> }, onAgentCommand = { _, _, _ -> }, onRefreshModels = {},
-                    onCancelWakeup = { _, _ -> }, onInterrupt = { _, _ -> }, onAbort = { _, _ -> },
-                    onCancelQueued = { _, _ -> }, onToggleArchive = {}, onDrawerGesturesBlocked = { blocked.value = it },
-                    onDownloadUrl = { _, _ -> })
+                chatFixture(thread, older = { assertEquals(12345L, it); pages++ }, block = { blocked.value = it })
             }
         }
+    }
+
+    @Test fun sendKeepsDraftOnFailureAndProtectsEditsMadeBeforeAcknowledgement() {
+        val draft = androidx.compose.runtime.mutableStateOf("first")
+        val responses = List(3) { kotlinx.coroutines.CompletableDeferred<Boolean>() }
+        val sent = mutableListOf<String>()
+        draw(null, after = { view ->
+            fun submit() {
+                press(view, 644f, 1528f)
+                settleLayout(view)
+            }
+            submit()
+            assertEquals(listOf("first"), sent)
+            responses[0].complete(false)
+            settleLayout(view)
+            assertEquals("first", draft.value)
+            submit()
+            draft.value = "next draft"
+            settleLayout(view)
+            responses[1].complete(true)
+            settleLayout(view)
+            assertEquals("next draft", draft.value)
+            submit()
+            responses[2].complete(true)
+            settleLayout(view)
+            assertEquals(listOf("first", "first", "next draft"), sent)
+            assertEquals("", draft.value)
+        }) {
+            chatFixture(ws.copy(messagesLoaded = true), draft.value, { draft.value = it }, send = {
+                sent.add(it)
+                responses[sent.lastIndex].await()
+            })
+        }
+    }
+
+    @Composable
+    private fun chatFixture(
+        thread: WorkspaceInfo, draft: String = "", change: (String) -> Unit = {},
+        older: (Long) -> Unit = {}, block: (Boolean) -> Unit = {}, send: suspend (String) -> Boolean = { true },
+    ) {
+        val loader = androidx.compose.runtime.remember {
+            ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
+        }
+        ChatScreen(state, thread, AppearancePrefs(), loader, draft, onDraftChange = change, onOpenDrawer = {},
+            onOpenBoard = {}, onOpenFiles = { _, _, _ -> }, onNewChat = {}, onNewProject = {},
+            onLoadOlder = { _, before -> older(before) }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
+            onLoadSubagentEvents = { _, _, _ -> }, onCancelSubagent = { _, _, _ -> },
+            onSendMessage = { _, text, _, _, _ -> send(text) }, onForwardMessage = { _, _, _ -> },
+            onAddAgent = { _, _, _, _, _, _ -> }, onRemoveAgent = { _, _ -> }, onClearContext = { _, _ -> },
+            onGrantSearch = { _, _, _ -> }, onCancelSearch = {}, onRetrySearch = {}, onOpenShared = { _, _ -> },
+            onExtractImages = { _, _, _ -> }, onAgentCommand = { _, _, _ -> }, onRefreshModels = {},
+            onCancelWakeup = { _, _ -> }, onInterrupt = { _, _ -> }, onAbort = { _, _ -> },
+            onCancelQueued = { _, _ -> }, onToggleArchive = {}, onDrawerGesturesBlocked = block,
+            onDownloadUrl = { _, _ -> })
     }
 
     private fun settleLayout(view: View, frames: Int = 42) {
