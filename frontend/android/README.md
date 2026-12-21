@@ -4,7 +4,7 @@
 
 ## 源码与工具
 
-应用与测试均从 `com.arteam.node` 开始分包。根包保留清单注册的 Application、四个 Activity 和两个 Service。控屏与授权位于 `control/`，本机执行位于 `runtime/`，投屏和 WebRTC 位于 `surface/`，连接、IPC、存储与通用设置位于 `core/`。应用装配、数据、业务逻辑与界面分别位于 `app/`、`data/`、`logic/` 和 `ui/`。
+应用与测试均从 `fogsong.yoke` 开始分包。根包保留清单注册的 Application、四个 Activity 和两个 Service。控屏与授权位于 `control/`，本机执行位于 `runtime/`，投屏和 WebRTC 位于 `surface/`，连接、IPC、存储与通用设置位于 `core/`。应用装配、数据、业务逻辑与界面分别位于 `app/`、`data/`、`logic/` 和 `ui/`。
 
 字体与图标的生成脚本和输入数据位于 `tools/`。发布验证仍从本目录运行 `test-codex-host.py` 和 Gradle Wrapper。
 
@@ -99,14 +99,14 @@ AI 首次调用看屏、操作或应用管理工具时会等待手机确认。�
 
 下列 JSON 消息通过同一个桥发送。请求可带 `hostId`。Node 使用自己的 `msgId` 和全局单调 `seq` 持久化消息。
 
-| 请求 `type`                          | 字段                                          | 响应                                                                                   |
-| ------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `node_turn_start`                    | `workspaceId`、`requestId`、`text`            | `node_turn_accepted` 带 `message` 和 `duplicate`。后续持久化记录以 `node_message` 推送 |
-| `node_turn_interrupt`、`node_session_close` | `workspaceId` | 中断回合或关闭会话。关闭时撤销该会话的控屏授权 |
-| `node_history`                       | `workspaceId`、可选 `afterSeq` 和 `requestId` | `result.messages`，每页最多 6 条                                                       |
-| `node_files_list`、`node_files_read` | 共享存储相对 `path`、可选 `requestId`         | `result` 包含目录项或最多 64 KiB 文件内容                                              |
-| `node_sync_pull`                     | 可选 `afterSeq` 和 `requestId`                | `result.messages`，每页最多 6 条待同步消息                                             |
-| `node_sync_ack`                      | 已持久化的 `msgId`、`seq`                     | `result.acknowledged`                                                                  |
+| 请求 `type`                                 | 字段                                          | 响应                                                                                   |
+| ------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `node_turn_start`                           | `workspaceId`、`requestId`、`text`            | `node_turn_accepted` 带 `message` 和 `duplicate`。后续持久化记录以 `node_message` 推送 |
+| `node_turn_interrupt`、`node_session_close` | `workspaceId`                                 | 中断回合或关闭会话。关闭时撤销该会话的控屏授权                                         |
+| `node_history`                              | `workspaceId`、可选 `afterSeq` 和 `requestId` | `result.messages`，每页最多 6 条                                                       |
+| `node_files_list`、`node_files_read`        | 共享存储相对 `path`、可选 `requestId`         | `result` 包含目录项或最多 64 KiB 文件内容                                              |
+| `node_sync_pull`                            | 可选 `afterSeq` 和 `requestId`                | `result.messages`，每页最多 6 条待同步消息                                             |
+| `node_sync_ack`                             | 已持久化的 `msgId`、`seq`                     | `result.acknowledged`                                                                  |
 
 Center 和同机网页都可在 `node_sync_available` 或重连时按序拉取 outbox。Center 持久化消息后按 `msgId`、`seq` 发送确认，未确认的记录会在下次拉取时重放。
 

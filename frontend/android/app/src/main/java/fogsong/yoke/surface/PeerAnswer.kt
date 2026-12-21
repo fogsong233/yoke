@@ -1,0 +1,76 @@
+package fogsong.yoke.surface
+
+import android.content.Context
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import org.webrtc.*
+
+internal class PeerAnswer(private val disconnected: () -> Unit) {
+    private val gathering = CompletableDeferred<Unit>()
+    private val observer = object : PeerConnection.Observer {
+        override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {
+            if (s == PeerConnection.IceGatheringState.COMPLETE) gathering.complete(Unit)
+        }
+        override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+            if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED)
+                disconnected()
+        }
+        override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
+        override fun onIceConnectionReceivingChange(b: Boolean) {}
+        override fun onIceCandidate(c: IceCandidate?) {}
+        override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
+        override fun onAddStream(s: MediaStream?) {}
+        override fun onRemoveStream(s: MediaStream?) {}
+        override fun onDataChannel(d: DataChannel?) {}
+        override fun onRenegotiationNeeded() {}
+    }
+
+    private class Description : SdpObserver {
+        val result = CompletableDeferred<SessionDescription?>()
+        override fun onCreateSuccess(sdp: SessionDescription?) { result.complete(sdp) }
+        override fun onSetSuccess() { result.complete(null) }
+        override fun onSetFailure(error: String?) { result.completeExceptionally(IllegalStateException(error)) }
+        override fun onCreateFailure(error: String?) = onSetFailure(error)
+    }
+
+    fun create(context: Context, offer: JSONObject, route: PeerRoute): PeerConnection {
+        val servers = PeerIceServer.parseList(offer.optJSONArray("servers")).map { server ->
+            PeerConnection.IceServer.builder(server.urls).apply {
+                server.username?.let(::setUsername)
+                server.credential?.let(::setPassword)
+            }.createIceServer()
+        }
+        val config = PeerConnection.RTCConfiguration(servers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            if (route == PeerRoute.RELAY) iceTransportsType = PeerConnection.IceTransportsType.RELAY
+        }
+        return requireNotNull(factory(context).createPeerConnection(config, observer))
+    }
+
+    suspend fun answer(connection: PeerConnection, offer: JSONObject): String {
+        withTimeout(10_000) {
+            val remote = Description()
+            connection.setRemoteDescription(remote, SessionDescription(SessionDescription.Type.OFFER, offer.getString("sdp")))
+            remote.result.await()
+            val answer = Description()
+            connection.createAnswer(answer, MediaConstraints())
+            val local = Description()
+            connection.setLocalDescription(local, requireNotNull(answer.result.await()))
+            local.result.await()
+            withTimeoutOrNull(3500) { gathering.await() }
+        }
+        return connection.localDescription.description
+    }
+
+    companion object {
+        private var shared: PeerConnectionFactory? = null
+
+        @Synchronized
+        private fun factory(context: Context): PeerConnectionFactory {
+            shared?.let { return it }
+            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                .createInitializationOptions())
+            return PeerConnectionFactory.builder().createPeerConnectionFactory().also { shared = it }
+        }
+    }
+}

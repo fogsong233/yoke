@@ -1,0 +1,158 @@
+package fogsong.yoke.data
+
+import fogsong.yoke.core.UiText
+import fogsong.yoke.surface.ExecutorPeerScheduler
+import fogsong.yoke.surface.PeerBlock
+import fogsong.yoke.surface.PeerBlockChannel
+import fogsong.yoke.surface.PeerDataChannel
+import fogsong.yoke.surface.PeerRoute
+
+import fogsong.yoke.data.download.*
+import fogsong.yoke.data.model.CenterUiState
+import fogsong.yoke.data.model.ProjectInfo
+import fogsong.yoke.data.model.WorkspaceInfo
+import fogsong.yoke.logic.markdown.FileRefMatcher
+import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class PeerDownloadTest {
+    @Test fun windowsLinkAndSharedTargetKeepTheirScope() {
+        val state = CenterUiState(
+            workspaces = listOf(WorkspaceInfo("ws", "test", "", "host", cwd = "D:\\repo")),
+            projects = listOf(ProjectInfo("p", "project", "D:/repo", "host", "ws")),
+        )
+        val link = FileRefMatcher.linkFileRef("D:/repo/build/test%20app.apk")!!
+        assertEquals("ws" to "build/test app.apk", state.transferPath("ws", link, false))
+        assertNull(state.transferPath("ws", "D:/repo2/other.apk", false))
+        for (key in listOf("ws=ws", "project=p")) {
+            val saved = "https://example.com/api/file/raw?$key&path=D%3A%2Frepo%2Fbuild%2Ftest+app.apk"
+            val restored = TransferTarget.from(saved.toHttpUrl(), state)!!
+            assertEquals("https://example.com/api/transfer?ws=ws", restored.endpoint.toString())
+            assertEquals("build/test app.apk", restored.path)
+        }
+        val raw = "https://example.com/api/file/raw?device=d&share=s&version=v&revision=r&path=test%2Ba.apk"
+        val target = TransferTarget.from(raw.toHttpUrl())!!
+        assertEquals("test+a.apk", target.path)
+        assertEquals("https://example.com/api/transfer?device=d&share=s&version=v&revision=r", target.endpoint.toString())
+        assertNull(TransferTarget.from((raw + "&ws=other").toHttpUrl()))
+    }
+
+    private fun digest(file: File): String {
+        val hash = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                hash.update(buf, 0, n)
+            }
+        }
+        return hash.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    @Test fun largeDownloadStreamsAndVerifiesBeforePublishing() = transfer(false)
+    @Test fun raw413RetriesViaRelayAndRejectsCorruption() = transfer(true)
+
+    private fun transfer(corrupt: Boolean) {
+        val ctx = RuntimeEnvironment.getApplication()
+        val dir = File(ctx.cacheDir, "peer-" + System.nanoTime()).apply { mkdirs() }
+        val source = System.getenv("ARTEAM_DOWNLOAD_FIXTURE")?.takeUnless { corrupt }?.let { File(it) }
+            ?: File(dir, "source.apk").apply { java.io.RandomAccessFile(this, "rw").use { it.setLength(RAW_LIMIT + 51) } }
+        val size = source.length()
+        val expected = digest(source)
+        val server = MockWebServer()
+        if (corrupt) server.enqueue(MockResponse().setResponseCode(413))
+        server.enqueue(MockResponse().setBody("""{"op":"open","id":"file","size":$size,"rtc":true}"""))
+        if (corrupt) server.enqueue(MockResponse().setResponseCode(502))
+        for (op in listOf("offer", "accept", "cancel")) server.enqueue(MockResponse().setBody("""{"op":"$op"}"""))
+        server.start()
+        val origin = server.url("/").toString().trimEnd('/')
+        val store = DownloadStore(ctx, { OkHttpClient() }, { origin }, dir, false, dial = { _, route, _, accept ->
+            check(route == if (corrupt) PeerRoute.RELAY else PeerRoute.DIRECT)
+            accept("answer")
+            val input = source.inputStream()
+            val timer = ExecutorPeerScheduler()
+            val dc = object : PeerDataChannel {
+                override val label = "transfer-v1"
+                override val state = PeerDataChannel.State.OPEN
+                override val bufferedAmount = 0L
+                var sink: PeerDataChannel.Listener? = null
+                override fun setListener(listener: PeerDataChannel.Listener?) { sink = listener }
+                override fun close() = input.close()
+                override fun send(data: ByteArray): Boolean {
+                    val offset = input.channel.position()
+                    check(ByteBuffer.wrap(data).int.toLong() == offset)
+                    val length = minOf(size - offset, 262144L).toInt()
+                    val last = offset + length == size
+                    val header = ByteBuffer.allocate(if (last) 72 else 8).putInt(offset.toInt()).putInt(length)
+                    if (last) header.put((if (corrupt) "0".repeat(64) else expected).toByteArray())
+                    sink!!.onMessage(header.array(), true)
+                    var remaining = length
+                    while (remaining > 0) {
+                        val bytes = ByteArray(minOf(remaining, 16384))
+                        java.io.DataInputStream(input).readFully(bytes)
+                        sink!!.onMessage(bytes, true)
+                        remaining -= bytes.size
+                    }
+                    return true
+                }
+            }
+            val blocks = PeerBlockChannel(dc, timer, {})
+            object : DownloadLink {
+                override fun read(offset: Long): PeerBlock = blocks.exchange(offset).get(2, TimeUnit.SECONDS)
+                override fun close() { blocks.close(); timer.close() }
+            }
+        })
+        try {
+            val entry = store.enqueue("$origin/api/file/raw?ws=w&path=build%2Fapp.apk", "app.apk",
+                size = if (corrupt) -1 else size)
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
+            fun current() = store.entries.value.first { it.id == entry.id }
+            while (current().isActive && System.nanoTime() < end) Thread.sleep(20)
+            val result = current()
+            val file = File(result.localPath!!)
+            if (corrupt) {
+                assertEquals(DownloadStatus.FAILED, result.status)
+                assertEquals(UiText.peer_integrity, result.error)
+                assertFalse(file.exists())
+                assertEquals("GET", server.takeRequest().method)
+            } else {
+                assertEquals(result.error, DownloadStatus.COMPLETED, result.status)
+                assertEquals(size, result.downloadedBytes)
+                assertEquals(expected, digest(file))
+            }
+            val ops = if (corrupt) listOf("open", "offer", "offer", "accept", "cancel")
+                else listOf("open", "offer", "accept", "cancel")
+            val pages = ops.map { op ->
+                val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+                assertEquals("/api/transfer?ws=w", request.path)
+                assertEquals(origin, request.getHeader("Origin"))
+                val body = JSONObject(request.body.readUtf8())
+                assertEquals(op, body.getString("op"))
+                if (op == "open") assertEquals("build/app.apk", body.getString("path"))
+                request.getHeader("X-Agent-Team-Peer-Client")!!
+            }
+            assertEquals(1, pages.distinct().size)
+            store.delete(entry.id)
+        } finally {
+            store.close()
+            server.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+}
