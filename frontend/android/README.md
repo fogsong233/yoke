@@ -75,7 +75,7 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 AI 首次调用看屏、操作或应用管理工具时会等待手机确认。用户可允许本回合、本会话，或显式开启「以后默认允许」。Android 11 及以上优先通过无障碍服务截屏，控屏期间可从左上角悬浮按钮急停。远程用户手动接管仍走 Surface 授权。[Computer Use 工具与授权界面](COMPUTER-USE.md)
 
-原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center（无 WebView），内置加密持久化会话 Cookie、Bloom 表达性主题（五套色板，含高对比黑白，另有深浅色、Material You 动态取色和阅读字号设置）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕快照接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Yoke` 并经 `FileProvider` 打开或分享）。
+原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center，内置加密持久化会话 Cookie、Bloom 表达性主题（五套色板，含高对比黑白，另有深浅色、Material You 动态取色和阅读字号设置）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕快照接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Yoke` 并经 `FileProvider` 打开或分享）。项目插件的 `web_app` 视图按需加载隔离 WebView。[项目插件](../../docs/project-plugins.md)
 
 手机上线后自动登记 `android:screen`，设备面板显示「查看屏幕」入口。展开后才订阅观看。其他设备使用 Snapshot 模式，手机允许投屏后自动获取首帧，随后可手动刷新。收起预览会结束该观看者的订阅。注册信息、画面与输入使用 `geometryEpoch` 区分屏幕布局，旋转后丢弃旧画面与旧坐标。手机撤销控制权时通知 Center 释放相应租约。断链时回收远程观看和控制状态。
 

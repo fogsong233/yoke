@@ -1,6 +1,6 @@
 # 项目插件
 
-每个仓库项目可以在根目录的 `.agent-team/plugin.toml` 定义一个插件。项目经理可以将已有模板整理进当前仓库，也可以直接编写清单与资源。示例目录 [project-plugin](../node/tests/fixtures/project-plugin/) 包含 `/status`、交互计数器和一项本地 MCP。
+每个仓库项目可以在根目录的 `.agent-team/plugin.toml` 定义一个插件。示例目录包含 `/status`、原生计数器、沙箱仪表盘、本地 MCP、门控触发器和角色问询。[完整示例](../node/tests/fixtures/project-plugin/)
 
 ## 部署与审批
 
@@ -11,7 +11,7 @@
 
 ## 清单与脚本
 
-`plugin_schema` 返回清单 JSON Schema 和组件目录。`[[commands]]` 声明 `/cmd`，可使用静态 `content` 或配置 `run.script`。命令默认由插件直接处理，回复可通过 Quote 放入 AI 对话草稿。`silent_to_agent = false` 会将命令输出交给当前会话的默认代理。`[[views]]` 可以内联 `ui`、引用 `widgets/` 中的 JSON，或使用脚本生成声明式树。
+`plugin_schema` 返回清单 JSON Schema、组件目录、沙箱桥接和触发器契约。`[[commands]]` 声明 `/cmd`，可使用静态 `content` 或配置 `run.script`。命令默认由插件直接处理，回复可通过 Quote 放入 AI 对话草稿。`silent_to_agent = false` 会将命令输出交给当前会话的默认代理。`[[views]]` 默认使用 `kind = "ui"`，可以内联 `ui`、引用 `widgets/` 中的 JSON，或使用脚本生成声明式树。
 
 `run.script` 指向部署目录中已批准的 `.mjs` 文件。Node 执行命令、视图和操作时，通过标准输入传入一份 JSON，通过标准输出读取一份 JSON。操作响应的 `operations` 可替换指定 ID 的组件，或向 `log_stream` 追加日志。需要二次确认的操作可在积木或 `[[actions]]` 中填写 `confirm`。操作执行器在响应不确定时保留原 ID 的记录，避免重试造成重复执行。
 
@@ -20,3 +20,66 @@
 `[env_refs]` 将插件内的变量名映射到节点上的变量名。节点进程的 `ARTEAM_PLUGIN_ENV_ALLOWLIST` 用逗号分隔允许引用的变量名。清单只保存引用名。节点为插件子进程单独构建环境，并拒绝返回包含白名单密钥原值的脚本、MCP 和差异输出。`plugin_inspect` 只显示允许引用的变量名称。
 
 审批决定和高危操作需要人类客户端的登录凭据。插件脚本由项目管理员审批后运行。Node 的权限模型为已信任的脚本限制文件和子进程访问，其保护范围参见 [Node.js Permissions](https://nodejs.org/api/permissions.html)。
+
+## 沙箱 Web 应用
+
+```toml
+[[views]]
+id = "dashboard"
+title = "Operations dashboard"
+kind = "web_app"
+entry = "widgets/dashboard/index.html"
+actions = ["set-count"]
+```
+
+`entry` 指向 `.agent-team/widgets/<name>/` 下的 HTML。`actions` 列出应用可调用的 `[[actions]]` ID。沙箱应用使用既有全屏、分屏和 View | Chat 切换。在审批、回滚或重新绑定后，Center 根据已批准哈希为当前工作区发放入口所属目录的资产包。
+
+单个资产限 512 KiB，插件快照总大小限 4 MiB。支持 HTML、JavaScript、CSS、JSON、纯文本、SVG、PNG、JPEG、GIF、WebP、AVIF、ICO 和字体。HTML 用相对路径引用本目录的脚本、样式表和图片。脚本使用普通 JavaScript 或预先打包的 classic bundle。应用可以用 `fetch("./data.json")` 读取同目录的快照数据。外部脚本引用会使校验失败。
+
+Web 在仅授予 `allow-scripts` 的 iframe 中挂载应用。Android 使用按需创建的隔离 WebView。两端使用同一渲染器和 CSP，页面脚本在 Worker 内运行，获准的 HTML、CSS、表单控件、事件和 SVG 元素通过受控接口渲染。可用的 DOM 接口包括 `document.getElementById`、`querySelector`、`createElement`、`createElementNS`、`append`、`setAttribute`、`textContent`、`value`、`checked` 和 `addEventListener`。在脚本中注册事件监听器。此环境适用于静态资源与本地交互组成的仪表盘。[浏览器 CSP](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy) [Android WebView 设置](https://developer.android.com/reference/android/webkit/WebSettings)
+
+- `window.yoke.call(action, payload?)` 返回解析为动作 JSON `data` 的 Promise。`[[actions]]` 的 `confirm` 经宿主对话框确认。动作脚本返回 `{ data: … }`，并可从 `widget.data` 读取上一次的状态。
+- `window.yoke.onPatch(fn)` 订阅当前状态与后续 `widget_patch`，回调收到 `{ revision, data, actionId? }`，返回的函数取消订阅。
+- `window.yoke.sendChat(text, { send: true })` 经宿主确认后发送到当前工作区。省略 `send` 时，文本追加到草稿并切到 Chat。
+- `window.yoke.theme` 提供 `mode`、`tokens` 和返回取消订阅函数的 `subscribe(fn)`。语义色对应 CSS 变量 `--yoke-background`、`--yoke-surface`、`--yoke-text`、`--yoke-muted`、`--yoke-accent`、`--yoke-border` 和 `--yoke-danger`。
+
+`window.arteam` 是同一对象的兼容别名。
+
+## 触发器与只读任务
+
+```toml
+[[triggers]]
+id = "inspect-outage"
+type = "probe_down"
+probe = "service"
+cooldown_sec = 60
+max_concurrency = 1
+gate = { script = "scripts/outage-gate.mjs", timeout_ms = 3000 }
+worker = { script = "scripts/outage-worker.mjs", timeout_ms = 5000 }
+```
+
+`cron` 类型使用同名字段填写 UTC 五段表达式，支持范围、列表、步进及英文月名和星期名。`probe_down` 在首次观测为 down 或之后变为 down 时触发，`probe_change` 在已建立的 up/down 基线变动时触发。两种探针源都需要 `probe` 引用 `[[probes]]` 的 ID。
+
+先执行 gate，输入包括 `triggerId`、`source`、`dryRun` 和 `config`。它在已有 Node 脚本权限模型中运行，可以读取批准快照与映射后的 `env_refs`，网络和文件写权限关闭。返回 `{ "trigger": false }` 时静默结束。返回 `{ "trigger": true, "summary": "…", "payload": {} }` 后进入只读任务。状态页与 `plugin_inspect` 显示最近一次门控、任务结果和冷却状态。登录的 Web 和 Android 客户端可以启用、停用或试跑门控。试跑执行同一 gate，跳过分析与投递。
+
+`cooldown_sec` 必填，`max_concurrency` 默认 1，单项目同时最多运行四项触发器任务。每次开始时持久化冷却与占用状态。执行节点重启后按当前分钟继续调度，保留探针基线和手动开关，将中断任务标为 interrupted。已完成且尚未收到投递确认的结果可以重送。
+
+只读任务从 `worker.script` 加载同步 JavaScript。文件声明 `analyze(input)` 并返回 `{ summary, payload? }`。输入包含门控结果、事件和批准配置。执行器创建独立 Worker 和限时、限内存的 QuickJS 实例，仅传递 JSON，结束即释放。分析使用确定性脚本，运行过程中无模型调用、文件、网络、环境变量或 MCP 工具。
+
+默认把结构化结论作为系统消息送到项目 Lead。也可以设置 `target = { kind = "workspace", workspace_id = "…" }` 投递到同项目的工作区，或设置 `target = { kind = "widget", workspace_id = "…" }` 更新该工作区的 Web 应用。Web 应用从 `onPatch` 收到包含 `triggerId`、`summary` 和 `payload` 的数据。对于原生视图，给 Widget 目标附上 `node_id`，将摘要追加到指定的 `log_stream`。
+
+## 角色问询
+
+```toml
+[roles.coordinator]
+workspace_id = "lead"
+
+[roles.analyst]
+workspace_id = "replace-with-analyst-workspace-id"
+
+[roles.analyst.queries.health]
+from = ["coordinator"]
+run = { script = "scripts/outage-worker.mjs" }
+```
+
+`workspace_id` 绑定项目内的调用方工作区，`"lead"` 指项目 Lead。`role_inquire` 接收 `{ role, query, input? }`。Center 从当前会话确定真实调用工作区，Node 根据已批准的角色声明检查 `from`，用同一只读执行器运行目标角色的查询，并返回结构化结论。角色规则使用通用声明，可以为每个角色配置不同的查询与调用方。
