@@ -922,23 +922,6 @@ class AuditRegressionTest {
             client.configure(CenterAddress.parse(origin))
             assertTrue(openLatch.await(5, TimeUnit.SECONDS))
             awaitCondition { client.state.value.initialized }
-            // The Devices card requests control without first watching the phone.
-            assertNull(client.state.value.activeSurfaceId)
-            assertTrue(client.grantSurfaceLease("h1", "s1", "ai", workspaceId = "weather"))
-            awaitCondition { received.any { it.optString("type") == "surface_lease_grant" } }
-            val grant = received.single { it.optString("type") == "surface_lease_grant" }
-            assertEquals("weather", grant.getString("workspaceId"))
-            assertEquals("ai", grant.getString("holder"))
-            assertEquals(120_000L, grant.getLong("ttlMs"))
-            channel.send(json("type" to "surface_error", "operation" to "surface_lease_grant",
-                "hostId" to "h1", "surfaceId" to "s1").toString())
-            awaitCondition { client.state.value.surfaceError == UiText.takeover_denied }
-            client.clearError()
-            channel.send(json("type" to "surface_state", "surface" to json(
-                "hostId" to "h1", "id" to "s1", "kind" to "android", "available" to true,
-                "controlMode" to "ai", "lease" to json("holder" to "ai", "leaseId" to "l1",
-                    "workspaceId" to "weather"))).toString())
-            awaitCondition { client.state.value.surfaces.any { it.leaseWorkspaceId == "weather" } }
             client.watchSurface("h1", "s1")
             client.requestSurfaceSnapshot("h1", "s1")
             client.requestSurfaceSnapshot("h1", "s1")

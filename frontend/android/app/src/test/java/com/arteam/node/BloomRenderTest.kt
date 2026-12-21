@@ -669,34 +669,6 @@ class BloomRenderTest {
         }
     }
 
-    @Test fun devicesOffersControlForTemporaryChatBeforeOpeningViewer() {
-        val client = CenterClient(CenterCookieJar({ null }, {}, object : SessionCipher {
-            override fun encrypt(plain: String) = plain
-            override fun decrypt(encoded: String) = encoded
-        }))
-        val phone = com.arteam.node.data.model.RemoteSurfaceInfo(
-            "screen", "pc", "android", "Android", 720, 1600, true, "idle")
-        val loader = ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { client.httpClient }, { null })
-        val showPhone = androidx.compose.runtime.mutableStateOf(true)
-        draw(null, after = { view ->
-            capture(view, "deviceControl")
-            val withControl = frame(view)
-            showPhone.value = false
-            settleLayout(view)
-            val otherHost = frame(view)
-            // Only compare the area above the device rows. The host name in the
-            // screen list below also changes when switching to a different phone.
-            val changed = (150..390 step 4).sumOf { y ->
-                (50..670 step 4).count { x -> withControl.getPixel(x, y) != otherHost.getPixel(x, y) }
-            }
-            assertTrue("Expected an authorization card above the device list", changed > 300)
-        }) {
-            val target = if (showPhone.value) phone else phone.copy(hostId = "other")
-            com.arteam.node.ui.screens.surface.SurfaceScreen("t", state.copy(surfaces = listOf(target)),
-                client, loader, { _, _, _, _ -> }, {})
-        }
-    }
-
     @Test fun changesPanel() {
         val client = CenterClient(CenterCookieJar({ null }, {}, object : SessionCipher {
             override fun encrypt(plain: String) = plain

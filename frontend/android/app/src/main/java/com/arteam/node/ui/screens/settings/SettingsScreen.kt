@@ -1138,19 +1138,27 @@ private fun PermissionsSettingsPage(
         }
     }
     if (chooseAiScope && state != null) {
+        val colors = LocalBloomColors.current
         var scope by remember(state.aiControlScope) { mutableStateOf(state.aiControlScope) }
         AlertDialog(
             onDismissRequest = { chooseAiScope = false },
-            title = { Text(UiText.ai_control_scope) },
+            shape = BloomShape(30.dp), containerColor = colors.pane,
+            title = { Text(UiText.ai_control_scope, color = colors.strong) },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (choice in AiControlScope.entries) {
-                        Row(Modifier.fillMaxWidth().clickable { scope = choice }, verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = choice == scope, onClick = { scope = choice })
-                            Text(UiText.aiScope(choice))
+                        val selected = choice == scope
+                        Surface(onClick = { scope = choice }, shape = BloomShape(20.dp),
+                            color = if (selected) colors.accent else colors.soft,
+                            contentColor = if (selected) colors.on else colors.ink) {
+                            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(UiText.aiScope(choice), Modifier.weight(1f))
+                                if (selected) Text("✓")
+                            }
                         }
                     }
-                    Text(if (scope == AiControlScope.ALWAYS_ALLOW) UiText.ai_control_automatic else UiText.ai_control_confirm_each_time)
+                    Text(if (scope == AiControlScope.ALWAYS_ALLOW) UiText.ai_control_automatic else UiText.ai_control_confirm_each_time,
+                        color = colors.dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
                 }
             },
             confirmButton = {

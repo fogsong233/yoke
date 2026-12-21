@@ -15,6 +15,52 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class ScreenPromptTest {
+    @Test fun overlaySeparatesStopFromTouchTransparentCuesAndRestoresAfterCancellation() {
+        val context = RuntimeEnvironment.getApplication()
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        var stopped = false
+        val overlay = EmergencyOverlay(context) { stopped = true }
+        try {
+            overlay.render(AiControlUiState(AiControlPhase.WAITING_CONSENT, intent = "Open weather"))
+            fun field(name: String) = overlay.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(overlay) as android.view.View
+            val cues = field("cues")
+            val flags = (cues.layoutParams as WindowManager.LayoutParams).flags
+            val mask = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            assertEquals(mask, flags and mask)
+            val panel = field("capsule")
+            val stop = field("view")
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(120, java.util.concurrent.TimeUnit.MILLISECONDS)
+            panel.measure(android.view.View.MeasureSpec.makeMeasureSpec(320, 1073741824),
+                android.view.View.MeasureSpec.makeMeasureSpec(64, 1073741824))
+            panel.layout(0, 0, 320, 64)
+            assertTrue("attached=" + stop.isAttachedToWindow + " shown=" + stop.isShown + " laid=" + stop.isLaidOut, overlay.ready())
+            assertEquals(stop.width, overlay.stopRegion()?.width)
+            assertTrue(stop.width < panel.width)
+            val point = ScreenPoint(20f, 10f)
+            cues.layout(0, 0, 320, 500)
+            val canvas = android.graphics.Canvas(android.graphics.Bitmap.createBitmap(320, 500, android.graphics.Bitmap.Config.ARGB_8888))
+            for (target in listOf(AiVisualTarget.Point(point), AiVisualTarget.Bounds(ScreenBounds(0, 0, 48, 48)),
+                AiVisualTarget.Path(point, ScreenPoint(310f, 490f)), AiVisualTarget.Pinch(point, 40f, 80f))) {
+                overlay.render(AiControlUiState(AiControlPhase.ACTING, intent = "Open", cue = AiVisualCue(target, "Open", "Done", 350)))
+                cues.draw(canvas)
+                overlay.render(AiControlUiState(afterTip = "Done"))
+                cues.draw(canvas)
+            }
+            val capture = overlay.withOverlayHidden { java.util.concurrent.CompletableFuture<Unit>() }
+            assertFalse(overlay.ready())
+            assertFalse(cues.isShown)
+            assertFalse(panel.isShown)
+            capture.cancel(false)
+            assertTrue(overlay.ready())
+            assertTrue(cues.isShown)
+            stop.performClick()
+            assertTrue(stopped)
+        } finally {
+            overlay.hide()
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
+        }
+    }
+
     @Test fun pairingDraftRetainsEditsThroughStatusUpdatesAndResetsOnNewSavedConfig() {
         val draft = PairingDraft()
         val config = CenterConfig(null, "android", "Phone", "")

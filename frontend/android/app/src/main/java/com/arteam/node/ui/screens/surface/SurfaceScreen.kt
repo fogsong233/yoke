@@ -120,7 +120,6 @@ internal fun CenterUiState.deviceRoots(host: String): List<DeviceRoot> {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SurfaceScreen(
-    activeWorkspaceId: String?,
     state: CenterUiState,
     client: CenterClient,
     imageLoader: com.arteam.node.data.media.ImageLoader,
@@ -282,7 +281,6 @@ internal fun SurfaceScreen(
             }
         } else if (activeSurface != null) {
             LiveViewportPane(
-                activeWorkspaceId = activeWorkspaceId,
                 surface = activeSurface,
                 state = state,
                 client = client,
@@ -291,8 +289,6 @@ internal fun SurfaceScreen(
         } else {
             SurfaceDeviceList(
                 state = state,
-                activeWorkspaceId = activeWorkspaceId,
-                client = client,
                 onBrowse = { deviceId = it },
                 onSelect = { s -> viewModel.watch(s.hostId, s.id, tier = "server") },
                 modifier = Modifier.fillMaxSize(),
@@ -304,27 +300,17 @@ internal fun SurfaceScreen(
 @Composable
 private fun SurfaceDeviceList(
     state: CenterUiState,
-    activeWorkspaceId: String?,
-    client: CenterClient,
     onBrowse: (String) -> Unit,
     onSelect: (RemoteSurfaceInfo) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
-    val workspace = state.workspaceById(activeWorkspaceId)?.takeIf { !it.isArchived && it.agents.isNotEmpty() }
-    val phone = state.surfaces.firstOrNull { it.kind == "android" && it.hostId == workspace?.hostId && it.available }
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        if (workspace != null && phone != null && state.connected) {
-            item(key = "ai-control") {
-                AiControlCard(workspace.id, workspace.name, phone, state.surfaceError, client)
-                Spacer(Modifier.height(12.dp))
-            }
-        }
         item {
             Text(
                 text = UiText.online_devices,
@@ -427,56 +413,7 @@ private fun SurfaceDeviceList(
 }
 
 @Composable
-private fun AiControlCard(
-    workspaceId: String, name: String, phone: RemoteSurfaceInfo, error: String?, client: CenterClient,
-) {
-    val bloom = LocalBloomColors.current
-    val owned = !phone.leaseId.isNullOrBlank()
-    val granted = owned && phone.leaseHolder == "ai" && phone.leaseWorkspaceId == workspaceId
-    val busy = owned || phone.controlMode != "idle"
-    var waiting by remember(workspaceId, phone.hostId, phone.id, busy) { mutableStateOf(false) }
-    var timedOut by remember(workspaceId, phone.hostId, phone.id, busy) { mutableStateOf(false) }
-    LaunchedEffect(waiting, error) {
-        if (waiting) {
-            if (error == null) {
-                delay(30_000)
-                timedOut = true
-                client.listSurfaces()
-            }
-            waiting = false
-        }
-    }
-    Column(Modifier.fillMaxWidth().clip(BloomShape(22.dp)).background(bloom.pane).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(UiText.aiScreen(phone.title), color = bloom.ink, fontWeight = FontWeight.SemiBold)
-        Text(when {
-            granted -> UiText.aiScreenActive(name)
-            busy -> UiText.aiScreenBusy
-            waiting -> UiText.aiScreenPending
-            timedOut -> UiText.aiScreenExpired
-            else -> UiText.aiScreenHint
-        }, color = bloom.dim, style = MaterialTheme.typography.bodyMedium)
-        if (owned || !busy && !waiting) {
-            Surface(
-                onClick = {
-                    if (owned) client.revokeSurfaceLease(phone.hostId, phone.id, phone.leaseId)
-                    else {
-                        timedOut = false
-                        waiting = client.grantSurfaceLease(phone.hostId, phone.id, "ai", workspaceId = workspaceId)
-                    }
-                },
-                shape = BloomShape(20.dp), color = bloom.accent, contentColor = bloom.on,
-            ) {
-                Text(if (owned) UiText.release else UiText.aiControlFor(name),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), fontWeight = FontWeight.Medium)
-            }
-        }
-    }
-}
-
-@Composable
 private fun LiveViewportPane(
-    activeWorkspaceId: String?,
     surface: RemoteSurfaceInfo,
     state: CenterUiState,
     client: CenterClient,
@@ -501,17 +438,6 @@ private fun LiveViewportPane(
         modifier = modifier.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        state.workspaceById(activeWorkspaceId)?.takeIf {
-            it.hostId == surface.hostId && !it.isArchived && it.agents.isNotEmpty()
-        }?.let { workspace ->
-            if (surface.leaseId.isNullOrBlank()) {
-                FilledTonalButton(onClick = {
-                    client.grantSurfaceLease(surface.hostId, surface.id, "ai", workspaceId = workspace.id)
-                }) {
-                    Text(UiText.aiControlFor(workspace.name))
-                }
-            }
-        }
         // Control bar
         Row(
             modifier = Modifier.fillMaxWidth(),

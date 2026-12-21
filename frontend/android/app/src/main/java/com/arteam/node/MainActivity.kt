@@ -435,7 +435,6 @@ internal class MainActivity : ComponentActivity() {
                                                         }
                                                     }
                                                     MainRoute.Surfaces -> SurfaceScreen(
-                                                        activeWorkspaceId = activeWorkspaceId,
                                                         state = centerState, client = centerClient, imageLoader = imageLoader,
                                                         onDownload = { url, name, label, size ->
                                                             runCatching { downloadStore.enqueue(url, name, sourceLabel = label, size = size) }

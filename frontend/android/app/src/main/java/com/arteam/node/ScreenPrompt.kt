@@ -19,13 +19,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
+import com.arteam.node.ui.theme.BloomShape
+import com.arteam.node.ui.theme.LocalBloomColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -161,14 +163,14 @@ internal fun ScreenPromptCard(
         decide(false)
     }
     val ai = prompt.aiConsent
-    var scope by remember(prompt.token) { mutableStateOf(ai?.suggestedScope ?: AiControlScope.THIS_TURN) }
+    val bloom = LocalBloomColors.current
     Box(
         modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = MaterialTheme.shapes.extraLarge,
+            color = bloom.pane,
+            shape = BloomShape(32.dp),
             modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
         ) {
             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -183,7 +185,12 @@ internal fun ScreenPromptCard(
                     Text(UiText.expires_in_seconds(remaining), style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(prompt.title, style = MaterialTheme.typography.headlineSmall)
+                Text(prompt.title, style = if (ai == null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleSmall, color = bloom.dim)
+                if (ai != null) {
+                    Text(ai.intent, style = MaterialTheme.typography.headlineSmall, color = bloom.strong)
+                    Text(ai.toolName, style = MaterialTheme.typography.labelLarge, color = bloom.ink,
+                        modifier = Modifier.background(bloom.soft, BloomShape(16.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(prompt.origin.ifBlank { UiText.yoke_local }, style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary)
@@ -192,29 +199,37 @@ internal fun ScreenPromptCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Text(prompt.description, style = MaterialTheme.typography.bodyMedium)
                 if (ai != null) {
                     for (choice in ai.scopes) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = choice == scope, onClick = { scope = choice })
-                            Text(UiText.aiScope(choice))
+                        val preferred = choice == ai.suggestedScope && choice != AiControlScope.ALWAYS_ALLOW
+                        Surface(onClick = { decideScope(choice) }, enabled = remaining > 0 && !waiting,
+                            shape = BloomShape(24.dp), modifier = Modifier.fillMaxWidth(),
+                            color = if (preferred) bloom.accent else bloom.soft,
+                            contentColor = if (preferred) bloom.on else bloom.ink) {
+                            Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                                Text(UiText.allowScope(choice), style = MaterialTheme.typography.titleMedium)
+                                if (choice == AiControlScope.ALWAYS_ALLOW) {
+                                    Text(UiText.ai_control_automatic, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+                                }
+                            }
                         }
                     }
-                    if (scope == AiControlScope.ALWAYS_ALLOW) {
-                        Text(UiText.ai_control_automatic, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { decideScope(null) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(UiText.decline, color = bloom.error)
                     }
+                    return@Column
                 }
+                Text(prompt.description, style = MaterialTheme.typography.bodyMedium)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(onClick = { decide(false) }) { Text(UiText.decline) }
-                    Button(onClick = { if (ai == null) decide(true) else decideScope(scope) }, enabled = remaining > 0 && !waiting) {
+                    Button(onClick = { decide(true) }, enabled = remaining > 0 && !waiting) {
                         Text(when {
                             waiting -> UiText.waiting_for_system_confirmation
                             prompt.controller == null -> UiText.continue_sharing
-                            ai != null -> UiText.aiScope(scope)
                             else -> UiText.allow_this_session
                         })
                     }

@@ -7,11 +7,22 @@ internal object UiText {
     val peer_unavailable get() = if (chinese) "设备不支持此文件的 P2P 传输" else "P2P transfer unavailable for this file on this device"
     val peer_integrity get() = if (chinese) "文件不完整或校验失败，请重新下载" else "Incomplete file or checksum mismatch. Download again."
     val chinese get() = Locale.getDefault().language == "zh"
+    fun aiPhase(phase: AiControlPhase) = when (phase) {
+        AiControlPhase.OBSERVING -> if (chinese) "看屏中" else "Observing"
+        AiControlPhase.ACTING -> if (chinese) "执行中" else "Acting"
+        AiControlPhase.WAITING_CONSENT -> if (chinese) "等待授权" else "Awaiting permission"
+        AiControlPhase.IDLE -> if (chinese) "AI 控屏" else "AI control"
+    }
+    fun allowScope(scope: AiControlScope) = when (scope) {
+        AiControlScope.THIS_TURN -> if (chinese) "仅本回合允许" else "Allow for this turn"
+        AiControlScope.THIS_SESSION -> if (chinese) "本会话允许" else "Allow for this session"
+        AiControlScope.ALWAYS_ALLOW -> if (chinese) "以后默认免授权" else "Always allow without asking"
+    }
     val ai_control_scope get() = if (chinese) "AI 控屏默认授权" else "Default AI control permission"
     val ai_control_confirm_each_time get() = if (chinese) "每次请求先在手机上确认，默认选中此范围。"
         else "Review requests on the phone with this scope selected."
-    val ai_control_automatic get() = if (chinese) "手机已解锁且急停可用时自动允许 AI 看屏与操作。"
-        else "Allow AI to view and act when the phone is unlocked and the Stop control is available."
+    val ai_control_automatic get() = if (chinese) "所有会话将免确认。手机解锁且急停可用时，AI 可直接看屏与操作。"
+        else "All sessions can view and act without asking when the phone is unlocked and the Stop control is available."
     fun aiScope(scope: AiControlScope) = when (scope) {
         AiControlScope.THIS_TURN -> if (chinese) "本回合" else "This turn"
         AiControlScope.THIS_SESSION -> if (chinese) "本会话" else "This session"
@@ -120,13 +131,6 @@ internal object UiText {
     val emergency_stop get() = if (chinese) "急停" else "Emergency stop"
     val stop_sharing get() = if (chinese) "停止共享" else "Stop sharing"
     val local_settings get() = if (chinese) "本机设置" else "Local settings"
-    fun aiControlFor(name: String) = if (chinese) "授权 $name 控屏 2 分钟" else "Allow AI control for 2 min · $name"
-    fun aiScreen(name: String) = if (chinese) "AI 控屏 · $name" else "AI screen control · $name"
-    fun aiScreenActive(name: String) = if (chinese) "已授权 $name，可返回对话重试" else "Access granted to $name. Return to the chat and retry."
-    val aiScreenHint get() = if (chinese) "在目标手机开启无障碍服务、悬浮窗和通知。授权后，AI 可以读取和操作屏幕。" else "Enable accessibility, overlay and notifications on the phone. Approval lets AI read and operate its screen."
-    val aiScreenPending get() = if (chinese) "请在 30 秒内点开目标手机上的通知并确认授权" else "Approve the notification on the phone within 30 seconds."
-    val aiScreenExpired get() = if (chinese) "未收到手机确认，请检查权限后重试" else "No approval received. Check phone permissions and retry."
-    val aiScreenBusy get() = if (chinese) "屏幕正由其他会话或人工控制，请先释放控制权" else "Another chat or a human controls this screen. Release control first."
     val ai_in_control get() = if (chinese) "AI 控制中" else "AI in control"
     val under_remote_control get() = if (chinese) "远程接管中" else "Under remote control"
     val sharing_screen get() = if (chinese) "屏幕共享中" else "Sharing screen"
