@@ -1,5 +1,6 @@
 package fogsong.yoke.ui.screens.chat.components
 
+import fogsong.yoke.ui.components.withSelectedFormulas
 import fogsong.yoke.core.UiText
 import android.view.ActionMode
 import android.view.Menu
@@ -24,8 +25,9 @@ internal class SelectionClipboard(private val system: ClipboardManager) : Clipbo
 
     override fun setText(annotatedString: AnnotatedString) {
         val target = receiver
-        if (target == null) system.setText(annotatedString)
-        else if (annotatedString.isNotBlank()) target(annotatedString.text)
+        val selection = annotatedString.withSelectedFormulas()
+        if (target == null) system.setText(selection)
+        else if (selection.isNotBlank()) target(selection.text)
     }
 
     fun quote(copySelection: () -> Unit, onQuote: (String) -> Unit) {

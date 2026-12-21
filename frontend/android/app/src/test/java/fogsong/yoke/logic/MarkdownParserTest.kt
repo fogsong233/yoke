@@ -12,8 +12,25 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import fogsong.yoke.ui.components.formula
+import fogsong.yoke.ui.components.withSelectedFormulas
 
 class MarkdownParserTest {
+    @Test fun webMathAndSelectionKeepSource() {
+        val p = MarkdownParser.parse("a \\(x^2\\) and \$\$y+1\$\$, " + "$" + "5 and " + "$" + "10").single() as MdBlock.Paragraph
+        assertEquals(listOf("x^2", "y+1"), p.inlines.filterIsInstance<MdInline.Math>().map { it.latex })
+        assertTrue(MarkdownParser.parse("\\[x^2\\]").single() is MdBlock.MathBlock)
+        assertTrue(MarkdownParser.parse("~~~math\nx^2\n~~~").single() is MdBlock.MathBlock)
+        val text = androidx.compose.ui.text.buildAnnotatedString {
+            append("a ")
+            formula("x^2")
+            append(" b ")
+            formula("x\n+1", true)
+        }
+        assertEquals("a \$x^2\$ b \$\$x\n+1\$\$", text.withSelectedFormulas().text)
+        assertEquals("\$x^2\$ b ", text.subSequence(3, 10).withSelectedFormulas().text)
+    }
+
     @Test
     fun parsesHeadingsBreaksAndCjkFriendlyEmphasis() {
         val md = """

@@ -178,8 +178,22 @@ internal object MarkdownParser {
                     codeLines.add(lines[i])
                     i++
                 }
-                blocks.add(MdBlock.CodeBlock(lang, codeLines.joinToString("\n"), closed))
+                val body = codeLines.joinToString("\n")
+                blocks.add(if (lang.equals("math", true) && closed) MdBlock.MathBlock(body)
+                    else MdBlock.CodeBlock(lang, body, closed))
                 continue
+            }
+
+            if (line.trimStart().startsWith("\\[")) {
+                val end = (i until minOf(lines.size, i + 128)).firstOrNull { lines[it].trimEnd().endsWith("\\]") }
+                if (end != null) {
+                    val tex = lines.subList(i, end + 1).joinToString("\n").trim().drop(2).dropLast(2).trim()
+                    if (tex.any { it in "\\^_{}=" }) {
+                        blocks.add(MdBlock.MathBlock(tex))
+                        i = end + 1
+                        continue
+                    }
+                }
             }
 
             // Block math $$...$$
@@ -369,7 +383,7 @@ internal object MarkdownParser {
         val line = lines[i]
         return FENCE_OPEN.matches(line) ||
             DETAILS_OPEN.matches(line) ||
-            line.trimStart().startsWith("$$") ||
+            line.trimStart().startsWith("$$") || line.trimStart().startsWith("\\[") ||
             (ATX_HEADING.matches(line.trimStart()) && line.indexOf('#') <= 3) ||
             THEMATIC_BREAK.matches(line) ||
             BLOCKQUOTE_LINE.matches(line) ||
@@ -527,6 +541,21 @@ internal object MarkdownParser {
                 }
             }
 
+            val close = when {
+                input.startsWith("\\(", i) -> "\\)"
+                input.startsWith("$$", i) -> "$$"
+                else -> null
+            }
+            if (close != null) {
+                val end = input.indexOf(close, i + 2)
+                if (end > i + 2) {
+                    flushText()
+                    out.add(MdInline.Math(input.substring(i + 2, end)))
+                    i = end + 2
+                    continue
+                }
+            }
+
             // Backslash escape
             if (ch == '\\' && i + 1 < input.length && input[i + 1] in "\\`*_{}[]()#+-.!~|>$") {
                 textBuf.append(input[i + 1])
@@ -555,7 +584,7 @@ internal object MarkdownParser {
                 val end = findClosingMath(input, i + 1)
                 if (end > i + 1) {
                     val expr = input.substring(i + 1, end)
-                    if (expr.any { it.isLetter() || it in "\\^_+-=*/<>{}" }) {
+                    if (looksLikeMath(expr, input.getOrNull(i - 1), input.getOrNull(end + 1))) {
                         flushText()
                         out.add(MdInline.Math(expr))
                         i = end + 1
@@ -701,6 +730,15 @@ internal object MarkdownParser {
             } else i++
         }
         return -1
+    }
+
+    private val textArgument = Regex("""\\(?:text(?:rm|bf|it|tt|sf|normal)?|mbox|mathrm|operatorname)\s*\{[^{}]*}""")
+    private fun looksLikeMath(expr: String, before: Char?, after: Char?): Boolean {
+        val bare = textArgument.replace(expr, "")
+        if (bare.any { it in '\u2e80'..'\u9fff' || it in "\"\u0060" }) return false
+        if (expr.any { it in "\\^_" }) return true
+        if (listOfNotNull(before, after).any { it.code < 128 && it.isLetterOrDigit() }) return false
+        return expr.any { it in "+-=*/<>{}" } || expr.all { it.isLetterOrDigit() } && expr.any { it.isLetter() }
     }
 
     private fun findClosingMath(s: String, start: Int): Int {

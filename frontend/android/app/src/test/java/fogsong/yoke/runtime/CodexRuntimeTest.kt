@@ -9,6 +9,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CodexRuntimeTest {
+    @Test fun shellCommandsSurviveStreamAndMarkdownFences() {
+        val commands = mutableListOf<String>()
+        val stream = CodexStream({ _, value ->
+            val event = value as org.json.JSONObject
+            commands.add(fogsong.yoke.logic.TimelineEngine.rawCommand(
+                event.getString("content"), event.getString("toolName")))
+        }, CodexLimits(), {})
+        val script = "echo '\u0060\u0060\u0060'\npwd"
+        for (item in listOf(json("id" to "a", "type" to "commandExecution", "command" to "pwd"),
+            json("id" to "b", "type" to "mcpToolCall", "server" to "android", "tool" to "android_shell",
+                "arguments" to json("command" to script)))) {
+            stream.receive(RpcFrame.Notification("item/started", json("item" to item)), json())
+        }
+        assertEquals(listOf("pwd", script), commands)
+    }
+
     @Test fun remoteCommandsKeepBothMcpGrantsPrivateAndConversationsIsolated() {
         val paths = RuntimePaths(File("libcodex.so"), File("home"), File("codex"), File("temp"), File("roots.pem"))
         val phone = McpEndpoint("http://127.0.0.1:1234/mcp", "phone-secret")

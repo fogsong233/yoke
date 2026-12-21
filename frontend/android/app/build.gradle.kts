@@ -42,6 +42,18 @@ val resolvedVersionCode = providers.gradleProperty("versionCode").orNull
     ?: 300
 
 val webview = rootProject.projectDir.resolveSibling("webview")
+val mathAssets = layout.buildDirectory.dir("generated/math/assets")
+val katexPackage = System.getenv("YOKE_KATEX_DIR")?.let { file(it) }
+    ?: webview.resolve("node_modules/katex").takeIf { it.isDirectory }
+    ?: rootProject.file("../../node_modules/katex")
+val generateMathAssets by tasks.registering(Exec::class) {
+    val script = rootProject.file("tools/package-math.mjs")
+    val renderer = rootProject.file("tools/math-renderer.js")
+    inputs.files(script, renderer, katexPackage.resolve("dist"), katexPackage.resolve("LICENSE"))
+    outputs.dir(mathAssets)
+    commandLine("node", script, katexPackage, mathAssets.get().asFile)
+}
+
 val iconResources = layout.buildDirectory.dir("generated/bloomIcons/res")
 val iconTable = webview.resolve("src/panels/vscode-icons.json")
 val iconSources = webview.resolve("public/file-icons")
@@ -159,6 +171,7 @@ val verifyBloomIcons = tasks.register("verifyBloomIcons") {
 tasks.matching { it.name == "testDebugUnitTest" }.configureEach { dependsOn(verifyBloomIcons) }
 
 android {
+    sourceSets.getByName("main").assets.srcDir(mathAssets)
     sourceSets.getByName("main").res.srcDir(bloomFontRes)
     sourceSets.getByName("main").res.srcDir(iconResources)
     namespace = "fogsong.yoke"
@@ -304,4 +317,4 @@ tasks.configureEach {
     }
 }
 
-tasks.named("preBuild").configure { dependsOn(generateBloomIcons, generateBloomFont) }
+tasks.named("preBuild").configure { dependsOn(generateBloomIcons, generateBloomFont, generateMathAssets) }

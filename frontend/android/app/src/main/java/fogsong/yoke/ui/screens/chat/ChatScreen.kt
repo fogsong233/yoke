@@ -1,5 +1,8 @@
 package fogsong.yoke.ui.screens.chat
 
+import fogsong.yoke.ui.screens.chat.components.LocalStepCollapse
+import fogsong.yoke.logic.TimelineEngine
+import androidx.compose.runtime.CompositionLocalProvider
 import fogsong.yoke.core.UiText
 import fogsong.yoke.data.model.SharedFile
 import fogsong.yoke.data.model.SearchTarget
@@ -719,30 +722,38 @@ internal fun ChatScreen(
                                                                 alpha = pullFade
                                                             },
                                                         ) {
-                                                            AgentMessageCard(
-                                                                message = msg,
-                                                                agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,
-                                                                compact = isCompact,
-                                                                imageLoader = imageLoader,
-                                                                workspaceNameOf = { id ->
-                                                                    state.workspaceById(id)?.name ?: state.projectById(id)?.name
-                                                                },
-                                                                highlight = msg.id == highlightMessageId,
-                                                                onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                                onOpenWorkspace = onOpenWorkspace,
-                                                                onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
-                                                                onDownloadUrl = onDownloadUrl,
-                                                                onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
-                                                                onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
-                                                                onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
-                                                                onCopied = { label -> holdFeedback = label },
-                                                                onQuote = {
-                                                                    chatViewModel.setQuotedMessage(msg)
-                                                                    composerExpanded = true
-                                                                },
+                                                            val anchor: (Int, Int, Int) -> Unit = { top, height, collapsed ->
+                                                                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == msg.id }?.let { item ->
+                                                                    listState.requestScrollToItem(item.index, TimelineEngine.collapsedOffset(
+                                                                        item.offset, top - chatBounds.top.toInt(), height, collapsed))
+                                                                }
+                                                            }
+                                                            CompositionLocalProvider(LocalStepCollapse provides anchor) {
+                                                                AgentMessageCard(
+                                                                    message = msg,
+                                                                    agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,
+                                                                    compact = isCompact,
+                                                                    imageLoader = imageLoader,
+                                                                    workspaceNameOf = { id ->
+                                                                        state.workspaceById(id)?.name ?: state.projectById(id)?.name
+                                                                    },
+                                                                    highlight = msg.id == highlightMessageId,
+                                                                    onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                                    onOpenWorkspace = onOpenWorkspace,
+                                                                    onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
+                                                                    onDownloadUrl = onDownloadUrl,
+                                                                    onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
+                                                                    onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
+                                                                    onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
+                                                                    onCopied = { label -> holdFeedback = label },
+                                                                    onQuote = {
+                                                                        chatViewModel.setQuotedMessage(msg)
+                                                                        composerExpanded = true
+                                                                    },
 
-                                                                onMessageActions = { chatViewModel.setActionTarget(msg) },
-                                                            )
+                                                                    onMessageActions = { chatViewModel.setActionTarget(msg) },
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }

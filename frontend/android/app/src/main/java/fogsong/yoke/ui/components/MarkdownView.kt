@@ -24,7 +24,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +41,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import fogsong.yoke.ui.theme.BloomShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -221,6 +219,7 @@ private fun BloomInlineText(
     val shape = remember { BloomShape(4.dp) }
     var measured by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     Text(text, style = style, color = color, fontWeight = fontWeight, textAlign = textAlign,
+        inlineContent = formulaContent(text, color),
         onTextLayout = { measured = it },
         modifier = Modifier.drawBehind {
             val layout = measured ?: return@drawBehind
@@ -254,17 +253,13 @@ private fun buildInlineText(
     context: Context,
 ): AnnotatedString {
     val bloom = LocalBloomColors.current
-    val semantic = LocalSemanticColors.current
     val readingSize = LocalReadingSizeSp.current
-    val inlineCodeBg = remember(bloom) { bloom.mix(bloom.accent, bloom.soft, 0.12f) }
-    return remember(inlines, bloom, semantic, readingSize, onOpenFile, inlineCodeBg) {
+    return remember(inlines, bloom, readingSize, onOpenFile) {
         buildAnnotatedString {
             appendInlines(
                 inlines = inlines,
                 accent = bloom.accent,
                 strong = bloom.strong,
-                inlineCodeBg = inlineCodeBg,
-                mathFg = semantic.importantAccent,
                 muted = bloom.dim,
                 codeFontSp = (readingSize * 0.88f),
                 onOpenFile = onOpenFile,
@@ -278,8 +273,6 @@ private fun AnnotatedString.Builder.appendInlines(
     inlines: List<MdInline>,
     accent: Color,
     strong: Color,
-    inlineCodeBg: Color,
-    mathFg: Color,
     muted: Color,
     codeFontSp: Float,
     onOpenFile: ((String) -> Unit)?,
@@ -289,13 +282,13 @@ private fun AnnotatedString.Builder.appendInlines(
         when (node) {
             is MdInline.Text -> append(node.text)
             is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
             }
             is MdInline.Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
             }
             is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = muted)) {
-                appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
             }
             is MdInline.Code -> {
                 val isFileRef = node.fileRef != null && onOpenFile != null
@@ -319,14 +312,7 @@ private fun AnnotatedString.Builder.appendInlines(
                 }
                 pop()
             }
-            is MdInline.Math -> withStyle(
-                SpanStyle(
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    color = mathFg,
-                    background = inlineCodeBg.copy(alpha = 0.6f),
-                ),
-            ) { append(" ${node.latex} ") }
+            is MdInline.Math -> formula(node.latex)
             is MdInline.Link -> {
                 val style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
                 val fileRef = node.fileRef
@@ -339,7 +325,7 @@ private fun AnnotatedString.Builder.appendInlines(
                                 linkInteractionListener = { onOpenFile(fileRef) },
                             ),
                         ) {
-                            appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                            appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
                         }
                     }
                     node.url.startsWith("http://", ignoreCase = true) || node.url.startsWith("https://", ignoreCase = true) -> {
@@ -350,11 +336,11 @@ private fun AnnotatedString.Builder.appendInlines(
                                 linkInteractionListener = { onOpenUrl(node.url) },
                             ),
                         ) {
-                            appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                            appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
                         }
                     }
                     else -> withStyle(style) {
-                        appendInlines(node.children, accent, strong, inlineCodeBg, mathFg, muted, codeFontSp, onOpenFile, onOpenUrl)
+                        appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
                     }
                 }
             }
@@ -440,7 +426,6 @@ internal fun BloomCodeBlockCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(
                         start = 14.dp,
                         end = if (inToolCall) 14.dp else 66.dp,
@@ -453,7 +438,7 @@ internal fun BloomCodeBlockCard(
                     fontFamily = FontFamily.Monospace,
                     fontSize = (readingSize * 0.85f).sp,
                     lineHeight = (readingSize * 1.42f).sp,
-                    softWrap = false,
+                    softWrap = true,
                 )
             }
 
@@ -512,39 +497,14 @@ internal fun BloomCodeBlockCard(
 private fun MathBlockCard(latex: String, onHoldCopy: ((String) -> Unit)?) {
     val context = LocalContext.current
     val bloom = LocalBloomColors.current
-    val semantic = LocalSemanticColors.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = BloomShape(18.dp),
-        color = bloom.mix(semantic.importantAccent, bloom.pane, 0.08f),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "∑",
-                fontFamily = FontFamily.Serif,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = semantic.importantAccent,
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-            ) {
-                Text(
-                    text = latex,
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    color = bloom.ink,
-                    softWrap = false,
-                )
-            }
+    val expression = remember(latex) { buildAnnotatedString { formula(latex, display = true) } }
+    val size = LocalReadingSizeSp.current.sp
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            val width = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx() / size.toPx() }
+            Text(expression, inlineContent = formulaContent(expression, bloom.ink, width), color = bloom.ink, fontSize = size)
+        }
+        androidx.compose.foundation.text.selection.DisableSelection {
             Surface(
                 onClick = {
                     copyToClipboard(context, "LaTeX", latex)
@@ -786,8 +746,22 @@ private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
         shape = shape,
         color = bloom.pane,
     ) {
-        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            Column {
+        if (colCount > 3 && block.rows.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth()) {
+                block.rows.forEachIndexed { index, row ->
+                    Column(Modifier.fillMaxWidth().background(if (index % 2 == 0) stripeBg else bloom.pane)
+                        .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        block.headers.forEachIndexed { column, header ->
+                            BloomInlineText(buildInlineText(header, onOpenFile, context),
+                                MaterialTheme.typography.labelMedium, bloom.dim, FontWeight.SemiBold)
+                            BloomInlineText(buildInlineText(row.getOrNull(column).orEmpty(), onOpenFile, context),
+                                MaterialTheme.typography.bodyMedium, bloom.ink)
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.background(bloom.soft)) {
                     for (c in 0 until colCount) {
                         val align = when (block.alignments.getOrNull(c) ?: TableAlign.START) {
@@ -797,7 +771,7 @@ private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
                         }
                         Box(
                             modifier = Modifier
-                                .widthIn(min = 84.dp, max = 260.dp)
+                                .weight(1f)
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                         ) {
                             BloomInlineText(
@@ -821,7 +795,7 @@ private fun TableCard(block: MdBlock.Table, onOpenFile: ((String) -> Unit)?) {
                             }
                             Box(
                                 modifier = Modifier
-                                    .widthIn(min = 84.dp, max = 260.dp)
+                                    .weight(1f)
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                             ) {
                                 BloomInlineText(
