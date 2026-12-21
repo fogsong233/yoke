@@ -52,7 +52,28 @@ internal class ControlPanel(
         filterTouchesWhenObscured = true
     }
     private val header = FrameLayout(context)
+    var moveBy: (Int, Int) -> Unit = { _, _ -> }
     private val tip = label().apply {
+        var dragging = false
+        var x = 0f
+        var y = 0f
+        setOnLongClickListener {
+            dragging = true
+            true
+        }
+        setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> dragging = false
+                MotionEvent.ACTION_MOVE -> if (dragging) {
+                    moveBy((event.rawX - x).roundToInt(), (event.rawY - y).roundToInt())
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> dragging = false
+            }
+            x = event.rawX
+            y = event.rawY
+            // TextView consumes a handled long press without invoking the normal tap.
+            false
+        }
         setSingleLine()
         maxWidth = minOf(dp(235), (resources.displayMetrics.widthPixels - dp(135)).coerceAtLeast(dp(96)))
         ellipsize = TextUtils.TruncateAt.END
@@ -95,9 +116,10 @@ internal class ControlPanel(
         setOnClickListener { present(true, true) }
     }
     private val optionRows = LinearLayout(context).apply { orientation = VERTICAL }
+    private val footer = LinearLayout(context)
     private val choices = object : ScrollView(context) {
         override fun onMeasure(w: Int, h: Int) {
-            val limit = minOf(dp(190), resources.displayMetrics.heightPixels / 3, MeasureSpec.getSize(h))
+            val limit = minOf(dp(205), resources.displayMetrics.heightPixels / 3, (MeasureSpec.getSize(h) - dp(56)).coerceAtLeast(0))
             super.onMeasure(w, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
         }
     }.apply { addView(optionRows, -1, -2) }
@@ -146,7 +168,8 @@ internal class ControlPanel(
         addView(header, -2, dp(48))
         addView(body, -1, -2)
         body.addView(write, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.BOTTOM or Gravity.END))
-        addView(choices, -1, -2)
+        addView(choices, LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        addView(footer, LayoutParams(-1, dp(44)).apply { topMargin = dp(10) })
         addView(composer, LayoutParams(-1, -2).apply { topMargin = dp(10) })
         send.setOnClickListener {
             val model = chat ?: return@setOnClickListener
@@ -168,6 +191,7 @@ internal class ControlPanel(
         editor.text.clear()
         transcript.removeAllViews()
         optionRows.removeAllViews()
+        footer.removeAllViews()
         intent = UiText.aiPhase(AiControlPhase.IDLE)
         next?.onChange = ::changed
         changed()
@@ -181,6 +205,8 @@ internal class ControlPanel(
 
     private fun title() {
         val text = when {
+            question?.multiple == true -> UiText.control_multiple
+            question?.choices?.isNotEmpty() == true -> UiText.control_single
             question != null -> UiText.control_question
             chat?.failed == true -> UiText.control_send_failed
             else -> intent
@@ -229,6 +255,7 @@ internal class ControlPanel(
         tip.setShadowLayer(if (open) 0f else dp(3).toFloat(), 0f, 0f, pane)
         body.visibility = if (open) VISIBLE else GONE
         choices.visibility = if (open && question != null && !edit) VISIBLE else GONE
+        footer.visibility = choices.visibility
         composer.visibility = if (edit) VISIBLE else GONE
         write.visibility = if (!edit && question == null) VISIBLE else GONE
         if (open) {
@@ -272,6 +299,7 @@ internal class ControlPanel(
         for ((index, line) in lines.withIndex()) {
             val bubble = label(if (request != null) 16f else 14f).apply {
                 text = line.text
+                if (request != null) setTypeface(typeface, Typeface.BOLD)
                 if (line.user) {
                     background = shape(soft, 20).apply {
                         cornerRadii = intArrayOf(20,20,20,20,6,6,20,20).map { dp(it).toFloat() }.toFloatArray()
@@ -290,35 +318,78 @@ internal class ControlPanel(
 
     private fun options(request: ControlChat.Question) {
         optionRows.removeAllViews()
-        fun row() = LinearLayout(context).also {
-            optionRows.addView(it, LayoutParams(-1, -2).apply { topMargin = dp(5) })
-        }
-        fun LinearLayout.action(text: String, primary: Boolean = false, click: () -> Unit) {
-            addView(label().apply {
-                this.text = text
-                gravity = Gravity.CENTER
-                minHeight = dp(44)
-                setPadding(dp(8), dp(6), dp(8), dp(6))
-                background = shape(if (primary) ink else soft, 16)
-                if (primary) setTextColor(pane)
-                filterTouchesWhenObscured = true
-                setOnClickListener { if (question === request) click() }
-            }, LayoutParams(0, -2, 1f).apply { if (childCount > 0) marginStart = dp(5) })
-        }
-        val columns = if (request.choices.all { it.length <= 12 }) 2 else 1
-        request.choices.chunked(columns).forEach { group ->
-            val line = row()
-            for (choice in group) line.action(if (choice in selected) "✓  $choice" else choice, choice in selected) {
-                if (!request.multiple) chat?.answer(request, choice)
-                else {
-                    if (!selected.add(choice)) selected.remove(choice)
-                    options(request)
+        footer.removeAllViews()
+        val submit = label().apply {
+            text = UiText.send
+            gravity = Gravity.CENTER
+            setTextColor(pane)
+            setTypeface(typeface, Typeface.BOLD)
+            background = shape(ink, 22)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.control_send, 0)
+            compoundDrawablesRelative[2]?.setTint(pane)
+            compoundDrawablePadding = dp(5)
+            setPadding(dp(20), 0, dp(16), 0)
+            filterTouchesWhenObscured = true
+            setOnClickListener {
+                if (question === request && selected.isNotEmpty()) {
+                    chat?.answer(request, request.choices.filter { it in selected }.joinToString("、"))
                 }
             }
         }
-        val footer = row()
-        footer.action(UiText.control_reply) { present(true, true) }
-        if (selected.isNotEmpty()) footer.action(UiText.send, true) { chat?.answer(request, selected.joinToString("、")) }
+        footer.addView(label().apply {
+            text = UiText.control_reply
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, 0, 0)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.control_write, 0, 0, 0)
+            compoundDrawablesRelative[0]?.setTint(ink)
+            compoundDrawablePadding = dp(7)
+            setOnClickListener { if (question === request) present(true, true) }
+        }, LayoutParams(0, -1, 1f))
+        footer.addView(submit, -2, -1)
+
+        fun refreshSelection() {
+            submit.isEnabled = selected.isNotEmpty()
+            submit.alpha = if (submit.isEnabled) 1f else .35f
+            request.choices.forEachIndexed { index, choice ->
+                val row = optionRows.getChildAt(index) as TextView
+                val checked = choice in selected
+                row.isSelected = checked
+                row.setTextColor(if (checked) pane else ink)
+                val top = if (index == 0) 19 else 5
+                val bottom = if (index == request.choices.lastIndex) 19 else 5
+                val surface = shape(if (checked) ink else soft, 0).apply {
+                    cornerRadii = intArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+                        .map { dp(it).toFloat() }.toFloatArray()
+                }
+                row.background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(if (dark) 0x26ffffff else 0x26000000), surface, null)
+                val marker = if (checked) {
+                    context.getDrawable(R.drawable.control_check)!!.mutate().apply { setTint(pane) }
+                } else shape(0, if (request.multiple) 5 else 10).apply {
+                    setStroke(dp(2), if (dark) 0xff909090.toInt() else 0xff888888.toInt())
+                }
+                marker.setBounds(0, 0, dp(18), dp(18))
+                row.setCompoundDrawablesRelative(marker, null, null, null)
+            }
+        }
+        request.choices.forEachIndexed { index, choice ->
+            optionRows.addView(label(15f).apply {
+                text = choice
+                gravity = Gravity.CENTER_VERTICAL
+                minHeight = dp(48)
+                setPadding(dp(15), dp(10), dp(14), dp(10))
+                compoundDrawablePadding = dp(12)
+                filterTouchesWhenObscured = true
+                setOnClickListener {
+                    if (question === request) {
+                        if (!request.multiple) selected.clear()
+                        if (!selected.add(choice)) selected.remove(choice)
+                        refreshSelection()
+                    }
+                }
+            }, LayoutParams(-1, -2).apply { if (index > 0) topMargin = dp(3) })
+        }
+        refreshSelection()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {

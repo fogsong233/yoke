@@ -187,6 +187,12 @@ internal class LocalMcpServer(
                         },
                     )
                 }
+                "android_end_control" -> {
+                    val turn = checkNotNull(scope.turn) { "No Android conversation for this tool request" }
+                    val access = checkNotNull(control) { "Android Computer Use is unavailable" }
+                    val ended = awaitCall(active, connected) { access.endControl(turn, it) }
+                    listOf(textContent(json("ended" to ended).toString()))
+                }
                 "android_ask_user" -> {
                     val question = arguments.requiredString("question", 512).trim()
                     val choices = if (!arguments.has("choices")) emptyList() else {
@@ -315,6 +321,7 @@ internal class LocalMcpServer(
                     "maxWidth" to property("integer", "Maximum JPEG width in pixels.").put("minimum", 1)
                         .put("maximum", AndroidSnapshotOptions.MAX_WIDTH).put("default", 1_280),
                 ), "intent"),
+            tool("android_end_control", "Release this turn's phone control and dismiss the overlay as soon as phone interaction is finished. The conversation continues.", json()),
             tool("android_ask_user", "Pause and ask the person on the phone for a decision. Accepts a typed reply or a selection. Cancellation is never approval.",
                 json("intent" to intent, "question" to property("string", "A concise question in the user’s language."),
                     "choices" to json("type" to "array", "items" to json("type" to "string"), "minItems" to 2, "maxItems" to 4),

@@ -23,8 +23,8 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
     private var cues: ControlCueView? = null
     private var view: View? = null
     override fun bindChat(chat: ControlChat?) { capsule?.bind(chat) }
-    private var offsetX = 12
-    private var offsetY = 12
+    private var offsetX = dp(12)
+    private var offsetY = dp(12)
     private var captureDepth = 0
     private var state = AiControlUiState()
 
@@ -45,6 +45,15 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
                 windows.updateViewLayout(root, params)
             }
         }
+        panel.moveBy = { dx, dy ->
+            if (capsule === panel) {
+                val current = panel.layoutParams as WindowManager.LayoutParams
+                position(panel, current.x + dx, current.y + dy, remember = true)
+            }
+        }
+        panel.addOnLayoutChangeListener { root, _, _, _, _, _, _, _, _ ->
+            if (root === capsule) position(root, offsetX, offsetY, remember = false)
+        }
         val visualParams = WindowManager.LayoutParams(
             -1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -64,8 +73,8 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
                 setFitInsetsTypes(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
                 setFitInsetsIgnoringVisibility(true)
             }
-            x = dp(offsetX)
-            y = dp(offsetY)
+            x = offsetX
+            y = offsetY
         }
         return runCatching {
             if (captureDepth > 0) {
@@ -108,13 +117,34 @@ internal class EmergencyOverlay(private val context: Context, private val revoke
     }
 
     override fun updateAnchor(offsetXDp: Int, offsetYDp: Int) {
-        offsetX = offsetXDp.coerceAtLeast(0)
-        offsetY = offsetYDp.coerceAtLeast(0)
-        capsule?.let {
-            val params = it.layoutParams as WindowManager.LayoutParams
-            params.x = dp(offsetX)
-            params.y = dp(offsetY)
-            windows.updateViewLayout(it, params)
+        offsetX = dp(offsetXDp.coerceAtLeast(0))
+        offsetY = dp(offsetYDp.coerceAtLeast(0))
+        capsule?.let { position(it, offsetX, offsetY, remember = false) }
+    }
+
+    // Keep the user's compact anchor when the wider conversation must shift inwards.
+    private fun position(root: View, x: Int, y: Int, remember: Boolean) {
+        val params = root.layoutParams as WindowManager.LayoutParams
+        val display = context.resources.displayMetrics
+        var width = display.widthPixels
+        var height = display.heightPixels
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val metrics = windows.currentWindowMetrics
+            val bars = metrics.windowInsets.getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+            width = metrics.bounds.width() - bars.left - bars.right
+            height = metrics.bounds.height() - bars.top - bars.bottom
+        }
+        val left = x.coerceIn(0, (width - root.width).coerceAtLeast(0))
+        val top = y.coerceIn(0, (height - root.height).coerceAtLeast(0))
+        if (remember) {
+            offsetX = left
+            offsetY = top
+        }
+        if (params.x != left || params.y != top) {
+            params.x = left
+            params.y = top
+            windows.updateViewLayout(root, params)
         }
     }
 

@@ -95,6 +95,28 @@ class ControlChatTest {
         assertTrue(editor.text.isEmpty())
     }
 
+    @Test fun longPressDragsTipWithoutActivatingStop() {
+        var stops = 0
+        val panel = ControlPanel(RuntimeEnvironment.getApplication(), { stops++ }) { _, _ -> }
+        panel.bind(ControlChat())
+        val tip = panel.tree().filterIsInstance<TextView>().first()
+        val moves = mutableListOf<Pair<Int, Int>>()
+        panel.moveBy = { x, y -> moves.add(x to y) }
+        fun event(action: Int, x: Float, y: Float) {
+            val e = android.view.MotionEvent.obtain(0, 10, action, x, y, 0)
+            tip.dispatchTouchEvent(e)
+            e.recycle()
+        }
+        event(android.view.MotionEvent.ACTION_DOWN, 5f, 8f)
+        event(android.view.MotionEvent.ACTION_MOVE, 7f, 9f)
+        assertTrue(moves.isEmpty())
+        assertTrue(tip.performLongClick())
+        event(android.view.MotionEvent.ACTION_MOVE, 53f, 51f)
+        event(android.view.MotionEvent.ACTION_CANCEL, 53f, 51f)
+        assertEquals(listOf(46 to 42), moves)
+        assertEquals(0, stops)
+    }
+
     @Test fun multipleChoiceOnlyCompletesOnSubmit() {
         val panel = ControlPanel(RuntimeEnvironment.getApplication(), {}) { _, _ -> }
         val chat = ControlChat()
@@ -128,10 +150,30 @@ class ControlChatTest {
         assertTrue(panel.height <= 215 * density)
         val reply = panel.tree().filterIsInstance<TextView>().first { it.text.startsWith("You have") }
         assertTrue(reply.lineCount >= 3)
+        render(panel, "control-panel")
+        val result = chat.ask(ControlChat.Question("Which time should I reserve?",
+            listOf("Tomorrow, 2:00–3:00", "Tomorrow, 4:00–5:00", "Find another time"), false))
+        fun action(text: String) = panel.tree().filterIsInstance<TextView>().first { it.text.toString() == text }
+        assertFalse(action(UiText.send).isEnabled)
+        action("Tomorrow, 4:00–5:00").performClick()
+        action("Tomorrow, 2:00–3:00").performClick()
+        assertFalse(action("Tomorrow, 4:00–5:00").isSelected)
+        assertTrue(action("Tomorrow, 2:00–3:00").isSelected)
+        assertFalse(result.isDone)
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((640 * density).toInt(), View.MeasureSpec.AT_MOST))
+        panel.layout(0, 0, width, panel.measuredHeight)
+        render(panel, "control-options")
+        action(UiText.send).performClick()
+        assertEquals("Tomorrow, 2:00–3:00", result.getNow(""))
+    }
+
+    private fun render(panel: ControlPanel, name: String) {
+        val width = panel.width
         panel.tree().forEach { it.animate().cancel(); it.alpha = 1f; it.translationY = 0f }
         val image = android.graphics.Bitmap.createBitmap(width, panel.height, android.graphics.Bitmap.Config.ARGB_8888)
         panel.draw(android.graphics.Canvas(image))
-        val output = java.io.File("build/reports/bloom/control-panel.png")
+        val output = java.io.File("build/reports/bloom/$name.png")
         output.parentFile.mkdirs()
         output.outputStream().use { image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
     }

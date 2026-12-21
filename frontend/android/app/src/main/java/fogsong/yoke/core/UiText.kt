@@ -131,6 +131,8 @@ internal object UiText {
     val this_setting_is_unavailable_on_this_device get() = if (chinese) "此设备没有对应的设置入口" else "This setting is unavailable on this device"
     val control_question get() = if (chinese) "等你回答" else "Waiting for your reply"
     val control_send_failed get() = if (chinese) "发送失败，点按重试" else "Couldn’t send. Try again"
+    val control_single get() = if (chinese) "请选择一项" else "Choose one"
+    val control_multiple get() = if (chinese) "可多选" else "Choose one or more"
     val control_reply get() = if (chinese) "补充说明" else "Write a reply"
     val stop_ai_control_and_screen_sharing_now get() = if (chinese) "立即停止 AI 控制和屏幕共享" else "Stop AI control and screen sharing now"
     val emergency_stop get() = if (chinese) "急停" else "Emergency stop"

@@ -51,6 +51,8 @@ class LocalMcpServerTest {
 
     private class Access(private val live: (LeasePermit) -> Boolean) : AiToolAccess {
         var lastTool: AiToolIntent? = null
+        override fun endControl(turn: AiControlTurn, active: () -> Boolean) =
+            CompletableFuture.completedFuture(active())
         override fun <T> run(
             turn: AiControlTurn, tool: AiToolIntent, active: () -> Boolean, execute: (AiControlCall) -> CompletableFuture<T>,
         ): CompletableFuture<T> {
@@ -239,6 +241,8 @@ class LocalMcpServerTest {
                 assertTrue(schema.getJSONObject("inputSchema").getJSONArray("required").toString().contains("\"intent\""))
                 assertTrue(call(mcp, tool, input).getJSONArray("content").getJSONObject(0).getString("text").contains("intent"))
             }
+            val end = call(mcp, "android_end_control", json()).getJSONArray("content").getJSONObject(0)
+            assertTrue(JSONObject(end.getString("text")).getBoolean("ended"))
             assertNull(access.lastTool)
             val intent = "Find Maps"
             for ((tool, input) in args) assertFalse(call(mcp, tool, input.put("intent", intent)).optBoolean("isError"))

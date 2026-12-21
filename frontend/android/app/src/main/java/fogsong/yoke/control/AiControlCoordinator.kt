@@ -29,6 +29,7 @@ internal data class AiControlCall(
 )
 
 internal interface AiToolAccess {
+    fun endControl(turn: AiControlTurn, active: () -> Boolean): CompletableFuture<Boolean>
     fun <T> run(
         turn: AiControlTurn, tool: AiToolIntent, active: () -> Boolean,
         execute: (AiControlCall) -> CompletableFuture<T>,
@@ -106,10 +107,36 @@ internal class AiControlCoordinator(
 
     fun turnEnded(turn: AiControlTurn) {
         if (!turns.remove(turn)) return
+        finishControl(turn, "Codex turn ended or was interrupted")
         release(turn)
         turnConsents.remove(turn)
-        cancelWork("Codex turn ended or was interrupted") { it === turn }
-        if (grant?.let { it.turn === turn && it.scope != AiControlScope.THIS_SESSION } == true) revokeGrant()
+    }
+
+    override fun endControl(turn: AiControlTurn, active: () -> Boolean): CompletableFuture<Boolean> {
+        val result = CompletableFuture<Boolean>()
+        main.post {
+            if (result.isDone) return@post
+            if (turn !in turns || !active()) {
+                result.completeExceptionally(IllegalStateException("No active Codex turn"))
+            } else {
+                result.complete(finishControl(turn, "Android control finished"))
+            }
+        }
+        return result
+    }
+
+    // Remember consent separately from the visible, actively held screen lease.
+    private fun finishControl(turn: AiControlTurn, reason: String): Boolean {
+        val ownsGrant = grant?.turn === turn
+        val visible = visibleTurn === turn
+        if (!ownsGrant && !visible && queue.none { it.turn === turn } && running?.turn !== turn) return false
+        if (visible) bind(null)
+        cancelWork(reason) { it === turn }
+        if (ownsGrant) revokeGrant()
+        else if (visible && turn.legacyPermit?.holder == LeaseHolder.AI && leases.permits(turn.legacyPermit)) {
+            revokeAiLease()
+        }
+        return true
     }
 
     fun closeSession(session: AiControlSession) {
@@ -302,6 +329,9 @@ internal class AiControlCoordinator(
 
     private fun <T> start(work: Work<T>, permit: LeasePermit) {
         queue.removeFirst()
+        grant?.takeIf { it.permit == permit && it.turn !== work.turn }?.let {
+            grant = it.copy(turn = work.turn)
+        }
         bind(work.turn)
         running = work
         runningPermit = permit

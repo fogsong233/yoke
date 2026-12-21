@@ -78,7 +78,7 @@ internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint?, task: B
             "-c", "mcp_servers.android.required=true",
             "-c", "mcp_servers.android.tool_timeout_sec=105",
             "-c", "mcp_servers.android.default_tools_approval_mode=\"approve\"",
-            "-c", "mcp_servers.android.enabled_tools=[\"android_ask_user\",\"android_snapshot\",\"android_act\",\"android_list_apps\",\"android_launch_app\",\"android_files_list\",\"android_files_read\",\"android_files_write\",\"android_shell\"]",
+            "-c", "mcp_servers.android.enabled_tools=[\"android_end_control\",\"android_ask_user\",\"android_snapshot\",\"android_act\",\"android_list_apps\",\"android_launch_app\",\"android_files_list\",\"android_files_read\",\"android_files_write\",\"android_shell\"]",
         )
 
 internal fun remoteCommand(paths: RuntimePaths, android: McpEndpoint?, panel: McpEndpoint?, task: Boolean): List<String> {
@@ -121,7 +121,7 @@ internal fun openAndroidThread(
 ): String {
     fun params() = json(
         "cwd" to cwd, "approvalPolicy" to "never", "sandbox" to "danger-full-access",
-        "developerInstructions" to "Use android_shell for commands, Python 3 and file edits in the current workspace. For phone control use android_snapshot, android_act, android_list_apps and android_launch_app with a short user-facing intent. During phone control use android_ask_user to ask the user questions, offer choices or obtain confirmation before proceeding. Wait for their answer. Never interpret silence, failure or cancellation as permission. Snapshot includes a JPEG by default. Use current node IDs or convert image coordinates to original screen pixels using image.scaleX and image.scaleY.",
+        "developerInstructions" to "Use android_shell for commands, Python 3 and file edits in the current workspace. For phone control use android_snapshot, android_act, android_list_apps and android_launch_app with a short user-facing intent. During phone control use android_ask_user to ask the user questions, offer choices or obtain confirmation before proceeding. Wait for their answer. Never interpret silence, failure or cancellation as permission. Call android_end_control immediately after your last phone interaction, even if the task failed, before writing your final response. Snapshot includes a JPEG by default. Use current node IDs or convert image coordinates to original screen pixels using image.scaleX and image.scaleY.",
         "serviceTier" to if (fast) "priority" else "default",
     ).apply {
         model?.let { put("model", it.removeSuffix("[1m]")) }
