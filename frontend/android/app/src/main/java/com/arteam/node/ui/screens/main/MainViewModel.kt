@@ -1,6 +1,7 @@
 package com.arteam.node.ui.screens.main
 
 import com.arteam.node.data.model.FolderStart
+import com.arteam.node.data.model.WorkspaceInfo
 import androidx.lifecycle.ViewModel
 import com.arteam.node.app.MainRoute
 import com.arteam.node.data.auth.AppearancePrefs
@@ -13,6 +14,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+internal data class CreationTarget(
+    val name: String, val host: String, val task: Boolean, val project: String? = null,
+) {
+    fun matches(ws: WorkspaceInfo) = !ws.isArchived && ws.hostId == host && ws.task == task &&
+        (name.isBlank() || ws.name == name) && (!task || ws.projectLink?.projectId == project)
+}
 
 internal data class MainUiState(
     val activeWorkspaceId: String? = null,
@@ -44,7 +52,30 @@ internal class MainViewModel(
         centerClient.setActiveWorkspace(initialWsId)
     }
 
+    private var creation: CreationTarget? = null
+    private var previousIds = emptySet<String>()
+    private var creationDeadline = 0L
+    private var priorError: String? = null
+
+    fun expectCreation(target: CreationTarget, sent: Boolean): Boolean {
+        creation = target.takeIf { sent }
+        previousIds = centerState.value.workspaces.mapTo(hashSetOf()) { it.id }
+        priorError = centerState.value.lastError
+        creationDeadline = android.os.SystemClock.elapsedRealtime() + 30_000L
+        return sent
+    }
+
     fun onCenterInitialized(state: CenterUiState) {
+        creation?.let { target ->
+            if (!state.connected || android.os.SystemClock.elapsedRealtime() >= creationDeadline ||
+                (state.lastError != null && state.lastError != priorError)) {
+                creation = null
+            } else {
+                val match = state.workspaces.firstOrNull { it.id !in previousIds && target.matches(it) }
+                if (match != null) selectWorkspace(match.id)
+                return
+            }
+        }
         if (!state.initialized || mutableUi.value.activeWorkspaceId != null) return
         val first = state.workspaces
             .filter { !it.isArchived }
@@ -54,6 +85,7 @@ internal class MainViewModel(
     }
 
     fun selectWorkspace(id: String, navigateToChat: Boolean = true, markSeen: Boolean = true) {
+        creation = null
         centerClient.setActiveWorkspace(id)
         appearanceStore.activeWorkspaceId = id
         mutableUi.update {

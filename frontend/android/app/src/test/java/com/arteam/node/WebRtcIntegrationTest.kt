@@ -112,6 +112,21 @@ class WebRtcIntegrationTest {
         return controller
     }
 
+    @Test fun interruptingFeedbackDoesNotReportAnAccessibilityDisconnect() {
+        val updates = mutableListOf<Boolean>()
+        val original = ArteamAccessibilityService.changed
+        ArteamAccessibilityService.changed = { updates.add(it) }
+        try {
+            val a11y = buildA11y()
+            a11y.get().onInterrupt()
+            assertEquals(listOf(true), updates)
+            a11y.destroy()
+            assertEquals(listOf(true, false), updates)
+        } finally {
+            ArteamAccessibilityService.changed = original
+        }
+    }
+
     @Test fun storePersistsTrustCenterControlAndShareSystemAudioDefaultFalse() {
         val context = RuntimeEnvironment.getApplication()
         val name = "webrtc.db"

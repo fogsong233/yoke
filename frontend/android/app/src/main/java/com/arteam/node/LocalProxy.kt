@@ -29,6 +29,7 @@ internal class LocalProxy(
     domains: Set<String>,
     private val audit: (String) -> Unit,
     private val publicWeb: Boolean = false,
+    private val vpnSocket: ((InetAddress, Int) -> Socket)? = null,
     private val dial: ((String, Int) -> Socket)? = null,
 ) : Closeable {
     private val hosts = domains.map(::dnsName).toSet()
@@ -79,7 +80,8 @@ internal class LocalProxy(
             if (dialer != null) dialer(target.host, target.port)
             else if (publicWeb) {
                 // Pin the validated address. An upstream proxy could resolve the hostname again.
-                dialUpstream(target.host, target.port, selfPort, audit, proxies = { _, _, _ -> emptyList() })
+                dialUpstream(target.host, target.port, selfPort, audit, proxies = { _, _, _ -> emptyList() },
+                    vpnSocket = vpnSocket)
             } else dialUpstream(target.host, target.port, selfPort, audit)
         } catch (error: IOException) {
             val detail = sanitizeDiagnostic(error.message ?: error.javaClass.simpleName)
@@ -265,6 +267,7 @@ internal fun dialUpstream(
     audit: (String) -> Unit = {},
     resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
     proxies: (String, Int, Int) -> List<Proxy> = ::systemProxies,
+    vpnSocket: ((InetAddress, Int) -> Socket)? = null,
     connectDirect: (InetAddress, Int) -> Socket = { address, targetPort ->
         Socket().apply {
             try {
@@ -308,6 +311,15 @@ internal fun dialUpstream(
 
     val allowed = resolved.filter(::allowedUpstreamAddress)
     if (allowed.isEmpty()) {
+        // Fake DNS entries are meaningful only on the currently active VPN.
+        // Never pass them to the general web dialer, including after VPN loss.
+        if (vpnSocket != null && port == 443 && host in LocalProxy.OPENAI_DOMAINS) {
+            val fake = resolved.firstOrNull {
+                val b = it.address
+                b.size == 4 && (b[0].toInt() and 255) == 198 && b[1].toInt() in 18..19
+            }
+            if (fake != null) return vpnSocket(fake, port)
+        }
         val blocked = resolved.joinToString(",") { it.hostAddress ?: "?" }
         throw IOException("Resolved address blocked by loopback guard ($blocked)")
     }

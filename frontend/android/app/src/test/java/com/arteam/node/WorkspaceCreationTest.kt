@@ -13,6 +13,19 @@ class WorkspaceCreationTest {
     private val lead = WorkspaceInfo("lead", "Lead", "wintest", "h", task = true)
     private val host = HostInfo("h", "PC", "remote", true, taskChat = true)
 
+    @Test fun autoOpenRequiresMatchingHostKindNameAndProject() {
+        val target = com.arteam.node.ui.screens.main.CreationTarget("weather", "h", true)
+        val created = lead.copy(id = "new", name = "weather")
+        assertTrue(target.matches(created))
+        assertFalse(target.matches(created.copy(hostId = "another")))
+        assertFalse(target.matches(created.copy(name = "another")))
+        assertFalse(target.matches(created.copy(task = false)))
+        assertFalse(target.matches(created.copy(archivedAt = 1)))
+        val worker = created.copy(projectLink = ProjectLink("t", "worker"))
+        assertFalse(target.matches(worker))
+        assertTrue(target.copy(project = "t").matches(worker))
+    }
+
     @Test fun projectGroupsKeepTaskProjectsAndOnlyFoldersUseWorkspaceCreation() {
         val state = CenterUiState(projects = listOf(folder, task, task.copy(id = "old", archivedAt = 1L)))
         assertEquals(listOf("p", "t"), state.drawerProjects(false).map { it.id })

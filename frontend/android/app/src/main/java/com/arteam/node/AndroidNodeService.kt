@@ -209,6 +209,21 @@ internal class AndroidNodeService(
         }
     }
 
+    private fun openVpnSocket(address: java.net.InetAddress, port: Int): java.net.Socket {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val network = cm.activeNetwork?.takeIf {
+            cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+        } ?: throw java.io.IOException("Fake DNS address requires an active VPN")
+        val socket = network.socketFactory.createSocket()
+        try {
+            socket.connect(java.net.InetSocketAddress(address, port), 8_000)
+            return socket
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            throw e
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         power = getSystemService(PowerManager::class.java)
@@ -280,7 +295,7 @@ internal class AndroidNodeService(
                 keepAlive.task(busy, if (execution.busy) UiText.codex_is_handling_a_center_task else status)
                 syncBusyState()
             }
-        }, ::publishMessage) { account ->
+        }, ::publishMessage, vpnSocket = ::openVpnSocket) { account ->
             if (!destroyed) {
                 if (!busy) {
                     val active = account.login != null

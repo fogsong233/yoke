@@ -858,7 +858,18 @@ internal class CenterClient(
                     if (pendingSnapshot != msg.optString("requestId")) return
                     pendingSnapshot = null
                 }
-                val err = msg.optStringOrNull("message") ?: UiText.connection_failed
+                val op = msg.optString("operation")
+                // A rejected channel binding affects only the peer route. Resume
+                // snapshots immediately instead of waiting for the peer timeout.
+                if (op == "surface_watch" && peerBound) {
+                    val host = cur.activeSurfaceHostId ?: return
+                    val id = cur.activeSurfaceId ?: return
+                    bindSurface(host, id, "server")
+                    requestSurfaceSnapshot(host, id)
+                    return
+                }
+                val err = msg.optStringOrNull("message") ?:
+                    if (op == "surface_lease_grant") UiText.takeover_denied else UiText.connection_failed
                 mutableState.update { it.copy(surfaceError = err, lastError = err) }
             }
             "task_search_status", "task_pdf_status" -> mutableState.update { cur ->

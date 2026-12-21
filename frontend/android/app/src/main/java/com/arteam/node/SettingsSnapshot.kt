@@ -19,6 +19,7 @@ internal data class DevicePermissions(
     val childProcessUnrestricted: Boolean?,
     val projectionPending: Boolean = false,
     val audioCapture: Boolean = false,
+    val accessibilityConfigured: Boolean = accessibility,
 ) {
     fun wire(native: Boolean) = json(
         "accessibility" to accessibility,
@@ -32,6 +33,7 @@ internal data class DevicePermissions(
         if (native) {
             put("projectionPending", projectionPending)
             put("audioCapture", audioCapture)
+            put("accessibilityConfigured", accessibilityConfigured)
         }
     }
 
@@ -48,6 +50,11 @@ internal data class DevicePermissions(
                 projectionPending,
                 Build.VERSION.SDK_INT >= 29 &&
                     context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+                accessibility || runCatching {
+                    val component = android.content.ComponentName(context, ArteamAccessibilityService::class.java)
+                    Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                        .orEmpty().split(':').any { android.content.ComponentName.unflattenFromString(it) == component }
+                }.getOrDefault(false),
             )
 
         fun parse(json: JSONObject) = DevicePermissions(
@@ -60,6 +67,7 @@ internal data class DevicePermissions(
             json.opt("childProcessUnrestricted") as? Boolean,
             json.optBoolean("projectionPending"),
             json.optBoolean("audioCapture"),
+            json.optBoolean("accessibilityConfigured", json.optBoolean("accessibility")),
         )
 
         private fun childProcessFlag(context: Context): Boolean? = runCatching {

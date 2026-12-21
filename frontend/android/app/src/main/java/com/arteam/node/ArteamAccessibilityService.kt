@@ -48,8 +48,10 @@ internal class ArteamAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        // Interrupting feedback does not unbind the accessibility service.
+        // Only disconnect() reports loss of the actual service instance.
         clearTree()
-        changed?.invoke(false)
+        gesture?.complete(false)
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {

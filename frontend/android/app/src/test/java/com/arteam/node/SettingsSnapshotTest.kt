@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsSnapshotTest {
+    @Test fun authorizationAndLiveAccessibilityBindingAreDistinct() {
+        val waiting = DevicePermissions(false, false, false, false, true, false, null, accessibilityConfigured = true)
+        assertEquals(waiting, DevicePermissions.parse(waiting.wire(native = true)))
+        assertFalse(waiting.wire(native = false).has("accessibilityConfigured"))
+        assertFalse(waiting.accessibility)
+    }
+
     @Test fun privateSettingsRoundTripWhileBridgeStatusContainsNoCredentialsOrDiagnostics() {
         val token = "t".repeat(43)
         val login = LoginPrompt("flow-id", LoginMode.DEVICE, DeviceAuthOutput.VERIFICATION_URL, "AB12-CD345")

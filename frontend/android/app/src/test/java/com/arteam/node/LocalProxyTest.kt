@@ -16,6 +16,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalProxyTest {
+    @Test fun fakeDnsUsesOnlyVpnForKnownCodexHttpsHosts() {
+        fun open(host: String, port: Int, ip: String, vpn: ((InetAddress, Int) -> Socket)?) =
+            dialUpstream(host, port, resolve = { arrayOf(InetAddress.getByName(ip)) },
+                proxies = { _, _, _ -> emptyList() }, vpnSocket = vpn,
+                connectDirect = { _, _ -> error("Never dial a non-public IP directly") })
+        val dial: (InetAddress, Int) -> Socket = { address, port ->
+            assertEquals("198.18.0.33", address.hostAddress)
+            assertEquals(443, port)
+            Socket()
+        }
+        open("chatgpt.com", 443, "198.18.0.33", dial).close()
+        assertThrows(IOException::class.java) { open("chatgpt.com", 443, "198.18.0.33", null) }
+        assertThrows(IOException::class.java) { open("outside.example", 443, "198.18.0.33", dial) }
+        assertThrows(IOException::class.java) { open("chatgpt.com", 80, "198.18.0.33", dial) }
+        for (ip in listOf("127.0.0.1", "10.0.0.1", "169.254.169.254", "192.168.0.2", "::1")) {
+            assertThrows(IOException::class.java) { open("chatgpt.com", 443, ip, dial) }
+        }
+    }
+
     @Test fun rejectsUnauthenticatedOffListAndInvalidPortWithoutDialing() {
         val attempts = AtomicInteger()
         val audit = CopyOnWriteArrayList<String>()

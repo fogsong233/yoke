@@ -1073,7 +1073,11 @@ private fun PermissionsSettingsPage(
             SettingsNavRow(
                 icon = Icons.Rounded.AccessibilityNew,
                 title = UiText.accessibility_service,
-                summary = if (permissions.accessibility) UiText.enabled else UiText.disabled,
+                summary = when {
+                    permissions.accessibility -> UiText.enabled
+                    permissions.accessibilityConfigured -> UiText.accessibility_pending
+                    else -> UiText.disabled
+                },
                 onClick = onAccessibility,
             )
             SettingsDivider()

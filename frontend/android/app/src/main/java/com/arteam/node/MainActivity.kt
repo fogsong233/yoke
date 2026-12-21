@@ -70,6 +70,7 @@ import com.arteam.node.app.NativeAppContainer
 import com.arteam.node.app.singleViewModelFactory
 import com.arteam.node.data.model.MessageImage
 import com.arteam.node.ui.screens.main.MainViewModel
+import com.arteam.node.ui.screens.main.CreationTarget
 import com.arteam.node.ui.screens.chat.ChatScreen
 import com.arteam.node.ui.screens.chat.HighlightTarget
 import com.arteam.node.ui.screens.drawer.WorkspaceDrawerSheet
@@ -164,7 +165,7 @@ internal class MainActivity : ComponentActivity() {
             }
 
             // Pick initial workspace automatically when init arrives
-            LaunchedEffect(centerState.initialized, centerState.workspaces) {
+            LaunchedEffect(centerState.initialized, centerState.workspaces, centerState.connected, centerState.lastError) {
                 viewModel.onCenterInitialized(centerState)
             }
 
@@ -317,128 +318,128 @@ internal class MainActivity : ComponentActivity() {
                                         ) { current ->
                                             val insets = if (current == MainRoute.Chat) Modifier else Modifier.statusBarsPadding()
                                             Box(Modifier.fillMaxSize().then(insets)) {
-                                            when (current) {
-                                                MainRoute.Chat -> ChatScreen(
-                                                    state = centerState,
-                                                    workspace = currentWs,
-                                                    prefs = prefs,
-                                                    imageLoader = imageLoader,
-                                                    draftText = draftText,
-                                                    highlightTarget = highlight,
-                                                    onClearHighlight = { highlight = null },
-                                                    onDraftChange = { next ->
-                                                        draftText = next
-                                                        viewModel.saveDraft(activeWorkspaceId, next)
-                                                    },
-                                                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                                                    onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
-                                                    onOpenFiles = { wsId, path, tab -> viewModel.navigate(MainRoute.Files(wsId, path, tab)) },
-                                                    onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
-                                                    onOpenSurfaces = { viewModel.navigate(MainRoute.Surfaces) },
-                                                    onNewChat = { viewModel.openNewChat(null) },
-                                                    onNewProject = viewModel::openNewProject,
-                                                    onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
-                                                    onRefreshMessages = { wsId ->
-                                                        if (!centerState.connected) centerClient.retryConnect()
-                                                        centerClient.loadMessages(wsId)
-                                                    },
-                                                    onLoadMessageDetails = centerClient::loadMessageDetails,
-                                                    onLoadSubagentEvents = centerClient::loadSubagentEvents,
-                                                    onCancelSubagent = centerClient::cancelSubagent,
-                                                    onSendMessage = { ws, text, atts, quote, mode ->
-                                                        val uploaded = ArrayList<MessageImage>()
-                                                        for (att in atts) {
-                                                            val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
-                                                            val img = res.getOrNull() ?: run {
-                                                                toast(res.exceptionOrNull()?.message ?: UiText.image_upload_failed)
-                                                                return@ChatScreen false
+                                                when (current) {
+                                                    MainRoute.Chat -> ChatScreen(
+                                                        state = centerState,
+                                                        workspace = currentWs,
+                                                        prefs = prefs,
+                                                        imageLoader = imageLoader,
+                                                        draftText = draftText,
+                                                        highlightTarget = highlight,
+                                                        onClearHighlight = { highlight = null },
+                                                        onDraftChange = { next ->
+                                                            draftText = next
+                                                            viewModel.saveDraft(activeWorkspaceId, next)
+                                                        },
+                                                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                                                        onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
+                                                        onOpenFiles = { wsId, path, tab -> viewModel.navigate(MainRoute.Files(wsId, path, tab)) },
+                                                        onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
+                                                        onOpenSurfaces = { viewModel.navigate(MainRoute.Surfaces) },
+                                                        onNewChat = { viewModel.openNewChat(null) },
+                                                        onNewProject = viewModel::openNewProject,
+                                                        onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
+                                                        onRefreshMessages = { wsId ->
+                                                            if (!centerState.connected) centerClient.retryConnect()
+                                                            centerClient.loadMessages(wsId)
+                                                        },
+                                                        onLoadMessageDetails = centerClient::loadMessageDetails,
+                                                        onLoadSubagentEvents = centerClient::loadSubagentEvents,
+                                                        onCancelSubagent = centerClient::cancelSubagent,
+                                                        onSendMessage = { ws, text, atts, quote, mode ->
+                                                            val uploaded = ArrayList<MessageImage>()
+                                                            for (att in atts) {
+                                                                val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
+                                                                val img = res.getOrNull() ?: run {
+                                                                    toast(res.exceptionOrNull()?.message ?: UiText.image_upload_failed)
+                                                                    return@ChatScreen false
+                                                                }
+                                                                uploaded.add(img)
                                                             }
-                                                            uploaded.add(img)
+                                                            centerClient.sendMessage(ws.id, text, images = uploaded, quote = quote, deliveryMode = mode)
+                                                        },
+                                                        onForwardMessage = centerClient::forwardMessage,
+                                                        onAddAgent = centerClient::addAgent,
+                                                        onRemoveAgent = centerClient::removeAgent,
+                                                        onClearContext = centerClient::clearContext,
+                                                        onCancelWakeup = centerClient::cancelWakeup,
+                                                        onGrantSearch = centerClient::grantTaskSearch,
+                                                        onCancelSearch = centerClient::cancelTaskSearch,
+                                                        onRetrySearch = centerClient::retryTaskSearch,
+                                                        onOpenShared = { ws, file ->
+                                                            viewModel.navigate(MainRoute.Files(ws, file.file.path, shared = file))
+                                                        },
+                                                        onExtractImages = centerClient::extractImages,
+                                                        onAgentCommand = { ws, agent, command ->
+                                                            centerClient.sendMessage(ws, command, agent)
+                                                        },
+                                                        onRefreshModels = centerClient::refreshModels,
+                                                        onInterrupt = centerClient::interrupt,
+                                                        onAbort = centerClient::abort,
+                                                        onCancelQueued = centerClient::cancelQueued,
+                                                        onToggleArchive = { ws ->
+                                                            if (ws.isArchived) centerClient.unarchiveWorkspace(ws.id)
+                                                            else centerClient.archiveWorkspace(ws.id)
+                                                        },
+                                                        onPromoteTask = centerClient::promoteTask,
+                                                        onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
+                                                        onDownloadUrl = { url, name ->
+                                                            runCatching {
+                                                                downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())
+                                                                toast(UiText.added_to_downloads)
+                                                            }.onFailure { toast(it.message ?: UiText.cannot_download_this_link) }
+                                                        },
+                                                    )
+                                                    is MainRoute.Board -> {
+                                                        val project = centerState.projectById(current.projectId)
+                                                        if (project != null) {
+                                                            BoardScreen(
+                                                                project = project,
+                                                                issueModules = centerState.issues[project.id].orEmpty(),
+                                                                loadNote = { path -> centerClient.fetchFile(project.id, path, isProject = true) },
+                                                                onOpenFile = { path ->
+                                                                    viewModel.navigate(MainRoute.Files(project.id, path, isProject = true))
+                                                                },
+                                                                onBack = { viewModel.navigate(MainRoute.Chat) },
+                                                                onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
+                                                            )
+                                                        } else {
+                                                            viewModel.navigate(MainRoute.Chat)
                                                         }
-                                                        centerClient.sendMessage(ws.id, text, images = uploaded, quote = quote, deliveryMode = mode)
-                                                    },
-                                                    onForwardMessage = centerClient::forwardMessage,
-                                                    onAddAgent = centerClient::addAgent,
-                                                    onRemoveAgent = centerClient::removeAgent,
-                                                    onClearContext = centerClient::clearContext,
-                                                    onCancelWakeup = centerClient::cancelWakeup,
-                                                    onGrantSearch = centerClient::grantTaskSearch,
-                                                    onCancelSearch = centerClient::cancelTaskSearch,
-                                                    onRetrySearch = centerClient::retryTaskSearch,
-                                                    onOpenShared = { ws, file ->
-                                                        viewModel.navigate(MainRoute.Files(ws, file.file.path, shared = file))
-                                                    },
-                                                    onExtractImages = centerClient::extractImages,
-                                                    onAgentCommand = { ws, agent, command ->
-                                                        centerClient.sendMessage(ws, command, agent)
-                                                    },
-                                                    onRefreshModels = centerClient::refreshModels,
-                                                    onInterrupt = centerClient::interrupt,
-                                                    onAbort = centerClient::abort,
-                                                    onCancelQueued = centerClient::cancelQueued,
-                                                    onToggleArchive = { ws ->
-                                                        if (ws.isArchived) centerClient.unarchiveWorkspace(ws.id)
-                                                        else centerClient.archiveWorkspace(ws.id)
-                                                    },
-                                                    onPromoteTask = centerClient::promoteTask,
-                                                    onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
-                                                    onDownloadUrl = { url, name ->
-                                                        runCatching {
-                                                            downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())
-                                                            toast(UiText.added_to_downloads)
-                                                        }.onFailure { toast(it.message ?: UiText.cannot_download_this_link) }
-                                                    },
-                                                )
-                                                is MainRoute.Board -> {
-                                                    val project = centerState.projectById(current.projectId)
-                                                    if (project != null) {
-                                                        BoardScreen(
-                                                            project = project,
-                                                            issueModules = centerState.issues[project.id].orEmpty(),
-                                                            loadNote = { path -> centerClient.fetchFile(project.id, path, isProject = true) },
-                                                            onOpenFile = { path ->
-                                                                viewModel.navigate(MainRoute.Files(project.id, path, isProject = true))
-                                                            },
-                                                            onBack = { viewModel.navigate(MainRoute.Chat) },
-                                                            onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
-                                                        )
-                                                    } else {
-                                                        viewModel.navigate(MainRoute.Chat)
                                                     }
-                                                }
-                                                is MainRoute.Files -> {
-                                                    val label = if (current.isProject) centerState.projectById(current.workspaceId)?.name
-                                                        else centerState.workspaceById(current.workspaceId)?.name
-                                                    if (label != null) {
-                                                        FilesScreen(
-                                                            rootId = current.workspaceId,
-                                                            rootName = label,
-                                                            isProject = current.isProject,
-                                                            shared = current.shared,
-                                                            initialPath = current.initialPath,
-                                                            initialTab = current.initialTab,
-                                                            client = centerClient,
-                                                            imageLoader = imageLoader,
-                                                            onDownloadUrl = { url, name ->
-                                                                runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
-                                                                    .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
-                                                            },
-                                                            onBack = { viewModel.navigate(if (current.isProject) MainRoute.Board(current.workspaceId) else MainRoute.Chat) },
-                                                        )
-                                                    } else {
-                                                        viewModel.navigate(MainRoute.Chat)
+                                                    is MainRoute.Files -> {
+                                                        val label = if (current.isProject) centerState.projectById(current.workspaceId)?.name
+                                                            else centerState.workspaceById(current.workspaceId)?.name
+                                                        if (label != null) {
+                                                            FilesScreen(
+                                                                rootId = current.workspaceId,
+                                                                rootName = label,
+                                                                isProject = current.isProject,
+                                                                shared = current.shared,
+                                                                initialPath = current.initialPath,
+                                                                initialTab = current.initialTab,
+                                                                client = centerClient,
+                                                                imageLoader = imageLoader,
+                                                                onDownloadUrl = { url, name ->
+                                                                    runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
+                                                                        .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
+                                                                },
+                                                                onBack = { viewModel.navigate(if (current.isProject) MainRoute.Board(current.workspaceId) else MainRoute.Chat) },
+                                                            )
+                                                        } else {
+                                                            viewModel.navigate(MainRoute.Chat)
+                                                        }
                                                     }
+                                                    MainRoute.Surfaces -> SurfaceScreen(
+                                                        activeWorkspaceId = activeWorkspaceId,
+                                                        state = centerState, client = centerClient, imageLoader = imageLoader,
+                                                        onDownload = { url, name, label ->
+                                                            runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
+                                                                .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
+                                                        },
+                                                        onBack = { viewModel.navigate(MainRoute.Chat) },
+                                                    )
                                                 }
-                                                MainRoute.Surfaces -> SurfaceScreen(
-                                                    activeWorkspaceId = activeWorkspaceId,
-                                                    state = centerState, client = centerClient, imageLoader = imageLoader,
-                                                    onDownload = { url, name, label ->
-                                                        runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
-                                                            .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
-                                                    },
-                                                    onBack = { viewModel.navigate(MainRoute.Chat) },
-                                                )
-                                            }
                                             }
                                         }
                                         SnackbarHost(
@@ -481,7 +482,8 @@ internal class MainActivity : ComponentActivity() {
                         defaultProjectId = uiState.newChatProjectId,
                         onRefresh = centerClient::refreshModels,
                         onCreate = { name, hId, model, pId, effort ->
-                            centerClient.createTask(name, hId, model, pId, effort)
+                            viewModel.expectCreation(CreationTarget(name, hId, true, pId),
+                                centerClient.createTask(name, hId, model, pId, effort))
                         },
                         onDismiss = viewModel::dismissNewChat,
                     )
@@ -493,7 +495,8 @@ internal class MainActivity : ComponentActivity() {
                         onListDirs = { prefix, hId -> centerClient.listDirs(prefix, hId) },
                         onCreate = { name, path, hId, projectName ->
                             if (uiState.folderStart == null) centerClient.createProject(name, path, hId)
-                            else centerClient.createWorkspace(name, path, hId, projectName)
+                            else viewModel.expectCreation(CreationTarget(name, hId, false),
+                                centerClient.createWorkspace(name, path, hId, projectName))
                         },
                         onDismiss = viewModel::dismissNewProject,
                     )

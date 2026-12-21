@@ -21,6 +21,7 @@ internal class NodeSessions(
     private val progress: (Boolean, String) -> Unit,
     private val message: (NodeMessage) -> Unit,
     private val startRuntime: ((ToolScope, (RpcFrame.Notification) -> Unit, () -> Unit) -> CodexRuntime)? = null,
+    private val vpnSocket: ((java.net.InetAddress, Int) -> java.net.Socket)? = null,
     accountChanged: (CodexStatus) -> Unit,
 ) : AutoCloseable {
     private data class TurnInput(val workspace: String, val request: String, val text: String)
@@ -154,7 +155,7 @@ internal class NodeSessions(
         return LocalProxy(LocalProxy.OPENAI_DOMAINS, { event ->
             Log.i("ArteamNode", event)
             onAudit(event)
-        }, publicWeb = true)
+        }, publicWeb = true, vpnSocket = vpnSocket)
     }
 
     private fun open(work: Work, cwd: File): CodexRuntime {

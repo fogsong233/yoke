@@ -96,6 +96,36 @@ class AuditRegressionTest {
             .put("projects", JSONArray())
             .toString()
 
+    @Test fun creatingAConversationSelectsOnlyItsNewWorkspaceAndRespectsManualSwitches() {
+        val context = RuntimeEnvironment.getApplication()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        val downloads = DownloadStore(context, { client.httpClient }, { null })
+        val appearance = com.arteam.node.data.auth.AppearanceStore.create(context)
+        val previous = appearance.activeWorkspaceId
+        try {
+            val model = com.arteam.node.ui.screens.main.MainViewModel(appearance, client, downloads)
+            val target = com.arteam.node.ui.screens.main.CreationTarget("weather", "phone", true)
+            val created = com.arteam.node.data.model.WorkspaceInfo("new", "weather", "", "phone", task = true)
+            val state = client.state.value.copy(connected = true, initialized = true)
+            model.selectWorkspace("old", markSeen = false)
+            model.expectCreation(target, true)
+            model.onCenterInitialized(state.copy(workspaces = listOf(created.copy(hostId = "other"))))
+            assertEquals("old", model.uiState.value.activeWorkspaceId)
+            model.onCenterInitialized(state.copy(workspaces = listOf(created)))
+            assertEquals("new", model.uiState.value.activeWorkspaceId)
+            assertEquals("new", appearance.activeWorkspaceId)
+            model.expectCreation(target, true)
+            model.selectWorkspace("manual", markSeen = false)
+            model.onCenterInitialized(state.copy(workspaces = listOf(created)))
+            assertEquals("manual", model.uiState.value.activeWorkspaceId)
+        } finally {
+            appearance.activeWorkspaceId = previous
+            downloads.close()
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
     @Test fun sentLandingAddsOnlyMissingSpaceAndRecomputesAfterImageOrPrepend() {
         fun position(top: Int, size: Int, first: Int?, end: Int?) =
             com.arteam.node.ui.screens.chat.components.SentPortalMath.landing(1000, 600, top, size, first, end, 4, 80, 8)
@@ -828,6 +858,15 @@ class AuditRegressionTest {
             assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
             client.receiveSurfacePacket("h2", "s1", packet.put("hostId", "h2"), byteArrayOf(7, 8, 9))
             assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
+            channel.send(JSONObject().put("type", "surface_error").put("operation", "surface_watch")
+                .put("hostId", "h1").put("surfaceId", "s1").toString())
+            awaitCondition { received.count { it.optString("type") == "surface_snapshot" } == 3 }
+            assertEquals("server", received.last { it.optString("type") == "surface_watch" }.getString("tier"))
+            assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
+            channel.send(JSONObject().put("type", "surface_error").put("operation", "surface_lease_grant")
+                .put("hostId", "h1").put("surfaceId", "s1").toString())
+            awaitCondition { client.state.value.surfaceError == UiText.takeover_denied }
+            assertTrue(client.state.value.connected)
             client.sendHumanInput(
                 "h1",
                 "s1",

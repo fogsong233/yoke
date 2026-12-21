@@ -32,6 +32,8 @@ internal object UiText {
     val not_configured get() = if (chinese) "未配置" else "Not configured"
     val connecting get() = if (chinese) "连接中" else "Connecting"
     val online get() = if (chinese) "已在线" else "Online"
+    val accessibility_pending get() = if (chinese) "系统已授权，服务尚未连接。请检查系统无障碍设置和后台运行限制。" else "Enabled in Android, but the service is not connected. Check Accessibility and background restrictions."
+    val takeover_denied get() = if (chinese) "未获得控制权。请检查对方设备上的无障碍服务和接管确认。仍可继续观看。" else "Control was not granted. Check accessibility and approval on the remote device. Viewing is still available."
     val connection_failed get() = if (chinese) "连接失败" else "Connection failed"
     val center_did_not_confirm_registration get() = if (chinese) "Center 未确认节点注册" else "Center did not confirm registration"
     val connection_unconfirmed_reconnecting get() = if (chinese) "Center 未确认连接，正在重连" else "Connection unconfirmed. Reconnecting…"
