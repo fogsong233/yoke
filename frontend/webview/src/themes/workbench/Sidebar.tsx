@@ -238,6 +238,11 @@ export function Sidebar({
         >
           <span className="wb-dot" data-tone={archived ? "idle" : online ? status : "offline"} />
           <span className="wb-tree-label">
+            {w.view && (
+              <span className="plugin-workspace-mark" role="img" aria-label="Application workspace">
+                ▦
+              </span>
+            )}
             <span className="wb-clip">{w.name}</span>
             {subtitle && <span className="wb-tree-device wb-clip">{subtitle}</span>}
           </span>

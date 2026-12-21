@@ -1,3 +1,10 @@
+import {
+  pluginState,
+  widgetPatch,
+  type Widget,
+  type WorkspaceView,
+} from "agent-team-wire/protocol/plugin";
+import type { z } from "zod";
 import type { SearchGrant, SearchRun } from "agent-team-wire/protocol/task-search";
 import { Outbox, isExpired } from "./outbox";
 import { Delivery, type MessageDelivery } from "./delivery";
@@ -252,6 +259,7 @@ export interface Project {
 }
 
 export interface Message {
+  widget?: Widget;
   id: string;
   kind: "user" | "agent" | "system";
   agentId: string | null;
@@ -347,6 +355,7 @@ export interface HostConfig {
 export const AUTO_RELOAD = "agentTeamAutoReload";
 
 export interface Workspace {
+  view?: WorkspaceView;
   id: string;
   name: string;
   project: string;
@@ -479,6 +488,9 @@ export function useServer() {
   const [models, setModels] = useState<ModelOption[]>([]);
   const [refreshingModels, setRefreshingModels] = useState<Record<string, boolean>>({});
   const [commands, setCommands] = useState<CommandInfo[]>([]);
+  const [pluginsEnabled, setPluginsEnabled] = useState(false);
+  const [pluginStates, setPluginStates] = useState<Record<string, z.infer<typeof pluginState>>>({});
+  const [pluginChange, setPluginChange] = useState<{ projectId?: string; workspaceId?: string }>();
   const [accounts, setAccounts] = useState<string[]>([]);
   const [defaultAccount, setDefaultAccountState] = useState<string | null>(null);
   const [hosts, setHosts] = useState<HostInfo[]>([]);
@@ -664,7 +676,9 @@ export function useServer() {
             accounts?: string[];
             defaultAccount?: string | null;
             archiveAfterDays?: number;
+            capabilities?: { projectPlugins?: boolean };
           };
+          setPluginsEnabled(cfgExtra.capabilities?.projectPlugins === true);
           setAccounts(cfgExtra.accounts ?? []);
           setDefaultAccountState(cfgExtra.defaultAccount ?? null);
           setArchiveAfterDays(cfgExtra.archiveAfterDays ?? 0);
@@ -676,6 +690,48 @@ export function useServer() {
           break;
         }
 
+        case "plugin_state": {
+          const state = pluginState.safeParse(msg).data;
+          if (state) setPluginStates((prev) => ({ ...prev, [state.workspaceId]: state }));
+          break;
+        }
+        case "plugin_changed": {
+          setPluginChange({
+            projectId: typeof msg.projectId === "string" ? msg.projectId : undefined,
+            workspaceId: typeof msg.workspaceId === "string" ? msg.workspaceId : undefined,
+          });
+          break;
+        }
+        case "widget_patch": {
+          const patch = widgetPatch.safeParse(msg).data;
+          if (!patch) break;
+          const { workspaceId, widget, messageId } = patch;
+          if (messageId)
+            setWorkspaces((prev) =>
+              prev.map((w) =>
+                w.id === workspaceId
+                  ? {
+                      ...w,
+                      messages: w.messages.map((m) =>
+                        m.id === messageId &&
+                        m.widget?.id === widget.id &&
+                        m.widget.revision < widget.revision
+                          ? { ...m, widget }
+                          : m,
+                      ),
+                    }
+                  : w,
+              ),
+            );
+          else
+            setPluginStates((prev) => {
+              const state = prev[workspaceId];
+              if (state?.view?.id !== widget.id || state.view.revision >= widget.revision)
+                return prev;
+              return { ...prev, [workspaceId]: { ...state, view: widget } };
+            });
+          break;
+        }
         case "workspace_updated": {
           const info = msg.workspace as Workspace;
           setWorkspaces((prev) =>
@@ -1414,6 +1470,10 @@ export function useServer() {
   }, []);
 
   return {
+    pluginStates,
+    pluginChange,
+    pluginsEnabled,
+    sendPlugin: send,
     surfaceCenter,
     workspaces,
     projects,

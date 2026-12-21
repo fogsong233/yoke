@@ -1,3 +1,4 @@
+import { pluginCompletions, pluginCommandText } from "agent-team-wire/protocol/plugin";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { extractImageFiles, installMacCtrlClipboard } from "../../chat/clipboard";
 import { isImeKeyEvent, type ImeKeyEventLike } from "../../chat/ime";
@@ -56,10 +57,22 @@ export function useComposerController(
     : undefined;
   const targetBusy = !!targetAgent && agentQueues(targetAgent);
   const othersRunning = activeWs?.agents.some((a) => a.busy && a.id !== targetAgent?.id) ?? false;
-  const hasAgents = !!activeWs?.agents.length;
+  const pluginSummary = activeWsId ? server.pluginStates?.[activeWsId]?.summary : undefined;
+  const pluginCommands = pluginSummary ? pluginCompletions(pluginSummary) : [];
+  const isPluginCommand = useCallback(
+    (content: string) =>
+      pluginSummary?.plugin?.commands.some(
+        (entry) => entry.id === pluginCommandText.exec(content)?.[1],
+      ) === true,
+    [pluginSummary],
+  );
+  const hasAgents = !!activeWs?.agents.length || pluginCommands.length > 0;
   const sendingLabel = activeWsId ? sending.get(activeWsId) : undefined;
   const canSend =
-    (hasInput || pendingImages.length > 0) && hasAgents && !sendingLabel && !restoringImages;
+    (hasInput || pendingImages.length > 0) &&
+    (!!activeWs?.agents.length || isPluginCommand(text.trim())) &&
+    !sendingLabel &&
+    !restoringImages;
   const clearCompletions = useCallback(() => {
     setMention(null);
     setCommand(null);
@@ -230,7 +243,11 @@ export function useComposerController(
     activeWs?.agents.filter((agent) =>
       mention ? agent.name.toLowerCase().startsWith(mention.query.toLowerCase()) : false,
     ) ?? [];
-  const filteredCmds = (missingDevice ? [] : (device?.commands ?? server.commands)).filter((cmd) =>
+  const availableCommands = new Map(
+    (missingDevice ? [] : (device?.commands ?? server.commands)).map((cmd) => [cmd.name, cmd]),
+  );
+  for (const cmd of pluginCommands) availableCommands.set(cmd.name, cmd);
+  const filteredCmds = [...availableCommands.values()].filter((cmd) =>
     command ? cmd.name.toLowerCase().startsWith(command.query.toLowerCase()) : false,
   );
   const mentionIdx = Math.min(mention?.index ?? 0, Math.max(0, mentionAgents.length - 1));
@@ -293,7 +310,10 @@ export function useComposerController(
         restoringImages
       )
         return false;
-      const recipient = member && !addressedTo(text) ? mentionToken(ws.agents, member) : null;
+      const recipient =
+        member && !isPluginCommand(text) && !addressedTo(text)
+          ? mentionToken(ws.agents, member)
+          : null;
       const content = recipient ? ("@" + recipient + " " + text).trim() : text;
       if (recipient && (server.managedCenter || ws.portable)) {
         inputMapRef.current.set(ws.id, content, raw);
@@ -349,6 +369,7 @@ export function useComposerController(
     },
     [
       currentText,
+      isPluginCommand,
       sendMessage,
       server.managedCenter,
       member,

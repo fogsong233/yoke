@@ -1,3 +1,4 @@
+import { PluginMessage } from "../plugin/PluginView";
 import { Surface } from "../ui/Surface";
 import { ThemeActivity } from "../ui/widgets";
 import { ThemeIcon } from "../ui/widgets";
@@ -1205,6 +1206,8 @@ export const MessageItem = memo(function MessageItem({
   );
 
   if (msg.kind === "system") {
+    if (msg.widget || msg.id.startsWith("plugin:") || msg.id.startsWith("plugin-preview:"))
+      return <PluginMessage message={msg} quote={onQuote} />;
     return (
       <div className="system-message">
         <SystemMessageContent content={msg.content} />
