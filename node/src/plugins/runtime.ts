@@ -178,6 +178,12 @@ export class ProjectPlugin {
 
   private summary(): PluginSummary {
     const m = this.stored.active?.plugin?.manifest;
+    const roles = pluginManifest.shape.roles.safeParse(m?.roles).data ?? {};
+    const callers = new Set(
+      Object.values(roles).flatMap(({ queries }) =>
+        Object.values(queries ?? {}).flatMap((query) => query.from),
+      ),
+    );
     let triggerStates: ReturnType<TriggerEngine["summary"]> | undefined;
     try {
       triggerStates = this.triggers.summary();
@@ -206,7 +212,10 @@ export class ProjectPlugin {
               status: "unknown",
             },
         ),
-        roles: Object.keys(m.roles ?? {}),
+        roles: Object.keys(roles),
+        roleCallers: [...callers]
+          .sort()
+          .flatMap((id) => (Object.hasOwn(roles, id) ? [roles[id].workspace_id] : [])),
         triggerStates,
         triggers: (m.triggers ?? []).flatMap((trigger) =>
           typeof trigger.id === "string" ? [trigger.id] : [],

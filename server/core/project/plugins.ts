@@ -77,6 +77,7 @@ interface Center {
   patchCold?(w: Workspace, id: string, widget: Widget): void;
   save(w: Workspace): void;
   changed(w: Workspace): void;
+  rolesChanged?(projectId: string): void;
   emit(body: { type: string; workspaceId?: string; [key: string]: unknown }): void;
 }
 
@@ -126,6 +127,25 @@ export class ProjectPlugins {
     return !!host?.pluginRequest;
   }
 
+  canInquire(project: Project, workspace: Workspace) {
+    if (
+      !project.root ||
+      workspace.task ||
+      workspace.projectLink?.isolated ||
+      workspace.projectLink?.unreported
+    )
+      return false;
+    const caller = this.inquiryCaller(project, workspace);
+    const summary = this.store().get("project", project.id, pluginSummary);
+    return summary?.plugin?.roleCallers?.includes(caller) === true;
+  }
+
+  private inquiryCaller(project: Project, workspace: Workspace) {
+    return project.leadWorkspaceId === workspace.id && workspace.projectLink?.role === "lead"
+      ? "lead"
+      : workspace.id;
+  }
+
   attach(host: Host) {
     host.onPluginEvent = (scope, event) => this.event(host, scope, event);
   }
@@ -160,6 +180,7 @@ export class ProjectPlugins {
     if (this.center.project(p.id) !== p) throw Error("Project is no longer available");
     const { summary, approval } = value;
     const store = this.store();
+    const before = store.get("project", p.id, pluginSummary);
     store.set("project", p.id, summary);
     const scope = "approvals:" + p.id;
     if (approval) store.set(scope, approval.id, approval);
@@ -167,6 +188,11 @@ export class ProjectPlugins {
       if (card.state === "pending" && card.id !== approval?.id)
         store.set(scope, card.id, { ...card, state: "superseded", decidedAt: Date.now() });
     }
+    if (
+      JSON.stringify(before?.plugin?.roleCallers ?? []) !==
+      JSON.stringify(summary.plugin?.roleCallers ?? [])
+    )
+      this.center.rolesChanged?.(p.id);
     return summary;
   }
 
@@ -267,9 +293,8 @@ export class ProjectPlugins {
       allowed();
       this.assertWorkspace(workspace, project);
       const link = workspace.projectLink;
-      if (!link || link.isolated || link.unreported) throw Error("Role inquiry unavailable");
-      const caller =
-        project.leadWorkspaceId === workspace.id && link.role === "lead" ? "lead" : workspace.id;
+      if (!link || !this.canInquire(project, workspace)) throw Error("Role inquiry unavailable");
+      const caller = this.inquiryCaller(project, workspace);
       const result = await this.call(project, {
         op: "inquire",
         caller,
@@ -277,7 +302,8 @@ export class ProjectPlugins {
       });
       allowed();
       this.assertWorkspace(workspace, project);
-      if (workspace.projectLink !== link) throw Error("Role inquiry permissions changed");
+      if (workspace.projectLink !== link || !this.canInquire(project, workspace))
+        throw Error("Role inquiry permissions changed");
       return JSON.stringify(result);
     });
   }
@@ -305,9 +331,14 @@ export class ProjectPlugins {
       const id = target.kind === "lead" ? project.leadWorkspaceId : target.workspace_id;
       const w = id ? this.center.workspace(id) : undefined;
       if (!w || this.of(w) !== project || w.isArchived) return false;
+      if (event.op === "permit") {
+        return (
+          target.kind !== "widget" ||
+          !!summary.plugin?.views.some((view) => view.id === w.view?.viewId)
+        );
+      }
 
       if (target.kind !== "widget") {
-        if (event.op === "permit") return true;
         const messageId = "plugin-trigger:" + event.eventId;
         const payload =
           event.result.payload === undefined ? "" : "\n\n" + JSON.stringify(event.result.payload);
@@ -329,18 +360,12 @@ export class ProjectPlugins {
           if (node.type === "log_stream" && node.id === target.node_id) accepted = true;
         });
         if (!accepted || !target.node_id) return false;
-        if (event.op === "deliver")
-          output = patchWidget(output, [
-            {
-              op: "append_logs",
-              nodeId: target.node_id,
-              lines: [event.result.summary],
-            },
-          ]);
-      } else if (event.op === "deliver") {
+        output = patchWidget(output, [
+          { op: "append_logs", nodeId: target.node_id, lines: [event.result.summary] },
+        ]);
+      } else {
         output = { ...output, data: { ...event.result, triggerId: event.triggerId } };
       }
-      if (event.op === "permit") return true;
       const next = {
         ...widget,
         ui: output,
@@ -398,8 +423,8 @@ export class ProjectPlugins {
           const result = await this.call(project, { op: "trigger", request });
           live();
           this.update(project, pluginRuntime.parse(result));
-          reply(await this.state(w, project));
-          this.notify(project);
+          reply(await this.state(w, project, undefined, false));
+          if (request.operation !== "test") this.notify(project);
           return;
         }
         case "plugin_decide": {
@@ -457,7 +482,7 @@ export class ProjectPlugins {
     });
   }
 
-  private async state(w: Workspace, project: Project, probe?: true) {
+  private async state(w: Workspace, project: Project, probe?: true, renderView = true) {
     const store = this.store();
     let summary = store.get("project", project.id, pluginSummary) ?? {};
     let view = store.get("view", w.id, viewRecord);
@@ -478,6 +503,7 @@ export class ProjectPlugins {
       view = undefined;
     }
     if (
+      renderView &&
       binding &&
       index?.hash &&
       index.plugin?.views.some((v) => v.id === binding.viewId) &&

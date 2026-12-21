@@ -414,6 +414,7 @@ export const pluginDetails = z.object({
   triggers: list(name).optional(),
   triggerStates: list(triggerStatus).optional(),
   roles: list(name).optional(),
+  roleCallers: list(key).optional(),
 });
 export const pluginSummary = z.object({
   hash: sha256.optional(),

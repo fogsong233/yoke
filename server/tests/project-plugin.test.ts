@@ -170,7 +170,9 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
         (f) => f.projectId === project.id,
       );
     await decide(staged, "approve");
-    const roleTool = controls.find((item) => item.name === "role_inquire");
+    const roleTool = server!["projects"]
+      .toolsFor(lead)!
+      .tools.find((item) => item.name === "role_inquire");
     assert.ok(roleTool);
     expect(
       JSON.parse(

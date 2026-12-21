@@ -88,6 +88,7 @@ export class Panel {
           workspace: { ...w.getInfo(false), awaitsUser: this.projects.manager.awaitsUser(w) },
         }),
       emit: (body) => this.broadcast(body),
+      rolesChanged: (id) => this.projects.manager.refreshPluginRoles(id),
     });
     this.projects = new Projects(
       store,

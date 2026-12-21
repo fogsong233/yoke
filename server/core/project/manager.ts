@@ -222,6 +222,10 @@ export class ProjectManager {
       .filter((project) => project.root && !project.archivedAt && !project.taskProject);
   }
 
+  refreshPluginRoles(projectId: string) {
+    for (const workspace of this.members(projectId)) this.installTools(workspace);
+  }
+
   private taskLead(project: Project) {
     const lead = this.leadOf(project.id);
     return lead?.task &&
@@ -906,7 +910,7 @@ export class ProjectManager {
         });
       }
     }
-    if (plugins && !link.isolated && !link.unreported && plugins.supported(project)) {
+    if (plugins?.canInquire(project, workspace)) {
       tools.tools.push({
         name: "role_inquire",
         description:

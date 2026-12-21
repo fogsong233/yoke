@@ -5,8 +5,8 @@ import type { z } from "zod";
 import { subscribeAppearance } from "../appearance";
 import { ConfirmDialog } from "../workspace/dialogs";
 import type { PluginContext } from "./PluginView";
-import html from "../../../plugin-sandbox/yoke-plugin/index.html?raw";
-import runtime from "../../../plugin-sandbox/yoke-plugin/runtime.js?raw";
+import html from "./sandbox/yoke-plugin/index.html?raw";
+import runtime from "./sandbox/yoke-plugin/runtime.js?raw";
 
 const documentSource = html.replace("/* YOKE_RUNTIME */", () => runtime);
 type Rpc = z.infer<typeof webAppRpc>;

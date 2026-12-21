@@ -134,6 +134,7 @@ export abstract class LocalWorkspaces {
       load: (w) => this.ensureLoaded(w),
       save: (w) => this.persistWorkspaceNow(w.id),
       changed: (w) => this.broadcastUI({ type: "workspace_updated", workspace: this.listInfo(w) }),
+      rolesChanged: (id) => this.projects.refreshPluginRoles(id),
       emit: (body) => this.broadcastUI(body),
     });
     this.projects = localProjects(baseDir, this.projectHost(), include);
