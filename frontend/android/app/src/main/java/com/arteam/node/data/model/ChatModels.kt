@@ -234,6 +234,7 @@ internal data class ChatMessage(
     val detail: String? = null,
     val liveThinking: String? = null,
     val liveThinkingSince: Long? = null,
+    val widget: PluginWidgetState? = null,
 ) {
     fun continuesTurn(previous: ChatMessage?): Boolean =
         kind == "agent" && previous?.kind == "agent" && !turnId.isNullOrEmpty() && previous.turnId == turnId
@@ -264,6 +265,7 @@ internal data class ChatMessage(
                 context = ContextUsage.parse(obj.optJSONObject("context")),
                 thinking = ThinkingStats.parse(obj.optJSONObject("thinking")),
                 detail = obj.optStringOrNull("detail"),
+                widget = PluginWidgetState.parse(obj.optJSONObject("widget")),
             )
         }
     }

@@ -1,0 +1,462 @@
+import { z } from "zod";
+
+const name = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+const key = z.string().min(1).max(200);
+const label = z.string().min(1).max(500);
+const text = z.string().max(64_000);
+const list = <T extends z.ZodType>(item: T) => z.array(item).max(128);
+const keyed = <T extends z.ZodType>(item: T) => z.record(name, item);
+const jsonObject = z.record(key, z.json());
+export const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+export const workspaceView = z.strictObject({
+  viewId: name,
+  mode: z.enum(["fullscreen", "split"]),
+});
+export type WorkspaceView = z.infer<typeof workspaceView>;
+
+const action = z.strictObject({
+  action: name,
+  confirm: label.optional(),
+  value: z.json().optional(),
+});
+const cell = z.union([z.string().max(4000), z.number(), z.boolean(), z.null()]);
+const option = z.strictObject({ label, value: key });
+const field = z.strictObject({
+  name,
+  label,
+  type: z.enum(["text", "number", "toggle", "select"]),
+  value: cell.optional(),
+  options: list(option).optional(),
+});
+const point = z.tuple([z.string().max(160), z.number()]);
+const candle = z.tuple([z.string().max(160), z.number(), z.number(), z.number(), z.number()]);
+const series = z.strictObject({ label, points: z.array(point).max(800) });
+const chart = z.discriminatedUnion("chart", [
+  z.strictObject({ chart: z.literal("candlestick"), candles: z.array(candle).max(800) }),
+  z.strictObject({ chart: z.enum(["line", "bar", "area"]), series: z.array(series).min(1).max(8) }),
+]);
+const components = {
+  chat_embed: z.strictObject({ type: z.literal("chat_embed") }),
+  kv: z.strictObject({
+    type: z.literal("kv"),
+    items: list(z.strictObject({ label, value: cell })),
+  }),
+  table: z.strictObject({
+    type: z.literal("table"),
+    columns: z.array(label).min(1).max(20),
+    rows: z.array(z.array(cell).max(20)).max(500),
+  }),
+  chart: z.strictObject({ type: z.literal("chart"), label: label.optional(), data: chart }),
+  log_stream: z.strictObject({ type: z.literal("log_stream"), lines: list(z.string().max(4000)) }),
+  markdown: z.strictObject({ type: z.literal("markdown"), text }),
+  diff: z.strictObject({ type: z.literal("diff"), text }),
+  button: action.extend({ type: z.literal("button"), label }),
+  toggle: action.extend({ type: z.literal("toggle"), label, checked: z.boolean() }),
+  select: action.extend({
+    type: z.literal("select"),
+    label,
+    selected: key.optional(),
+    options: list(option),
+  }),
+  form: action.extend({
+    type: z.literal("form"),
+    label,
+    fields: list(field),
+    submit: label.optional(),
+  }),
+} as const;
+
+type Leaf = z.infer<(typeof components)[keyof typeof components]>;
+type Container = {
+  type: "page" | "column" | "row" | "grid" | "card" | "scroll";
+  title?: string;
+  columns?: number;
+  children: UiNode[];
+};
+type Tabs = { type: "tabs"; tabs: { label: string; children: UiNode[] }[] };
+export type UiNode = (Leaf | Container | Tabs) & { id: string };
+
+const [firstLeaf, ...otherLeaves] = Object.values(components).map((schema) =>
+  schema.extend({ id: key }),
+);
+const leafNode = z.discriminatedUnion("type", [firstLeaf, ...otherLeaves]);
+const uiNode: z.ZodType<UiNode> = z.lazy(() =>
+  z.union([
+    leafNode,
+    z.strictObject({
+      id: key,
+      type: z.enum(["page", "column", "row", "grid", "card", "scroll"]),
+      title: label.optional(),
+      columns: z.int().min(1).max(8).optional(),
+      children: list(uiNode),
+    }),
+    z.strictObject({
+      id: key,
+      type: z.literal("tabs"),
+      tabs: list(z.strictObject({ label, children: list(uiNode) })),
+    }),
+  ]),
+);
+export const uiComponentTypes = [
+  "page",
+  "column",
+  "row",
+  "grid",
+  "tabs",
+  "card",
+  "scroll",
+  ...Object.keys(components),
+];
+
+export function walkUi(root: UiNode, visit: (node: UiNode) => void) {
+  visit(root);
+  if ("children" in root) for (const child of root.children) walkUi(child, visit);
+  if (root.type === "tabs")
+    for (const tab of root.tabs) for (const child of tab.children) walkUi(child, visit);
+}
+
+function boundedJson(value: unknown) {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).length <= 128_000;
+  } catch {
+    return false;
+  }
+}
+function boundedTree(value: unknown) {
+  if (!boundedJson(value)) return false;
+  const pending = [{ value, depth: 0 }];
+  const ids = new Set<string>();
+  while (pending.length) {
+    const { value, depth } = pending.pop()!;
+    if (
+      depth > 16 ||
+      ids.size >= 500 ||
+      !value ||
+      typeof value !== "object" ||
+      !("id" in value) ||
+      typeof value.id !== "string" ||
+      ids.has(value.id)
+    )
+      return false;
+    ids.add(value.id);
+    if ("children" in value && Array.isArray(value.children)) {
+      for (const child of value.children as unknown[])
+        pending.push({ value: child, depth: depth + 1 });
+    }
+    if ("tabs" in value && Array.isArray(value.tabs)) {
+      for (const tab of value.tabs as { children?: unknown[] }[]) {
+        if (!Array.isArray(tab?.children)) return false;
+        for (const child of tab.children) pending.push({ value: child, depth: depth + 1 });
+      }
+    }
+  }
+  return true;
+}
+
+const tree = z
+  .unknown()
+  .refine(boundedTree, "Invalid UI tree size, nesting or node IDs")
+  .pipe(uiNode);
+export const pluginUi = z.strictObject({ kind: z.literal("ui"), tree });
+export type PluginUi = z.infer<typeof pluginUi>;
+const output = z.union([
+  z.strictObject({ text, ui: pluginUi.optional() }),
+  z.strictObject({ text: text.optional(), ui: pluginUi }),
+]);
+export const pluginOutput = output;
+export type PluginOutput = z.infer<typeof output>;
+
+const asset = z.string().min(1).max(260);
+const script = z.strictObject({
+  script: asset,
+  args: list(z.string().max(4000)).optional(),
+  timeout_ms: z.int().min(50).max(15_000).optional(),
+});
+const command = z
+  .strictObject({
+    id: name,
+    description: label.optional(),
+    silent_to_agent: z.boolean().optional(),
+    content: output.optional(),
+    run: script.optional(),
+  })
+  .refine((c) => !!c.content !== !!c.run, "Use exactly one of content and run");
+const view = z
+  .strictObject({
+    id: name,
+    title: label,
+    ui: pluginUi.optional(),
+    widget: asset.optional(),
+    run: script.optional(),
+  })
+  .refine(
+    (v) => Number(!!v.ui) + Number(!!v.widget) + Number(!!v.run) === 1,
+    "Use exactly one of ui, widget and run",
+  );
+const actionSpec = z.strictObject({ id: name, run: script, confirm: label.optional() });
+const mcp = z.strictObject({ name, run: script });
+const probeBase = {
+  id: name,
+  label: label.optional(),
+  interval_sec: z.int().min(5).max(3600).optional(),
+};
+const probe = z.discriminatedUnion("type", [
+  z.strictObject({ ...probeBase, type: z.literal("http"), url: z.url({ protocol: /^https?$/ }) }),
+  z.strictObject({
+    ...probeBase,
+    type: z.literal("tcp"),
+    host: key,
+    port: z.int().min(1).max(65535),
+  }),
+  z.strictObject({ ...probeBase, type: z.literal("command"), run: script }),
+]);
+export const envRefs = z.record(
+  z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/),
+  z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
+);
+export const pluginManifest = z.strictObject({
+  id: name,
+  version: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,79}$/),
+  title: label.optional(),
+  commands: list(command).optional(),
+  views: list(view).optional(),
+  actions: list(actionSpec).optional(),
+  config: jsonObject.optional(),
+  env_refs: envRefs.optional(),
+  mcp: list(mcp).optional(),
+  probes: list(probe).optional(),
+  triggers: list(jsonObject).optional(),
+  roles: keyed(jsonObject).optional(),
+});
+export type PluginManifest = z.infer<typeof pluginManifest>;
+export type PluginScript = z.infer<typeof script>;
+export type PluginProbe = z.infer<typeof probe>;
+
+const probeStatus = z.object({
+  id: name,
+  label: label.optional(),
+  status: z.enum(["unknown", "up", "down"]),
+  checkedAt: z.number().optional(),
+  latencyMs: z.number().optional(),
+});
+export const pluginDetails = z.object({
+  id: name,
+  title: label.optional(),
+  version: pluginManifest.shape.version,
+  commands: list(z.object({ id: name, description: label.optional(), silentToAgent: z.boolean() })),
+  views: list(z.object({ id: name, title: label })),
+  probes: list(probeStatus),
+  triggers: list(name).optional(),
+  roles: list(name).optional(),
+});
+export const pluginSummary = z.object({
+  hash: sha256.optional(),
+  previousHash: sha256.optional(),
+  plugin: pluginDetails.optional(),
+  error: z.string().optional(),
+});
+export type PluginSummary = z.infer<typeof pluginSummary>;
+
+export const pluginCommandRequest = z.object({
+  type: z.literal("plugin_command"),
+  workspaceId: key,
+  requestId: z.uuid(),
+  content: text,
+});
+export const pluginCommandResult = z
+  .object({
+    text: text.optional(),
+    ui: pluginUi.optional(),
+    command: name,
+    hash: sha256,
+    silentToAgent: z.boolean(),
+  })
+  .refine((reply) => reply.text !== undefined || !!reply.ui, "Missing plugin command output");
+export const widget = z.object({
+  id: key,
+  hash: sha256,
+  revision: z.int().nonnegative(),
+  ui: pluginUi,
+  preview: z.literal(true).optional(),
+  lastActionId: z.uuid().optional(),
+});
+export type Widget = z.infer<typeof widget>;
+const replacement = z.strictObject({ op: z.literal("replace"), nodeId: key, node: tree });
+const logs = z.strictObject({
+  op: z.literal("append_logs"),
+  nodeId: key,
+  lines: list(z.string().max(4000)),
+});
+export const widgetOperations = z
+  .array(z.discriminatedUnion("op", [replacement, logs]))
+  .min(1)
+  .max(64);
+export type WidgetOperations = z.infer<typeof widgetOperations>;
+export const widgetAction = z.object({
+  type: z.literal("widget_action"),
+  workspaceId: key,
+  widgetId: key,
+  nodeId: key,
+  actionId: z.uuid(),
+  revision: z.int().nonnegative(),
+  value: z.json().optional(),
+  confirmed: z.literal(true).optional(),
+});
+export const widgetPatch = z.object({
+  type: z.literal("widget_patch"),
+  workspaceId: key,
+  actionId: z.uuid(),
+  widget,
+  messageId: key.optional(),
+});
+export function patchWidget(ui: PluginUi, operations: WidgetOperations): PluginUi {
+  const next = structuredClone(ui);
+  for (const op of operations) {
+    const matches: UiNode[] = [];
+    walkUi(next.tree, (node) => {
+      if (node.id === op.nodeId) matches.push(node);
+    });
+    const node = matches[0];
+    if (!node || matches.length !== 1) throw Error("Unknown or ambiguous widget patch target");
+    if (op.op === "replace") {
+      if (op.node.id !== op.nodeId) throw Error("Widget patch must preserve the node ID");
+      for (const key of Object.keys(node)) Reflect.deleteProperty(node, key);
+      Object.assign(node, structuredClone(op.node));
+    } else {
+      if (node.type !== "log_stream") throw Error("Widget patch requires a log stream");
+      node.lines = [...node.lines, ...op.lines].slice(-128);
+    }
+  }
+  return pluginUi.parse(next);
+}
+
+const fileDiff = z.object({
+  path: z.string().max(420),
+  before: sha256.optional(),
+  after: sha256.optional(),
+  diff: z.string().max(32_000).optional(),
+});
+export const pluginApproval = z.object({
+  kind: z.literal("plugin_approval"),
+  id: z.uuid(),
+  base: sha256.optional(),
+  hash: sha256,
+  reasons: list(label),
+  files: z.array(fileDiff).max(512),
+  state: z.enum(["pending", "approved", "rejected", "superseded"]),
+  createdAt: z.number(),
+  decidedAt: z.number().optional(),
+});
+export type PluginApproval = z.infer<typeof pluginApproval>;
+export const pluginState = z.object({
+  type: z.literal("plugin_state"),
+  workspaceId: key,
+  summary: pluginSummary,
+  approvals: z.array(pluginApproval),
+  view: widget.optional(),
+});
+export const approvalDecision = z.object({
+  type: z.literal("plugin_decide"),
+  workspaceId: key,
+  id: z.uuid(),
+  hash: sha256,
+  decision: z.enum(["approve", "reject"]),
+});
+export const pluginClientRequest = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("plugin_state"),
+    workspaceId: key,
+    probe: z.literal(true).optional(),
+  }),
+  pluginCommandRequest,
+  widgetAction,
+  approvalDecision,
+]);
+export const pluginClientTypes = new Set([
+  "plugin_state",
+  "plugin_command",
+  "plugin_decide",
+  "widget_action",
+]);
+
+export const pluginScope = z.strictObject({ projectId: key, root: z.string().min(1).max(4096) });
+export type PluginScope = z.infer<typeof pluginScope>;
+const empty = {};
+export const pluginTools = {
+  plugin_schema: {
+    description: "Read the plugin manifest, binding and native widget schemas.",
+    shape: empty,
+  },
+  plugin_inspect: {
+    description: "Inspect approved plugins, probes and available environment reference names.",
+    shape: empty,
+  },
+  plugin_stage_write: {
+    description:
+      "Atomically stage text files under the project's .agent-team directory. Use null to delete.",
+    shape: { files: list(z.strictObject({ path: asset, content: text.nullable() })).min(1) },
+  },
+  plugin_validate: {
+    description: "Statically validate the staged plugin snapshot and determine its approval risk.",
+    shape: empty,
+  },
+  plugin_preview: {
+    description: "Preview a static slash command or native view. Set post to show a PREVIEW card.",
+    shape: {
+      command: text.optional(),
+      view: workspaceView.optional(),
+      post: z.literal(true).optional(),
+    },
+  },
+  plugin_apply: {
+    description:
+      "Activate a validated plugin snapshot or submit a SHA-256 approval card to the user.",
+    shape: { hash: sha256.optional() },
+  },
+  plugin_rollback: {
+    description: "Restore the previous approved plugin snapshot.",
+    shape: empty,
+  },
+  plugin_bind_workspace: {
+    description: "Bind or clear an approved native view on a workspace in this project.",
+    shape: { workspaceId: key, view: workspaceView.nullable() },
+  },
+} as const;
+export type PluginTool = keyof typeof pluginTools;
+export function isPluginTool(value: string): value is PluginTool {
+  return Object.hasOwn(pluginTools, value);
+}
+export const pluginRuntime = z.object({
+  summary: pluginSummary,
+  approval: pluginApproval.optional(),
+});
+export const pluginCommandText = /^\/([a-z][a-z0-9_-]*)(?:\s+([\s\S]*))?$/;
+export function pluginCompletions(summary: PluginSummary) {
+  return (summary.plugin?.commands ?? []).map(({ id, description }) => ({
+    name: id,
+    description: description ?? "",
+    argumentHint: "",
+  }));
+}
+export const pluginNodeRequest = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("inspect"), probe: z.literal(true).optional() }),
+  z.object({
+    op: z.literal("control"),
+    name: z.enum(Object.keys(pluginTools) as PluginTool[]),
+    args: z.record(z.string(), z.unknown()),
+  }),
+  z.object({ op: z.literal("command"), content: text, requestId: z.uuid(), workspaceId: key }),
+  z.object({ op: z.literal("render"), view: workspaceView, workspaceId: key }),
+  z.object({ op: z.literal("action"), request: widgetAction, widget }),
+  z.object({ op: z.literal("decide"), request: approvalDecision }),
+]);
+export type PluginNodeRequest = z.infer<typeof pluginNodeRequest>;
+export const pluginNodeEnvelope = z.object({ scope: pluginScope, request: pluginNodeRequest });
+export const pluginActionResult = z.object({ operations: widgetOperations });
+export const pluginViewResult = z.object({ widget });
+export const pluginControlResult = z.object({
+  runtime: pluginRuntime.optional(),
+  preview: z.object({ hash: sha256, output }).optional(),
+  result: z.unknown().optional(),
+});
+export type PluginControlResult = z.infer<typeof pluginControlResult>;

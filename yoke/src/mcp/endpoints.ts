@@ -81,7 +81,7 @@ function stdioEndpoint(source: Extract<McpServerSpec, { transport: "stdio" }>): 
   const connect = () => {
     const child = spawnJsonRpc(source.command, source.args ?? [], {
       cwd: source.cwd,
-      env: { ...process.env, ...source.env },
+      env: source.inheritEnv === false ? { ...source.env } : { ...process.env, ...source.env },
       versioned: true,
     });
     processes.add(child);

@@ -755,7 +755,8 @@ private fun BloomConversationPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            DrawerStatusDot(ws.isBusy, selected)
+            if (ws.view != null) BloomArtIcon("view_kanban", size = 17.dp, tint = bloom.strong)
+            else DrawerStatusDot(ws.isBusy, selected)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = ws.name,
@@ -921,7 +922,8 @@ internal fun BloomDrawerGroupCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                DrawerStatusDot(ws.isBusy, selected)
+                                if (ws.view != null) BloomArtIcon("view_kanban", size = 17.dp, tint = bloom.strong)
+            else DrawerStatusDot(ws.isBusy, selected)
                                 Text(
                                     text = ws.name,
                                     fontSize = 15.sp, lineHeight = 18.sp,

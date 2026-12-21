@@ -9,12 +9,13 @@
     "sync:wire-models": "node scripts/sync-wire-models.mjs"
   },
   "dependencies": {
+    "@iarna/toml": "2.2.5",
     "@roamhq/wrtc": "0.10.0",
+    "agent-team-wire": "0.1.0",
     "chrome-devtools-mcp": "^1.15.0",
     "ws": "^8.20.0",
-    "zod": "^4.6.5",
     "yoke": "0.1.0",
-    "agent-team-wire": "0.1.0"
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

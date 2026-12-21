@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import {
+  patchWidget,
+  pluginClientRequest,
+  pluginCompletions,
+  pluginUi,
+  widgetOperations,
+  workspaceView,
+} from "../src/protocol/plugin";
+
+describe("project plugin wire contracts", () => {
+  const logs = { id: "log", type: "log_stream", lines: ["one"] };
+  const button = {
+    id: "replay",
+    type: "button",
+    action: "refresh",
+    label: "Refresh",
+    confirm: "Run?",
+  };
+  const ui = pluginUi.parse({
+    kind: "ui",
+    tree: { id: "root", type: "tabs", tabs: [{ label: "Activity", children: [logs, button] }] },
+  });
+
+  it("updates a nested component without mutating the original tree", () => {
+    const ops = widgetOperations.parse([{ op: "append_logs", nodeId: "log", lines: ["two"] }]);
+    expect(patchWidget(ui, ops).tree).toEqual({
+      id: "root",
+      type: "tabs",
+      tabs: [{ label: "Activity", children: [{ ...logs, lines: ["one", "two"] }, button] }],
+    });
+    expect(ui.tree).toMatchObject({ tabs: [{ children: [logs, button] }] });
+    expect(() => patchWidget(ui, [{ op: "replace", nodeId: "gone", node: ui.tree }])).toThrow(
+      "Unknown",
+    );
+    expect(() =>
+      patchWidget(ui, [{ op: "replace", nodeId: "log", node: { ...ui.tree, id: "log" } }]),
+    ).toThrow();
+  });
+
+  it("validates native control inputs and separates browser from control-plane operations", () => {
+    expect(workspaceView.parse({ viewId: "status", mode: "fullscreen" })).toEqual({
+      viewId: "status",
+      mode: "fullscreen",
+    });
+    expect(
+      pluginClientRequest.safeParse({ type: "plugin_apply", workspaceId: "lead" }).success,
+    ).toBe(false);
+    expect(
+      pluginClientRequest.safeParse({
+        type: "widget_action",
+        workspaceId: "w",
+        widgetId: "x",
+        nodeId: "a",
+        revision: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      pluginUi.safeParse({ kind: "ui", tree: { id: "root", type: "grid", children: [logs, logs] } })
+        .success,
+    ).toBe(false);
+    expect(
+      pluginUi.safeParse({ kind: "ui", tree: { id: "root", type: "html", html: "<p />" } }).success,
+    ).toBe(false);
+    expect(
+      pluginCompletions({
+        plugin: {
+          id: "demo",
+          version: "1",
+          commands: [{ id: "status", silentToAgent: true }],
+          views: [],
+          probes: [],
+        },
+      }),
+    ).toEqual([{ name: "status", description: "", argumentHint: "" }]);
+  });
+});

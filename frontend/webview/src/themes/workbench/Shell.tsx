@@ -1,3 +1,10 @@
+import {
+  PluginApprovals,
+  PluginProbes,
+  PluginWorkspace,
+  usePluginPresentation,
+  ViewToggle,
+} from "../../plugin/PluginView";
 import { useEffect, useRef, useState } from "react";
 import type { ThemeProps } from "../../appearance";
 import { routeHash, type Route } from "../../core/navigation";
@@ -43,6 +50,8 @@ export function Shell(props: ThemeProps) {
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [taskWorkspace, setTaskWorkspace] = useState<string | null>(null);
   const { activeWs, activeWsId, activeProject } = session;
+  const pluginState = activeWsId ? server.pluginStates?.[activeWsId] : undefined;
+  const plugin = usePluginPresentation(activeWs);
   const tasksOpen =
     taskWorkspace !== null &&
     taskWorkspace === activeWsId &&
@@ -509,14 +518,47 @@ export function Shell(props: ThemeProps) {
           onRenameProject={beginRename}
           onDeleteWorkspace={beginDelete}
         />
-        <main className="wb-stage">
-          <StageHeader {...props} tabs={tabs} tasksOpen={tasksOpen} onToggleTasks={toggleTasks} />
+        <main className="wb-stage" data-plugin-layout={activeWs?.view && plugin.mode}>
+          <StageHeader
+            {...props}
+            tabs={tabs}
+            tasksOpen={tasksOpen}
+            onToggleTasks={toggleTasks}
+            pluginTools={
+              !inspector.boardProject && (
+                <>
+                  <PluginProbes
+                    state={pluginState}
+                    send={server.sendPlugin}
+                    online={server.connected}
+                  />
+                  {activeWs?.view && (
+                    <ViewToggle chat={plugin.mode === "chat"} toggle={plugin.toggle} />
+                  )}
+                </>
+              )
+            }
+          />
           {inspector.boardProject ? (
             <BoardStage {...props} onRenameProject={beginRename} onCloseBoard={tabs.closeBoard} />
           ) : activeWs ? (
             <>
-              <StreamView {...props} />
-              <Composer {...props} />
+              <PluginApprovals
+                state={pluginState}
+                send={server.sendPlugin}
+                online={server.connected}
+              />
+              {plugin.mode !== "chat" && (
+                <PluginWorkspace
+                  state={pluginState}
+                  onChat={() => plugin.toggle(true)}
+                  messages={activeWs?.messages}
+                />
+              )}
+              <div className="wb-plugin-chat">
+                <StreamView {...props} />
+                <Composer {...props} />
+              </div>
             </>
           ) : (
             <StartStage {...props} />

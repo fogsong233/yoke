@@ -1,3 +1,4 @@
+import { PluginMessage } from "../../plugin/PluginView";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { copySelectionAsMarkdown, copyText } from "../../chat/clipboard";
 import { MdBlock, StreamingMdBlock } from "../../chat/markdown";
@@ -89,7 +90,11 @@ export const MessageTurn = memo(function MessageTurn({
   if (kind === "system") {
     return (
       <article id={`msg-${id}`} className={className}>
-        <SystemMessageContent content={message.content} />
+        {message.widget || id.startsWith("plugin:") || id.startsWith("plugin-preview:") ? (
+          <PluginMessage message={message} quote={actions.quote} />
+        ) : (
+          <SystemMessageContent content={message.content} />
+        )}
       </article>
     );
   }

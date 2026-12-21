@@ -1,0 +1,214 @@
+.plugin-workspace-view,
+.plugin-approvals,
+.plugin-widget,
+.plugin-message,
+.plugin-probes,
+.plugin-switch {
+  color: var(--ink, var(--wb-fg, inherit));
+}
+.plugin-workspace-view {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: clamp(12px, 3vw, 28px);
+  background: var(--pane, var(--wb-bg, transparent));
+}
+[data-plugin-layout="split"] > .plugin-workspace-view {
+  flex: 0 1 44%;
+  border-bottom: 1px solid var(--line, var(--wb-border, #8884));
+}
+[data-plugin-layout="fullscreen"] > :is(.ui-stretch, .input-area, .wb-plugin-chat) {
+  display: none;
+}
+.wb-plugin-chat {
+  display: contents;
+}
+.plugin-switch,
+.plugin-probes,
+.plugin-actions,
+.plugin-legend {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.plugin-switch,
+.plugin-probes {
+  flex-shrink: 0;
+}
+.plugin-switch button,
+.plugin-probe,
+.plugin-card button,
+.plugin-widget button,
+.plugin-widget select,
+.plugin-widget input:not([type="checkbox"]) {
+  color: inherit;
+  font: inherit;
+  background: var(--pane, var(--wb-input-bg, transparent));
+  border: 1px solid var(--line, var(--wb-border, #8885));
+  border-radius: 9px;
+  padding: 3px 9px;
+}
+.plugin-switch button[aria-pressed="true"],
+.plugin-actions button:last-child {
+  background: var(--sel, var(--wb-selection, #5278a636));
+}
+.plugin-probe {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 0.8em;
+}
+.plugin-probe span {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8a8a8a;
+}
+.plugin-probe[data-status="up"] span {
+  background: #479063;
+}
+.plugin-probe[data-status="down"] span {
+  background: #cf6464;
+}
+.plugin-approvals {
+  flex-shrink: 0;
+  padding: 4px 14px;
+  max-height: 38vh;
+  overflow: auto;
+}
+.plugin-card {
+  min-width: 0;
+  border: 1px solid var(--line, var(--wb-border, #8884));
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: var(--pane, var(--wb-bg, transparent));
+}
+.plugin-card p {
+  margin: 6px 0;
+}
+.plugin-card summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.plugin-card .plugin-actions {
+  justify-content: flex-end;
+  padding-top: 8px;
+}
+.plugin-hash {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.plugin-preview {
+  display: inline-block;
+  font-size: 0.8em;
+  margin-bottom: 8px;
+}
+.plugin-layout,
+.plugin-tabs {
+  display: flex;
+  gap: 10px;
+  flex-direction: column;
+  min-width: 0;
+}
+.plugin-widget h3 {
+  margin: 0;
+  font-size: 1.07em;
+}
+.plugin-widget .plugin-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.plugin-widget .plugin-grid {
+  display: grid;
+}
+.plugin-grid > h3 {
+  grid-column: 1 / -1;
+}
+.plugin-scroll {
+  max-height: 38vh;
+  overflow: auto;
+}
+.plugin-chart {
+  margin: 0;
+  min-width: min(100%, 180px);
+}
+.plugin-chart svg {
+  display: block;
+  width: 100%;
+  max-height: 250px;
+}
+.plugin-kv {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.plugin-kv dt {
+  opacity: 0.75;
+}
+.plugin-kv dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.plugin-table {
+  overflow: auto;
+}
+.plugin-table table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.plugin-table :is(td, th) {
+  padding: 4px 8px;
+  text-align: start;
+  border-bottom: 1px solid var(--line, #8884);
+}
+.plugin-diff,
+.plugin-logs {
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  font-family: var(--font-mono, monospace);
+  margin: 4px 0;
+  background: var(--soft, #8881);
+}
+.plugin-diff [data-line="add"] {
+  color: var(--success, #408259);
+}
+.plugin-diff [data-line="remove"] {
+  color: var(--danger, #bf5f60);
+}
+.plugin-form fieldset {
+  border: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.plugin-control {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.plugin-workspace-mark {
+  flex: none;
+}
+
+[data-plugin-layout="fullscreen"] .workspace-info-bar {
+  display: none;
+}
+.plugin-chat-embed {
+  display: grid;
+  gap: 8px;
+  padding: 8px 0;
+  justify-items: start;
+}
+.plugin-chat-embed article {
+  border-inline-start: 2px solid var(--line, #8884);
+  padding-inline-start: 10px;
+}

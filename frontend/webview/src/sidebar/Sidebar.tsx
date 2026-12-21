@@ -404,6 +404,15 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
                 <div className="task-name">
                   <span className="task-name-text">
                     <RoleTag link={ws.projectLink} name={isLead ? ws.name : undefined} />
+                    {ws.view && (
+                      <span
+                        className="plugin-workspace-mark"
+                        role="img"
+                        aria-label="Application workspace"
+                      >
+                        ▦
+                      </span>
+                    )}
                     <span className="clip" title={ws.name}>
                       {ws.name}
                     </span>

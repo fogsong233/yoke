@@ -358,6 +358,7 @@ internal class MainActivity : ComponentActivity() {
                                                             }
                                                             centerClient.sendMessage(ws.id, text, images = uploaded, quote = quote, deliveryMode = mode)
                                                         },
+                                                        onPluginRequest = centerClient::sendJson,
                                                         onForwardMessage = centerClient::forwardMessage,
                                                         onAddAgent = centerClient::addAgent,
                                                         onRemoveAgent = centerClient::removeAgent,

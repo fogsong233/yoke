@@ -83,6 +83,7 @@ export type McpServerSpec =
       readonly args?: readonly string[];
       readonly env?: Readonly<Record<string, string>>;
       readonly cwd?: string;
+      readonly inheritEnv?: boolean;
     }
   | {
       readonly transport: "http";

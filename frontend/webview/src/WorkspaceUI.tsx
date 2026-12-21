@@ -1,4 +1,11 @@
 import {
+  PluginApprovals,
+  PluginProbes,
+  PluginWorkspace,
+  usePluginPresentation,
+  ViewToggle,
+} from "./plugin/PluginView";
+import {
   useState,
   useRef,
   useEffect,
@@ -232,6 +239,8 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
     askAbout: draftAskAbout,
     askLead: draftAskLead,
   } = composer;
+  const pluginState = activeWsId ? server.pluginStates?.[activeWsId] : undefined;
+  const plugin = usePluginPresentation(activeWs);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
@@ -1091,7 +1100,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
 
         {(!docked || !collapsed) && <div className="resize-handle" onMouseDown={onResizeStart} />}
 
-        <div className="main-panel">
+        <div className="main-panel" data-plugin-layout={activeWs?.view && plugin.mode}>
           {activeWs ? (
             <>
               <div className="panel-header" ref={headerRef} inert={showingSent}>
@@ -1117,9 +1126,13 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                       {headerTitle(activeWs)}
                     </span>
                   )}
-                  {expressive ? !docked && headerRail : sessionButton}
+                  {activeWs.view && (
+                    <ViewToggle chat={plugin.mode === "chat"} toggle={plugin.toggle} />
+                  )}
+                  {plugin.mode === "chat" && (expressive ? !docked && headerRail : sessionButton)}
                 </div>
                 <div
+                  hidden={plugin.mode === "fullscreen"}
                   className="workspace-info-bar"
                   data-short-branch={
                     expressive && activeWs.git?.branch && activeWs.git.branch.length <= 10
@@ -1179,7 +1192,13 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                     </button>
                   ) : null}
                 </div>
-                {connected &&
+                <PluginProbes
+                  state={pluginState}
+                  send={server.sendPlugin}
+                  online={connected && !missingDevice}
+                />
+                {plugin.mode !== "fullscreen" &&
+                  connected &&
                   !missingDevice &&
                   device?.connected !== false &&
                   !isTaskWs &&
@@ -1218,6 +1237,18 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                 )}
               </div>
 
+              <PluginApprovals
+                state={pluginState}
+                send={server.sendPlugin}
+                online={connected && !missingDevice}
+              />
+              {plugin.mode !== "chat" && (
+                <PluginWorkspace
+                  state={pluginState}
+                  onChat={() => plugin.toggle(true)}
+                  messages={activeWs?.messages}
+                />
+              )}
               <div className="ui-stretch">
                 <div
                   className="messages"

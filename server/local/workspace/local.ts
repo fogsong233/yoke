@@ -1,3 +1,4 @@
+import { ProjectPlugins } from "../../core/project/plugins";
 import { initializeTask } from "../../core/workspace/tasks";
 import { type TaskModel } from "agent-team-wire/protocol/task";
 import { sessionEnvironment } from "agent-team-wire/environment";
@@ -96,6 +97,7 @@ export abstract class LocalWorkspaces {
   private archiveTimer: ReturnType<typeof setInterval> | null = null;
   protected git: GitScanner<Workspace>;
   protected projects: ProjectManager;
+  protected readonly plugins: ProjectPlugins;
   protected history: HistoryService;
   protected constructor(
     baseDir: string,
@@ -125,6 +127,15 @@ export abstract class LocalWorkspaces {
       (w) =>
         this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
     );
+    this.plugins = new ProjectPlugins(() => historyOf(this.baseDir).plugins(), {
+      host: (id) => this.hostRegistry.get(id),
+      project: (id) => this.projects.get(id),
+      workspace: (id) => this.workspaces.get(id),
+      load: (w) => this.ensureLoaded(w),
+      save: (w) => this.persistWorkspaceNow(w.id),
+      changed: (w) => this.broadcastUI({ type: "workspace_updated", workspace: this.listInfo(w) }),
+      emit: (body) => this.broadcastUI(body),
+    });
     this.projects = localProjects(baseDir, this.projectHost(), include);
   }
   hasLocalAgents(backend: "agy" | "qoder"): boolean {
@@ -634,6 +645,7 @@ export abstract class LocalWorkspaces {
     this.workspaces.delete(workspaceId);
     this.dormantHistories.delete(workspaceId);
     this.historyAccess.delete(workspaceId);
+    this.plugins.forgetWorkspace(workspaceId);
     deleteWorkspaceState(this.baseDir, workspaceId);
     this.history.changed();
     this.persistIndex();
@@ -982,6 +994,7 @@ export abstract class LocalWorkspaces {
       } else if (workspace.isArchived) workspace.unloadMessages();
       else if (!workspace.messagesLoaded) this.startupUnreadable.add(workspace.id);
       this.workspaces.set(workspace.id, workspace);
+      this.plugins.restore(workspace);
       // Turns the stop cut short are written (and searchable) right away.
       if (workspace.hasChanges()) this.persistWorkspaceNow(workspace.id);
       this.projects.installTools(workspace);
@@ -1121,6 +1134,7 @@ export abstract class LocalWorkspaces {
 
   private projectHost(): ProjectHost {
     return {
+      plugins: this.plugins,
       workspaces: () => this.workspaces.values(),
       workspace: (id) => this.workspaces.get(id),
       createTask: (name, id, selection, link) => this.makeWorkspace(name, "", id, link, selection),

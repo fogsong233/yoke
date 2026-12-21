@@ -1,3 +1,4 @@
+import { workspaceView, type Widget, type WorkspaceView } from "agent-team-wire/protocol/plugin";
 import { taskConfig } from "agent-team-wire/protocol/task";
 import type {
   BackgroundTask,
@@ -70,6 +71,7 @@ export interface Message {
   // "summary" when the events carry only chips/counts (history pages); the
   // full events arrive via load_message_details.
   detail?: "summary";
+  widget?: Widget;
 }
 
 export interface AgentInfo {
@@ -163,6 +165,7 @@ export interface WorkspaceInfo {
   archivedAt: number | null;
   task?: true;
   projectLink?: ProjectLink;
+  view?: WorkspaceView;
   // A worker stopped on the user (project/manager.ts awaitsUser); the server
   // adds it to the list it sends.
   awaitsUser?: boolean;
@@ -186,6 +189,7 @@ export interface WorkspaceState {
   archivedAt?: number | null;
   task?: true;
   projectLink?: ProjectLink;
+  view?: WorkspaceView;
   unread?: number;
 }
 
@@ -377,6 +381,7 @@ export class Workspace {
   archivedAt: number | null = null;
   task?: true;
   projectLink?: ProjectLink;
+  view?: WorkspaceView;
   // Messages since a client last showed it (WorkspaceInfo.unread).
   unseen = 0;
   // False once the history has been unloaded. Every
@@ -592,6 +597,19 @@ export class Workspace {
       delete message.steering;
       this.changed.add(message.id);
     }
+  }
+
+  addPluginMessage(id: string, content: string, widget?: Widget): void {
+    if (this.messages.some((message) => message.id === id)) return;
+    this.pushMessage({
+      id,
+      kind: "system",
+      agentId: null,
+      content,
+      timestamp: Date.now(),
+      status: "done",
+      ...(widget && { widget }),
+    });
   }
 
   private pushSystemMessage(content: string): void {
@@ -2077,6 +2095,7 @@ export class Workspace {
       lastMessageAt: this.lastActivityAt,
       archivedAt: this.archivedAt,
       ...(this.projectLink && { projectLink: this.projectLink }),
+      ...(this.view && { view: this.view }),
       unread: this.unseen,
     };
   }
@@ -2117,6 +2136,7 @@ export class Workspace {
       lastActivityAt: this.lastActivityAt,
       archivedAt: this.archivedAt,
       ...(this.projectLink && { projectLink: this.projectLink }),
+      ...(this.view && { view: this.view }),
       ...(this.unseen && { unread: this.unseen }),
     };
   }
@@ -2143,6 +2163,7 @@ export class Workspace {
     ws.createdAt = state.createdAt;
     ws.archivedAt = state.archivedAt ?? null;
     ws.projectLink = state.projectLink;
+    ws.view = workspaceView.safeParse(state.view).data;
     ws.unseen = state.unread ?? 0;
     // An unloaded history stays on disk. A save must never replace it
     // with the empty array used until it is loaded.

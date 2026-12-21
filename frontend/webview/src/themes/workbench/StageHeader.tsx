@@ -13,8 +13,14 @@ export function StageHeader({
   tabs,
   tasksOpen,
   onToggleTasks,
+  pluginTools,
   ...props
-}: ThemeProps & { tabs: EditorTabsModel; tasksOpen: boolean; onToggleTasks: () => void }) {
+}: ThemeProps & {
+  tabs: EditorTabsModel;
+  tasksOpen: boolean;
+  onToggleTasks: () => void;
+  pluginTools?: React.ReactNode;
+}) {
   const { controllers, nav, server } = props;
   const { session, inspector, tree, notify } = controllers;
   const ws = session.activeWs;
@@ -39,6 +45,7 @@ export function StageHeader({
           <EditorTabs tabs={tabs} connected={server.connected} hosts={server.hosts} />
           {ws && (
             <div className="wb-editor-actions">
+              {pluginTools}
               {git?.branch && (
                 <button
                   type="button"

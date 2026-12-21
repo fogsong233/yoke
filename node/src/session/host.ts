@@ -1,3 +1,6 @@
+import type { PluginNodeRequest, PluginScope } from "agent-team-wire/protocol/plugin";
+import { Plugins } from "../plugins/runtime";
+import { containsSecrets } from "../plugins/snapshot";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, lstatSync, chmodSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
@@ -6,7 +9,7 @@ import type { Host, HostInfo, HostSessionHandle } from "agent-team-wire/protocol
 import type { ModelOption } from "agent-team-wire/presets";
 import { ClaudeSession } from "./claude";
 import type { SessionConfig, SessionState } from "agent-team-wire/protocol/session";
-import { selectProxy, type ProxyOptions } from "yoke";
+import { bridgeMcpServers, selectProxy, type McpBridge, type ProxyOptions } from "yoke";
 import type { DriverLaunchOptions } from "yoke";
 import { CodexSession } from "./codex";
 import { CursorSession } from "./cursor";
@@ -44,6 +47,8 @@ export class LocalHost implements Host {
   readonly type = "local" as const;
   readonly connected = true;
   private sessions = new Map<string, LocalSession>();
+  private pluginBridges = new Map<string, McpBridge>();
+  readonly plugins?: Plugins;
 
   constructor(
     private readonly restrictDirectory: (dir: string) => void,
@@ -54,12 +59,14 @@ export class LocalHost implements Host {
     private readonly models?: () => readonly ModelOption[],
     private readonly proxyOptions?: () => ProxyOptions | undefined,
   ) {
+    this.plugins = base ? new Plugins(base) : undefined;
     this.id = id;
     this.label = label;
   }
 
   getInfo(): HostInfo {
     return {
+      ...(this.plugins && { plugins: 1 as const }),
       id: this.id,
       label: this.label,
       type: this.type,
@@ -68,6 +75,17 @@ export class LocalHost implements Host {
       ...(this.shares && { shares: this.shares() }),
       ...(this.models && { models: [...this.models()] }),
     };
+  }
+
+  pluginRequest(scope: PluginScope, request: PluginNodeRequest) {
+    if (!this.plugins) throw Error("Project plugins unavailable");
+    return this.plugins.request(scope, request);
+  }
+
+  closePlugins() {
+    for (const bridge of this.pluginBridges.values()) void bridge.close();
+    this.pluginBridges.clear();
+    this.plugins?.close();
   }
 
   createSession(agentId: string, config: SessionConfig): HostSessionHandle {
@@ -92,6 +110,60 @@ export class LocalHost implements Host {
     if (proxy !== undefined || runtimeEnv) {
       const launch = { proxy, runtimeEnv };
       session.setLaunch(launch);
+    }
+    if (this.plugins && !config.task) {
+      const plugins = this.plugins;
+      let scope: PluginScope | undefined;
+      let hash: string | undefined;
+      const send = session.send.bind(session);
+      session.setPluginScope = (next) => {
+        scope = next;
+        if (scope) {
+          try {
+            plugins.project(scope);
+          } catch {
+            // A damaged plugin state cannot prevent an ordinary session from starting.
+          }
+        }
+      };
+      session.send = async (message, images) => {
+        const mcp = (() => {
+          try {
+            return scope ? plugins.project(scope).mcp() : undefined;
+          } catch {
+            return undefined;
+          }
+        })();
+        const identity = mcp?.hash && scope && scope.projectId + ":" + mcp.hash;
+        if (identity !== hash) {
+          const next =
+            mcp && identity
+              ? await bridgeMcpServers(
+                  mcp.servers,
+                  config.backend === "codex" || config.backend === "agy" ? ["stdio"] : ["http"],
+                  {
+                    filterReply: (reply) => {
+                      if (containsSecrets(JSON.stringify(reply) ?? ""))
+                        throw Error("MCP output contains an environment secret");
+                      return reply;
+                    },
+                  },
+                )
+              : undefined;
+          if (this.sessions.get(id) !== session) {
+            await next?.close();
+            throw Error("Session closed");
+          }
+          const old = this.pluginBridges.get(id);
+          if (next) this.pluginBridges.set(id, next);
+          else this.pluginBridges.delete(id);
+          const launch = { proxy, runtimeEnv, mcpServers: next?.servers };
+          session.setLaunch(launch);
+          hash = identity;
+          await old?.close();
+        }
+        return send(message, images);
+      };
     }
     this.sessions.set(id, session);
     session.setIdleReapMs?.(this.idleReapMs);
@@ -120,6 +192,8 @@ export class LocalHost implements Host {
       s.setIdleReapMs?.(0);
       s.abort();
       this.sessions.delete(agentId);
+      void this.pluginBridges.get(agentId)?.close();
+      this.pluginBridges.delete(agentId);
     }
   }
 

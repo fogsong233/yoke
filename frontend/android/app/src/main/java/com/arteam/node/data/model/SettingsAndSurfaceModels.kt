@@ -189,6 +189,8 @@ internal data class CenterUiState(
     val surfaceGeometryEpoch: Long = 0L,
     val surfaceOverlays: List<SurfaceOverlayItem> = emptyList(),
     val surfaceError: String? = null,
+    val projectPlugins: Boolean = false,
+    val pluginStates: Map<String, PluginWorkspaceState> = emptyMap(),
 ) {
     fun workspaceById(id: String?): WorkspaceInfo? = id?.let { target -> workspaces.firstOrNull { it.id == target } }
     fun projectById(id: String?): ProjectInfo? = id?.let { target -> projects.firstOrNull { it.id == target } }

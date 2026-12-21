@@ -1,0 +1,377 @@
+import { createHash, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import TOML from "@iarna/toml";
+import {
+  pluginManifest,
+  pluginUi,
+  walkUi,
+  type PluginApproval,
+  type PluginManifest,
+  type PluginScope,
+  type PluginUi,
+} from "agent-team-wire/protocol/plugin";
+
+export const packageDirs = ["scripts", "mcp", "widgets"] as const;
+const maxFile = 512 * 1024;
+const maxPackage = 4 * 1024 * 1024;
+const maxFiles = 384;
+const at = ".agent-team";
+export type Draft = Record<string, string | null>;
+export type Package = {
+  manifest: PluginManifest;
+  files: Record<string, string>;
+};
+export type Snapshot = { plugin?: Package; hash: string };
+export function hash(value: string | Buffer) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) => {
+    if (entry === null || Array.isArray(entry) || typeof entry !== "object") return entry;
+    const object = entry as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(object)
+        .sort()
+        .map((k) => [k, object[k]]),
+    );
+  });
+}
+
+export function digest(plugin?: Package) {
+  return hash(canonical(plugin ?? null));
+}
+export function assetPath(value: string) {
+  const parts = value.split("/");
+  if (
+    parts.some(
+      (part) =>
+        !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) ||
+        part.endsWith(".") ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part),
+    )
+  ) {
+    throw Error("Invalid plugin path: " + value);
+  }
+  return value;
+}
+
+export function ordinaryPath(root: string, relative: string) {
+  let target = root;
+  for (const part of relative.split("/")) {
+    target = path.join(target, part);
+    if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw Error("Plugin paths cannot use symbolic links: " + relative);
+    }
+  }
+  return target;
+}
+
+export function stagePath(root: string, input: string) {
+  if (!input.startsWith(at + "/")) throw Error("Stage paths must be inside .agent-team/");
+  const relative = assetPath(input.slice(at.length + 1));
+  ordinaryPath(root, input);
+  if (relative !== "plugin.toml" && !packageDirs.some((dir) => relative.startsWith(dir + "/"))) {
+    throw Error("Stage paths must belong to the plugin manifest or its assets");
+  }
+  return relative;
+}
+
+function boundedFile(file: string) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isFile() || stat.size > maxFile)
+    throw Error("Invalid or oversized plugin file: " + path.basename(file));
+  const bytes = fs.readFileSync(file);
+  if (bytes.length > maxFile) throw Error("Oversized plugin file: " + path.basename(file));
+  return bytes;
+}
+
+function readToml(input: Buffer | string, filename: string): unknown {
+  try {
+    return TOML.parse(input.toString());
+  } catch {
+    throw Error("Invalid TOML in " + filename);
+  }
+}
+
+function collect(root: string, draft?: Draft): Record<string, string> {
+  const files = new Map<string, string>();
+  const put = (relative: string, bytes: Buffer) => files.set(relative, bytes.toString("base64"));
+  const visit = (relative: string) => {
+    const target = ordinaryPath(root, relative);
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(target)) visit(assetPath(relative + "/" + name));
+    } else {
+      if (files.size >= maxFiles) throw Error("Too many plugin files");
+      put(relative, boundedFile(target)!);
+    }
+  };
+  const manifest = boundedFile(ordinaryPath(root, "plugin.toml"));
+  if (manifest) put("plugin.toml", manifest);
+  for (const dir of packageDirs) visit(dir);
+  if (draft)
+    for (const [relative, content] of Object.entries(draft)) {
+      if (content === null) files.delete(relative);
+      else put(relative, Buffer.from(content));
+    }
+  const unique = new Set([...files.keys()].map((name) => name.toLowerCase()));
+  if (unique.size !== files.size) throw Error("Plugin files differ only by letter case");
+  if (
+    files.size > maxFiles ||
+    [...files.values()].reduce((size, value) => size + value.length, 0) > (maxPackage * 4) / 3
+  ) {
+    throw Error("Plugin package exceeds its file limit");
+  }
+  return Object.fromEntries(files);
+}
+
+function decode(files: Record<string, string>, file: string) {
+  const value = files[file];
+  if (typeof value !== "string" || !Object.hasOwn(files, file))
+    throw Error("Missing plugin file: " + file);
+  return Buffer.from(value, "base64");
+}
+
+export function readWidget(pkg: Package, filename: string): PluginUi {
+  try {
+    return pluginUi.parse(JSON.parse(decode(pkg.files, filename).toString()));
+  } catch {
+    throw Error("Invalid native widget: " + filename);
+  }
+}
+
+export function referenceNames() {
+  return [
+    ...new Set(
+      (process.env.ARTEAM_PLUGIN_ENV_ALLOWLIST ?? "")
+        .split(/[,\s]+/)
+        .filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)),
+    ),
+  ].sort();
+}
+
+const prohibitedEnv =
+  /^(NODE_|LD_|DYLD_|BUN_|DENO_|PATH$|SYSTEMROOT$|SYSTEMDRIVE$|COMSPEC$|ELECTRON_|UV_|ARTEAM_)/i;
+export function pluginEnv(refs: NonNullable<PluginManifest["env_refs"]>): Record<string, string> {
+  const names = referenceNames();
+  return Object.fromEntries(
+    Object.entries(refs).flatMap(([alias, name]) => {
+      if (prohibitedEnv.test(alias) || !names.includes(name))
+        throw Error("Environment reference unavailable: " + alias);
+      const value = process.env[name];
+      return value === undefined ? [] : [[alias, value]];
+    }),
+  );
+}
+
+export function containsSecrets(
+  text: string,
+  secrets = referenceNames().map((name) => process.env[name]),
+) {
+  return secrets.some(
+    (secret) =>
+      secret && (text.includes(secret) || text.includes(JSON.stringify(secret).slice(1, -1))),
+  );
+}
+
+function assertSafeOutput(value: unknown) {
+  if (containsSecrets(JSON.stringify(value)))
+    throw Error("Plugin content contains an environment secret");
+}
+
+function uniqueIds(entries: readonly string[]) {
+  if (new Set(entries).size !== entries.length) throw Error("Duplicate plugin entry ID");
+}
+
+export function checkWidget(pkg: Package, ui: PluginUi, allowChat: boolean) {
+  walkUi(ui.tree, (node) => {
+    if (node.type === "chat_embed" && !allowChat)
+      throw Error("chat_embed is available in a workspace view");
+    if ("action" in node && !pkg.manifest.actions?.some((entry) => entry.id === node.action)) {
+      throw Error("Unknown widget action: " + node.action);
+    }
+  });
+  assertSafeOutput(ui);
+}
+
+function checkPackage(pkg: Package) {
+  const { manifest: m } = pkg;
+  for (const entries of [m.commands, m.actions, m.views, m.probes])
+    uniqueIds(entries?.map(({ id }) => id) ?? []);
+  uniqueIds(m.mcp?.map(({ name }) => name) ?? []);
+  pluginEnv(m.env_refs ?? {});
+  assertSafeOutput(m);
+  for (const [name, bytes] of Object.entries(pkg.files)) {
+    const body = Buffer.from(bytes, "base64");
+    if (containsSecrets(body.toString())) {
+      throw Error("Plugin file contains an environment secret: " + name);
+    }
+    if (name.endsWith(".mjs")) {
+      const checked = spawnSync(process.execPath, ["--input-type=module", "--check"], {
+        input: body,
+        timeout: 3000,
+        windowsHide: true,
+        stdio: ["pipe", "ignore", "ignore"],
+        env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
+      });
+      if (checked.status !== 0) throw Error("Invalid JavaScript: " + name);
+    }
+  }
+  for (const item of [
+    ...(m.commands ?? []),
+    ...(m.views ?? []),
+    ...(m.actions ?? []),
+    ...(m.probes ?? []),
+    ...(m.mcp ?? []),
+  ]) {
+    if ("run" in item && item.run) {
+      const file = assetPath(item.run.script);
+      if (
+        (!file.startsWith("scripts/") && !("name" in item && file.startsWith("mcp/"))) ||
+        !file.endsWith(".mjs")
+      ) {
+        throw Error("Plugin entry points must be .mjs files under scripts/ or mcp/");
+      }
+      decode(pkg.files, file);
+    }
+    if ("widget" in item && item.widget) {
+      const file = assetPath(item.widget);
+      if (!file.startsWith("widgets/")) throw Error("Views must reference a file under widgets/");
+      checkWidget(pkg, readWidget(pkg, file), true);
+    }
+    if ("ui" in item && item.ui) checkWidget(pkg, item.ui, true);
+    if ("content" in item && item.content?.ui) checkWidget(pkg, item.content.ui, false);
+    if ("type" in item && item.type === "http") {
+      const url = new URL(item.url);
+      if (url.username || url.password) throw Error("Probe URLs cannot carry credentials");
+    }
+  }
+}
+
+export function loadSnapshot(scope: PluginScope, draft: Draft): Snapshot {
+  const root = fs.realpathSync(scope.root);
+  for (const file of Object.keys(draft)) stagePath(root, at + "/" + file);
+  const files = collect(ordinaryPath(root, at), draft);
+  const plugin =
+    typeof files["plugin.toml"] === "string"
+      ? {
+          manifest: pluginManifest.parse(readToml(decode(files, "plugin.toml"), "plugin.toml")),
+          files,
+        }
+      : undefined;
+  if (plugin) checkPackage(plugin);
+  return { plugin, hash: digest(plugin) };
+}
+function confirmations(pkg: Package) {
+  const result = new Set(
+    (pkg.manifest.actions ?? []).filter((a) => a.confirm).map((a) => "action:" + a.id),
+  );
+  const add = (key: string, ui: PluginUi | undefined) => {
+    if (ui)
+      walkUi(ui.tree, (n) => {
+        if ("confirm" in n && n.confirm) result.add(key + ":" + n.id + ":" + n.action);
+      });
+  };
+  for (const v of pkg.manifest.views ?? []) add("view:" + v.id, v.ui);
+  for (const c of pkg.manifest.commands ?? []) add("command:" + c.id, c.content?.ui);
+  return result;
+}
+
+function displayFiles(snapshot?: Snapshot) {
+  return new Map(
+    Object.entries(snapshot?.plugin?.files ?? {}).map(([name, bytes]) => [
+      name,
+      Buffer.from(bytes, "base64"),
+    ]),
+  );
+}
+
+export function compareSnapshots(before: Snapshot | undefined, after: Snapshot) {
+  const reasons = new Set<string>();
+  const a = before?.plugin;
+  const b = after.plugin;
+  if (a || b) {
+    for (const key of ["mcp", "triggers", "roles"] as const) {
+      if (canonical(a?.manifest[key] ?? null) !== canonical(b?.manifest[key] ?? null))
+        reasons.add(key + " declarations changed");
+    }
+    if (canonical(a?.manifest.env_refs ?? {}) !== canonical(b?.manifest.env_refs ?? {}))
+      reasons.add("Environment references changed");
+    if (canonical(a?.manifest.config ?? {}) !== canonical(b?.manifest.config ?? {}))
+      reasons.add("Plugin configuration changed");
+    const execution = (p?: Package) => ({
+      commands: (p?.manifest.commands ?? [])
+        .filter((c) => c.run)
+        .map(({ id, run }) => ({ id, run })),
+      views: (p?.manifest.views ?? []).filter((v) => v.run).map(({ id, run }) => ({ id, run })),
+      forwarding: (p?.manifest.commands ?? [])
+        .filter((c) => c.silent_to_agent === false)
+        .map((c) => c.id),
+      actions: (p?.manifest.actions ?? []).map(({ id, run }) => ({ id, run })),
+      probes: p?.manifest.probes ?? [],
+    });
+    if (canonical(execution(a)) !== canonical(execution(b)))
+      reasons.add("Execution or service probe configuration changed");
+    if (a && (!b || [...confirmations(a)].some((value) => !confirmations(b).has(value)))) {
+      reasons.add("A confirmation was removed");
+    }
+  }
+  const x = displayFiles(before);
+  const y = displayFiles(after);
+  const files: PluginApproval["files"] = [];
+  let remaining = 160_000;
+  for (const key of [...new Set([...x.keys(), ...y.keys()])].sort()) {
+    const a = x.get(key);
+    const b = y.get(key);
+    if (a && b?.equals(a)) continue;
+    if (/^(scripts|mcp|widgets)\//.test(key)) reasons.add("Executable or widget assets changed");
+    const preview = (bytes?: Buffer) =>
+      bytes?.length && bytes.length <= 7000 && !bytes.includes(0) ? bytes.toString() : "";
+    const removed = preview(a);
+    const added = preview(b);
+    const diff =
+      (removed
+        ? removed
+            .split(/\r?\n/)
+            .map((line) => "- " + line)
+            .join("\n") + "\n"
+        : "") +
+      (added
+        ? added
+            .split(/\r?\n/)
+            .map((line) => "+ " + line)
+            .join("\n")
+        : "");
+    const visible = diff && diff.length <= remaining && !containsSecrets(diff);
+    if (visible) remaining -= diff.length;
+    files.push({ path: key, before: a && hash(a), after: b && hash(b), ...(visible && { diff }) });
+  }
+  if (files.length > 512) throw Error("Too many files in one plugin change");
+  return {
+    reasons: [...reasons],
+    files,
+    risk: reasons.size ? ("approval_required" as const) : ("auto" as const),
+  };
+}
+
+export function writeAtomic(file: string, data: string | Buffer) {
+  const tmp = file + "." + randomUUID() + ".tmp";
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  try {
+    const fd = fs.openSync(tmp, "wx", 0o600);
+    try {
+      fs.writeFileSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}

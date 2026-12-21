@@ -133,6 +133,7 @@ internal data class WorkspaceInfo(
     val hasMore: Boolean = false,
     val messagesLoaded: Boolean = false,
     val loadingOlder: Boolean = false,
+    val view: WorkspaceView? = null,
 ) {
     val isArchived: Boolean get() = archivedAt != null && archivedAt > 0L
     val isBusy: Boolean get() = agents.any { it.busy || it.state == RunState.WORKING }
@@ -158,6 +159,7 @@ internal data class WorkspaceInfo(
                 lastMessageAt = obj.optLongOrNull("lastMessageAt"),
                 archivedAt = obj.optLongOrNull("archivedAt"),
                 projectLink = ProjectLink.parse(obj.optJSONObject("projectLink")),
+                view = WorkspaceView.parse(obj.optJSONObject("view")),
                 awaitsUser = obj.optBoolean("awaitsUser", false),
                 task = obj.optBoolean("task", false),
                 unread = obj.optInt("unread", 0),

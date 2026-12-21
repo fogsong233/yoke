@@ -34,6 +34,8 @@ import org.json.JSONObject
 import com.arteam.node.data.model.AgentInfo
 import com.arteam.node.data.model.AgentPreset
 import com.arteam.node.data.auth.CenterCookieJar
+import com.arteam.node.data.model.PluginWorkspaceState
+import com.arteam.node.data.model.applyPluginPatch
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.data.model.ChatMessage
 import com.arteam.node.data.model.CommandInfo
@@ -459,6 +461,7 @@ internal class CenterClient(
                     }
                     cur.copy(
                         initialized = true,
+                        projectPlugins = cfg.optJSONObject("capabilities")?.optBoolean("projectPlugins") == true,
                         taskSearch = null,
                         initCount = cur.initCount + 1,
                         authRequired = false,
@@ -480,6 +483,21 @@ internal class CenterClient(
                     loadMessages(resyncWsId)
                 }
             }
+            "plugin_state" -> {
+                val plugin = PluginWorkspaceState.parse(msg) ?: return
+                mutableState.update { cur ->
+                    cur.copy(pluginStates = cur.pluginStates + (plugin.workspaceId to plugin))
+                }
+            }
+            "plugin_changed" -> {
+                val w = mutableState.value.workspaceById(activeWorkspaceId) ?: return
+                val changedWorkspace = msg.optStringOrNull("workspaceId")
+                val changedProject = msg.optStringOrNull("projectId")
+                if (changedWorkspace == w.id || (changedProject != null && changedProject == w.projectLink?.projectId)) {
+                    sendJson(JSONObject().put("type", "plugin_state").put("workspaceId", w.id))
+                }
+            }
+            "widget_patch" -> mutableState.update { applyPluginPatch(it, msg) }
             "workspace_updated" -> {
                 val info = WorkspaceInfo.parse(msg.optJSONObject("workspace")) ?: return
                 mutableState.update { cur ->

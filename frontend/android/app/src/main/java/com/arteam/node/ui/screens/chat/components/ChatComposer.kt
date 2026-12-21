@@ -236,7 +236,8 @@ internal fun ChatComposer(
                 }
             }
             if (forceExpanded || reveal > 0f) {
-                val commands = state.hostById(workspace.hostId)?.commands.orEmpty().ifEmpty { state.commands }
+                val commands = state.pluginStates[workspace.id]?.commands.orEmpty() +
+                    state.hostById(workspace.hostId)?.commands.orEmpty().ifEmpty { state.commands }
                 val showSlash = draft.startsWith("/") && draft.none { it.isWhitespace() } && commands.isNotEmpty()
                 val mention = draft.substringAfterLast('@', "")
                 val at = draft.lastIndexOf('@')

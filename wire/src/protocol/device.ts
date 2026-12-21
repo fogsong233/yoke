@@ -88,6 +88,7 @@ export const modelOption = z.object({
     .optional(),
 });
 export type DeviceSettings = {
+  plugins?: 1;
   taskChat?: true;
   codexOnly?: true;
   pdfImages?: true;
