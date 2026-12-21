@@ -1,3 +1,4 @@
+import type { Widget } from "agent-team-wire/protocol/plugin";
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import {
   Workspace,
@@ -403,6 +404,16 @@ export class Store {
       result.set(id, w);
     }
     return result;
+  }
+
+  patchPluginMessage(id: string, key: string, widget: Widget) {
+    const item = this.find(id, key);
+    if (!item?.message.widget || item.message.widget.id !== widget.id)
+      throw Error("Widget card unavailable");
+    this.state.storage.transactionSync(() =>
+      this.write(id, item.position, JSON.stringify({ ...item.message, widget })),
+    );
+    this.checkCapacity();
   }
 
   private write(id: string, position: number, value: string) {

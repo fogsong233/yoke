@@ -1,3 +1,4 @@
+import { pluginNodeEnvelope, pluginScope } from "agent-team-wire/protocol/plugin";
 import { PdfJobs } from "./pdf-jobs";
 import { binding } from "agent-team-wire/protocol/task-search";
 import fs from "node:fs";
@@ -242,6 +243,7 @@ export class ExecutionNode {
       {
         ...(this.pdf.program && { pdfImages: true }),
         taskChat: this.host.getInfo().taskChat ? true : undefined,
+        plugins: this.host.getInfo().plugins,
         peerPool: 1,
         shares: this.shares.list(),
         library: this.source?.id,
@@ -303,6 +305,7 @@ export class ExecutionNode {
     this.channel.close();
     this.ws?.terminate();
     this.disposeSessions();
+    this.host.closePlugins?.();
     this.source?.close();
     this.browser.close();
     this.modelDiscovery.close();
@@ -357,6 +360,16 @@ export class ExecutionNode {
       commit: string;
     };
     switch (method) {
+      case "plugin_rpc": {
+        const { scope, request } = pluginNodeEnvelope.parse(data);
+        if (!this.host.pluginRequest) throw Error("Project plugins unavailable");
+        return this.host.pluginRequest(scope, request);
+      }
+      case "plugin_scope": {
+        const { scope } = z.object({ scope: pluginScope.optional() }).parse(data);
+        this.sessions.get(id)?.s.setPluginScope?.(scope);
+        return;
+      }
       case "subscribe_library":
         if (!this.source || this.source.id !== id) throw Error("Unknown library");
         this.subscribed = true;

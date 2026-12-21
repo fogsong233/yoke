@@ -1,3 +1,4 @@
+import type { PluginNodeRequest, PluginScope } from "./plugin";
 import type {
   BackgroundTask,
   CommandInfo,
@@ -68,6 +69,7 @@ export interface HostSessionHandle {
   // its prompt for the workspace to send, under `banner` if it names one.
   readonly wakeDue?: boolean;
   takeWake?(): { prompt: string; reason: string; banner?: string } | null;
+  setPluginScope?(scope?: PluginScope): void;
   setPanelTools?(tools: PanelToolset | null): void;
   stopTask?(taskId: string): Promise<void>;
   simulateRateLimit?(info: { rateLimitType?: string; resetsAt?: number }): void;
@@ -78,6 +80,7 @@ export interface HostSessionHandle {
 }
 
 export interface HostInfo {
+  plugins?: 1;
   taskChat?: boolean;
   codexOnly?: boolean;
   shares?: import("./shares").ShareInfo[];
@@ -94,6 +97,8 @@ export interface Host {
   readonly type: "local" | "remote";
   readonly connected: boolean;
   getInfo(): HostInfo;
+  pluginRequest?(scope: PluginScope, request: PluginNodeRequest): Promise<unknown>;
+  closePlugins?(): void;
   createSession(
     agentId: string,
     config: SessionConfig,

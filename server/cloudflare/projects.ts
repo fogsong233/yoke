@@ -1,3 +1,4 @@
+import type { ProjectPlugins } from "../core/project/plugins";
 import { initializeTask } from "../core/workspace/tasks";
 import { type TaskModel } from "agent-team-wire/protocol/task";
 import { randomUUID } from "node:crypto";
@@ -56,6 +57,7 @@ export class Projects {
     private remove: (id: string) => void,
     private emit: Emit,
     history: ProjectHost["history"],
+    plugins?: ProjectPlugins,
   ) {
     this.data = new ProjectData(store);
     // A retired device is offline. Undefined would select the manager's local Git and filesystem paths.
@@ -72,6 +74,7 @@ export class Projects {
       }
     }
     this.manager = new HostedManager(this.data, {
+      plugins,
       workspace: (id) => workspaces.get(id),
       workspaces: () => workspaces.values(),
       createTask: (name, device, selection, link) => this.create(name, "", link, device, selection),

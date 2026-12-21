@@ -1,3 +1,4 @@
+import { PluginStore } from "../../core/project/plugins";
 import { prepareDatabase, makePrivate } from "../platform/private-files";
 import { createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -38,6 +39,13 @@ export class HistoryDb {
       );
       create index if not exists messages_order on messages (session, seq);
     `);
+  }
+
+  private pluginData?: PluginStore;
+  plugins() {
+    return (this.pluginData ??= new PluginStore((query, ...params) =>
+      this.db.prepare(query).all(...params),
+    ));
   }
 
   private receipts?: SendReceipts;

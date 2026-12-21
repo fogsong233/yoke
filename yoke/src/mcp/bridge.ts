@@ -14,6 +14,7 @@ export interface McpBridge {
 export interface McpBridgeOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  readonly filterReply?: (reply: unknown) => unknown;
 }
 
 function linkedSignal(signal: AbortSignal, lifetime: AbortSignal, timeoutMs: number) {
@@ -107,7 +108,15 @@ export async function bridgeMcpServers(
     const endpoint = createEndpoint(name, source);
     const route: McpRoute = {
       secret: token(),
-      call: listener(endpoint, signal, timeout),
+      call: async (message, connection) => {
+        const invoke = listener(endpoint, signal, timeout);
+        if (!options.filterReply) return invoke(message, connection);
+        try {
+          return options.filterReply(await invoke(message, connection));
+        } catch {
+          throw Error("MCP request failed");
+        }
+      },
       pending: new Map(),
     };
     return { name, source, transport, endpoint, route };

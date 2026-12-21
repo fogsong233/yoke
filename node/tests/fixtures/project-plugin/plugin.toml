@@ -1,0 +1,23 @@
+
+id = "demo"
+version = "1"
+title = "Operations"
+
+[[commands]]
+id = "status"
+description = "Show service health"
+run = { script = "scripts/status.mjs" }
+
+[[views]]
+id = "cockpit"
+title = "Operations"
+widget = "widgets/cockpit.json"
+
+[[actions]]
+id = "increment"
+run = { script = "scripts/increment.mjs" }
+confirm = "Increment the counter?"
+
+[[mcp]]
+name = "operations"
+run = { script = "mcp/operations.mjs" }

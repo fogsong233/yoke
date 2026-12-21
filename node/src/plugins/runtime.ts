@@ -1,0 +1,555 @@
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { McpServerSpec } from "yoke";
+import { z } from "zod";
+import {
+  isPluginTool,
+  patchWidget,
+  pluginActionResult,
+  pluginCommandText,
+  pluginControlResult,
+  pluginManifest,
+  pluginNodeRequest,
+  pluginOutput,
+  pluginTools,
+  pluginUi,
+  uiComponentTypes,
+  walkUi,
+  type PluginApproval,
+  type PluginControlResult,
+  type PluginNodeRequest,
+  type PluginScope,
+  type PluginSummary,
+  type UiNode,
+  type Widget,
+  type WorkspaceView,
+} from "agent-team-wire/protocol/plugin";
+import {
+  canonical,
+  checkWidget,
+  compareSnapshots,
+  containsSecrets,
+  digest,
+  hash,
+  loadSnapshot,
+  readWidget,
+  referenceNames,
+  stagePath,
+  type Draft,
+  type Package,
+  type Snapshot,
+  writeAtomic,
+} from "./snapshot";
+import { materialize, runScript, serverSpec, testProbe } from "./runner";
+
+type Pending = { card: PluginApproval; candidate: Snapshot };
+type Stored = {
+  active?: Snapshot;
+  previous?: Snapshot;
+  draft: Draft;
+  pending?: Pending;
+  decision?: PluginApproval;
+};
+type Probe = NonNullable<NonNullable<PluginSummary["plugin"]>["probes"]>[number];
+const empty = () => ({ draft: {} });
+
+function errorMessage(error: unknown) {
+  const message =
+    error instanceof z.ZodError
+      ? error.issues.map((i) => i.path.join(".") + " " + i.message).join("\n")
+      : error instanceof Error
+        ? error.message
+        : "Plugin operation failed";
+  return containsSecrets(message)
+    ? "Plugin content contains an environment secret"
+    : message.slice(0, 3000);
+}
+
+export class ProjectPlugin {
+  private stored: Stored;
+  private error?: string;
+  private health = new Map<string, Probe>();
+  private probeWork?: Promise<void>;
+  private timer?: ReturnType<typeof setInterval>;
+  private order: Promise<unknown> = Promise.resolve();
+  private readonly stateFile;
+
+  constructor(
+    readonly scope: PluginScope,
+    private readonly dir: string,
+  ) {
+    this.stateFile = path.join(dir, "approved.json");
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.stateFile, "utf8")) as Stored;
+      for (const snap of [parsed.active, parsed.previous, parsed.pending?.candidate]) {
+        if (snap && snap.hash !== digest(snap.plugin)) throw Error("Plugin snapshot hash mismatch");
+      }
+      this.stored = parsed;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        throw Error("Cannot read the approved plugin state");
+      this.stored = empty();
+    }
+    this.startProbes();
+  }
+
+  private commit(next: Stored) {
+    writeAtomic(this.stateFile, JSON.stringify(next));
+    const changed = this.stored.active?.hash !== next.active?.hash;
+    this.stored = next;
+    if (changed) {
+      this.health.clear();
+      this.startProbes();
+    }
+  }
+
+  private startProbes() {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    if (!this.stored.active?.plugin?.manifest.probes?.length) return;
+    void this.probe(true);
+    this.timer = setInterval(() => void this.probe(false), 5000);
+    this.timer.unref();
+  }
+
+  close() {
+    clearInterval(this.timer);
+  }
+
+  private probe(force: boolean) {
+    if (this.probeWork) return this.probeWork;
+    const snapshot = this.stored.active;
+    const pkg = snapshot?.plugin;
+    if (!snapshot || !pkg) return Promise.resolve();
+    const work = (pkg.manifest.probes ?? []).filter(
+      (p) =>
+        force ||
+        (this.health.get(p.id)?.checkedAt ?? 0) + (p.interval_sec ?? 30) * 1000 <= Date.now(),
+    );
+    const running = Promise.all(
+      work.map(async (p) => {
+        const checkedAt = Date.now();
+        const up = await testProbe(p, pkg, () => materialize(this.dir, snapshot)).catch(
+          () => false,
+        );
+        if (this.stored.active === snapshot)
+          this.health.set(p.id, {
+            id: p.id,
+            label: p.label,
+            checkedAt,
+            latencyMs: Date.now() - checkedAt,
+            status: up ? "up" : "down",
+          });
+      }),
+    )
+      .then(() => {})
+      .finally(() => {
+        this.probeWork = undefined;
+      });
+    this.probeWork = running;
+    return running;
+  }
+
+  private summary(): PluginSummary {
+    const m = this.stored.active?.plugin?.manifest;
+    return {
+      hash: this.stored.active?.hash,
+      previousHash: this.stored.previous?.hash,
+      error: this.error,
+      plugin: m && {
+        id: m.id,
+        title: m.title,
+        version: m.version,
+        commands: (m.commands ?? []).map(({ id, description, silent_to_agent }) => ({
+          id,
+          description,
+          silentToAgent: silent_to_agent !== false,
+        })),
+        views: (m.views ?? []).map(({ id, title }) => ({ id, title })),
+        probes: (m.probes ?? []).map(
+          (p) =>
+            this.health.get(p.id) ?? {
+              id: p.id,
+              label: p.label,
+              status: "unknown",
+            },
+        ),
+        roles: Object.keys(m.roles ?? {}),
+        triggers: (m.triggers ?? []).flatMap((trigger) =>
+          typeof trigger.id === "string" ? [trigger.id] : [],
+        ),
+      },
+    };
+  }
+
+  private runtime() {
+    return { summary: this.summary(), approval: this.stored.pending?.card ?? this.stored.decision };
+  }
+
+  async handle(request: PluginNodeRequest): Promise<unknown> {
+    if (request.op === "inspect") {
+      if (request.probe) await this.probe(true);
+      return this.runtime();
+    }
+    const work = this.order.then(async () => {
+      try {
+        switch (request.op) {
+          case "control":
+            return await this.control(request);
+          case "decide":
+            return this.decide(request.request);
+          case "command":
+            return await this.command(request);
+          case "render":
+            return this.render(request.view);
+          case "action":
+            return await this.action(request.request, request.widget);
+        }
+      } catch (error) {
+        throw Error(errorMessage(error));
+      }
+    });
+    this.order = work.catch(() => {});
+    return work;
+  }
+
+  private validate() {
+    try {
+      const candidate = loadSnapshot(this.scope, this.stored.draft);
+      const diff = compareSnapshots(this.stored.active, candidate);
+      this.error = undefined;
+      return { candidate, diff };
+    } catch (error) {
+      this.error = errorMessage(error);
+      throw error;
+    }
+  }
+
+  private activate(candidate: Snapshot, card?: PluginApproval) {
+    this.commit({
+      ...this.stored,
+      active: candidate,
+      previous: this.stored.active,
+      pending: undefined,
+      decision: card ?? this.supersede(),
+    });
+    this.error = undefined;
+    return this.runtime();
+  }
+
+  private supersede() {
+    const card = this.stored.pending?.card;
+    return card
+      ? { ...card, state: "superseded" as const, decidedAt: Date.now() }
+      : this.stored.decision;
+  }
+
+  private decide(request: Extract<PluginNodeRequest, { op: "decide" }>["request"]) {
+    const pending = this.stored.pending;
+    if (!pending) {
+      const result = this.stored.decision;
+      if (
+        result?.id === request.id &&
+        result.hash === request.hash &&
+        result.state === (request.decision === "approve" ? "approved" : "rejected")
+      )
+        return this.runtime();
+    }
+    if (
+      !pending ||
+      pending.card.id !== request.id ||
+      pending.card.hash !== request.hash ||
+      pending.card.base !== this.stored.active?.hash
+    )
+      throw Error("This plugin approval is no longer current");
+    const card = { ...pending.card, decidedAt: Date.now() };
+    if (request.decision === "approve")
+      return this.activate(pending.candidate, { ...card, state: "approved" });
+    this.commit({ ...this.stored, pending: undefined, decision: { ...card, state: "rejected" } });
+    return this.runtime();
+  }
+
+  private async control(
+    request: Extract<PluginNodeRequest, { op: "control" }>,
+  ): Promise<PluginControlResult> {
+    const { name, args } = request;
+    if (!isPluginTool(name)) throw Error("Unknown plugin tool");
+    switch (name) {
+      case "plugin_schema":
+        return {
+          result: {
+            manifest: z.toJSONSchema(pluginManifest, { io: "input", unrepresentable: "any" }),
+            widget: z.toJSONSchema(pluginUi, { io: "input", unrepresentable: "any" }),
+            components: uiComponentTypes,
+            root: ".agent-team/",
+          },
+        };
+      case "plugin_inspect":
+        return { runtime: this.runtime(), result: { env_refs: referenceNames() } };
+      case "plugin_stage_write": {
+        const { files } = z.strictObject(pluginTools.plugin_stage_write.shape).parse(args);
+        const staged = new Map(Object.entries(this.stored.draft));
+        const root = fs.realpathSync(this.scope.root);
+        for (const { path: file, content } of files) {
+          const relative = stagePath(root, file);
+          if (containsSecrets(content ?? ""))
+            throw Error("Plugin file contains an environment secret");
+          staged.set(relative, content);
+        }
+        const draft = Object.fromEntries(staged);
+        if (Buffer.byteLength(JSON.stringify(draft)) > 4 * 1024 * 1024)
+          throw Error("Plugin staging exceeds its size limit");
+        this.commit({ ...this.stored, draft });
+        return { result: { staged: files.map(({ path }) => path) } };
+      }
+      case "plugin_validate": {
+        const { candidate, diff } = this.validate();
+        return {
+          runtime: this.runtime(),
+          result: {
+            hash: candidate.hash,
+            risk: diff.risk,
+            reasons: diff.reasons,
+            files: diff.files.map(({ path, before, after }) => ({ path, before, after })),
+          },
+        };
+      }
+      case "plugin_preview": {
+        const { command, view } = z.strictObject(pluginTools.plugin_preview.shape).parse(args);
+        if (!!command === !!view) throw Error("Select one command or view to preview");
+        const { candidate, diff } = this.validate();
+        const result = view
+          ? await this.viewOutput(candidate, view, true)
+          : await this.commandOutput(candidate, command!, true);
+        if (!result) throw Error("Unknown slash command");
+        const output = pluginOutput.parse({
+          ui: result.ui,
+          text: "text" in result ? result.text : undefined,
+        });
+        return {
+          preview: { hash: candidate.hash, output },
+          result: { risk: diff.risk, hash: candidate.hash },
+        };
+      }
+      case "plugin_apply": {
+        const { hash } = z.strictObject(pluginTools.plugin_apply.shape).parse(args);
+        const { candidate, diff } = this.validate();
+        if (hash && hash !== candidate.hash)
+          throw Error("The staged snapshot changed after validation");
+        if (this.stored.active?.hash === candidate.hash)
+          return { runtime: this.runtime(), result: "Already active" };
+        if (diff.risk === "auto") return { runtime: this.activate(candidate), result: "Applied" };
+        if (this.stored.pending?.candidate.hash === candidate.hash)
+          return { runtime: this.runtime() };
+        const card: PluginApproval = {
+          kind: "plugin_approval",
+          id: randomUUID(),
+          base: this.stored.active?.hash,
+          hash: candidate.hash,
+          reasons: diff.reasons,
+          files: diff.files,
+          state: "pending",
+          createdAt: Date.now(),
+        };
+        this.commit({
+          ...this.stored,
+          pending: { card, candidate },
+          decision: this.supersede(),
+        });
+        return { runtime: this.runtime(), result: "Waiting for human approval" };
+      }
+      case "plugin_rollback":
+        if (!this.stored.previous) throw Error("No previous approved snapshot");
+        return { runtime: this.activate(this.stored.previous), result: "Rolled back" };
+      case "plugin_bind_workspace":
+        throw Error("Workspace bindings are managed by the Center");
+      default:
+        return pluginControlResult.parse({});
+    }
+  }
+
+  private async commandOutput(snapshot: Snapshot, content: string, preview: boolean) {
+    const match = pluginCommandText.exec(content.trim());
+    const pkg = snapshot.plugin;
+    const entry = pkg?.manifest.commands?.find(({ id }) => id === match?.[1]);
+    if (!pkg || !entry) return;
+    let result = entry.content;
+    if (entry.run) {
+      if (preview && snapshot.hash !== this.stored.active?.hash)
+        throw Error("Preview can execute only approved scripts");
+      if (preview) throw Error("Choose a static command or view to preview");
+      result = pluginOutput.parse(
+        await runScript(materialize(this.dir, snapshot), entry.run, pkg, {
+          type: "command",
+          args: match?.[2] ?? "",
+          config: pkg.manifest.config ?? {},
+        }),
+      );
+    }
+    if (!result) throw Error("Command has no output");
+    if (result.ui) result = { ...result, ui: this.confirmations(pkg, result.ui, false) };
+    return {
+      ...result,
+      hash: snapshot.hash,
+      command: entry.id,
+      silentToAgent: entry.silent_to_agent !== false,
+    };
+  }
+
+  private command(request: Extract<PluginNodeRequest, { op: "command" }>) {
+    const snapshot = this.stored.active;
+    if (!snapshot?.plugin) return;
+    return this.commandOutput(snapshot, request.content, false);
+  }
+
+  private async viewOutput(snapshot: Snapshot, binding: WorkspaceView, preview = false) {
+    const pkg = snapshot.plugin;
+    const view = pkg?.manifest.views?.find(({ id }) => id === binding.viewId);
+    if (!pkg || !view) throw Error("Plugin view unavailable");
+    let ui = view.ui;
+    if (view.widget) ui = readWidget(pkg, view.widget);
+    if (view.run) {
+      if (preview) throw Error("Choose a static command or view to preview");
+      ui = pluginUi.parse(
+        await runScript(materialize(this.dir, snapshot), view.run, pkg, {
+          type: "view",
+          config: pkg.manifest.config ?? {},
+        }),
+      );
+    }
+    if (!ui) throw Error("View has no native UI");
+    return { ui: this.confirmations(pkg, ui, true) };
+  }
+
+  private confirmations(pkg: Package, ui: z.infer<typeof pluginUi>, chat: boolean) {
+    checkWidget(pkg, ui, chat);
+    const next = structuredClone(ui);
+    walkUi(next.tree, (node) => {
+      if ("action" in node)
+        node.confirm ??= pkg.manifest.actions?.find((action) => action.id === node.action)?.confirm;
+    });
+    return next;
+  }
+
+  private async render(view: WorkspaceView) {
+    const snapshot = this.stored.active;
+    if (!snapshot) throw Error("Plugin has no approved snapshot");
+    const { ui } = await this.viewOutput(snapshot, view);
+    return { widget: { id: "view:" + randomUUID(), hash: snapshot.hash, revision: 0, ui } };
+  }
+
+  private async action(
+    request: Extract<PluginNodeRequest, { op: "action" }>["request"],
+    widget: Widget,
+  ) {
+    const receipt = path.join(this.dir, "actions", request.actionId + ".json");
+    const fingerprint = hash(canonical({ request, widget }));
+    try {
+      const saved = JSON.parse(fs.readFileSync(receipt, "utf8")) as {
+        fingerprint: string;
+        result?: unknown;
+      };
+      if (saved.fingerprint !== fingerprint) throw Error("Widget action ID is already in use");
+      if (!saved.result) throw Error("Widget action outcome is unknown. Refresh the workspace.");
+      return pluginActionResult.parse(saved.result);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const snapshot = this.stored.active;
+    const pkg = snapshot?.plugin;
+    if (
+      !snapshot ||
+      !pkg ||
+      widget.preview ||
+      widget.hash !== snapshot.hash ||
+      request.revision !== widget.revision ||
+      request.widgetId !== widget.id
+    )
+      throw Error("Widget is out of date");
+    const nodes: UiNode[] = [];
+    walkUi(widget.ui.tree, (node) => {
+      if (node.id === request.nodeId) nodes.push(node);
+    });
+    const node = nodes[0];
+    const action =
+      node && "action" in node
+        ? pkg.manifest.actions?.find((a) => a.id === node.action)
+        : undefined;
+    if (!action || !node || !("action" in node)) throw Error("Unknown widget action");
+    if ((node.confirm || action.confirm) && !request.confirmed)
+      throw Error("This widget action requires human confirmation");
+    writeAtomic(receipt, JSON.stringify({ fingerprint }));
+    const result = pluginActionResult.parse(
+      await runScript(materialize(this.dir, snapshot), action.run, pkg, {
+        type: "action",
+        action: action.id,
+        actionId: request.actionId,
+        value: request.value ?? node.value,
+        widget: widget.ui,
+        config: pkg.manifest.config ?? {},
+      }),
+    );
+    const secured = result.operations.map((operation) =>
+      operation.op === "replace"
+        ? {
+            ...operation,
+            node: this.confirmations(pkg, { kind: "ui", tree: operation.node }, true).tree,
+          }
+        : operation,
+    );
+    const patched = patchWidget(widget.ui, secured);
+    const required = new Map<string, string>();
+    walkUi(widget.ui.tree, (node) => {
+      if ("action" in node && node.confirm) required.set(node.id + ":" + node.action, node.confirm);
+    });
+    walkUi(patched.tree, (node) => {
+      if ("action" in node && !node.confirm && required.has(node.id + ":" + node.action))
+        throw Error("A widget patch cannot remove an action confirmation");
+    });
+    result.operations = secured;
+    writeAtomic(receipt, JSON.stringify({ fingerprint, result }));
+    return result;
+  }
+
+  mcp(): { hash?: string; servers: Record<string, McpServerSpec> } {
+    const snapshot = this.stored.active;
+    const pkg = snapshot?.plugin;
+    if (!snapshot || !pkg?.manifest.mcp?.length) return { servers: {} };
+    const dir = materialize(this.dir, snapshot);
+    return {
+      hash: snapshot.hash,
+      servers: Object.fromEntries(
+        pkg.manifest.mcp.map(({ name, run }) => ["plugin:" + name, serverSpec(dir, run, pkg)]),
+      ),
+    };
+  }
+}
+
+export class Plugins {
+  private readonly projects = new Map<string, ProjectPlugin>();
+
+  constructor(private readonly base: string) {}
+
+  project(scope: PluginScope) {
+    const key = hash(canonical(scope));
+    let project = this.projects.get(key);
+    if (!project) {
+      project = new ProjectPlugin(
+        scope,
+        path.join(this.base, ".agent-team", "plugin-runtime", key),
+      );
+      this.projects.set(key, project);
+    }
+    return project;
+  }
+
+  request(scope: PluginScope, request: PluginNodeRequest) {
+    return this.project(scope).handle(pluginNodeRequest.parse(request));
+  }
+
+  close() {
+    for (const project of this.projects.values()) project.close();
+    this.projects.clear();
+  }
+}

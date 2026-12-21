@@ -1,3 +1,4 @@
+import type { PluginNodeRequest, PluginScope } from "agent-team-wire/protocol/plugin";
 import type { IceProvider } from "agent-team-wire/transport/signal";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
@@ -109,6 +110,7 @@ export class RemoteHost implements Host, RemoteDevice {
           const subscribe =
             libraryId && this.onLibrary && (!this.ready || libraryId !== this.libraryId);
           this.settings = {
+            plugins: data.plugins === 1 ? 1 : undefined,
             pdfImages: data.pdfImages === true ? true : undefined,
             taskChat: data.taskChat === true ? true : undefined,
             codexOnly: data.codexOnly === true ? true : undefined,
@@ -233,6 +235,11 @@ export class RemoteHost implements Host, RemoteDevice {
     if (!this.connected) return Promise.reject(new DeviceUnavailable(503));
     return this.channel.call<T>(method, payload, 15000);
   }
+  pluginRequest(scope: PluginScope, request: PluginNodeRequest) {
+    if (this.settings.plugins !== 1) throw Error("Device does not support project plugins");
+    if (!this.connected) throw new DeviceUnavailable(503);
+    return this.channel.call("plugin_rpc", { scope, request }, 60_000);
+  }
   createSession(id: string, config: SessionConfig, account?: string, workspaceId?: string) {
     return this.restoreSession(
       id,
@@ -270,6 +277,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
   readonly due: NonNullable<Wake>[] = [];
   started = false;
   private sending = false;
+  private pluginScope?: PluginScope;
   private turn = 0;
   private abortedTurn?: number;
   wasAborted(turn?: number) {
@@ -307,11 +315,18 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
       workspaceId: this.workspaceId,
     });
     if (this.tools) this.setPanelTools(this.tools);
+    if (this.pluginScope) this.setPluginScope(this.pluginScope);
     if (uncertain)
       this.emit("event", {
         kind: "error",
         content: "Device restarted. Check the result before retrying.",
       });
+  }
+  setPluginScope(scope?: PluginScope) {
+    const previous = this.pluginScope;
+    this.pluginScope = scope;
+    if (this.host.channel.connected && (scope || previous))
+      this.host.channel.notify("plugin_scope", { id: this.id, scope });
   }
   getState() {
     return this.state;

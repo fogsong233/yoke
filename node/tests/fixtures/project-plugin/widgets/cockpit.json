@@ -1,0 +1,13 @@
+{
+  "kind": "ui",
+  "tree": {
+    "id": "cockpit",
+    "type": "page",
+    "title": "Operations",
+    "children": [
+      { "id": "counter", "type": "kv", "items": [{ "label": "Count", "value": 0 }] },
+      { "id": "increment", "type": "button", "label": "Increment", "action": "increment" },
+      { "id": "chat", "type": "chat_embed" }
+    ]
+  }
+}

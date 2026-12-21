@@ -1,3 +1,4 @@
+import { pluginClientTypes } from "agent-team-wire/protocol/plugin";
 import { TaskSearches } from "../core/task-search";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import { remoteEndpoint } from "../core/workspace/transfer";
@@ -492,11 +493,38 @@ export class LocalCenter extends LocalWorkspaces {
           return;
         }
         const reply: Reply = (body) => this.sendJson(ws, body);
+        if (typeof msg.type === "string" && pluginClientTypes.has(msg.type)) {
+          void this.route(reply, () =>
+            this.plugins.receive(
+              msg,
+              () => this.uiClients.has(ws) && ws.readyState === WebSocket.OPEN && session.allowed(),
+              reply,
+              () => !session.shared && session.allowed(),
+            ),
+          );
+          return;
+        }
         if (this.surfaces.route(ws, msg)) return;
         if (this.searches.route(ws, msg, reply)) return;
         const routed = this.libraries?.route(msg, reply);
         if (routed) void this.route(reply, () => routed);
-        else void this.handleMessage(reply, msg);
+        else if (
+          msg.type === "send_message" &&
+          typeof msg.content === "string" &&
+          msg.content.trimStart().startsWith("/") &&
+          !msg.quote &&
+          !(Array.isArray(msg.images) && msg.images.length)
+        ) {
+          const w = this.workspaces.get(String(msg.workspaceId));
+          const cmd = msg.content;
+          const allowed = () =>
+            this.uiClients.has(ws) && ws.readyState === WebSocket.OPEN && session.allowed();
+          void this.route(reply, async () => {
+            if (!allowed()) return;
+            if (!w || !(await this.plugins.slash(w, cmd, undefined, allowed)))
+              await this.handleMessage(reply, msg);
+          });
+        } else void this.handleMessage(reply, msg);
       } catch (e) {
         this.sendJson(ws, { type: "error", message: `Invalid message: ${String(e)}` });
       }
@@ -519,7 +547,7 @@ export class LocalCenter extends LocalWorkspaces {
           commands: this.commands,
           hosts: this.config.hosts,
           archiveAfterDays: this.config.workspace.archive_after_days,
-          capabilities: { browserVisibility: true },
+          capabilities: { browserVisibility: true, projectPlugins: true },
         },
         this.libraries,
       ),
@@ -728,7 +756,10 @@ systemctl --user restart agent-team-server
     this.searches.close();
     this.surfaces.close();
     this.peers.close();
-    for (const h of this.hostRegistry.getAll()) if (h instanceof RemoteHost) h.channel.close();
+    for (const h of this.hostRegistry.getAll()) {
+      if (h instanceof RemoteHost) h.channel.close();
+      else h.closePlugins?.();
+    }
     this.execution?.browser.close();
     this.execution?.models.close();
     fs.unwatchFile(path.join(this.baseDir, "config.toml"));

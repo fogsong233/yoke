@@ -1,3 +1,5 @@
+import { pluginTools, isPluginTool } from "agent-team-wire/protocol/plugin";
+import type { ProjectPlugins } from "./plugins";
 import { restrictedProjectTools } from "./task-tools";
 import { taskConfig, taskName, taskRequest, type TaskModel } from "agent-team-wire/protocol/task";
 import type { RemoteDevice } from "agent-team-wire/protocol/device";
@@ -100,6 +102,7 @@ function insideFolder(root: string, cwd: string) {
 
 // What the manager needs from the server that owns the workspaces.
 export interface ProjectHost {
+  plugins?: ProjectPlugins;
   transferEndpoint(workspace: Workspace, principal?: string): TransferEndpoint;
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
@@ -531,7 +534,10 @@ export class ProjectManager {
         continue;
       }
       w.projectLink = undefined;
+      w.view = undefined;
+      this.host.plugins?.forgetWorkspace(w.id);
       for (const a of w.agents.values()) {
+        a.session.setPluginScope?.();
         a.revokeSearch?.();
         a.session.setPanelTools?.(null);
       }
@@ -549,6 +555,7 @@ export class ProjectManager {
     this.issueStores.get(id)?.close();
     this.issueStores.delete(id);
     this.store.remove(id);
+    this.host.plugins?.forgetProject(id);
   }
 
   // A worker session is being deleted: the objectives stop pointing at it,
@@ -755,7 +762,13 @@ export class ProjectManager {
         // Local calls bypass RemoteHost's per-agent authorization.
         const allowed = () => w.agents.get(id) === entry;
         const bound = tools.tools.map((tool) => {
-          if (!w.task && tool.name !== "start_session" && tool.name !== "send_file") return tool;
+          if (
+            !w.task &&
+            tool.name !== "start_session" &&
+            tool.name !== "send_file" &&
+            !isPluginTool(tool.name)
+          )
+            return tool;
           const handler: typeof tool.handler = (args) =>
             withToolAccess(allowed, () => tool.handler(args));
           return { ...tool, handler };
@@ -770,6 +783,15 @@ export class ProjectManager {
   toolsFor(workspace: Workspace): PanelToolset | null {
     const link = workspace.projectLink;
     const project = link && this.store.get(link.projectId);
+    const plugins = this.host.plugins;
+    const scope =
+      plugins &&
+      project?.root &&
+      workspace.hostId === (project.hostId ?? "local") &&
+      !workspace.task
+        ? plugins.scope(project)
+        : undefined;
+    for (const entry of workspace.agents.values()) entry.session.setPluginScope?.(scope);
     if (!!workspace.task !== !!project?.taskProject) return null;
     if (!link || !project) return null;
     const tools =
@@ -860,6 +882,23 @@ export class ProjectManager {
           " on " +
           workspace.hostId +
           ". The project's root is on a different device.";
+    }
+    if (
+      plugins &&
+      link.role === "lead" &&
+      project.leadWorkspaceId === workspace.id &&
+      plugins.supported(project)
+    ) {
+      for (const [name, { description, shape }] of Object.entries(pluginTools)) {
+        if (!isPluginTool(name)) continue;
+        tools.tools.push({
+          name,
+          description,
+          shape,
+          subagentRefusal: "Only the Project Lead can manage plugins.",
+          handler: (args) => plugins.control(project, workspace, name, args, checkToolAccess),
+        });
+      }
     }
     if (this.host.toolDescriptions) {
       for (const tool of tools.tools) {

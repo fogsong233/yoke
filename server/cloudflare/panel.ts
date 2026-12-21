@@ -1,3 +1,5 @@
+import { pluginClientTypes } from "agent-team-wire/protocol/plugin";
+import { PluginStore, ProjectPlugins } from "../core/project/plugins";
 import { TaskSearches } from "../core/task-search";
 import { History } from "./history";
 import { Libraries } from "../core/libraries";
@@ -55,6 +57,7 @@ export class Panel {
   private readonly core: ServerCore;
   private history: History;
   private receipts: Receipts;
+  private plugins: ProjectPlugins;
   readonly projects: Projects;
   readonly libraries: Libraries;
   constructor(
@@ -68,6 +71,24 @@ export class Panel {
     this.receipts = new Receipts(store.state);
     this.workspaces = store.restore(hosts, this.callbacks);
     this.history = new History(store, this.workspaces);
+    const data = new PluginStore((sql, ...args) =>
+      store.state.storage.sql.exec<{ body?: string }>(sql, ...args),
+    );
+    this.plugins = new ProjectPlugins(() => data, {
+      host: (id) => this.hosts.get(id),
+      project: (id) => this.projects.manager.get(id),
+      workspace: (id) => this.workspaces.get(id),
+      load: (w) => w.messagesLoaded,
+      lookup: (w, id) => store.message(w.id, id),
+      patchCold: (w, id, widget) => store.patchPluginMessage(w.id, id, widget),
+      save: (w) => store.save(w),
+      changed: (w) =>
+        this.broadcast({
+          type: "workspace_updated",
+          workspace: { ...w.getInfo(false), awaitsUser: this.projects.manager.awaitsUser(w) },
+        }),
+      emit: (body) => this.broadcast(body),
+    });
     this.projects = new Projects(
       store,
       hosts,
@@ -79,6 +100,7 @@ export class Panel {
       (id) => {
         store.delete(id, () => {
           this.receipts.delete(id);
+          this.plugins.forgetWorkspace(id);
           this.uploads?.delete(id);
         });
         const w = this.workspaces.get(id);
@@ -89,8 +111,10 @@ export class Panel {
       },
       (msg) => this.broadcast(msg),
       this.history,
+      this.plugins,
     );
     this.projects.initialize();
+    for (const w of this.workspaces.values()) this.plugins.restore(w);
     this.core = new ServerCore({
       workspaces: this.workspaces,
       projects: this.projects.manager,
@@ -237,7 +261,11 @@ export class Panel {
       socket,
       this.core.init(
         this.info(),
-        { capabilities: { sendAck: true }, commands: mergeLocalCommands([]), hosts: {} },
+        {
+          capabilities: { sendAck: true, projectPlugins: true },
+          commands: mergeLocalCommands([]),
+          hosts: {},
+        },
         this.libraries,
       ),
     );
@@ -275,16 +303,28 @@ export class Panel {
   }
   private async handle(socket: WorkerSocket, data: string) {
     const raw: unknown = JSON.parse(data);
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "type" in raw &&
+      typeof raw.type === "string" &&
+      pluginClientTypes.has(raw.type)
+    )
+      return this.plugins.receive(
+        raw,
+        () => this.clients.has(socket) && this.authorized(socket),
+        (body) => this.send(socket, JSON.stringify(body)),
+      );
     if (this.surfaces.route(socket, raw)) return;
     if (this.searches.route(socket, raw, (body) => this.send(socket, body))) return;
     const routed = this.libraries.route(raw, (body) => this.send(socket, body));
     if (routed) return routed;
     if (raw && typeof raw === "object" && "type" in raw && raw.type === "send_message") {
       const envelope = z.object({ workspaceId: string.min(1), clientId: z.uuid() }).safeParse(raw);
-      if (!envelope.success) return this.submit(message.parse(raw));
+      if (!envelope.success) return this.submit(socket, message.parse(raw));
       const ack = { type: "send_ack", ...envelope.data };
       try {
-        await this.submit(message.parse(raw));
+        await this.submit(socket, message.parse(raw));
         this.send(socket, { ...ack, ok: true });
       } catch (e) {
         const error =
@@ -432,13 +472,24 @@ export class Panel {
         throw Error("Unsupported workspace action");
     }
   }
-  private submit(m: z.infer<typeof message>) {
+  private async submit(socket: WorkerSocket, m: z.infer<typeof message>) {
     const w = this.workspaces.get(m.workspaceId ?? "");
     if (!w) throw Error("Unknown workspace");
     const content = z.string().parse(m.content);
     if (m.images?.length && !this.uploads) throw Error("Attachments unavailable");
     const images = this.uploads?.resolve(m.images);
     if (!content.trim() && !images?.length) throw Error("Empty message");
+    if (
+      !images?.length &&
+      !m.quote &&
+      (await this.plugins.slash(
+        w,
+        content,
+        m.clientId,
+        () => this.clients.has(socket) && this.authorized(socket),
+      ))
+    )
+      return;
     const run = async (beforePublish?: (message: Message) => void) => {
       this.projects.restore(w);
       await w.sendMessage(content, m.target, images, m.quote, beforePublish, m.delivery);
