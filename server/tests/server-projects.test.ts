@@ -515,10 +515,8 @@ describe("conversation tasks", () => {
       expect(first.cwd).toContain(path.join(base, ".agent-team", "tasks"));
       expect(first.options).toMatchObject({
         effort: "low",
-        tools: [],
-        mcpServers: {},
-        permissionMode: "dontAsk",
-        settingSources: [],
+        permissionMode: "bypassPermissions",
+        settingSources: ["user", "project", "local"],
       });
       s.stop();
       const saved = readState(base, id);
@@ -564,13 +562,12 @@ describe("conversation tasks", () => {
       expect(lead.options).toMatchObject({
         resume: "original-thread",
         cwd: first.cwd,
-        tools: [],
-        permissionMode: "dontAsk",
+        permissionMode: "bypassPermissions",
       });
       const tools = lead.panel!.tools;
       expect(tools.map((t) => t.name)).toContain("start_task");
       expect(tools.map((t) => t.name)).toContain("list_devices");
-      expect(lead.options.allowedTools).toContain("mcp__panel__list_devices");
+      expect(lead.options.tools).toBeUndefined();
       expect(tools.map((t) => t.name)).not.toEqual(expect.arrayContaining(["read_session"]));
       expect(
         tools.some((t) =>

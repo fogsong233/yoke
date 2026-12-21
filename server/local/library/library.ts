@@ -169,8 +169,6 @@ export class Library extends LocalWorkspaces {
     if (rawDelivery !== undefined && rawDelivery !== "steer" && rawDelivery !== "queue")
       throw Error("Invalid delivery mode");
     const delivery = rawDelivery ?? "steer";
-    if (w.task && Array.isArray(msg.images) && msg.images.length)
-      throw Error("Attachments are disabled for this conversation");
     const images = (msg.images as { name: string; url: string }[] | undefined)?.map(
       ({ name, url }) => {
         const file = path.join(this.uploadsDir, path.basename(url));

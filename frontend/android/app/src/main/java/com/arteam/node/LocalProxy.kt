@@ -28,6 +28,7 @@ internal fun matchesSecret(received: String?, expected: String): Boolean =
 internal class LocalProxy(
     domains: Set<String>,
     private val audit: (String) -> Unit,
+    private val publicWeb: Boolean = false,
     private val dial: ((String, Int) -> Socket)? = null,
 ) : Closeable {
     private val hosts = domains.map(::dnsName).toSet()
@@ -68,7 +69,7 @@ internal class LocalProxy(
             return
         }
         val event = "proxy ${request.method} ${target.host}:${target.port}"
-        if (target.host !in hosts) {
+        if (!publicWeb && target.host !in hosts) {
             audit("$event denied (not in allowlist)")
             output.http("403 Forbidden")
             return
@@ -76,7 +77,10 @@ internal class LocalProxy(
         val upstream = try {
             val dialer = dial
             if (dialer != null) dialer(target.host, target.port)
-            else dialUpstream(target.host, target.port, selfPort, audit)
+            else if (publicWeb) {
+                // Pin the validated address. An upstream proxy could resolve the hostname again.
+                dialUpstream(target.host, target.port, selfPort, audit, proxies = { _, _, _ -> emptyList() })
+            } else dialUpstream(target.host, target.port, selfPort, audit)
         } catch (error: IOException) {
             val detail = sanitizeDiagnostic(error.message ?: error.javaClass.simpleName)
             audit("$event unavailable: $detail")
@@ -179,28 +183,21 @@ internal data class ProxyTarget(val host: String, val port: Int, val path: Strin
     }
 }
 
-/**
- * Allows public IPs as well as VPN / TUN / Fake-IP / transparent proxy ranges
- * (e.g. 198.18.0.0/15, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7)
- * for allowlisted domains, while strictly blocking loopback / unspecified / multicast
- * addresses to prevent loopback SSRF.
- */
 internal fun allowedUpstreamAddress(address: InetAddress): Boolean {
-    if (address.isLoopbackAddress || address.isAnyLocalAddress || address.isMulticastAddress) return false
-    val bytes = address.address.map { it.toInt() and 255 }
-    if (bytes.size == 4) {
-        val a = bytes[0]
-        return a != 0 && a != 127 && a < 224
+    if (address.isLoopbackAddress || address.isAnyLocalAddress || address.isMulticastAddress ||
+        address.isSiteLocalAddress || address.isLinkLocalAddress) return false
+    val b = address.address.map { it.toInt() and 255 }
+    if (b.size == 4) {
+        val (a, second, third) = b
+        return a in 1..223 && a != 127 && a != 10 &&
+            !(a == 100 && second in 64..127) && !(a == 172 && second in 16..31) &&
+            !(a == 192 && (second == 0 || second == 168 || second == 88 && third == 99)) &&
+            !(a == 198 && (second in 18..19 || second == 51 && third == 100)) &&
+            !(a == 203 && second == 0 && third == 113)
     }
-    if (bytes.size == 16) {
-        val isV4Mapped = bytes.take(10).all { it == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
-        if (isV4Mapped) {
-            val a = bytes[12]
-            return a != 0 && a != 127 && a < 224
-        }
-        return true
-    }
-    return false
+    // Global unicast, excluding transition and documentation prefixes.
+    return b.size == 16 && b[0] in 0x20..0x3f &&
+        !(b[0] == 0x20 && (b[1] == 2 || b[1] == 1 && (b[2] < 2 || b[2] == 13 && b[3] == 184)))
 }
 
 internal fun systemProxies(host: String, port: Int, selfPort: Int): List<Proxy> {

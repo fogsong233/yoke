@@ -51,7 +51,7 @@ internal class AndroidWorkspaces(
 
     fun cwd(path: String): File = directory(path).second
 
-    // Attach only to project turns. Shared paths keep their storage-relative
+    // Shared paths keep their storage-relative
     // meaning. A private project's root stays fixed even if permissions change.
     fun documents(workspace: File): ScopedDocuments {
         val (storage, project) = directory(workspace.absolutePath)
@@ -70,7 +70,7 @@ internal class AndroidWorkspaces(
     }
 
     fun taskCwd(id: String): File {
-        if (!hasAccess()) return privateTaskDir(id)
+        if (!hasAccess()) return DocumentScope(privateTaskDir(id)) { true }.directory("workspace", true)
         val scope = DocumentScope(shared(), hasAccess)
         val safeId = id.takeIf { TASK_ID.matches(it) } ?: digest(id)
         scope.directory("Arteam", true)

@@ -104,14 +104,17 @@ internal data class RemoteLaunch(
     val exited: () -> Unit,
 )
 
-internal fun verifyPrivateConfig(config: JSONObject, panel: McpEndpoint?) {
+internal fun verifyPrivateConfig(config: JSONObject, panel: McpEndpoint?, android: McpEndpoint? = null) {
     val servers = config.optJSONObject("mcp_servers") ?: json()
-    val actual = servers.optJSONObject("panel")
+    val expected = mapOf("panel" to panel, "android" to android).filterValues { it != null }
     check(config.string("cli_auth_credentials_store") == "ephemeral" &&
         config.string("model_provider") in listOf(null, "openai") &&
-        if (panel == null) servers.length() == 0 else servers.length() == 1 &&
-            actual?.string("url") == panel.url && actual.string("bearer_token_env_var") == "ARTEAM_PANEL_TOKEN" &&
-            actual.optBoolean("required")) { "Unexpected temporary conversation configuration" }
+        servers.length() == expected.size && expected.all { (name, endpoint) ->
+            val actual = servers.optJSONObject(name)
+            val token = if (name == "panel") "ARTEAM_PANEL_TOKEN" else "ARTEAM_MCP_TOKEN"
+            actual != null && actual.string("url") == endpoint?.url &&
+                actual.string("bearer_token_env_var") == token && actual.optBoolean("required")
+        }) { "Unexpected temporary conversation configuration" }
 }
 
 // Only a short-lived login client opens the device's Codex home. It never starts a thread.
@@ -164,19 +167,23 @@ internal class RemoteCodex(
         var android: LocalMcpServer? = null
         var panel: LocalMcpServer? = null
         try {
-            if (task == null) android = LocalMcpServer(driver, projectDocuments(launch.directory), launch.scope,
-                uploads = launch.uploads.files, liveLease = liveLease)
+            val files = if (task != null && File(task, "workspace") == launch.directory) {
+                ScopedDocuments(DocumentScope(launch.directory) { launch.scope.active() })
+            } else projectDocuments(launch.directory)
+            android = LocalMcpServer(driver, files, launch.scope,
+                uploads = launch.uploads.files, liveLease = liveLease,
+                shell = AndroidShell(launch.directory, runtimePaths, endpoint))
             if (launch.panel != null) panel = LocalMcpServer(driver, documents, launch.scope, panel = launch.panel)
             val login = if (task != null) TaskLogin(paths, proxy, launch.scope) else null
             val server = CodexRuntime(runtimePaths, endpoint, android, launch.notify, launch.exited,
-                panel = panel, restricted = task != null, remote = true,
+                panel = panel, ephemeralLogin = task != null, remote = true,
                 refreshLogin = login?.let { client -> { previous -> client.read(refresh = true, previous) } })
             if (login == null) return server
             return object : RemoteRuntime by server {
                 override fun initialize() {
                     server.initialize()
                     val config = server.request("config/read", json("cwd" to launch.directory.absolutePath)).getJSONObject("config")
-                    verifyPrivateConfig(config, panel?.endpoint)
+                    verifyPrivateConfig(config, panel?.endpoint, android.endpoint)
                     val credentials = login.read()
                     check(launch.scope.active())
                     check(server.request("account/login/start", credentials).string("type") == credentials.string("type"))

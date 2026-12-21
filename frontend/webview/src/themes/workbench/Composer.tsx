@@ -209,31 +209,27 @@ export function Composer({ controllers, nav }: ThemeProps) {
         />
         <div className="wb-composer-foot">
           <div className="wb-composer-targets">
-            {!ws.task && (
-              <>
-                <input
-                  type="file"
-                  hidden
-                  ref={fileInput}
-                  accept="image/*"
-                  multiple
-                  onChange={(event) => {
-                    composer.addImages(Array.from(event.currentTarget.files ?? []));
-                    event.currentTarget.value = "";
-                  }}
-                />
-                <button
-                  type="button"
-                  className="wb-mini-action"
-                  aria-label="Attach image"
-                  title="Attach image"
-                  disabled={!composer.canAttach}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  <WbIcon name="plus" size={16} />
-                </button>
-              </>
-            )}
+            <input
+              type="file"
+              hidden
+              ref={fileInput}
+              accept="image/*"
+              multiple
+              onChange={(event) => {
+                composer.addImages(Array.from(event.currentTarget.files ?? []));
+                event.currentTarget.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="wb-mini-action"
+              aria-label="Attach image"
+              title="Attach image"
+              disabled={!composer.canAttach}
+              onClick={() => fileInput.current?.click()}
+            >
+              <WbIcon name="plus" size={16} />
+            </button>
             {targetAgent && (
               <button
                 type="button"

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, lstatSync, chmodSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, lstatSync, chmodSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import { taskConfig } from "agent-team-wire/protocol/task";
 import type { Host, HostInfo, HostSessionHandle } from "agent-team-wire/protocol/host";
 import type { ModelOption } from "agent-team-wire/presets";
@@ -15,6 +15,24 @@ import { AgySession } from "./agy";
 import { QoderSession } from "./qoder";
 
 type LocalSession = HostSessionHandle & { setLaunch(options: DriverLaunchOptions): void };
+
+// Keep the original key casing on Windows: Node deduplicates Path/PATH on spawn.
+export function pythonPath(env: NodeJS.ProcessEnv) {
+  const win = process.platform === "win32";
+  const key = (win && Object.keys(env).find((name) => name.toUpperCase() === "PATH")) || "PATH";
+  const current = env[key]?.split(delimiter).filter(Boolean) ?? [];
+  const roots = [env.VIRTUAL_ENV, env.CONDA_PREFIX, env.PYTHONHOME].filter(
+    (root): root is string => !!root && isAbsolute(root),
+  );
+  const candidates = roots.map((root) =>
+    win ? (root === env.VIRTUAL_ENV ? join(root, "Scripts") : root) : join(root, "bin"),
+  );
+  if (!win) candidates.push("/usr/local/bin", "/usr/bin");
+  const extra = candidates.filter(
+    (dir) => !current.includes(dir) && existsSync(join(dir, win ? "python.exe" : "python3")),
+  );
+  return extra.length ? { [key]: [...new Set([...current, ...extra])].join(delimiter) } : undefined;
+}
 
 export class LocalHost implements Host {
   readonly id: string;
@@ -49,7 +67,7 @@ export class LocalHost implements Host {
   }
 
   createSession(agentId: string, config: SessionConfig): HostSessionHandle {
-    if (config.task) config = this.restricted(agentId, config);
+    if (config.task) config = this.withTaskDirectory(agentId, config);
     const session =
       config.backend === "codex"
         ? new CodexSession(config, this.models)
@@ -66,12 +84,16 @@ export class LocalHost implements Host {
   private attach(id: string, session: LocalSession, config: SessionConfig): LocalSession {
     const options = this.proxyOptions?.();
     const proxy = options && selectProxy(options, config.backend ?? "claude");
-    if (proxy !== undefined) session.setLaunch({ proxy });
+    const runtimeEnv = pythonPath(process.env);
+    if (proxy !== undefined || runtimeEnv) {
+      const launch = { proxy, runtimeEnv };
+      session.setLaunch(launch);
+    }
     this.sessions.set(id, session);
     return session;
   }
 
-  private restricted(id: string, config: SessionConfig) {
+  private withTaskDirectory(id: string, config: SessionConfig) {
     if (!this.base) throw Error("Conversation directory unavailable");
     const safe = taskConfig(config.model ?? "", config, this.models?.());
     let dir = this.base;
@@ -96,7 +118,8 @@ export class LocalHost implements Host {
   }
 
   restoreSession(agentId: string, state: SessionState): HostSessionHandle {
-    if (state.config.task) state = { ...state, config: this.restricted(agentId, state.config) };
+    if (state.config.task)
+      state = { ...state, config: this.withTaskDirectory(agentId, state.config) };
     const session =
       state.config.backend === "codex"
         ? CodexSession.fromState(state, this.models)

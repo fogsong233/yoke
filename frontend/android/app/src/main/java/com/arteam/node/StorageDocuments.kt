@@ -155,6 +155,28 @@ internal class ScopedDocuments private constructor(private val currentScope: () 
         ).also { scope.checkAccess() }
     }
 
+    fun write(path: String, text: String): JSONObject {
+        val scope = currentScope()
+        val parts = documentPath(path)
+        require(parts.isNotEmpty())
+        val bytes = text.toByteArray()
+        require(bytes.size <= MAX_BYTES) { "File exceeds 64 KiB" }
+        val dir = requireNotNull(scope.find(parts.dropLast(1).joinToString("/")))
+        val target = File(dir, parts.last())
+        require(scope.find(path)?.isFile != false)
+        val temp = Files.createTempFile(dir.toPath(), ".arteam-", ".tmp")
+        try {
+            Files.write(temp, bytes, java.nio.file.StandardOpenOption.WRITE, NOFOLLOW_LINKS)
+            scope.checkAccess()
+            require(dir.toPath().toRealPath() == dir.toPath())
+            Files.move(temp, target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+        return json("path" to path, "size" to bytes.size)
+    }
+
     fun read(path: String): JSONObject {
         val scope = currentScope()
         val file = requireNotNull(scope.find(path)) { "Document not found" }

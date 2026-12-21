@@ -79,6 +79,18 @@ class LocalMcpServerTest {
         assertThrows(IllegalArgumentException::class.java) { documents.read(huge.name) }
     }
 
+    @Test fun shellRunsInsideTheSelectedWorkspaceAndReturnsExitStatus() {
+        val root = temp.newFolder("command")
+        val windows = File.separatorChar == '\\'
+        val runner = AndroidShell(root, System.getenv() + ("WORKSPACE_TEST" to "ok"),
+            if (windows) "sh.exe" else "/bin/sh")
+        val result = runner.run("printf %s \"${'$'}WORKSPACE_TEST\" > result.txt; printf output; exit 7") { true }
+        assertEquals(7, result.getInt("exitCode"))
+        assertEquals("output", result.getString("output"))
+        assertEquals("ok", File(root, "result.txt").readText())
+        assertThrows(IllegalStateException::class.java) { runner.run("exit 0") { false } }
+    }
+
     @Test fun toolsAuthenticateAndKeepFileAccessSeparateFromAiControl() {
         val storageRoot = temp.newFolder("mcp-storage")
         File(storageRoot, "readme.txt").writeText("ok")
@@ -92,6 +104,10 @@ class LocalMcpServerTest {
             assertTrue(call(mcp, "android_act", action).getBoolean("isError"))
             assertEquals(0, driver.attempts)
             assertFalse(call(mcp, "android_files_list", json()).optBoolean("isError"))
+            val write = json("path" to "script.py", "text" to "print(42)")
+            assertFalse(call(mcp, "android_files_write", write).optBoolean("isError"))
+            assertEquals("print(42)", File(storageRoot, "script.py").readText())
+            assertTrue(call(mcp, "android_files_write", write.put("path", "../script.py")).getBoolean("isError"))
             assertFalse(call(mcp, "android_snapshot", json()).optBoolean("isError"))
         }
         val permit = leases.grant("doc", LeaseHolder.AI, "workspace", 10L).permit

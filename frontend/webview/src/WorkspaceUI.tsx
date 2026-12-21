@@ -1465,25 +1465,23 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                     hidden
                     onChange={handleFileSelect}
                   />
-                  {!isTaskWs && (
-                    <button
-                      className="btn-attach"
-                      onPointerDown={
-                        expressive
-                          ? (e) => {
-                              if (e.button === 0 && document.activeElement === textareaRef.current)
-                                e.preventDefault();
-                            }
-                          : undefined
-                      }
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={!hasAgents || floating}
-                      aria-hidden={floating || undefined}
-                      title="Attach image"
-                    >
-                      {expressive ? <ThemeIcon name="attach" /> : "+"}
-                    </button>
-                  )}
+                  <button
+                    className="btn-attach"
+                    onPointerDown={
+                      expressive
+                        ? (e) => {
+                            if (e.button === 0 && document.activeElement === textareaRef.current)
+                              e.preventDefault();
+                          }
+                        : undefined
+                    }
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={!hasAgents || floating}
+                    aria-hidden={floating || undefined}
+                    title="Attach image"
+                  >
+                    {expressive ? <ThemeIcon name="attach" /> : "+"}
+                  </button>
                   {member && !mentionTarget && !floating && (
                     <span className="ui-auto-mention" title={"@" + member.name}>
                       @{member.name}
@@ -1509,8 +1507,6 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                       composer.endComposition(el.value, el.selectionStart, e.timeStamp);
                       resizeComposer(el);
                     }}
-                    onDragOver={isTaskWs ? (e) => e.preventDefault() : undefined}
-                    onDrop={isTaskWs ? (e) => e.preventDefault() : undefined}
                     onPaste={(e) => {
                       if (composer.pasteImages(e.clipboardData)) e.preventDefault();
                     }}

@@ -25,6 +25,7 @@ Center 的搜索和目录响应只回显查询词或设备与路径，不含请�
 ```powershell
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 node scripts/fetch-codex-android.mjs
+python scripts/fetch-python-android.py
 Set-Location frontend/android
 $env:GRADLE_USER_HOME = Join-Path (Get-Location) '.gradle-home'
 $env:ANDROID_USER_HOME = Join-Path $env:GRADLE_USER_HOME 'android'
@@ -34,6 +35,8 @@ $env:ANDROID_USER_HOME = Join-Path $env:GRADLE_USER_HOME 'android'
 Linux 或 macOS 在 `frontend/android/` 运行 `./gradlew testDebugUnitTest assembleDebug`。产物位于 `frontend/android/app/build/outputs/apk/debug/app-debug.apk`。Wrapper 固定 Gradle 8.10.2，并校验下载的发行包。
 
 拉取脚本需要 Node.js、npm 和 tar。npm 可复用本地缓存。脚本校验正式发布包的 SHA-512 和静态 AArch64 ELF 头，再把 Codex 0.177.3 写入 `app/src/main/jniLibs/arm64-v8a/libcodex.so`。带 Codex 的 APK 需要 ARM64 设备。省略拉取命令可在其他 ABI 上构建和安装开发版，并运行全部 JVM 单测。
+
+Python 构建使用 Python 3、Clang 和支持 ELF 的 LLD。运行 `python scripts/fetch-python-android.py` 下载并校验 CPython 3.14.4，也可传入本地官方压缩包路径。原生库和启动器由系统从 APK 安装，标准库首次使用时解压到应用私有目录。可用 `-PisolatedDebug=true` 构建独立的 `com.arteam.node.probe` 测试包。
 
 Gradle 的 JVM 代理设置独立于 `HTTP_PROXY` 和 `HTTPS_PROXY`。本机网络需要代理访问 Google Maven 时，可在 PowerShell 中从已有代理配置派生参数。下面的配置让 Maven Central 保持直连。
 
@@ -72,7 +75,9 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 - 项目目录以共享存储为根，未授予所有文件访问权限时改用应用私有的 `filesDir/workspaces`。新建项目允许在已有父目录下创建最后一级文件夹。Inspector 可查看授权范围内的文件。手机能识别 `.git` 目录，未内置 Git 和 GitHub CLI。
 - 项目会话可使用 Center 授予的面板工具和本机 Android 工具。文件工具在私有项目中只能读取当前项目，在共享存储中实时检查系统权限。AI 查看或操作屏幕还需手机批准有效的控制租约。上传附件按回合保存在应用私有缓存中。
-- 独立对话在获权时使用共享存储的 `Arteam/conversations/<会话标识>`，否则使用 `filesDir/tasks/<标识摘要>`。临时对话沿用受限权限，只能调用明确授权的面板工具，没有终端、直接文件读写、附件或手机控制能力。凭证、配置与 Codex 线程记录始终留在私有目录。
+- 独立对话在获权时使用共享存储的 `Arteam/conversations/<会话标识>`，否则使用 `filesDir/tasks/<标识摘要>/workspace`。临时对话和目录项目均可发送图片、通过 Android MCP 读写授权目录中的文本文件，并通过当前会话申请 AI 控屏。操作前在设备页面申请两分钟租约，在手机上确认并开启无障碍服务和悬浮急停。面板工具按角色授权。凭证、配置与 Codex 线程记录始终留在私有目录。
+
+手机与桌面采用单用户信任模型。仅在信任的设备和中心上使用。每个工作区有独立的工作目录。`android_shell` 在该目录中调用 `/system/bin/sh`，可执行 `python3`、编辑文件和访问网络。单次命令限时 50 秒，合并返回前 48 KiB 的标准输出和错误。默认 HTTP 代理过滤私网地址，命令仍具有应用账号的文件和网络权限，可绕过代理并访问该账号的其他目录。
 
 活跃任务期间，通知展示 Codex 进度，可按需持有 CPU 和 Wi-Fi 锁。任务结束后释放锁。同机接口启动的 Codex 空闲 60 秒后关闭。SQLite 在同一事务中写入同机对话消息和待同步记录。Node 重启时会标记被打断的回合，下一次提交会恢复已保存的线程，控制权需重新授权。
 

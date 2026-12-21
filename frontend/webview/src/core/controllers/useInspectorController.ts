@@ -79,7 +79,7 @@ export function useInspectorController({
     (wsId: string, ref: FileRef, session = nav.route.workspace) => {
       if (!session || nav.route.workspace !== session) return;
       if (workspacesRef.current.find((w) => w.id === wsId)?.task) {
-        notify("Temporary conversations have no files.");
+        notify("The file browser needs a directory workspace.");
         return;
       }
       fileSeq.current++;

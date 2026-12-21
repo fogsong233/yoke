@@ -61,7 +61,7 @@ export function restrictedProjectTools(
       JSON.stringify(access.name) +
       ". " +
       role +
-      " Only the project board and project notes are shared. Private transcripts and device files are unavailable.",
+      " Only the project board and project notes are shared. Use local execution tools in your own working directory. Other sessions do not share their private transcripts or files through the panel.",
     tools: tools.map((tool) => ({
       ...tool,
       handler: async (args) => {

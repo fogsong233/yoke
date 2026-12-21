@@ -39,9 +39,9 @@ class WorkspaceCreationTest {
             lead.copy(id = "foreign", hostId = "other", portable = true))).taskHosts("t"))
         assertTrue(state.copy(workspaces = listOf(lead.copy(archivedAt = 1))).taskHosts("t").isEmpty())
         val models = listOf("claude", "codex", "qoder").map { ModelOption(it, it, it) }
-        assertEquals(models.take(2), host.taskModels(models))
+        assertEquals(models, host.taskModels(models))
         assertEquals("codex", host.copy(codexOnly = true).taskModels(models).single().id)
-        assertTrue(host.copy(models = models.takeLast(1)).taskModels(models).isEmpty())
+        assertEquals(models.takeLast(1), host.copy(models = models.takeLast(1)).taskModels(models))
     }
 
     @Test fun fileIconsUseNameThenLongestSuffixAndDevicePaths() {

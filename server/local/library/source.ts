@@ -238,8 +238,6 @@ export class Source {
         data = this.encode(this.note(body));
       } else {
         if (body.type === "send_message" && body.images?.length) {
-          const w = this.library.snapshot().workspaces.find((item) => item.id === body.workspaceId);
-          if (w?.task) throw Error("Attachments unavailable");
           acceptUploads(this.base, input.data);
         }
         data = this.encode(await this.library.request(body));

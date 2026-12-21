@@ -294,10 +294,6 @@ export abstract class LocalWorkspaces {
 
       case "send_message": {
         const rawImages = msg.images as Array<{ name: string; url: string }> | undefined;
-        if (rawImages?.length && this.workspaces.get(msg.workspaceId as string)?.task) {
-          ws({ type: "error", message: "Attachments are disabled for this conversation" });
-          return;
-        }
         const images = rawImages?.length
           ? rawImages.map((img) => ({
               name: img.name,

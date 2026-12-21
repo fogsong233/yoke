@@ -88,15 +88,12 @@ class LocalProxyTest {
         }
     }
 
-    @Test fun allowsVpnFakeIpAndPrivateProxyRoutesWhileBlockingLoopbackSsrf() {
-        for (allowed in listOf(
-            "198.18.0.1", "198.18.12.34", "198.19.255.254",
-            "10.0.0.1", "100.64.0.1", "172.16.0.1", "192.168.1.1",
-            "8.8.8.8", "2606:4700::1111", "fd00::2",
-        )) {
-            assertTrue("Must allow VPN/Fake-IP/public address $allowed", allowedUpstreamAddress(InetAddress.getByName(allowed)))
+    @Test fun blocksPrivateFakeIpAndLoopbackAddresses() {
+        for (allowed in listOf("8.8.8.8", "2606:4700::1111")) {
+            assertTrue("Must allow public address $allowed", allowedUpstreamAddress(InetAddress.getByName(allowed)))
         }
-        for (blocked in listOf("127.0.0.1", "127.1.2.3", "0.0.0.0", "::1", "::", "224.0.0.1")) {
+        for (blocked in listOf("10.0.0.1", "100.64.0.1", "172.16.0.1", "192.168.1.1", "fd00::2",
+            "169.254.169.254", "198.18.0.1", "fe80::1", "127.0.0.1", "127.1.2.3", "0.0.0.0", "::1", "::", "224.0.0.1")) {
             assertFalse("Must block loopback/unspecified/multicast $blocked", allowedUpstreamAddress(InetAddress.getByName(blocked)))
         }
         LocalProxy(setOf("api.example.com"), {}) { _, _ -> error("A malformed request must never dial") }.use { proxy ->
@@ -115,7 +112,7 @@ class LocalProxyTest {
             val socket = dialUpstream(
                 host = "auth.openai.com",
                 port = 443,
-                resolve = { arrayOf(InetAddress.getByName("198.18.0.42")) },
+                resolve = { arrayOf(InetAddress.getByName("8.8.8.8")) },
                 proxies = { _, _, _ -> emptyList() },
                 connectDirect = { addr, _ ->
                     dialed.add(addr)
@@ -123,7 +120,7 @@ class LocalProxyTest {
                 },
             )
             socket.use { assertEquals("ok", it.getInputStream().readBytes().toString(Charsets.UTF_8)) }
-            assertEquals(listOf("198.18.0.42"), dialed.map { it.hostAddress })
+            assertEquals(listOf("8.8.8.8"), dialed.map { it.hostAddress })
             done.get()
         }
 

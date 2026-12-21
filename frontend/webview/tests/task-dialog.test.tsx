@@ -201,7 +201,13 @@ describe("TaskDialog", () => {
     dialog(models, false, create);
     choose(deviceSelect(), "win");
     expect(modelSelect().value).toBe("");
-    expect([...modelSelect().options].map((o) => o.value)).toEqual(["", "gpt-6.2-sol", "c1", "c2"]);
+    expect([...modelSelect().options].map((o) => o.value)).toEqual([
+      "",
+      "gpt-6.2-sol",
+      "c1",
+      "c2",
+      "other",
+    ]);
     choose(modelSelect(), "gpt-6.2-sol");
     choose(effort(), "max");
     fireEvent.click(screen.getByText("Start"));
@@ -231,11 +237,7 @@ describe("TaskDialog", () => {
         onCreate={onCreate}
       />,
     );
-    expect([...modelSelect().options].map((o) => o.textContent)).toEqual([
-      "Select a model",
-      "Claude Opus",
-      "Claude Sonnet",
-    ]);
+    expect([...modelSelect().options].map((o) => o.textContent)).toEqual(["Select a model"]);
     fireEvent.change(deviceSelect(), { target: { value: "b" } });
     fireEvent.change(modelSelect(), { target: { value: "c2" } });
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Quick fix" } });

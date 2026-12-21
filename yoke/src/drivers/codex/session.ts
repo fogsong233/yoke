@@ -16,7 +16,7 @@ import { NativeMcpSocket } from "../../mcp/native-tools";
 import { proxyEnv } from "../../proxy";
 import { asRecord } from "../../transport/json-rpc";
 import type { NativeLaunch } from "../shared/launch";
-import { checkTaskPolicy, loginTask, taskLogin, taskProcess, taskProfile } from "./task";
+import { loginTask, taskLogin, taskProcess } from "./task";
 import { fenced, formatToolUse } from "../shared/events";
 import {
   AppServerClient,
@@ -324,9 +324,7 @@ export class CodexSession extends EventEmitter {
     return {
       cwd: this.config.cwd,
       ...(model && { model: codexModelId(model) }),
-      ...(this.config.task
-        ? { permissions: taskProfile, runtimeWorkspaceRoots: [] }
-        : { sandbox: "danger-full-access" }),
+      sandbox: "danger-full-access",
       approvalPolicy: "never",
       serviceTier: this.serviceTier(),
       ...((window || Object.keys(extra).length) && {
@@ -346,7 +344,6 @@ export class CodexSession extends EventEmitter {
           ...this.threadParams(extra),
           excludeTurns: true,
         });
-        if (this.config.task) checkTaskPolicy(res);
         if (res.thread.id !== this.sessionId) throw new Error("Codex resumed a different thread.");
         return this.sessionId;
       } catch (e) {
@@ -374,11 +371,6 @@ export class CodexSession extends EventEmitter {
     const config = this.config.task && this.panelTools ? await this.workerBridge(client, null) : {};
     const res = await client.request<{ thread: CodexThread }>("thread/start", {
       ...this.threadParams(config),
-      ...(this.config.task && {
-        environments: [],
-        developerInstructions:
-          "Work in this conversation only. No terminal, filesystem or subagents. Use only the panel tools explicitly authorized in the current turn.",
-      }),
       ...(dynamic && {
         developerInstructions: dynamic.instructions,
         dynamicTools: [this.panelNamespace(dynamic)],
@@ -389,7 +381,6 @@ export class CodexSession extends EventEmitter {
           developerInstructions: this.config.systemPrompt,
         }),
     });
-    if (this.config.task) checkTaskPolicy(res);
     return res.thread.id;
   }
 
@@ -537,7 +528,6 @@ export class CodexSession extends EventEmitter {
     const res = await client.request<{ turn: CodexTurn }>("turn/start", {
       threadId: this.sessionId,
       input: [{ type: "text", text, text_elements: [] }],
-      ...(this.config.task && { environments: [] }),
       ...(context && { additionalContext: { panel: { kind: "application", value: context } } }),
       ...this.turnParams(),
     });
@@ -799,7 +789,7 @@ export class CodexSession extends EventEmitter {
     if (this.config.task) {
       if (method === "account/chatgptAuthTokens/refresh")
         return this.refreshTaskLogin(params.previousAccountId);
-      return Promise.reject(new Error("Not available in a restricted conversation"));
+      return Promise.reject(new Error("Unsupported task server request"));
     }
     if (method === "item/tool/call")
       return this.callTool(params as unknown as DynamicToolCallParams);

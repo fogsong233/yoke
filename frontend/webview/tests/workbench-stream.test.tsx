@@ -594,7 +594,7 @@ it("adds a selected agent and opens real search permission and in-place upgrade 
   receive({ type: "workspace_updated", workspace: workspace({ task: true, cwd: "" }) });
   fireEvent.click(screen.getByRole("button", { name: "Allow file search" }));
   expect(screen.getByLabelText("Search permission").textContent).toBe("requested");
-  expect(screen.queryByRole("button", { name: "Attach image" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Attach image" })).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Upgrade to project" }));
   const upgrade = screen.getByRole("dialog", { name: "Upgrade to project" });
   fireEvent.change(within(upgrade).getByRole("textbox", { name: "Project name" }), {

@@ -93,6 +93,7 @@ internal object UiText {
     val emergency_stop get() = if (chinese) "急停" else "Emergency stop"
     val stop_sharing get() = if (chinese) "停止共享" else "Stop sharing"
     val local_settings get() = if (chinese) "本机设置" else "Local settings"
+    fun aiControlFor(name: String) = if (chinese) "授权 $name 控屏 2 分钟" else "Allow AI control for 2 min · $name"
     val ai_in_control get() = if (chinese) "AI 控制中" else "AI in control"
     val under_remote_control get() = if (chinese) "远程接管中" else "Under remote control"
     val sharing_screen get() = if (chinese) "屏幕共享中" else "Sharing screen"

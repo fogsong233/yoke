@@ -188,6 +188,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("isolatedDebug").orNull == "true") applicationIdSuffix = ".probe"
+        }
         release {
             isMinifyEnabled = false
             if (hasReleaseSigning) {
@@ -209,6 +212,8 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += "**/libcodex.so"
+            keepDebugSymbols += "**/libpy*.so"
+            keepDebugSymbols += "**/lib*_python.so"
         }
     }
 

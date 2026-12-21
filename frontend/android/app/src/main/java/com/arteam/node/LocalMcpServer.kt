@@ -27,6 +27,7 @@ internal class LocalMcpServer(
     private val callTimeoutMs: Long = 4_000,
     private val panel: PanelGrant? = null,
     private val uploads: Map<String, File> = emptyMap(),
+    private val shell: AndroidShell? = null,
     private val liveLease: ((LeasePermit) -> Boolean)? = null,
 ) : Closeable {
     private val listener = LoopbackListener(4, ::handle)
@@ -136,7 +137,15 @@ internal class LocalMcpServer(
                     }
                     listOf(textContent(json("ok" to true).toString()))
                 }
+                "android_shell" -> {
+                    val runner = checkNotNull(shell) { "No shell for this session" }
+                    val reply = runner.run(arguments.requiredString("command", 48 * 1024), scope.active)
+                    listOf(textContent(reply.toString()))
+                }
                 "android_files_list" -> listOf(textContent(documents.list(arguments.string("path") ?: "").toString()))
+                "android_files_write" -> listOf(textContent(documents.write(
+                    arguments.requiredString("path", 2_048), arguments.getString("text"),
+                ).toString()))
                 "android_files_read" -> {
                     val path = arguments.requiredString("path", 2_048)
                     val upload = uploads[path]
@@ -206,8 +215,12 @@ internal class LocalMcpServer(
                     "deltaX" to property("number", "Horizontal scroll distance."),
                     "deltaY" to property("number", "Vertical scroll distance."),
                 ), "action"),
+            tool("android_shell", "Run /system/bin/sh in the current workspace. Supports python3, edits, network and shell scripts. Returns exitCode and combined output. Timeout 50 seconds.",
+                json("command" to property("string", "Shell script, including here-documents if needed.")), "command"),
             tool("android_files_list", "List files. An empty path lists the shared storage root or the current private project.",
                 json("path" to path)),
+            tool("android_files_write", "Create or replace a UTF-8 file up to 64 KiB in an existing authorized directory.",
+                json("path" to path, "text" to property("string", "Complete new file contents.")), "path", "text"),
             tool("android_files_read", "Read a file of at most 64 KiB within the authorized storage scope.",
                 json("path" to path), "path"),
         ))

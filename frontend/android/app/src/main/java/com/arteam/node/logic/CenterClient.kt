@@ -1251,13 +1251,14 @@ internal class CenterClient(
                 .put("surfaceId", surfaceId),
         )
 
-    fun grantSurfaceLease(hostId: String, surfaceId: String, holder: String = "human", ttlMs: Long = 120_000L) =
+    fun grantSurfaceLease(hostId: String, surfaceId: String, holder: String = "human", ttlMs: Long = 120_000L, workspaceId: String? = null) =
         sendJson(
             JSONObject()
                 .put("type", "surface_lease_grant")
                 .put("hostId", hostId)
                 .put("surfaceId", surfaceId)
                 .put("holder", holder)
+                .apply { workspaceId?.let { put("workspaceId", it) } }
                 .put("ttlMs", ttlMs),
         )
 
