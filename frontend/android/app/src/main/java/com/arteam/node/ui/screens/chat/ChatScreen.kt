@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -375,6 +376,7 @@ internal fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(bloom.bg)
+                .statusBarsPadding()
                 .onSizeChanged { stageWidthPx = it.width.toFloat().coerceAtLeast(1f) },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {

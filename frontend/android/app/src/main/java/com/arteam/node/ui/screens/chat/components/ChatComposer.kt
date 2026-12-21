@@ -4,9 +4,19 @@ import com.arteam.node.UiText
 import com.arteam.node.ui.screens.chat.stopActions
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,10 +24,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -35,7 +42,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,14 +86,32 @@ import com.arteam.node.ui.theme.BloomEase
 import com.arteam.node.ui.theme.LocalBloomColors
 import com.arteam.node.ui.theme.bloomPressScale
 
-/**
- * Exact Web Bloom `.input-area` (`WorkspaceUI.tsx` + `styles.css`):
- * - Idle (`ui-idle`): `56dp` circular `--accent` FAB (`Art.tsx#edit`), tap opens composer,
- *   **LONG-PRESS triggers Refresh/Reload**! When busy, a red `stop_all` pill splits to its left.
- * - Expanded (`!floating`): `.ui-interrupts` Stop pill floats cleanly ABOVE `.input-row`;
- *   `.input-row` has exact `attach`, optional `@member` auto-mention tag, `BasicTextField`,
- *   optional `queue` button when busy, and primary `send` button!
- */
+// Animate the outline, keeping the field at its final width so text never reflows mid-transition.
+internal class ComposerShape(private val reveal: Float) : Shape {
+    override fun createOutline(size: androidx.compose.ui.geometry.Size,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density): Outline {
+        val radius = with(density) { 28.dp.toPx() }
+        val left = (size.width - 2f * radius).coerceAtLeast(0f) * (1f - reveal)
+        return Outline.Rounded(RoundRect(left, 0f, size.width, size.height, CornerRadius(radius)))
+    }
+}
+
+@Composable
+internal fun FocusMountedField(requester: FocusRequester, open: Boolean, focused: Boolean) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val manager = LocalFocusManager.current
+    LaunchedEffect(open, requester) {
+        if (open) {
+            withFrameNanos {}
+            requester.requestFocus()
+            withFrameNanos {}
+            keyboard?.show()
+        } else if (focused) {
+            manager.clearFocus()
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatComposer(
@@ -128,39 +152,24 @@ internal fun ChatComposer(
         onExpandedChange(false)
     }
 
-    LaunchedEffect(forceExpanded) {
-        if (forceExpanded && expanded && draft.isEmpty() && attachments.isEmpty()) {
-            runCatching { focusRequester.requestFocus() }
-        }
-    }
-
+    val reveal by animateFloatAsState(if (forceExpanded) 1f else 0f,
+        tween(420, easing = CubicBezierEasing(.2f, .82f, .22f, 1f)), label = "composer_reveal")
+    val controls by animateFloatAsState(if (forceExpanded) 1f else 0f,
+        if (forceExpanded) tween(180, delayMillis = 90) else tween(110), label = "composer_controls")
+    val write by animateFloatAsState(if (forceExpanded) 0f else 1f,
+        if (forceExpanded) tween(160) else tween(160, delayMillis = 250), label = "composer_write")
+    // The chat viewport already consumes the IME. Both states share one bottom-end anchor.
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding(),
+        modifier = modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(horizontal = lerp(16.dp, 10.dp, reveal))
+            .padding(top = 5.dp, bottom = lerp(16.dp, 8.dp, reveal)),
         contentAlignment = Alignment.BottomEnd,
     ) {
-        AnimatedContent(
-            modifier = inputTransition,
-            targetState = forceExpanded,
-            transitionSpec = {
-                if (targetState) {
-                    (slideInVertically(tween(340, easing = BloomEase)) { it / 3 } +
-                        scaleIn(tween(340, easing = BloomEase), initialScale = 0.94f) +
-                        fadeIn(tween(200))) togetherWith
-                        (scaleOut(tween(160), targetScale = 0.72f) + fadeOut(tween(140)))
-                } else {
-                    (scaleIn(tween(320, easing = BloomEase), initialScale = 0.72f) + fadeIn(tween(180))) togetherWith
-                        (slideOutVertically(tween(220)) { it / 3 } + fadeOut(tween(150)))
-                }
-            },
-            label = "bloom_composer_morph",
-        ) { isExpanded ->
-            if (!isExpanded) {
+        Box(inputTransition.fillMaxWidth(), contentAlignment = Alignment.BottomEnd) {
+            if (!forceExpanded || write > 0f) {
                 // Bloom `ui-idle`: Stop pill split left + `56dp` circular Write FAB (long-press refreshes!)
                 Row(
-                    modifier = Modifier.padding(end = 16.dp, bottom = 14.dp),
+                    modifier = Modifier.graphicsLayer { alpha = write },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -202,10 +211,16 @@ internal fun ChatComposer(
                     Box(
                         modifier = Modifier
                             .size(56.dp)
+                            .graphicsLayer {
+                                rotationZ = -35f * (1f - write)
+                                scaleX = .62f + .38f * write
+                                scaleY = scaleX
+                            }
                             .bloomPressScale(fabInteraction, 0.91f)
                             .clip(CircleShape)
                             .background(bloom.accent)
                             .combinedClickable(
+                                enabled = !forceExpanded,
                                 interactionSource = fabInteraction,
                                 indication = null,
                                 onClick = { onExpandedChange(true) },
@@ -219,7 +234,8 @@ internal fun ChatComposer(
                         BloomArtIcon("edit", size = 26.dp, tint = bloom.on)
                     }
                 }
-            } else {
+            }
+            if (forceExpanded || reveal > 0f) {
                 val commands = state.hostById(workspace.hostId)?.commands.orEmpty().ifEmpty { state.commands }
                 val showSlash = draft.startsWith("/") && draft.none { it.isWhitespace() } && commands.isNotEmpty()
                 val mention = draft.substringAfterLast('@', "")
@@ -230,10 +246,7 @@ internal fun ChatComposer(
                 val showMention = matchesMention.isNotEmpty() && workspace.agents.size > 1
 
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(bloom.pane)
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     // Slash commands
@@ -349,24 +362,28 @@ internal fun ChatComposer(
                             val all = stop.agentId == null
                             ComposerAction(if (all) "stop_all" else "stop", stop.label,
                                 if (all) bloom.mix(bloom.error, bloom.pane, .14f) else bloom.error,
-                                if (all) bloom.error else bloom.pane, true, 40, Modifier.padding(bottom = 8.dp)) {
+                                if (all) bloom.error else bloom.pane, true, 40, Modifier.padding(bottom = 8.dp).graphicsLayer { alpha = controls }) {
                                 onStop(stop.agentId)
                             }
                         }
                         Surface(
-                            shape = BloomShape(28.dp),
-                            color = bloom.pane,
-                            shadowElevation = 6.dp,
+                            shape = ComposerShape(reveal),
+                            color = bloom.mix(bloom.pane, bloom.accent, reveal),
+                            shadowElevation = 6.dp * reveal,
                             border = BorderStroke(
                                 width = if (focused) 2.dp else 1.dp,
                                 color = if (focused) bloom.accent else bloom.rule,
                             ),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).graphicsLayer { alpha = 1f - write },
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 56.dp)
+                                    .graphicsLayer {
+                                        alpha = controls
+                                        translationX = (1f - controls) * 12.dp.toPx()
+                                    }
                                     .padding(6.dp),
                                 verticalAlignment = Alignment.Bottom,
                             ) {
@@ -406,7 +423,9 @@ internal fun ChatComposer(
                                         }
                                         Text(hint, maxLines = 1, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp), color = bloom.mute)
                                     }
+                                    FocusMountedField(focusRequester, expanded, focused)
                                     BasicTextField(
+                                        readOnly = !forceExpanded,
                                         value = draft,
                                         onValueChange = onDraftChange,
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontSize = 16.sp),

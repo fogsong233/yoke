@@ -96,6 +96,20 @@ import kotlinx.coroutines.launch
  * Exact math ported 1:1 from `frontend/webview/src/ui/navigation/pull.ts` and `SentMessages.tsx`.
  */
 internal object SentPortalMath {
+    data class Landing(val top: Int, val bottom: Int, val delta: Int)
+
+    // Coordinates are local to the list viewport. Only the first and last measured
+    // cards can require extra scroll range, never a fixed fraction of the screen.
+    fun landing(
+        height: Int, desired: Int, cardTop: Int, cardHeight: Int,
+        firstTop: Int?, lastBottom: Int?, inset: Int, footer: Int, margin: Int,
+    ): Landing {
+        val target = desired.coerceIn(inset, (height - cardHeight - margin).coerceAtLeast(inset))
+        val before = firstTop?.let { (target - (cardTop - it) - inset).coerceAtLeast(0) } ?: 0
+        val after = lastBottom?.let { (height - target - (it - cardTop) - footer).coerceAtLeast(0) } ?: 0
+        return Landing(before, after, cardTop - target)
+    }
+
     fun pullPhase(distancePx: Float, widthPx: Float): Float {
         if (widthPx <= 0f) return 0f
         return (distancePx / (widthPx * 0.24f)).coerceIn(0f, 1f)
@@ -213,24 +227,44 @@ internal fun SentMessagesView(
         }
     }
 
-    // Reserve enough room for the first and last cards to reach the viewport center.
     val anchorId = remember(portal) {
         portal?.let { SentPortalMath.findAnchorMessageId(sentMessages.map { it.id }, it.originRects, it.fingerY) }
     }
-    var pinned by remember { mutableStateOf(anchorId != null) }
-    val half = with(density) { (listBounds.height / 2f).toDp() }
-    val landingTopDp = if (anchorId != null) half else 4.dp
-    val landingBottomDp = if (anchorId != null) maxOf(96.dp, half) else 96.dp
+    val source = portal?.originRects?.get(anchorId)
+    var pinned by remember { mutableStateOf(source != null) }
+    var before by remember { mutableStateOf(0) }
+    var after by remember { mutableStateOf(0) }
+    val inset = with(density) { 4.dp.roundToPx() }
+    val footer = with(density) { 80.dp.roundToPx() }
+    val margin = with(density) { 8.dp.roundToPx() }
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { event ->
             if (event is androidx.compose.foundation.interaction.DragInteraction.Start) pinned = false
         }
     }
-    // Use the list's measured item, never coordinates transformed by the shared overlay.
-    fun anchorDelta(): Float? {
+    // Ignore the shared overlay's transformed coordinates. Use the actual laid-out
+    // offsets, including the current header, status bar and keyboard insets.
+    fun measuredLanding(): SentPortalMath.Landing? {
         val layout = listState.layoutInfo
-        val item = layout.visibleItemsInfo.firstOrNull { it.key == anchorId } ?: return null
-        return item.offset + item.size / 2f - (layout.viewportStartOffset + layout.viewportEndOffset) / 2f
+        val items = layout.visibleItemsInfo
+        val item = items.firstOrNull { it.key == anchorId } ?: return null
+        if (source == null || listBounds.height <= 0f) return null
+        val start = layout.viewportStartOffset
+        return SentPortalMath.landing(
+            layout.viewportEndOffset - start, (source.top - listBounds.top).toInt(),
+            item.offset - start, item.size,
+            items.first().takeIf { it.index == 0 }?.let { it.offset - start },
+            items.last().takeIf { it.index == layout.totalItemsCount - 1 }?.let { it.offset + it.size - start },
+            inset, footer, margin,
+        )
+    }
+    suspend fun align(landing: SentPortalMath.Landing) {
+        if (before != landing.top || after != landing.bottom) {
+            before = landing.top
+            after = landing.bottom
+        } else if (abs(landing.delta) > 1) {
+            listState.scrollBy(landing.delta.toFloat())
+        }
     }
     LaunchedEffect(Unit) {
         val idx = sentMessages.indexOfFirst { it.id == anchorId }
@@ -238,9 +272,9 @@ internal fun SentMessagesView(
             withFrameNanos {}
             withFrameNanos {}
             listState.scrollToItem(idx)
-            repeat(2) {
+            repeat(5) {
                 withFrameNanos {}
-                anchorDelta()?.let { listState.scrollBy(it) }
+                if (pinned) measuredLanding()?.let { align(it) }
             }
         } else if (sentMessages.isNotEmpty()) {
             listState.scrollToItem(sentMessages.lastIndex)
@@ -257,20 +291,36 @@ internal fun SentMessagesView(
         }
     }
 
-    // Image loads and prepends may remeasure the card after the shared animation.
+    // Keep correcting while pinned, including after image decode and history prepends.
     LaunchedEffect(ready, pinned, query, returningId, dismissingRight) {
-        if (!ready || !pinned || query.isNotEmpty() || returningId != null || dismissingRight) return@LaunchedEffect
+        if (!ready || returningId != null || dismissingRight) return@LaunchedEffect
+        if (query.isNotEmpty()) {
+            pinned = false
+            before = 0
+            after = 0
+            return@LaunchedEffect
+        }
+        if (!pinned) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow {
-            if (listState.isScrollInProgress) null else anchorDelta()
-        }.collect { delta ->
-            if (delta != null && kotlin.math.abs(delta) > 1f && !listState.isScrollInProgress) {
-                listState.scrollBy(delta)
-            }
+            listState.layoutInfo to listState.isScrollInProgress
+        }.collect { (_, scrolling) ->
+            if (!scrolling) measuredLanding()?.let { align(it) }
         }
     }
 
-    LaunchedEffect(searchOpen) {
-        if (searchOpen) runCatching { focusRequester.requestFocus() }
+    // Drop temporary space only after it leaves the viewport. Keep the first
+    // visible card stationary when removing padding or prepending older pages.
+    LaunchedEffect(pinned, filtered.firstOrNull()?.id, query) {
+        if (pinned || query.isNotEmpty()) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { listState.layoutInfo }.collect { layout ->
+            val first = layout.visibleItemsInfo.firstOrNull() ?: return@collect
+            if (before > 0 && (first.index > 0 || first.offset <= -before)) {
+                val offset = listState.firstVisibleItemScrollOffset - before
+                listState.requestScrollToItem(listState.firstVisibleItemIndex, offset)
+                before = 0
+            }
+            if (after > 0 && layout.visibleItemsInfo.last().index < layout.totalItemsCount - 1) after = 0
+        }
     }
 
     fun triggerCloseRight() {
@@ -416,7 +466,8 @@ internal fun SentMessagesView(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             // Exact Web Bloom `.sent-heading`: 44dp `--pane` back circle (expand_more rotated 90deg!) + title/subtitle + `--sel` count pill
             Row(
@@ -497,8 +548,8 @@ internal fun SentMessagesView(
                     contentPadding = PaddingValues(
                         start = 17.dp,
                         end = 17.dp,
-                        top = if (query.isBlank()) landingTopDp else 4.dp,
-                        bottom = if (query.isBlank()) landingBottomDp else 96.dp,
+                        top = 4.dp + with(density) { before.toDp() },
+                        bottom = 80.dp + with(density) { after.toDp() },
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -536,7 +587,7 @@ internal fun SentMessagesView(
         }
 
         HistoryPager(listState, cursor, false, loadingOlder, connected,
-            ready && hasMore && returningId == null && !dismissingRight && (!pinned || !listState.canScrollForward),
+            ready && query.isBlank() && hasMore && returningId == null && !dismissingRight,
             Modifier.align(Alignment.TopCenter).padding(top = 68.dp), onLoadEarlier)
 
         // Exact `sent.css` `.sent-search`: clip-path expanding search pill + `56dp` Search FAB (long-press refreshes!)
@@ -578,7 +629,9 @@ internal fun SentMessagesView(
                             if (query.isEmpty()) {
                                 Text(UiText.filter_messages, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
                             }
+                            FocusMountedField(focusRequester, searchOpen, searchFocused)
                             BasicTextField(
+                                readOnly = !searchOpen,
                                 value = query,
                                 onValueChange = { query = it },
                                 singleLine = true,

@@ -375,7 +375,64 @@ class BloomRenderTest {
         }
     }
 
-    @Test fun sentCardLayout() = draw("sent") {
+    private class Keyboard : androidx.compose.ui.platform.SoftwareKeyboardController {
+        var shown = 0
+        override fun show() { shown++ }
+        override fun hide() {}
+    }
+
+    @Test fun sentCardLayout() {
+        val keyboard = Keyboard()
+        draw(null, after = { view ->
+            capture(view, "sent")
+            val image = frame(view)
+            val background = image.getPixel(160, 200)
+            val top = (205..900).first { image.getPixel(160, it) != background }
+            assertTrue("Expected source y=250, got $top", kotlin.math.abs(top - 250) <= 3)
+            assertEquals(0, keyboard.shown)
+            press(view, 630f, 1514f)
+            settleLayout(view)
+            assertTrue("Search should request IME after mounting", keyboard.shown > 0)
+            capture(view, "sentSearch")
+        }) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalSoftwareKeyboardController provides keyboard,
+            ) { sentFixture() }
+        }
+    }
+
+    @Test fun composerRevealsFromRightAndReturnsToSamePosition() {
+        val open = androidx.compose.runtime.mutableStateOf(false)
+        val keyboard = Keyboard()
+        draw(null, after = { view ->
+            val start = frame(view)
+            press(view, 630f, 1512f)
+            settleLayout(view, 6)
+            capture(view, "composerOpening")
+            settleLayout(view)
+            assertTrue(open.value && keyboard.shown > 0)
+            capture(view, "composerOpen")
+            open.value = false
+            settleLayout(view, 8)
+            capture(view, "composerClosing")
+            settleLayout(view)
+            val end = frame(view)
+            for (x in 10..710 step 10) assertEquals(start.getPixel(x, 1510), end.getPixel(x, 1510))
+        }) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalSoftwareKeyboardController provides keyboard,
+            ) {
+                Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane), contentAlignment = androidx.compose.ui.Alignment.BottomEnd) {
+                    ChatComposer(ws, state, "", emptyList(), null, sending = false, expanded = open.value,
+                        onExpandedChange = { open.value = it }, onDraftChange = {}, onClearQuote = {},
+                        onPickImages = {}, onRemoveAttachment = {}, onSend = {}, onSteer = {}, onStop = {})
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun sentFixture() {
         val loader = androidx.compose.runtime.remember {
             ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
         }

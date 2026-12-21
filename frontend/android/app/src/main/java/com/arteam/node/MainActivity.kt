@@ -304,8 +304,8 @@ internal class MainActivity : ComponentActivity() {
                                     )
                                 },
                             ) {
-                                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                                    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                                Surface(modifier = Modifier.fillMaxSize(), color = com.arteam.node.ui.theme.LocalBloomColors.current.bg) {
+                                    Box(Modifier.fillMaxSize()) {
                                         AnimatedContent(
                                             targetState = route,
                                             transitionSpec = {
@@ -315,6 +315,8 @@ internal class MainActivity : ComponentActivity() {
                                             },
                                             label = "main_route",
                                         ) { current ->
+                                            val insets = if (current == MainRoute.Chat) Modifier else Modifier.statusBarsPadding()
+                                            Box(Modifier.fillMaxSize().then(insets)) {
                                             when (current) {
                                                 MainRoute.Chat -> ChatScreen(
                                                     state = centerState,
@@ -436,6 +438,7 @@ internal class MainActivity : ComponentActivity() {
                                                     },
                                                     onBack = { viewModel.navigate(MainRoute.Chat) },
                                                 )
+                                            }
                                             }
                                         }
                                         SnackbarHost(

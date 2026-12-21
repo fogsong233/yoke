@@ -96,7 +96,20 @@ class AuditRegressionTest {
             .put("projects", JSONArray())
             .toString()
 
-    // 1. send_message wire protocol + send_ack failure surfacing
+    @Test fun sentLandingAddsOnlyMissingSpaceAndRecomputesAfterImageOrPrepend() {
+        fun position(top: Int, size: Int, first: Int?, end: Int?) =
+            com.arteam.node.ui.screens.chat.components.SentPortalMath.landing(1000, 600, top, size, first, end, 4, 80, 8)
+        val last = position(820, 100, null, 920)
+        assertEquals(220, last.bottom)
+        assertEquals(220, last.delta)
+        assertEquals(0, last.top)
+        assertEquals(0, position(600, 320, null, 920).bottom)
+        assertEquals(596, position(4, 100, 4, null).top)
+        assertEquals(0, position(600, 100, -80, null).top)
+        assertEquals(0, position(600, 100, null, null).bottom)
+        assertEquals(108, position(600, 500, null, 1100).delta)
+    }
+
     @Test
     fun sendMessageUsesSendMessageTypeAndSurfacesSendAckFailure() {
         val server = MockWebServer()
