@@ -10,7 +10,7 @@ import {
 } from "agent-team-wire/presets";
 import { agyBinary } from "./platform/executables";
 import { spawnAgy, type SessionResponse } from "./session/acp";
-import { AcpConnection, type Transport } from "yoke/compat";
+import { AcpConnection, type Transport } from "avionics/compat";
 
 const AGY_PREFIX = "agy/";
 const AGY_PROBE_TIMEOUT_MS = 12_000;

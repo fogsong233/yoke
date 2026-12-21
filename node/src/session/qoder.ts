@@ -1,6 +1,6 @@
-import { QoderSession as NativeSession } from "yoke/compat";
+import { QoderSession as NativeSession } from "avionics/compat";
 import { formatPanelToolUse } from "./tool-display";
-export { readQoderUsage } from "yoke/compat";
+export { readQoderUsage } from "avionics/compat";
 
 export class QoderSession extends NativeSession {
   protected override formatToolUse = formatPanelToolUse;

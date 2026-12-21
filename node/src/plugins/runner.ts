@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import net from "node:net";
-import type { McpServerSpec } from "yoke";
+import type { McpServerSpec } from "avionics";
 import type { PluginProbe, PluginScript } from "agent-team-wire/protocol/plugin";
 import {
   containsSecrets,

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { McpServerSpec } from "yoke";
+import type { McpServerSpec } from "avionics";
 import { z } from "zod";
 import {
   isPluginTool,

@@ -1,5 +1,5 @@
 // Prove an agy model works through the server's own session
-// (yoke/src/drivers/agy/session.ts), panel tools included: one message in a fresh
+// (avionics/src/drivers/agy/session.ts), panel tools included: one message in a fresh
 // temp folder (agy writes in its folder unasked), and the events it maps to.
 // Spends the user's Gemini quota: one run at a time, never in a loop.
 // Usage: npm run smoke:agy -- <agy/model> [effort]

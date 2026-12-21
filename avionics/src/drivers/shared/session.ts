@@ -1,0 +1,431 @@
+import { randomUUID } from "node:crypto";
+import type { EventEmitter } from "node:events";
+import { z } from "zod";
+import { abortable } from "../../lifetime";
+import { bridgeMcpServers, type McpBridge } from "../../mcp/bridge";
+import { unsupportedPolicy } from "../../policy";
+import { errorMessage } from "../../transport/json-rpc";
+import { BaseTurnHandle, type DriverLaunchOptions, type Session } from "../../session";
+import type {
+  AbortReason,
+  CommandDescriptor,
+  DriverCapabilities,
+  McpServerSpec,
+  SessionPatch,
+  SessionSnapshot,
+  SessionSpec,
+  TurnInput,
+  UsageStats,
+  AvionicsEvent,
+} from "../../types";
+import type { SessionConfig, SessionState, StreamEvent, SubAgentInfo } from "./session-state";
+import type { NativeLaunch } from "./launch";
+
+export interface NativeBackend extends EventEmitter {
+  sessionId: string | null;
+  readonly isRunning: boolean;
+  readonly startupEpoch?: number;
+  readonly runState?: "idle" | "working" | "waiting" | "sleeping";
+  readonly backgroundTaskList?: ReturnType<Session["state"]>["backgroundTasks"];
+  readonly wake?: ReturnType<Session["state"]>["wake"];
+  readonly effectiveEffort?: string | null;
+  readonly canSteer?: boolean;
+  readonly interruptPending?: boolean;
+  send(text: string): Promise<void>;
+  steer?(text: string, inputId: string): Promise<boolean>;
+  interrupt?(): Promise<boolean>;
+  abort(reason?: "user" | "restart"): void;
+  getState(): SessionState;
+  setLaunch(options: NativeLaunch): void;
+  ready?(): Promise<unknown>;
+  stopped?(): Promise<void> | undefined;
+  stopTask?(taskId: string): Promise<void>;
+  cancelWake?(): string | null;
+}
+
+interface Definition {
+  readonly capabilities: DriverCapabilities;
+  restore(state: SessionState): NativeBackend;
+  commands(cwd: string, commands: readonly CommandDescriptor[]): void;
+}
+
+const opaqueState = z.object({
+  panelInstructions: z.string().optional(),
+  mediaContext: z.object({ bytes: z.number(), files: z.number() }).optional(),
+  pendingTaskNotes: z
+    .array(
+      z.object({
+        id: z.string(),
+        command: z.string(),
+        end: z.object({
+          exitCode: z.number().nullable(),
+          signal: z.string().nullable(),
+          output: z.string(),
+          log: z.string(),
+          durationMs: z.number(),
+          stopped: z.boolean(),
+        }),
+      }),
+    )
+    .optional(),
+});
+
+function nativeUsage(usage?: UsageStats): SessionState["usage"] {
+  return {
+    input_tokens: usage?.inputTokens ?? 0,
+    output_tokens: usage?.outputTokens ?? 0,
+    cache_read_tokens: usage?.cacheReadTokens ?? 0,
+    cache_creation_tokens: usage?.cacheCreationTokens ?? 0,
+    turns: usage?.turns ?? 0,
+    duration_ms: usage?.durationMs ?? 0,
+  };
+}
+
+function usage(state: SessionState["usage"]): UsageStats {
+  return {
+    inputTokens: state.input_tokens,
+    outputTokens: state.output_tokens,
+    cacheReadTokens: state.cache_read_tokens,
+    cacheCreationTokens: state.cache_creation_tokens,
+    turns: state.turns,
+    durationMs: state.duration_ms,
+  };
+}
+
+function nativeConfig(spec: SessionSpec, panelInstructions?: string): SessionConfig {
+  return {
+    cwd: spec.cwd,
+    model: spec.model,
+    effort: spec.effort,
+    fast: spec.fast,
+    goal: spec.goal,
+    systemPrompt: spec.systemPrompt,
+    providerEnv: spec.env && { ...spec.env },
+    panelInstructions,
+  };
+}
+
+function subAgent({ _innerEvent, ...subagent }: SubAgentInfo) {
+  return { ...subagent, innerEvent: _innerEvent && publicEvent(_innerEvent) };
+}
+
+function publicEvent(event: StreamEvent): AvionicsEvent | undefined {
+  const { kind, content, toolUseId, durationMs } = event;
+  switch (kind) {
+    case "subagent_start":
+      return event.subagent && { kind, toolUseId, subagent: subAgent(event.subagent) };
+    case "subagent_progress":
+    case "subagent_done":
+      return event.subagent && { kind, subagent: subAgent(event.subagent) };
+    case "notice":
+      return { kind, content, level: event.level ?? "notice" };
+    case "tool_use": {
+      const input = event.toolInput;
+      return {
+        kind,
+        content,
+        toolUseId,
+        toolName: event.toolName ?? "Tool",
+        startedAt: event.startedAt,
+        toolInput: input && {
+          tool: input.tool,
+          filePath: input.file_path,
+          oldString: input.old_string,
+          newString: input.new_string,
+        },
+      };
+    }
+    case "tool_result":
+      return {
+        kind,
+        content,
+        toolUseId,
+        durationMs,
+        isError: event.isError,
+        isMarkdown: event.isMarkdown,
+      };
+    case "thinking_tokens":
+      return event.tokens === undefined ? undefined : { kind, tokens: event.tokens };
+    case "thinking":
+      return { kind, content, durationMs, tokens: event.tokens };
+    case "result":
+      return {
+        kind,
+        content,
+        context: event.context,
+        effort: event.effort,
+        thinking: event.thinking,
+        interrupted: event.interrupted,
+      };
+    default:
+      return { kind, content };
+  }
+}
+
+interface NativeTurn {
+  handle: BaseTurnHandle;
+  signal: AbortSignal;
+  spec: SessionSpec;
+}
+
+export class NativeSession implements Session {
+  private readonly localId = randomUUID();
+  private readonly listeners = new Set<(event: AvionicsEvent) => void>();
+  private lifetime = new AbortController();
+  private backend: NativeBackend;
+  private bridge?: McpBridge;
+  private preparing?: Promise<void>;
+  private sending?: Promise<void>;
+  private turn?: NativeTurn;
+  private closed = false;
+  private reset = false;
+  private context: ReturnType<Session["state"]>["context"] = null;
+  private starts = 0;
+  private verified?: { backend: NativeBackend; epoch?: number };
+
+  constructor(
+    private readonly definition: Definition,
+    private spec: SessionSpec,
+    private readonly launch: DriverLaunchOptions,
+    private readonly initial?: SessionSnapshot,
+  ) {
+    const policyError = unsupportedPolicy(spec.policy);
+    if (policyError) throw policyError;
+    this.spec = { ...spec, mcpServers: launch.mcpServers ?? spec.mcpServers };
+    const restored = opaqueState.safeParse(initial?.opaque ?? {});
+    if (!restored.success) throw new Error("Invalid harness state in session snapshot");
+    const { panelInstructions, ...opaque } = restored.data;
+    this.backend = this.restore({
+      sessionId: initial?.sessionId ?? null,
+      config: nativeConfig(this.spec, panelInstructions),
+      usage: nativeUsage(initial?.usage),
+      ...opaque,
+    });
+  }
+
+  get id() {
+    return this.backend.sessionId ?? this.localId;
+  }
+  get driver() {
+    return this.spec.driver;
+  }
+  get capabilities() {
+    return this.definition.capabilities;
+  }
+
+  get startupEpoch() {
+    return this.starts;
+  }
+
+  private restore(state: SessionState): NativeBackend {
+    const engine = this.definition.restore(state);
+    engine.on("event", (raw: StreamEvent) => {
+      if (engine !== this.backend || this.closed) return;
+      const event = publicEvent(raw);
+      if (!event) return;
+      if (event.kind === "result" && event.context) this.context = event.context;
+      this.emit(event);
+    });
+    engine.on("commands", (cmds: CommandDescriptor[]) =>
+      this.definition.commands(this.spec.cwd, cmds),
+    );
+    return engine;
+  }
+
+  private emit(event: AvionicsEvent): void {
+    const handle = this.turn?.handle;
+    if (event.kind === "result" || event.kind === "error") this.turn = undefined;
+    handle?.emit(event);
+    for (const listener of this.listeners) listener(event);
+  }
+
+  private prepare(): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("Session is closed"));
+    const spec = this.turn?.spec ?? this.spec;
+    if (this.preparing && (!this.reset || spec !== this.spec)) return this.preparing;
+    const replace = this.reset;
+    this.reset = false;
+    const signal = this.lifetime.signal;
+    this.preparing = (async () => {
+      if (replace) {
+        const state = this.backend.getState();
+        this.backend.abort("restart");
+        await this.backend.stopped?.();
+        await this.bridge?.close();
+        signal.throwIfAborted();
+        this.backend = this.restore({
+          ...state,
+          config: nativeConfig(spec, state.config.panelInstructions),
+        });
+      }
+      this.bridge = await bridgeMcpServers(spec.mcpServers ?? {}, this.capabilities.mcp, {
+        signal,
+      });
+      signal.throwIfAborted();
+      this.backend.setLaunch({
+        ...this.launch,
+        mcpServers: this.bridge.servers,
+        startupTimeoutMs: 30_000,
+        runtimeEnv: spec.env,
+      });
+    })().catch((error: unknown) => {
+      if (this.lifetime.signal === signal) this.preparing = undefined;
+      throw error;
+    });
+    return this.preparing;
+  }
+
+  async ready(): Promise<void> {
+    await this.prepare();
+    if (this.turn) return;
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30_000)]);
+    signal.throwIfAborted();
+    const backend = this.backend;
+    const startup = backend.ready?.();
+    if (!startup) return;
+    try {
+      await abortable(startup, signal);
+      const epoch = backend.startupEpoch;
+      if (this.verified?.backend !== backend || this.verified.epoch !== epoch) {
+        this.verified = { backend, epoch };
+        this.starts++;
+      }
+    } catch (error) {
+      await this.abort();
+      throw error;
+    }
+  }
+
+  send(input: TurnInput): BaseTurnHandle {
+    if (this.closed || this.turn || this.backend.isRunning)
+      throw new Error(this.closed ? "Session is closed" : "Session is busy");
+    const handle = new BaseTurnHandle(input.inputId ?? randomUUID());
+    const turn = { handle, signal: this.lifetime.signal, spec: this.spec };
+    this.turn = turn;
+    const run = async () => {
+      try {
+        if (input.attachments?.length) throw new Error("This harness does not accept attachments");
+        await this.prepare();
+        turn.signal.throwIfAborted();
+        await this.backend.send(input.text);
+        if (this.turn === turn && !this.backend.isRunning) {
+          this.emit({ kind: "error", content: "Harness ended the turn without a result" });
+        }
+      } catch (error) {
+        if (this.turn === turn) this.emit({ kind: "error", content: errorMessage(error) });
+      }
+    };
+    const sending = run().finally(() => {
+      if (this.sending === sending) this.sending = undefined;
+    });
+    this.sending = sending;
+    void sending;
+    return handle;
+  }
+
+  steer(input: TurnInput): Promise<boolean> {
+    if (input.attachments?.length || this.closed) return Promise.resolve(false);
+    return (
+      this.backend.steer?.(input.text, input.inputId ?? randomUUID()) ?? Promise.resolve(false)
+    );
+  }
+
+  async interrupt(): Promise<boolean> {
+    if (await this.backend.interrupt?.()) return true;
+    if (!this.turn || this.backend.isRunning) return false;
+    await this.abort("user");
+    return true;
+  }
+
+  async abort(reason?: AbortReason): Promise<void> {
+    this.lifetime.abort(new Error("Harness turn aborted"));
+    this.backend.abort(reason === "user" || reason === undefined ? "user" : "restart");
+    if (this.turn) this.emit({ kind: "result", content: "", interrupted: true });
+    await Promise.allSettled([
+      this.preparing,
+      this.sending,
+      this.backend.stopped?.(),
+      this.bridge?.close(),
+    ]);
+    this.bridge = undefined;
+    this.preparing = undefined;
+    if (!this.closed) this.lifetime = new AbortController();
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.abort("shutdown");
+    this.listeners.clear();
+    this.backend.removeAllListeners();
+  }
+
+  configure(patch: SessionPatch): ReturnType<Session["configure"]> {
+    const policyError = unsupportedPolicy(patch.policy);
+    if (policyError) return Promise.reject(policyError);
+    const { env, goal, ...rest } = patch;
+    this.spec = {
+      ...this.spec,
+      ...rest,
+      ...(env !== undefined && { env: env ?? undefined }),
+      ...(goal !== undefined && { goal: goal ?? undefined }),
+    };
+    this.reset = true;
+    return Promise.resolve({ applied: "next_turn" });
+  }
+
+  setMcpServers(mcpServers: Readonly<Record<string, McpServerSpec>>): Promise<void> {
+    this.spec = { ...this.spec, mcpServers };
+    this.reset = true;
+    return Promise.resolve();
+  }
+
+  stopTask(taskId: string): Promise<void> {
+    return this.backend.stopTask?.(taskId) ?? Promise.resolve();
+  }
+
+  cancelWake(): Promise<string | null> {
+    return Promise.resolve(
+      this.backend.cancelWake ? this.backend.cancelWake() : "No wake-up to cancel",
+    );
+  }
+
+  state(): ReturnType<Session["state"]> {
+    const backend = this.backend;
+    return {
+      runState: this.turn
+        ? "working"
+        : (backend.runState ?? (backend.isRunning ? "working" : "idle")),
+      isRunning: !!this.turn || backend.isRunning,
+      canSteer: backend.canSteer ?? false,
+      interruptPending: backend.interruptPending ?? false,
+      effectiveEffort: backend.effectiveEffort ?? this.spec.effort ?? null,
+      context: this.context,
+      usage: usage(backend.getState().usage),
+      backgroundTasks: backend.backgroundTaskList ?? [],
+      wake: backend.wake ?? null,
+    };
+  }
+
+  snapshot(): SessionSnapshot {
+    const { mcpServers: _, ...spec } = this.spec;
+    const state = this.backend.getState();
+    const opaque = {
+      ...this.initial?.opaque,
+      panelInstructions: state.config.panelInstructions,
+      pendingTaskNotes: state.pendingTaskNotes,
+      mediaContext: state.mediaContext,
+    };
+    return {
+      driver: this.driver,
+      sessionId: state.sessionId,
+      spec,
+      usage: usage(state.usage),
+      opaque,
+    };
+  }
+
+  on(listener: (event: AvionicsEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}

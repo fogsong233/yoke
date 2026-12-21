@@ -13,4 +13,4 @@ export {
   type PromptResponse,
   type AvailableModel,
   type SessionResponse,
-} from "yoke/compat";
+} from "avionics/compat";

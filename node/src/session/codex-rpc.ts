@@ -15,4 +15,4 @@ export {
   type DynamicToolCallParams,
   type DynamicToolCallResponse,
   type ThreadItem,
-} from "yoke/compat";
+} from "avionics/compat";

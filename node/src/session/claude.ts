@@ -1,7 +1,7 @@
 import { formatPanelToolUse } from "./tool-display";
 import { allowedInTask } from "agent-team-wire/protocol/task-tools";
-import type { NativeToolset } from "yoke/compat";
-import { ClaudeSession as NativeSession } from "yoke/compat";
+import type { NativeToolset } from "avionics/compat";
+import { ClaudeSession as NativeSession } from "avionics/compat";
 export {
   MCP_TEXT_LIMIT,
   WAKEUP_NOTE,
@@ -10,7 +10,7 @@ export {
   fenced,
   formatClock,
   toolResultText,
-} from "yoke/compat";
+} from "avionics/compat";
 
 export class ClaudeSession extends NativeSession {
   protected override formatToolUse = formatPanelToolUse;

@@ -1,4 +1,4 @@
-# Arteam
+# Yoke
 
 A self-hosted panel for running a team of coding agents. Each project has a
 long-lived **lead** you plan the work with; when you decide on something, the
@@ -107,7 +107,9 @@ them.
 - For Cursor models, a Cursor API key (`[cursor]` below); the SDK is an npm
   dependency, nothing to install on `PATH`
 
-Codex defaults to the version of `@openai/codex` pinned in `yoke/package.json`.
+Codex defaults to the version of `@openai/codex` pinned in `avionics/package.json`.
+Avionics auto-updates only `managed` installations in its own version slots.
+`system` CLI installations are updated by the operator or their package manager.
 To use an existing installation, set `AGENT_TEAM_CODEX_BIN` to the absolute
 path of its native executable (`codex.exe` on Windows) before running Pixi.
 The app-server protocol can change between versions.
@@ -280,7 +282,7 @@ boards, debug snapshots) lives under `.agent-team/` in the base directory.
 ## Available models
 
 The model list is maintained by hand in
-[`yoke/src/models.ts`](yoke/src/models.ts) — ids, labels, backend,
+[`avionics/src/models.ts`](avionics/src/models.ts) — ids, labels, backend,
 which reasoning-effort levels each one accepts, the default effort, for
 Codex the context window and fast service tier, and for Cursor the model
 parameters effort and fast mode are sent as. Adding a model means adding
@@ -326,7 +328,7 @@ detached from the caller; it logs to `~/.cache/agent-team-deploy.log`.
 See [backend architecture](docs/architecture.md) for entry points, ownership of portable data and platform boundaries.
 
 ```
-yoke/             standalone multi-harness drivers
+avionics/         standalone multi-harness drivers
 wire/             protocol schemas, Channel, P2P primitives and presets
 node/             execution, model discovery, quota, Surface, browser and device files
 server/

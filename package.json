@@ -5,16 +5,16 @@
   "private": true,
   "license": "Apache-2.0",
   "workspaces": [
-    "yoke",
+    "avionics",
     "wire",
     "node",
     "server",
     "frontend/webview"
   ],
   "scripts": {
-    "build": "npm run build -w yoke && npm run build:frontend && node scripts/build.mjs",
+    "build": "npm run build -w avionics && npm run build:frontend && node scripts/build.mjs",
     "start": "node dist/server.js",
-    "build:node": "npm run build -w yoke && node scripts/build.mjs --node && npm install --prefix dist/node --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
+    "build:node": "npm run build -w avionics && node scripts/build.mjs --node && npm install --prefix dist/node --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
     "start:node": "node dist/node/node.js",
     "build:server": "node scripts/build.mjs --server && npm run build:frontend -- --outDir ../../dist/server/webview",
     "start:server": "node dist/server/server.js",
@@ -24,8 +24,8 @@
     "deploy:cf": "node scripts/deploy-cf.mjs",
     "cf:build": "npm run build:cf",
     "cf:verify": "npm run build:cf && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 server/cloudflare/*.test.ts",
-    "test": "npm run test -w wire -w node -w server -w frontend/webview -w yoke",
-    "typecheck": "npm run build -w yoke && tsc -p tsconfig.json && npm run typecheck --workspaces && npm run typecheck:tests -w server",
+    "test": "npm run test -w wire -w node -w server -w frontend/webview -w avionics",
+    "typecheck": "npm run build -w avionics && tsc -p tsconfig.json && npm run typecheck --workspaces && npm run typecheck:tests -w server",
     "lint": "eslint .",
     "fmt": "prettier --write .",
     "fmt:check": "prettier --check .",
@@ -41,7 +41,7 @@
     "smoke:codex": "tsx scripts/smoke-codex.ts",
     "smoke:cursor": "tsx scripts/smoke-cursor.ts",
     "smoke:agy": "tsx scripts/smoke-agy.ts",
-    "sync:wire-models": "npm run build -w yoke && npm run sync:wire-models -w node"
+    "sync:wire-models": "npm run build -w avionics && npm run sync:wire-models -w node"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261208.1",

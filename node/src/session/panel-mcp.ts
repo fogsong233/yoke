@@ -4,4 +4,4 @@ export {
   forGemini,
   type McpCallMeta,
   type StdioServer,
-} from "yoke/compat";
+} from "avionics/compat";

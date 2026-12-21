@@ -1,13 +1,13 @@
 # agent-team — Project Guide
 
-A self-hosted panel that runs Claude (via `@anthropic-ai/claude-agent-sdk`), Codex (via `codex app-server`, the binary of the pinned `@openai/codex`), Cursor (via `@cursor/sdk`, its agent loop in the server's own process) and agy (Google's Antigravity CLI, via its ACP server `agy acp`, the user's own install and Google login) agents in per-folder workspaces. `yoke/` holds the harness library, `wire/` the protocol, `node/` the execution node, `server/` the centers, and `frontend/` the Webview and Android clients.
+A self-hosted panel that runs Claude (via `@anthropic-ai/claude-agent-sdk`), Codex (via `codex app-server`, the binary of the pinned `@openai/codex`), Cursor (via `@cursor/sdk`, its agent loop in the server's own process) and agy (Google's Antigravity CLI, via its ACP server `agy acp`, the user's own install and Google login) agents in per-folder workspaces. `avionics/` holds the harness library, `wire/` the protocol, `node/` the execution node, `server/` the centers, and `frontend/` the Webview and Android clients.
 
 Detailed knowledge lives in skills — load them from `.claude/skills/` at the moments their descriptions state, don't work from memory:
 
 - **deploy** — before building, restarting, or checking the production server. You are usually running _inside_ that server.
 - **capture-sdk** — the snap fixtures (`node/tests/snap/`): whenever behaviour depends on what the Claude CLI, `codex app-server`, the Cursor SDK or `agy acp` actually emits. Record first, then code.
-- **stream-debug** — before touching the event pipeline (`yoke/src/drivers/claude/session.ts` → `server/core/workspace/workspace.ts` → `frontend/webview/src/state/stream.ts` → `frontend/webview/src/chat/`): frame semantics and the event model.
-- **add-model** — before adding or renaming a model in `yoke/src/models.ts`.
+- **stream-debug** — before touching the event pipeline (`avionics/src/drivers/claude/session.ts` → `server/core/workspace/workspace.ts` → `frontend/webview/src/state/stream.ts` → `frontend/webview/src/chat/`): frame semantics and the event model.
+- **add-model** — before adding or renaming a model in `avionics/src/models.ts`.
 - **review** — before committing anything non-trivial: independent reviewer subagents, findings verified before fixes.
 
 ## Hard Rules
@@ -32,7 +32,7 @@ Detailed knowledge lives in skills — load them from `.claude/skills/` at the m
 
 See [Architecture](../docs/architecture.md) for source ownership, dependency directions and build entries.
 
-- `yoke/src/` contains standalone harness drivers and their model catalog.
+- `avionics/src/` contains standalone harness drivers and their model catalog.
 - `wire/src/` contains protocol schemas, Channel, P2P transport and presets. It runs in Workers and browsers.
 - `node/src/` contains device execution, harness adapters, model discovery, quota, browser and file operations.
 - `server/core/` contains shared center, project and workspace logic. `server/local/` provides the self-hosted center and native storage. `server/cloudflare/` contains the Worker adapter.

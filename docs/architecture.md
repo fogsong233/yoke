@@ -1,6 +1,6 @@
 # Architecture
 
-The execution node depends on `yoke/` for harnesses and `wire/` for shared contracts. Both centers and Webview depend on `wire/`. Yoke and Wire can be used independently. Wire uses platform-neutral JavaScript and Web APIs. Each host supplies its socket and WebRTC implementations.
+The execution node depends on `avionics/` for harnesses and `wire/` for shared contracts. Both centers and Webview depend on `wire/`. Avionics and Wire can be used independently. Wire uses platform-neutral JavaScript and Web APIs. Each host supplies its socket and WebRTC implementations.
 
 | Module            | Entry                                    | Responsibility                                                                                 |
 | ----------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -13,7 +13,7 @@ The two center adapters use `server/core/` for project management, workspace lif
 
 `scripts/start-combined.ts` selects the configured role. Its local center receives a factory for the local node from `scripts/local-center.ts`. `scripts/start-node.ts` and `server/local/start.ts` enforce the standalone role flags.
 
-Node uses the public `yoke` and `yoke/compat` APIs. Wire ships its model data with its protocol types. Node tests compare the data with `yoke/models`, and `npm run sync:wire-models` updates it when the harness catalog changes.
+Node uses the public `avionics` and `avionics/compat` APIs. Wire ships its model data with its protocol types. Node tests compare the data with `avionics/models`, and `npm run sync:wire-models` updates it when the harness catalog changes.
 
 ## Shared center
 
@@ -55,7 +55,7 @@ The Node owns its portable workspaces, messages, board, notes and uploads. A cen
 
 ## Platform code
 
-The harness engines in `yoke/src/drivers/` use shared ACP, MCP and update modules. Keep harness subprocesses, process group discovery and IPC addressing in `yoke/src/platform/`. Windows uses the MSYS group handshake and Linux discovers running groups through `/proc`. Each driver locates its own executable. The adapters in `node/src/session/` use yoke's compatibility entry and supply panel-specific permissions and tool display. Private file permissions and MSYS paths live in `server/local/platform/`. The execution node's WSL browser discovery lives in `node/src/platform/`. See [yoke](../yoke/README.md).
+The harness engines in `avionics/src/drivers/` use shared ACP, MCP and update modules. Keep harness subprocesses, process group discovery and IPC addressing in `avionics/src/platform/`. Windows uses the MSYS group handshake and Linux discovers running groups through `/proc`. Each driver locates its own executable. Automatic updates apply only to `managed` slots. Avionics never rewrites `system` CLI installations. The adapters in `node/src/session/` use `avionics/compat` and supply panel-specific permissions and tool display. Private file permissions and MSYS paths live in `server/local/platform/`. The execution node's WSL browser discovery lives in `node/src/platform/`. See [Avionics](../avionics/README.md).
 
 ## Verification
 

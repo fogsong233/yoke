@@ -11,6 +11,7 @@ export default tseslint.config(
       "frontend/android/app/build/",
       "**/node_modules/",
       "uploads/",
+      ".cache/",
       ".agent-team/",
       "**/.wrangler/tmp/",
     ],

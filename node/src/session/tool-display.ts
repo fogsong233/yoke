@@ -1,4 +1,4 @@
-import { fenced, formatToolUse, formatValue as str } from "yoke/compat";
+import { fenced, formatToolUse, formatValue as str } from "avionics/compat";
 
 export function formatPanelToolUse(block: Record<string, unknown>): string {
   const prefix = "mcp__panel__";

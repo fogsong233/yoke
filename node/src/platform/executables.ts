@@ -1,1 +1,1 @@
-export { agyBinary, codexBinary } from "yoke/compat";
+export { agyBinary, codexBinary } from "avionics/compat";

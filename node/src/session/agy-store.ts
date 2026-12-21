@@ -1,1 +1,1 @@
-export { findSubagentConversation } from "yoke/compat";
+export { findSubagentConversation } from "avionics/compat";

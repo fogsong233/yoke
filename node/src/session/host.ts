@@ -9,8 +9,8 @@ import type { Host, HostInfo, HostSessionHandle } from "agent-team-wire/protocol
 import type { ModelOption } from "agent-team-wire/presets";
 import { ClaudeSession } from "./claude";
 import type { SessionConfig, SessionState } from "agent-team-wire/protocol/session";
-import { bridgeMcpServers, selectProxy, type McpBridge, type ProxyOptions } from "yoke";
-import type { DriverLaunchOptions } from "yoke";
+import { bridgeMcpServers, selectProxy, type McpBridge, type ProxyOptions } from "avionics";
+import type { DriverLaunchOptions } from "avionics";
 import { CodexSession } from "./codex";
 import { CursorSession } from "./cursor";
 import { AgySession } from "./agy";

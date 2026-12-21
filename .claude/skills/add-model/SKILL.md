@@ -1,11 +1,11 @@
 ---
 name: add-model
-description: Add or rename a Claude, Codex, Cursor or agy model in agent-team — presets entry, verifying the binary the server actually runs supports it, SDK/CLI bumps, smoke tests. Read BEFORE editing yoke/src/models.ts.
+description: Add or rename a Claude, Codex, Cursor or agy model in agent-team — presets entry, verifying the binary the server actually runs supports it, SDK/CLI bumps, smoke tests. Read BEFORE editing avionics/src/models.ts.
 ---
 
 # Adding a model
 
-`MODEL_OPTIONS` in `yoke/src/models.ts` only populates the picker. Whether the model _works_ depends on the binary the server spawns (Claude, Codex: they resolve it in opposite ways) or on the account's catalog (Cursor, agy). The first two have burned a deploy before: the option appeared and every session failed.
+`MODEL_OPTIONS` in `avionics/src/models.ts` only populates the picker. Whether the model _works_ depends on the binary the server spawns (Claude, Codex: they resolve it in opposite ways) or on the account's catalog (Cursor, agy). The first two have burned a deploy before: the option appeared and every session failed.
 
 ## Claude
 
@@ -28,14 +28,14 @@ Then the preset: id, label, `backend: "claude"`, `defaultEffort`, whether it `su
 
 ## Codex
 
-The server runs the native binary of the `@openai/codex` version pinned in `yoke/package.json` (`codexBinary()` in `yoke/src/drivers/codex/executable.ts`), never a `codex` on PATH: the app-server protocol is experimental and changes with the binary. A model the pinned binary does not know needs a bump there:
+The server runs the native binary of the `@openai/codex` version pinned in `avionics/package.json` (`codexBinary()` in `avionics/src/drivers/codex/executable.ts`), never a `codex` on PATH: the app-server protocol is experimental and changes with the binary. A model the pinned binary does not know needs a bump there:
 
 ```bash
-npm install -w yoke --save-exact @openai/codex@<version>
+npm install -w avionics --save-exact @openai/codex@<version>
 npm run smoke:codex -- <slug>                       # prints the binary and its version, then PONG
 ```
 
-A bump re-records the codex snap fixtures (capture-sdk skill) and checks the protocol types in `yoke/src/drivers/codex/app-server.ts` against `codex app-server generate-ts --experimental --out <dir>`.
+A bump re-records the codex snap fixtures (capture-sdk skill) and checks the protocol types in `avionics/src/drivers/codex/app-server.ts` against `codex app-server generate-ts --experimental --out <dir>`.
 
 Codex has a machine-readable list Claude lacks: `~/.codex/models_cache.json` (refreshed by the CLI). Each entry has `slug`, `display_name`, `default_reasoning_level`, `supported_reasoning_levels`, `visibility`; only `visibility: "list"` entries belong in the picker, and `client_version` tells you which CLI version the account is served.
 

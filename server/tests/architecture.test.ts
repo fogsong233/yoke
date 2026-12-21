@@ -26,7 +26,7 @@ function graph(entry: string, platform: "node" | "browser" = "node") {
 
 it("enforces the module boundaries for value and type imports", () => {
   const layers = {
-    "yoke/src": [],
+    "avionics/src": [],
     "wire/src": [],
     "node/src": ["wire/src"],
     "server/core": ["wire/src"],
@@ -34,7 +34,7 @@ it("enforces the module boundaries for value and type imports", () => {
     "server/cloudflare": ["server/core", "wire/src"],
     "frontend/webview/src": ["wire/src"],
   };
-  const yokeExports = new Set(["yoke", "yoke/compat", "yoke/models"]);
+  const avionicsExports = new Set(["avionics", "avionics/compat", "avionics/models"]);
   const violations: string[] = [];
   for (const [dir, allowed] of Object.entries(layers)) {
     const owners = [dir, ...allowed];
@@ -46,15 +46,15 @@ it("enforces the module boundaries for value and type imports", () => {
     for (const file of sources) {
       for (const { fileName: id } of ts.preProcessFile(ts.sys.readFile(file)!, true, true)
         .importedFiles) {
-        if (dir === "node/src" && yokeExports.has(id)) continue;
+        if (dir === "node/src" && avionicsExports.has(id)) continue;
         const target = id.startsWith(".")
           ? path.relative(root, path.resolve(path.dirname(file), id)).replaceAll(path.sep, "/")
           : id.startsWith("agent-team-wire/")
             ? "wire/src/" + id.slice("agent-team-wire/".length)
             : undefined;
         if (
-          id === "yoke" ||
-          id.startsWith("yoke/") ||
+          id === "avionics" ||
+          id.startsWith("avionics/") ||
           (target !== undefined && !owners.some((owner) => target.startsWith(owner + "/"))) ||
           (dir === "wire/src" && target === undefined && id !== "zod")
         )
@@ -124,7 +124,7 @@ it("opens the portable workspace library without a center or HTTP listener in th
     ),
   ).toEqual([]);
   const library = graph("server/local/library/library.ts");
-  expect(library.files.filter((f) => /^(node|yoke)\//.test(f))).toEqual([]);
+  expect(library.files.filter((f) => /^(node|avionics)\//.test(f))).toEqual([]);
 });
 
 it("shares the center across both server builds and keeps execution and native adapters out of the Worker", () => {
@@ -140,10 +140,10 @@ it("shares the center across both server builds and keeps execution and native a
         "wire/src/protocol/channel.ts",
       ]),
     );
-    expect(files.filter((f) => /^(node|yoke)\//.test(f))).toEqual([]);
+    expect(files.filter((f) => /^(node|avionics)\//.test(f))).toEqual([]);
     expect(
       external.filter((id) =>
-        /^(?:yoke(?:\/|$)|@(anthropic-ai|cursor|qodercn-ai|openai)\/)/.test(id),
+        /^(?:avionics(?:\/|$)|@(anthropic-ai|cursor|qodercn-ai|openai)\/)/.test(id),
       ),
     ).toEqual([]);
   }

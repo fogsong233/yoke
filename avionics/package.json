@@ -1,0 +1,49 @@
+{
+  "name": "avionics",
+  "description": "Unified multi-harness driver library for coding agents (Claude, Codex, Cursor, agy, Qoder, ACP)",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./compat": {
+      "types": "./dist/compat/index.d.ts",
+      "default": "./dist/compat/index.js"
+    },
+    "./models": {
+      "types": "./dist/models.d.ts",
+      "default": "./dist/models.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepare": "npm run build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^5.8.0",
+    "vitest": "^4.1.10"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.322",
+    "@cursor/sdk": "^1.2.0",
+    "@openai/codex": "0.177.3",
+    "@qodercn-ai/qodercn-agent-sdk": "^1.0.62",
+    "eventsource-parser": "^3.1.0",
+    "zod": "^4.6.5"
+  }
+}

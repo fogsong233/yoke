@@ -6,7 +6,10 @@ import * as path from "path";
 import { ExecutionNode } from "../../../scripts/device-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { LEGACY_MODELS as harnessLegacyModels, MODEL_OPTIONS as harnessModels } from "yoke/models";
+import {
+  LEGACY_MODELS as harnessLegacyModels,
+  MODEL_OPTIONS as harnessModels,
+} from "avionics/models";
 import {
   LEGACY_MODELS,
   MODEL_OPTIONS,

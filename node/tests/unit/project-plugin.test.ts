@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { bridgeMcpServers } from "yoke";
+import { bridgeMcpServers } from "avionics";
 import {
   patchWidget,
   pluginActionResult,

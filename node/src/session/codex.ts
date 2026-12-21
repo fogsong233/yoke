@@ -1,8 +1,8 @@
 import { formatPanelToolUse } from "./tool-display";
 import { allowedInTask } from "agent-team-wire/protocol/task-tools";
-import type { NativeToolset } from "yoke/compat";
-import { CodexSession as NativeSession } from "yoke/compat";
-export { readCodexRateLimits } from "yoke/compat";
+import type { NativeToolset } from "avionics/compat";
+import { CodexSession as NativeSession } from "avionics/compat";
+export { readCodexRateLimits } from "avionics/compat";
 
 export class CodexSession extends NativeSession {
   protected override formatToolUse = formatPanelToolUse;
