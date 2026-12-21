@@ -531,7 +531,9 @@ internal fun SentMessagesView(
                 }
             }
 
-            if (filtered.isEmpty()) {
+            // Keep the list measured while paging. An empty filter result must report
+            // zero rows to HistoryPager, not the last unfiltered scroll position.
+            if (filtered.isEmpty() && !hasMore) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = if (query.isBlank()) UiText.no_sent_messages_yet else UiText.no_messages_matching(query),
@@ -587,7 +589,7 @@ internal fun SentMessagesView(
         }
 
         HistoryPager(listState, cursor, false, loadingOlder, connected,
-            ready && query.isBlank() && hasMore && returningId == null && !dismissingRight,
+            ready && hasMore && returningId == null && !dismissingRight,
             Modifier.align(Alignment.TopCenter).padding(top = 68.dp), onLoadEarlier)
 
         // Exact `sent.css` `.sent-search`: clip-path expanding search pill + `56dp` Search FAB (long-press refreshes!)
