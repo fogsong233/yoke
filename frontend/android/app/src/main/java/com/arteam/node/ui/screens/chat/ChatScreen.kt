@@ -32,6 +32,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.arteam.node.ui.screens.chat.components.PluginWidget
+import com.arteam.node.ui.screens.chat.components.PluginMessage
+import com.arteam.node.ui.screens.chat.components.PluginApprovals
+import com.arteam.node.ui.screens.chat.components.PluginProbes
+import com.arteam.node.ui.screens.chat.components.PluginButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -151,6 +158,7 @@ internal fun ChatScreen(
     onLoadSubagentEvents: (String, String, String) -> Unit,
     onCancelSubagent: (String, String, String) -> Unit,
     onSendMessage: suspend (WorkspaceInfo, String, List<PendingAttachment>, JSONObject?, String?) -> Boolean,
+    onPluginRequest: (JSONObject) -> Boolean = { false },
     onForwardMessage: (String, String, String) -> Unit,
     onAddAgent: (wsId: String, name: String, model: String, avatar: String, color: String, effort: String?) -> Unit,
     onRemoveAgent: (wsId: String, agentId: String) -> Unit,
@@ -185,6 +193,17 @@ internal fun ChatScreen(
     val showAgentsSheet = overlay.showAgentsSheet
     var initialAgent by remember(workspace?.id) { mutableStateOf<String?>(null) }
     val showSentView = overlay.showSentOverlay
+    val pluginState = state.pluginStates[workspace?.id]
+    var showPluginChat by remember(workspace?.id, workspace?.view) { mutableStateOf(false) }
+    val viewMode = workspace?.view?.mode.takeUnless { showPluginChat || highlightTarget != null }
+    LaunchedEffect(workspace?.id, workspace?.view, state.projectPlugins, state.connected, state.initCount) {
+        val w = workspace ?: return@LaunchedEffect
+        if (!state.projectPlugins || !state.connected || w.projectLink == null || w.task) return@LaunchedEffect
+        while (true) {
+            onPluginRequest(JSONObject().put("type", "plugin_state").put("workspaceId", w.id))
+            delay(15_000)
+        }
+    }
 
     var composerExpanded by remember(workspace?.id) { mutableStateOf(draftText.isNotEmpty()) }
     var filteredAgentId by remember(workspace?.id) { mutableStateOf<String?>(null) }
@@ -396,7 +415,40 @@ internal fun ChatScreen(
                     onTaskSearch = { showSearchSheet = true },
                     onUpgrade = { showUpgradeSheet = true },
                     onArchive = { workspace?.let(onToggleArchive) },
+                    viewMode = viewMode,
+                    onViewMode = { showPluginChat = it },
                 )
+
+                if (pluginState != null) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                        PluginProbes(pluginState, state.connected && (host?.connected != false), onPluginRequest)
+                    }
+                    PluginApprovals(pluginState, state.connected && (host?.connected != false), onPluginRequest)
+                }
+                if (workspace != null && viewMode != null) {
+                    Surface(
+                        color = bloom.pane, shape = BloomShape(18.dp),
+                        modifier = Modifier.fillMaxWidth().weight(if (viewMode == "split") .75f else 1f),
+                    ) {
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(13.dp).navigationBarsPadding(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val widget = pluginState?.view
+                            if (widget == null) Text(if (pluginState == null) UiText.plugin_loading else UiText.plugin_unavailable)
+                            else PluginWidget(widget, workspace.id, state.connected && (host?.connected != false), onPluginRequest) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    for (entry in allMessages.filter { it.kind != "system" && it.content.isNotBlank() }.takeLast(5)) {
+                                        val author = workspace.agents.firstOrNull { it.id == entry.agentId }?.name
+                                        Text(listOfNotNull(author, entry.content.take(500)).joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    PluginButton(UiText.plugin_chat) { showPluginChat = true }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Archived workspace banner (`WorkspaceUI.tsx:1196`)
                 if (workspace?.isArchived == true) {
@@ -442,7 +494,7 @@ internal fun ChatScreen(
                         onNewProject = onNewProject,
                         onOpenDrawer = onOpenDrawer,
                     )
-                } else {
+                } else if (viewMode != "fullscreen") {
                     val listBottom = composerHeight + 10.dp
                     Surface(
                         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
@@ -639,7 +691,12 @@ internal fun ChatScreen(
                                                             alpha = pullFade
                                                         },
                                                     ) {
-                                                        SystemMessageBanner(
+                                                        if (msg.widget != null || msg.id.startsWith("plugin:") || msg.id.startsWith("plugin-preview:")) {
+                                                            PluginMessage(msg, workspace.id, state.connected, onPluginRequest) {
+                                                                chatViewModel.setQuotedMessage(msg)
+                                                                composerExpanded = true
+                                                            }
+                                                        } else SystemMessageBanner(
                                                             message = msg,
                                                             onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
                                                         )
@@ -907,6 +964,8 @@ private fun BloomChatHeader(
     onTaskSearch: () -> Unit,
     onUpgrade: () -> Unit,
     onArchive: () -> Unit,
+    viewMode: String?,
+    onViewMode: (Boolean) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     Column(
@@ -951,8 +1010,14 @@ private fun BloomChatHeader(
                 )
             }
 
-            // Exact `.header-rail` `--pane` pill RIGHT ON ROW 1!
-            if (workspace != null) {
+            if (workspace?.view != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PluginButton(UiText.plugin_view, selected = viewMode != null) { onViewMode(false) }
+                    PluginButton(UiText.plugin_chat, selected = viewMode == null) { onViewMode(true) }
+                }
+            }
+            // Exact '.header-rail' `--pane` pill RIGHT ON ROW 1!
+            if (workspace != null && viewMode == null) {
                 val hasBoard = workspace.projectLink?.projectId != null
                 val hasRepoPanels = !workspace.task
                 val searchable = workspace.task && !workspace.isArchived && workspace.agents.isNotEmpty() &&
@@ -1002,7 +1067,7 @@ private fun BloomChatHeader(
         }
 
         // Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` | `GitBar`) + `Upgrade` + `Archive`
-        if (workspace != null) {
+        if (workspace != null && viewMode != "fullscreen") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
