@@ -748,7 +748,7 @@ class AuditRegressionTest {
 
     // 5. Surface coordinate mapping, overlay mapping & geometryEpoch
     @Test
-    fun surfaceCoordinateHelpersAndGeometryEpochWorkCorrectly() {
+    fun surfaceSnapshotsPeerFramesAndGeometryStayOnTheSelectedTarget() {
         val (sx, sy) = mapCanvasToSurfacePoint(270f, 480f, 540, 960, 1080, 1920)
         assertEquals(540.0, sx, 0.01)
         assertEquals(960.0, sy, 0.01)
@@ -764,10 +764,12 @@ class AuditRegressionTest {
         val server = MockWebServer()
         val received = CopyOnWriteArrayList<JSONObject>()
         val openLatch = CountDownLatch(1)
+        lateinit var channel: WebSocket
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
                 MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
+                        channel = webSocket
                         webSocket.send(baseInitJson())
                         openLatch.countDown()
                     }
@@ -789,6 +791,30 @@ class AuditRegressionTest {
             client.configure(CenterAddress.parse(origin))
             assertTrue(openLatch.await(5, TimeUnit.SECONDS))
             awaitCondition { client.state.value.initialized }
+            client.watchSurface("h1", "s1")
+            client.requestSurfaceSnapshot("h1", "s1")
+            client.requestSurfaceSnapshot("h1", "s1")
+            awaitCondition { received.any { it.optString("type") == "surface_snapshot" } }
+            val query = received.single { it.optString("type") == "surface_snapshot" }
+            channel.send(JSONObject(query.toString()).put("type", "surface_error").put("operation", "surface_snapshot")
+                .put("message", "Projection pending").toString())
+            awaitCondition { client.state.value.surfaceError == "Projection pending" }
+            client.requestSurfaceSnapshot("h1", "s1")
+            awaitCondition { received.count { it.optString("type") == "surface_snapshot" } == 2 }
+            val meta = JSONObject().put("surfaceId", "s1").put("tier", "server").put("seq", 77).put("bytes", 3)
+            val packet = JSONObject().put("type", "surface_frame").put("hostId", "h1").put("meta", meta)
+                .put("data", "AQID").put("requestId", received.last().getString("requestId"))
+            channel.send(packet.toString())
+            awaitCondition { client.state.value.surfaceFrameSeq == 77L }
+            assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(1, 2, 3)))
+            client.bindSurface("h1", "s1", "direct", JSONObject().put("link", "test"))
+            meta.put("tier", "direct").put("seq", 78)
+            val binary = PeerPacketCodec.encode(packet, byteArrayOf(4, 5, 6))!!
+            val decoded = PeerPacketCodec.decode(0, binary)
+            client.receiveSurfacePacket("h1", "s1", JSONObject(decoded.header), decoded.payload)
+            assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
+            client.receiveSurfacePacket("h2", "s1", packet.put("hostId", "h2"), byteArrayOf(7, 8, 9))
+            assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
             client.sendHumanInput(
                 "h1",
                 "s1",

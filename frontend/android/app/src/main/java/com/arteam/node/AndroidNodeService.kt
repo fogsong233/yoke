@@ -1165,7 +1165,16 @@ internal class AndroidNodeService(
         if (viewers.isEmpty() && !remoteWatching) return
         val delivery = frameDelivery(frame, null)
         viewers.forEach { sendFrame(it, delivery) }
-        if (remoteWatching) remote.stream(delivery)
+        if (remoteWatching) remote.stream(delivery) {
+            // Bound peer viewers are excluded from Center frame broadcasts.
+            // Send the binary payload separately, without duplicating base64 in the header.
+            if (::peerPool.isInitialized) {
+                peerPool.sendFallbackFrame(json(
+                    "type" to "surface_frame", "hostId" to hostId, "meta" to frame.meta(delivery.seq),
+                    "geometryEpoch" to frame.geometryEpoch,
+                ), frame.data)
+            }
+        }
     }
 
     private fun matchesGeometry(frame: ScreenFrame) =

@@ -408,6 +408,36 @@ class PeerProtocolTest {
         assertFalse(pool.hasAnyPeers())
     }
 
+    @Test fun fallbackImageOnlyReachesBoundDataChannel() {
+        val factory = FakePeerFactory(audioAvailable = false)
+        val pool = AndroidPeerPool(factory = factory, scheduler = ManualScheduler(),
+            audioEnabled = { false }, onPeerInput = { _, _ -> })
+        val owner = browserOwner()
+        val link = UUID.randomUUID().toString()
+        val label = UUID.randomUUID().toString()
+        val offer = pool.handleCommand(owner, json("op" to "offer", "link" to link,
+            "route" to "direct", "servers" to JSONArray()))
+        val pc = factory.created.single()
+        pc.emitCandidate("a=candidate:1 1 UDP 1 1.2.3.4 5000 typ host")
+        pc.setGathering(PeerConnectionAdapter.IceGatheringState.COMPLETE)
+        assertEquals("description", offer.get().getString("op"))
+        val channel = FakeDataChannel(label, PeerDataChannel.State.OPEN)
+        pc.currentListener!!.onDataChannel(channel)
+        val header = json("type" to "surface_frame", "hostId" to "phone")
+        val bytes = byteArrayOf(5, 6, 7)
+        pool.sendFallbackFrame(header, bytes)
+        assertTrue(channel.sentFrames.isEmpty())
+        pool.bindSurfacePeers(listOf(PeerBinding(owner, link, label)))
+        pool.sendFallbackFrame(header, bytes)
+        assertEquals(2, channel.sentFrames.size)
+        val decoded = PeerPacketCodec.decode(0L, channel.sentFrames.last())
+        assertTrue(bytes.contentEquals(decoded.payload))
+        pool.bindSurfacePeers(emptyList())
+        pool.sendFallbackFrame(header, bytes)
+        assertEquals(2, channel.sentFrames.size)
+        pool.close()
+    }
+
     @Test fun poolHandlesAudioDegradationProfileAdaptationOwnerIsolationAndCleanup() {
         val scheduler = ManualScheduler()
         val factory = FakePeerFactory(audioAvailable = false)

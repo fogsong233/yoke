@@ -2,6 +2,12 @@ package com.arteam.node.ui.components
 
 import com.arteam.node.UiText
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.drawWithContent
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -215,11 +221,28 @@ internal fun BloomUsagePanel(
         animationSpec = tween(460, easing = BloomUnrollEase),
         label = "usage_unroll",
     )
-    val chevronRot by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(460, easing = BloomUnrollEase),
-        label = "usage_chev",
-    )
+    val presses = remember { MutableInteractionSource() }
+    val spread = remember { Animatable(0f) }
+    val opacity = remember { Animatable(0f) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(presses) {
+        presses.interactions.collectLatest { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    origin = interaction.pressPosition
+                    spread.snapTo(0f)
+                    opacity.snapTo(.11f)
+                    spread.animateTo(1f, tween(210, easing = BloomUnrollEase))
+                }
+                is PressInteraction.Release -> {
+                    // Even a quick tap should reach the edges before fading.
+                    if (spread.value < 1f) spread.animateTo(1f, tween(140, easing = BloomUnrollEase))
+                    opacity.animateTo(0f, tween(220))
+                }
+                is PressInteraction.Cancel -> opacity.animateTo(0f, tween(90))
+            }
+        }
+    }
 
     val quota = hostQuota.ifEmpty { status?.quota.orEmpty() }
     val limits = remember(quota) { orderedQuotaLimits(quota) }
@@ -238,7 +261,16 @@ internal fun BloomUsagePanel(
         color = bloom.mix(bloom.pane, bloom.bg, unroll),
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        // The surface grows upwards during release. Draw across its live bounds,
+        // including the account section, with only the outer Bloom shape clipping it.
+        Column(modifier = Modifier.fillMaxWidth().drawWithContent {
+            drawContent()
+            if (opacity.value > 0f) {
+                val start = if (origin.x.isFinite() && origin.y.isFinite()) origin else center
+                val point = start + (center - start) * spread.value
+                drawCircle(bloom.ink, size.maxDimension * spread.value, point, opacity.value)
+            }
+        }) {
             val stats = buildList {
                 if (hasMetrics) {
                     add(GaugeStat("CPU", cpuUsage.roundToInt()))
@@ -247,9 +279,9 @@ internal fun BloomUsagePanel(
                 if (peak != null) add(GaugeStat(peak.account, (peak.utilization * 100).roundToInt(),
                     listOfNotNull(peak.period, formatQuotaDetail(peak)).joinToString(" · ")))
             }
-            BoxWithConstraints(Modifier.fillMaxWidth().clickable { expanded = !expanded }
+            BoxWithConstraints(Modifier.fillMaxWidth().clickable(interactionSource = presses, indication = null) { expanded = !expanded }
                 .padding(horizontal = 8.dp).height(lerp(52.dp, (stats.size.coerceAtLeast(1) * 46 + 8).dp, unroll))) {
-                val plotWidth = maxWidth - 22.dp
+                val plotWidth = maxWidth - 38.dp
                 val slot = plotWidth / stats.size.coerceAtLeast(1)
                 if (stats.isEmpty()) Text(UiText.accounts, color = bloom.ink, modifier = Modifier.align(Alignment.CenterStart))
                 stats.forEachIndexed { index, stat ->
@@ -273,8 +305,14 @@ internal fun BloomUsagePanel(
                         fontWeight = FontWeight.SemiBold, color = quotaColor(stat.percent, bloom), maxLines = 1,
                         modifier = Modifier.offset(lerp(x + 30.dp, plotWidth - 42.dp, unroll), lerp(25.dp, y, unroll)))
                 }
-                BloomArtIcon("expand_more", size = 19.dp, tint = bloom.dim,
-                    modifier = Modifier.align(Alignment.CenterEnd).rotate(chevronRot))
+                Box(
+                    Modifier.align(Alignment.BottomEnd).padding(bottom = 10.dp)
+                        .size(32.dp).background(bloom.sel, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BloomArtIcon("expand_more", size = 24.dp, tint = bloom.selink,
+                        modifier = Modifier.rotate(180f * (1f - unroll)))
+                }
             }
 
             // Remaining quota bars & account selector

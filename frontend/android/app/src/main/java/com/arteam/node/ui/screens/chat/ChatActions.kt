@@ -1,6 +1,7 @@
 package com.arteam.node.ui.screens.chat
 
 import com.arteam.node.UiText
+import com.arteam.node.ui.components.resolveBloomPhase
 import com.arteam.node.data.model.AgentInfo
 import com.arteam.node.data.model.MessageStatus
 import com.arteam.node.data.model.RunState
@@ -62,3 +63,8 @@ internal fun WorkspaceInfo.presenceAgents(): List<AgentInfo> =
     agents.filter { it.busy || it.state == RunState.WORKING }.ifEmpty { agents }.take(3)
 
 internal fun WorkspaceInfo.additionalAgents() = (agents.size - 3).coerceAtLeast(0)
+
+internal fun WorkspaceInfo.livePhase(agent: AgentInfo) = resolveBloomPhase(agent, messages.lastOrNull {
+    it.status == MessageStatus.STREAMING && it.kind != "user" && it.kind != "system" &&
+        (it.agentId ?: defaultAgent?.id) == agent.id
+})

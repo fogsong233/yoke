@@ -1028,7 +1028,7 @@ private fun BloomChatHeader(
                                 val ag = sprites[index]
                                 Box(Modifier.offset(x = (index * 10).dp)) {
                                     BloomSprite(agentName = ag.name, avatar = ag.avatar,
-                                        phase = resolveBloomPhase(ag), size = 18.dp)
+                                        phase = workspace.livePhase(ag), size = 18.dp)
                                 }
                             }
                         }

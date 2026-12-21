@@ -76,6 +76,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.arteam.node.logic.CenterClient
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.arteam.node.PeerRoute
+import com.arteam.node.SurfacePeerViewer
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.data.model.RemoteSurfaceInfo
 import androidx.compose.ui.draw.rotate
@@ -127,8 +137,41 @@ internal fun SurfaceScreen(
     val latestHostId by rememberUpdatedState(state.activeSurfaceHostId)
     val latestSurfaceId by rememberUpdatedState(state.activeSurfaceId)
 
-    LaunchedEffect(Unit) {
-        viewModel.listSurfaces()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    LaunchedEffect(state.connected) {
+        if (state.connected) viewModel.listSurfaces()
+    }
+    LaunchedEffect(state.connected, activeSurface?.hostId, activeSurface?.id, activeSurface?.available,
+        activeSurface?.projection, lifecycle) {
+        val target = activeSurface ?: return@LaunchedEffect
+        if (!state.connected || !target.available ||
+            (target.projection != null && target.projection != "active")) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val host = target.hostId
+            val id = target.id
+            client.bindSurface(host, id, "server")
+            // Keep showing snapshots during ICE negotiation and after a failed route.
+            launch {
+                while (isActive) {
+                    client.requestSurfaceSnapshot(host, id)
+                    delay(1500)
+                }
+            }
+            for (route in PeerRoute.entries) {
+                try {
+                    SurfacePeerViewer(client, host, id).stream(context, route)
+                } catch (failure: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    android.util.Log.w("SurfaceViewer", "Route " + route.wire + " failed: " + failure.javaClass.simpleName)
+                } catch (failure: LinkageError) {
+                    android.util.Log.w("SurfaceViewer", "WebRTC unavailable", failure)
+                    client.bindSurface(host, id, "server")
+                    break
+                }
+                client.bindSurface(host, id, "server")
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -196,7 +239,8 @@ internal fun SurfaceScreen(
             Surface(
                 onClick = {
                     if (activeSurface != null) {
-                        viewModel.snapshot(activeSurface.hostId, activeSurface.id)
+                        if (activeSurface.projection == "idle") viewModel.watch(activeSurface.hostId, activeSurface.id)
+                        else viewModel.snapshot(activeSurface.hostId, activeSurface.id)
                     } else {
                         viewModel.listSurfaces()
                     }

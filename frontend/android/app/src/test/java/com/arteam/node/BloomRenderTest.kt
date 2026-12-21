@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
+import androidx.compose.ui.layout.onSizeChanged
 import android.view.MotionEvent
 import kotlinx.coroutines.*
 import kotlinx.coroutines.android.asCoroutineDispatcher
@@ -15,6 +16,8 @@ import com.arteam.node.ui.screens.chat.ChatScreen
 import com.arteam.node.ui.screens.surface.deviceRoots
 import com.arteam.node.ui.screens.chat.presenceAgents
 import com.arteam.node.ui.screens.chat.presenceLabels
+import com.arteam.node.ui.screens.chat.livePhase
+import com.arteam.node.ui.components.bloomSheetScroll
 import com.arteam.node.ui.screens.chat.additionalAgents
 import com.arteam.node.ui.screens.files.*
 import com.arteam.node.ui.screens.chat.components.SentMessagesView
@@ -25,6 +28,9 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -340,14 +346,21 @@ class BloomRenderTest {
     }
 
     @Test fun busyComposerAndQuota() = draw("busy", after = { view ->
-        val looper = shadowOf(Looper.getMainLooper())
-        val start = android.os.SystemClock.uptimeMillis()
-        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, 310f, 1548f, 0)
-            view.dispatchTouchEvent(event)
-            event.recycle()
-            looper.idleFor(24, TimeUnit.MILLISECONDS)
+        capture(view, "quotaClosed")
+        press(view, 310f, 1548f)
+        settleLayout(view, 11)
+        capture(view, "quotaOpening")
+        settleLayout(view)
+        val idle = frame(view)
+        val down = android.os.SystemClock.uptimeMillis()
+        touch(view, down, MotionEvent.ACTION_DOWN, 310f, 1080f)
+        settleLayout(view, 20)
+        val pressed = frame(view)
+        capture(view, "quotaHeld")
+        for (y in listOf(1040, 1570)) {
+            assertTrue("Quota press missing at y=$y", idle.getPixel(380, y) != pressed.getPixel(380, y))
         }
+        touch(view, down, MotionEvent.ACTION_CANCEL, 310f, 1080f)
         settleLayout(view)
     }) {
         Column(Modifier.fillMaxSize().background(LocalBloomColors.current.bg)) {
@@ -403,6 +416,100 @@ class BloomRenderTest {
             }
         } finally {
             java.util.Locale.setDefault(previous)
+        }
+    }
+
+    private fun touch(view: View, start: Long, action: Int, x: Float, y: Float) {
+        val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, x, y, 0)
+        view.dispatchTouchEvent(event)
+        event.recycle()
+    }
+
+    private fun press(view: View, x: Float, y: Float) {
+        val start = android.os.SystemClock.uptimeMillis()
+        touch(view, start, MotionEvent.ACTION_DOWN, x, y)
+        settleLayout(view, 2)
+        touch(view, start, MotionEvent.ACTION_UP, x, y)
+    }
+
+    private fun frame(view: View) = Bitmap.createBitmap(720, 1600, Bitmap.Config.ARGB_8888).also {
+        view.draw(Canvas(it))
+    }
+
+    @Test fun titleSpriteUsesTheMatchingLiveTurn() {
+        val message = ChatMessage("thinking", "agent", agent.id, status = MessageStatus.STREAMING, liveThinking = "Plan")
+        val active = ws.copy(messages = listOf(message, message.copy(id = "other", agentId = "b", liveThinking = null)))
+        assertEquals(com.arteam.node.ui.components.resolveBloomPhase(agent, message), active.livePhase(agent))
+        assertEquals(ws.livePhase(agent), active.copy(messages = listOf(message.copy(status = MessageStatus.DONE))).livePhase(agent))
+    }
+
+    @Test fun tapInSelectedMessageReleasesSelectionFocus() {
+        val focus = androidx.compose.ui.focus.FocusRequester()
+        var focused = false
+        lateinit var toolbar: androidx.compose.ui.platform.TextToolbar
+        draw(null, after = { view ->
+            focus.requestFocus()
+            settleLayout(view)
+            assertTrue(focused)
+            toolbar.showMenu(Rect(10f, 20f, 80f, 60f), {}, null, null, null)
+            press(view, 270f, 70f)
+            settleLayout(view)
+            assertTrue("A short tap should clear the selected message", !focused)
+        }) {
+            com.arteam.node.ui.screens.chat.components.MessageSelection({}, {}) {
+                toolbar = androidx.compose.ui.platform.LocalTextToolbar.current
+                Box(Modifier.fillMaxSize().focusRequester(focus).onFocusChanged { focused = it.isFocused }.focusable())
+            }
+        }
+    }
+
+    @Test fun sheetFollowsGrowthOnlyAtTheBottom() {
+        val height = androidx.compose.runtime.mutableStateOf(70)
+        val scroll = androidx.compose.foundation.ScrollState(0)
+        draw(null, after = { view ->
+            height.value = 200
+            settleLayout(view)
+            frame(view)
+            settleLayout(view)
+            assertTrue(scroll.maxValue > 0)
+            assertEquals(scroll.maxValue, scroll.value)
+            scroll.dispatchRawDelta(-60f)
+            val position = scroll.value
+            height.value = 320
+            settleLayout(view)
+            frame(view)
+            settleLayout(view)
+            assertEquals(position, scroll.value)
+        }) {
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.heightIn(max = 100.dp).bloomSheetScroll(scroll)) {
+                    Spacer(Modifier.height(height.value.dp))
+                }
+            }
+        }
+    }
+
+    @Test fun projectOpensWithoutRebound() {
+        val expanded = androidx.compose.runtime.mutableStateOf(false)
+        var height = 0
+        draw(null, after = { view ->
+            expanded.value = true
+            val canvas = Canvas(frame(view))
+            val edges = List(24) {
+                settleLayout(view, 1)
+                view.draw(canvas)
+                height
+            }
+            assertTrue("Project should open: $edges", edges.last() - edges.first() > 100)
+            assertTrue("Project overshot: $edges", edges.zipWithNext().all { (a, b) -> b >= a })
+        }) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.onSizeChanged { height = it.height }) {
+                    com.arteam.node.ui.screens.drawer.BloomDrawerGroupCard(
+                        "Project", "view_kanban", "main", listOf(ws, ws.copy(id = "two")),
+                        emptyList(), null, expanded.value, false, {}, {}, {}, {}, {}, {}, null)
+                }
+            }
         }
     }
 
@@ -560,11 +667,14 @@ class BloomRenderTest {
         }
     }
 
-    private fun settleLayout(view: View) {
+    private fun settleLayout(view: View, frames: Int = 42) {
         val looper = shadowOf(Looper.getMainLooper())
-        repeat(42) {
+        repeat(frames) {
             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             looper.idleFor(16, TimeUnit.MILLISECONDS)
+            // The Robolectric parent can reuse an exact-size measurement while
+            // Compose has a pending child remeasure (e.g. an expanding sheet).
+            (view as? ComposeView)?.getChildAt(0)?.forceLayout()
             view.requestLayout()
             view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))

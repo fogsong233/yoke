@@ -543,9 +543,7 @@ internal fun AgentMessageCard(
     val context = LocalContext.current
     val streaming = message.status == MessageStatus.STREAMING
     val thinkingLive = streaming && message.liveThinking != null
-    val spritePhase = remember(agent?.state, agent?.activity, message.status, message.liveThinking, message.events.size) {
-        resolveBloomPhase(agent, message)
-    }
+    val spritePhase = resolveBloomPhase(agent, message)
 
     val (segments, liveAt) = remember(message.content, message.events, message.status, message.liveThinking) {
         TimelineEngine.segmentMessage(message)

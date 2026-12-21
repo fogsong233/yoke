@@ -343,8 +343,12 @@ internal class RemoteSurface(
 
     fun wantsFrame(tier: SurfaceTier): Boolean = tier != SurfaceTier.SERVER && link?.viewer?.watch?.tier == tier
 
-    fun stream(delivery: SurfaceViewer.Delivery) {
+    fun stream(delivery: SurfaceViewer.Delivery, sendPeers: () -> Unit = {}) {
         val active = link ?: return
+        if (active.open && active.peerBindings.isNotEmpty() && center.isLinkAlive && sharing() &&
+            delivery.packet.integer("geometryEpoch") == geometry() &&
+            active.viewer.watch?.tier?.wire == delivery.packet.optJSONObject("meta")?.string("tier")
+        ) sendPeers()
         active.viewer.offer(delivery)?.let { sendFrame(active, it) }
     }
 
