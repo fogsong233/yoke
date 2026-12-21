@@ -8,7 +8,7 @@
 | --- | --- |
 | `THIS_TURN` | 本回合结束即失效 |
 | `THIS_SESSION` | 仅限授权时的工作区和会话。关闭、归档、删除、急停或修改默认策略时失效 |
-| `ALWAYS_ALLOW` | 显式开启后，当手机解锁、无障碍已连接且 Stop 悬浮层就绪时自动签发租约。锁屏或急停撤销活动租约，被打断的回合需重新开始 |
+| `ALWAYS_ALLOW` | 显式开启后，当手机解锁、无障碍已连接且 Stop 悬浮层就绪时自动签发租约。锁屏收回活动租约。急停同时中止正在执行的回合 |
 
 `NodeStore.aiControlScope()` 保存默认选项。新安装和升级的默认值为 `THIS_TURN`。在确认页选择本回合或本会话只改变这次授权，选择「以后默认允许」会更新默认选项。侧栏切换和其他会话发起工具调用时，原会话的授权继续有效。设备只执行一个控屏工具，租约可在各自已授权的会话之间交接。锁屏会取消正在等待或执行的控屏请求并收回活动租约，解锁后的新请求仍可使用同一会话的授权。授权只保存在 Node 内存中，重启或连接断开并销毁本机执行会话时清除。人类远程接管继续通过 Surface 租约处理。
 
@@ -23,7 +23,7 @@
 
 `type` 可用 `nodeId` 定位，或用 `x` 和 `y` 点击并等待输入框获焦。默认编辑当前选区，`clear=true` 用于替换全文。优先执行 `ACTION_SET_TEXT`，失败时尝试剪贴板和 `ACTION_PASTE`。Android 可能限制后台读取剪贴板，能读回临时剪贴板时会尽力还原。选用 `submit=true` 时会尝试 `ACTION_IME_ENTER`，应用未提供该动作时会明确返回输入已完成、提交未获接受。 [Android 剪贴板访问限制](https://developer.android.com/about/versions/10/privacy/changes#clipboard-data)
 
-API 30 及以上优先用无障碍服务抓取默认显示屏。遇到系统截屏频率限制会短暂退避并重试一次。API 26–29 或无障碍截图不可用时走现有的 `MediaProjection` 全屏授权。两个路径都在读取像素前暂时隐藏 Yoke 悬浮层。若截屏前后的前台窗口或屏幕方向发生变化，工具会要求重新截屏。系统安全窗口、权限确认页和 Yoke 本身的屏幕内容继续受到保护，Home、Recents、Notifications、QuickSettings 和应用启动仍可执行。 [Android AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService.html)
+API 30 及以上优先用无障碍服务抓取默认显示屏。遇到系统截屏频率限制会短暂退避并重试一次。API 26–29 或无障碍截图不可用时走现有的 `MediaProjection` 全屏授权。取消截屏时，专为该次截屏发起的共享确认会随请求关闭。两个路径都在读取像素前暂时隐藏 Yoke 悬浮层。若截屏前后的前台窗口或屏幕方向发生变化，工具会要求重新截屏。系统安全窗口、权限确认页和 Yoke 本身的屏幕内容继续受到保护，Home、Recents、Notifications、QuickSettings 和应用启动仍可执行。 [Android AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService.html)
 
 ## Stage 2 界面接线
 
@@ -31,6 +31,6 @@ API 30 及以上优先用无障碍服务抓取默认显示屏。遇到系统截�
 | --- | --- |
 | `AiControlUiState.kt`、`AiControlCoordinator.kt` | `state` 是 Node 主线程上的只读 `StateFlow<AiControlUiState>`。`phase` 给出 `IDLE`、`WAITING_CONSENT`、`OBSERVING` 或 `ACTING`。`scope` 是当前租约范围，`pending` 是请求详情，`cue` 是动作目标与时长。成功后短暂保留 `afterTip`。 |
 | `EmergencyOverlay.kt` | 实现 `AiControlOverlayContract`，由 `AndroidNodeService` 创建。用 `render(state)` 渲染意图及动作，用 `updateAnchor` 设置离左上边缘的 dp 偏移。`stopRegion()` 返回屏幕像素坐标中的可点击区域。`show()` 添加窗口，`ready()` 仅在 Stop 已可点击时返回真。Stop 按钮继续使用构造函数传入的急停回调。 |
-| `EmergencyOverlay.withOverlayHidden` | 隐去该渲染器的所有视觉层，等窗口提交后才调用截屏回调。成功、失败或取消时都恢复可见性。实现需转发取消，并在画面迟到时调用 `onDiscard`。视觉动画使用 `AiVisualTarget` 的点、矩形、路径或两指中心，坐标与 `stopRegion()` 一致。 |
+| `EmergencyOverlay.withOverlayHidden` | 隐去该渲染器的所有视觉层，等窗口提交后才调用截屏回调。成功、失败或取消时都恢复可见性。实现需转发取消，并在画面迟到时调用 `onDiscard`。视觉动画使用 `AiVisualTarget` 的点、矩形、路径或两指中心，坐标与 `stopRegion()` 一致，触摸由底层应用继续接收。 |
 | `RemoteConsentActivity.kt`、`ScreenPrompt.kt` | `ScreenPrompt.aiConsent` 提供含 `requestId`、`workspaceId`、`intent`、`toolName`、`expiresAt` 和范围选项的 `PendingAiConsent`。`expiresAt` 用 Unix 毫秒显示，Node 用单调时钟判定有效期。用户操作通过 `decideScope(scope)` 回传，`null` 表示拒绝。 |
 | `SettingsActivity.kt`、`ui/screens/settings/SettingsScreen.kt` | `SettingsSnapshot.aiControlScope` 提供默认设置。通过 `NodeIpc.SETTINGS_SET_AI_CONTROL_SCOPE` 写入选中的枚举值。设置页确认由用户操作触发。 |

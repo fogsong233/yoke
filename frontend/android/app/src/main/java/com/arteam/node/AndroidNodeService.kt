@@ -494,10 +494,14 @@ internal class AndroidNodeService(
     }
 
     private fun hasCaptureDemand(): Boolean {
+        val aiActive = leases.current()?.permit?.holder == LeaseHolder.AI
+        return hasWatchDemand() || aiActive
+    }
+
+    private fun hasWatchDemand(): Boolean {
         val localWatching = clients.values.any { it.connected && it.visible && it.requestedTier != null }
         val webrtcWatching = ::peerPool.isInitialized && peerPool.hasActiveMediaPeers()
-        val aiActive = leases.current()?.permit?.holder == LeaseHolder.AI
-        return localWatching || remote.isWatching || webrtcWatching || aiActive
+        return localWatching || remote.isWatching || webrtcWatching
     }
 
     private fun audioCaptureAvailable(): Boolean =
@@ -543,7 +547,14 @@ internal class AndroidNodeService(
 
     private fun awaitVisualProjection(allowed: () -> Boolean): java.util.concurrent.CompletableFuture<Unit> {
         val result = java.util.concurrent.CompletableFuture<Unit>()
+        val wasPending = projectionNotice.pending
         if (!projection) requestProjectionOnDemand()
+        val requested = projectionNotice.pendingToken.takeUnless { wasPending }
+        result.whenComplete { _, _ ->
+            if (result.isCancelled && requested != null) main.post {
+                if (projectionNotice.accepts(requested) && !hasWatchDemand()) clearProjectionPrompt()
+            }
+        }
         val deadline = SystemClock.elapsedRealtime() + PROMPT_TIMEOUT_MS
         fun poll() {
             if (result.isDone) return

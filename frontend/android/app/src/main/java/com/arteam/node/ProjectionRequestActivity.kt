@@ -37,6 +37,7 @@ internal class ProjectionPromptNotification(private val context: Context) {
     }
 
     val pending get() = projectionPrompt.current != null
+    val pendingToken get() = projectionPrompt.current?.token
 
     fun begin(origin: String, ai: Boolean): String {
         val token = UUID.randomUUID().toString()
