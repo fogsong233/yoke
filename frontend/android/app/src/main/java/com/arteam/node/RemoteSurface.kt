@@ -68,7 +68,7 @@ internal class RemoteSurface(
     @Volatile private var link: Link? = null
     private var lastSurface: String? = null
     private var pending: Pending? = null
-    private var approved: Approved? = null
+    @Volatile private var approved: Approved? = null
     private val expire = Runnable { cancelConsent("Android control confirmation expired", reset = true) }
     val waitingForConsent get() = pending != null
     val isWatching: Boolean get() = link?.viewer?.watch != null

@@ -23,6 +23,8 @@ import com.arteam.node.ui.screens.files.*
 import com.arteam.node.ui.screens.chat.components.SentMessagesView
 import com.arteam.node.ui.screens.chat.components.SentPortalSnapshot
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asAndroidPath
+import com.arteam.node.ui.screens.chat.components.ComposerShape
 import com.arteam.node.ui.screens.files.FilesScreen
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -401,6 +403,23 @@ class BloomRenderTest {
         }
     }
 
+    @Test fun composerUsesContinuousCornersDuringRevealAndWhenMultiline() {
+        for (height in listOf(112, 224)) for (progress in listOf(0f, .5f, 1f)) {
+            val outline = ComposerShape(progress).createOutline(
+                androidx.compose.ui.geometry.Size(680f, height.toFloat()),
+                androidx.compose.ui.unit.LayoutDirection.Ltr, androidx.compose.ui.unit.Density(2f),
+            ) as androidx.compose.ui.graphics.Outline.Generic
+            val region = android.graphics.Region()
+            region.setPath(outline.path.asAndroidPath(), android.graphics.Region(0, 0, 680, height))
+            val left = (568 * (1 - progress)).toInt()
+            assertEquals(left, region.bounds.left)
+            assertEquals(680, region.bounds.right)
+            // Inside Bloom's superellipse, outside an ordinary 28dp circular arc.
+            assertTrue(region.contains(left + 14, 14))
+            assertFalse(region.contains(left + 6, 6))
+        }
+    }
+
     @Test fun composerRevealsFromRightAndReturnsToSamePosition() {
         val open = androidx.compose.runtime.mutableStateOf(false)
         val keyboard = Keyboard()
@@ -619,6 +638,34 @@ class BloomRenderTest {
             ChatComposer(ws, state, "", emptyList(), null, sending = false, expanded = true,
                 onDraftChange = {}, onClearQuote = {}, onPickImages = {}, onRemoveAttachment = {},
                 onSend = {}, onSteer = {}, onStop = {})
+        }
+    }
+
+    @Test fun devicesOffersControlForTemporaryChatBeforeOpeningViewer() {
+        val client = CenterClient(CenterCookieJar({ null }, {}, object : SessionCipher {
+            override fun encrypt(plain: String) = plain
+            override fun decrypt(encoded: String) = encoded
+        }))
+        val phone = com.arteam.node.data.model.RemoteSurfaceInfo(
+            "screen", "pc", "android", "Android", 720, 1600, true, "idle")
+        val loader = ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { client.httpClient }, { null })
+        val showPhone = androidx.compose.runtime.mutableStateOf(true)
+        draw(null, after = { view ->
+            capture(view, "deviceControl")
+            val withControl = frame(view)
+            showPhone.value = false
+            settleLayout(view)
+            val otherHost = frame(view)
+            // Only compare the area above the device rows. The host name in the
+            // screen list below also changes when switching to a different phone.
+            val changed = (150..390 step 4).sumOf { y ->
+                (50..670 step 4).count { x -> withControl.getPixel(x, y) != otherHost.getPixel(x, y) }
+            }
+            assertTrue("Expected an authorization card above the device list", changed > 300)
+        }) {
+            val target = if (showPhone.value) phone else phone.copy(hostId = "other")
+            com.arteam.node.ui.screens.surface.SurfaceScreen("t", state.copy(surfaces = listOf(target)),
+                client, loader, { _, _, _ -> }, {})
         }
     }
 

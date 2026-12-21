@@ -125,6 +125,31 @@ class LocalMcpServerTest {
         }
     }
 
+    @Test fun phoneApprovalCanArriveAfterTheTurnStartsAndIsCheckedOnEveryCall() {
+        var now = 10L
+        val leases = ControlLeases({ now })
+        val driver = Driver(leases)
+        val scope = ToolScope({ leases.forTurn("center", "weather") }) { true }
+        val action = json("action" to "tap", "x" to 10, "y" to 20)
+        LocalMcpServer(driver, ScopedDocuments({ null }, { false }), scope, liveLease = leases::live).use { mcp ->
+            fun denied() = call(mcp, "android_snapshot", json()).optBoolean("isError")
+            assertTrue(denied())
+            leases.grant("center", LeaseHolder.AI, "different", 1000)
+            assertTrue(denied())
+            leases.revoke()
+            leases.grant("center", LeaseHolder.AI, "weather", 1000)
+            assertFalse(denied())
+            assertFalse(call(mcp, "android_act", action).optBoolean("isError"))
+            now += 1000
+            assertTrue(denied())
+            leases.grant("center", LeaseHolder.HUMAN, null, 1000)
+            assertTrue(denied())
+            leases.revoke()
+            assertTrue(call(mcp, "android_act", action).optBoolean("isError"))
+            assertEquals(1, driver.dispatched)
+        }
+    }
+
     @Test fun remoteMcpCannotReadAScreenAfterRevocationOrInvokeToolsAcrossGrants() {
         val leases = ControlLeases({ 1L })
         val driver = Driver(leases)

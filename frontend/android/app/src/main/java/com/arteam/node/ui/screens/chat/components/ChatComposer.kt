@@ -9,8 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.lerp
@@ -88,11 +88,13 @@ import com.arteam.node.ui.theme.bloomPressScale
 
 // Animate the outline, keeping the field at its final width so text never reflows mid-transition.
 internal class ComposerShape(private val reveal: Float) : Shape {
-    override fun createOutline(size: androidx.compose.ui.geometry.Size,
+    override fun createOutline(size: Size,
         layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density): Outline {
         val radius = with(density) { 28.dp.toPx() }
         val left = (size.width - 2f * radius).coerceAtLeast(0f) * (1f - reveal)
-        return Outline.Rounded(RoundRect(left, 0f, size.width, size.height, CornerRadius(radius)))
+        val outline = BloomShape(28.dp).createOutline(Size(size.width - left, size.height), layoutDirection, density)
+        if (left > 0f && outline is Outline.Generic) outline.path.translate(Offset(left, 0f))
+        return outline
     }
 }
 

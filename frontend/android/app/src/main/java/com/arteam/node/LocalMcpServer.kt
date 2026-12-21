@@ -11,7 +11,14 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
-internal data class ToolScope(val permit: LeasePermit?, val active: () -> Boolean)
+internal class ToolScope(private val resolve: () -> LeasePermit?, val active: () -> Boolean) {
+    constructor(permit: LeasePermit?, active: () -> Boolean) : this({ permit }, active)
+    val permit: LeasePermit? get() = if (active()) resolve() else null
+}
+
+private const val CONTROL_HELP = "AI screen control is not authorized for this chat. Ask the user to open " +
+    "the drawer's Devices page, allow AI control for this chat, and approve the notification on the phone. " +
+    "Retry after approval. Human takeover and screen viewing do not grant AI access."
 
 internal data class AndroidSnapshot(val tree: JSONObject, val frame: ScreenFrame? = null)
 
@@ -115,8 +122,12 @@ internal class LocalMcpServer(
                 listOf(textContent(panel.invoke(params.requiredString("name"), arguments)))
             } else when (params.string("name")) {
                 "android_snapshot" -> {
-                    fun allowed() = liveLease == null || scope.permit?.let { it.holder == LeaseHolder.AI && liveLease.invoke(it) } == true
-                    check(allowed()) { "An AI control lease is required" }
+                    // A new call may use a fresh approval. An in-flight capture cannot
+                    // cross a revoke/regrant boundary, even for the same workspace.
+                    val permit = scope.permit
+                    fun allowed() = liveLease == null || (permit?.holder == LeaseHolder.AI &&
+                        liveLease.invoke(permit) && scope.permit == permit)
+                    check(allowed()) { CONTROL_HELP }
                     val screenshot = (arguments.opt("screenshot") as? Boolean) == true
                     val snapshot = awaitCall { active -> driver.snapshot(screenshot) { active() && allowed() } }
                     check(allowed()) { "AI control lease expired" }
@@ -129,8 +140,8 @@ internal class LocalMcpServer(
                     )
                 }
                 "android_act" -> {
-                    val permit = requireNotNull(scope.permit) { "This turn has no AI control lease" }
-                    check(permit.holder == LeaseHolder.AI) { "This turn has no AI control lease" }
+                    val permit = requireNotNull(scope.permit) { CONTROL_HELP }
+                    check(permit.holder == LeaseHolder.AI && liveLease?.invoke(permit) != false) { CONTROL_HELP }
                     val action = ScreenAction.parse(arguments, human = false)
                     check(awaitCall { driver.act(permit, action, it) }) {
                         "Control lease is invalid or Android could not perform the action"

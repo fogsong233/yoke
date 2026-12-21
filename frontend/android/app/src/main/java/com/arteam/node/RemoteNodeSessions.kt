@@ -140,7 +140,7 @@ internal class RemoteNodeSessions(
         private val requestTools = entry.tools
         private val cwd = entry.config.string("cwd").orEmpty()
         private val saved = entry.state.string("sessionId")
-        private val lease = entry.workspace?.let(permit)
+        private val tools = ToolScope({ entry.workspace?.let(permit) }, ::valid)
         private val fast = entry.config.optBoolean("fast")
         private val fallback = defaults()
         val selection = CodexSelection(entry.config.string("model") ?: fallback.model,
@@ -174,7 +174,7 @@ internal class RemoteNodeSessions(
                     }
                     val input = input(text, files)
                     check(valid())
-                    val server = open(RemoteLaunch(directory, home, ToolScope(lease, ::valid), grant, uploads,
+                    val server = open(RemoteLaunch(directory, home, tools, grant, uploads,
                         { frame -> schedule { notification(frame) } },
                         { schedule { finish(stream("error", "Codex exited before the turn finished")) } }))
                     runtime = server

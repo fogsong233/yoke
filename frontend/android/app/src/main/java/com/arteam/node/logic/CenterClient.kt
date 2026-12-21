@@ -870,8 +870,11 @@ internal class CenterClient(
             }
             "surface_error" -> {
                 val cur = mutableState.value
-                if (msg.has("hostId") && cur.activeSurfaceHostId != msg.optString("hostId")) return
-                if (msg.has("surfaceId") && cur.activeSurfaceId != msg.optString("surfaceId")) return
+                // AI grants can be requested from Devices without opening a viewer.
+                if (msg.optString("operation") != "surface_lease_grant") {
+                    if (msg.has("hostId") && cur.activeSurfaceHostId != msg.optString("hostId")) return
+                    if (msg.has("surfaceId") && cur.activeSurfaceId != msg.optString("surfaceId")) return
+                }
                 if (msg.optString("operation") == "surface_snapshot") {
                     if (pendingSnapshot != msg.optString("requestId")) return
                     pendingSnapshot = null

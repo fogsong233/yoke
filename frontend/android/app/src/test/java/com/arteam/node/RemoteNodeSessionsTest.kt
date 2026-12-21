@@ -21,6 +21,7 @@ class RemoteNodeSessionsTest {
     private val events = mutableListOf<JSONObject>()
     private val servers = LinkedBlockingQueue<Server>()
     private val granted = LeasePermit("center", "permit", LeaseHolder.AI)
+    @Volatile private var approved = true
     private var online = true
     private val calls = mutableListOf<JSONObject>()
     private val quota = mutableListOf<JSONObject>()
@@ -32,7 +33,7 @@ class RemoteNodeSessionsTest {
             check(method == "tool" && valid())
             calls.add(payload)
             CompletableFuture.completedFuture("ok")
-        }, { online }, { granted.takeIf { _ -> it == "permitted" } }, { CodexSelection("gpt-6.3-astra", "medium") },
+        }, { online }, { granted.takeIf { _ -> approved && it == "permitted" } }, { CodexSelection("gpt-6.3-astra", "medium") },
             {}, quota::add)
     }
 
@@ -137,6 +138,22 @@ class RemoteNodeSessionsTest {
         three.complete()
         drain()
         assertTrue(streamEvents().isEmpty())
+    }
+
+    @Test fun activeTaskSeesApprovalAndRevocationWithoutStartingANewTurn() {
+        approved = false
+        restore("permitted", true)
+        val runtime = send("permitted")
+        runtime.take("thread/start")
+        val scope = runtime.launch.scope
+        assertNull(scope.permit)
+        approved = true
+        assertEquals(granted, scope.permit)
+        approved = false
+        assertNull(scope.permit)
+        sessions.disconnect()
+        approved = true
+        assertNull(scope.permit)
     }
 
     @Test fun taskUsesTheWorkspaceControlPermit() {

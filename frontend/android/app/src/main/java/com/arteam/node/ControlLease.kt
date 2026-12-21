@@ -72,8 +72,10 @@ internal class ControlLeases(
 
     fun permits(permit: LeasePermit): Boolean = current()?.permit == permit
 
-    fun forTurn(owner: String, workspaceId: String): LeasePermit? = current()?.takeIf {
-        it.permit.owner == owner && it.permit.holder == LeaseHolder.AI &&
+    // Tool calls may resolve a newly approved lease from an MCP worker. Never revoke
+    // or run the node looper's change callbacks from this read path.
+    fun forTurn(owner: String, workspaceId: String): LeasePermit? = lease?.takeIf {
+        elapsed() < it.deadline && it.permit.owner == owner && it.permit.holder == LeaseHolder.AI &&
             (it.workspaceId == null || it.workspaceId == workspaceId)
     }?.permit
 

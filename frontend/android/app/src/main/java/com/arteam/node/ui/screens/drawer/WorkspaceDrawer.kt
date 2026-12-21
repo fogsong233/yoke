@@ -23,6 +23,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -206,7 +207,7 @@ internal fun WorkspaceDrawerSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     YokeLogo(
-                        modifier = Modifier.width(30.dp).height(24.dp).rotate(markRotate),
+                        modifier = Modifier.offset(y = (-1).dp).width(26.dp).height(21.dp).rotate(markRotate),
                         contentDescription = UiText.appearance,
                     )
                 }
