@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.arteam.node.CenterAddress
+import com.arteam.node.data.model.CenterUiState
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -188,6 +189,8 @@ internal class DownloadStore(
     private val centerOrigin: () -> String?,
     private val downloadDir: File = File(context.filesDir, "downloads"),
     private val exportToPublicDownloads: Boolean = true,
+    private val centerState: () -> CenterUiState? = { null },
+    private val dial: DialDownload = ::dialDownload,
     private val publicHttpClient: () -> OkHttpClient = {
         OkHttpClient.Builder()
             .cookieJar(CookieJar.NO_COOKIES)
@@ -299,6 +302,7 @@ internal class DownloadStore(
         suggestedName: String? = null,
         mimeType: String? = null,
         sourceLabel: String = "",
+        size: Long = -1L,
     ): DownloadEntry {
         val allowedOrigin = centerOrigin()
         require(DownloadFileHelper.isSameOriginOrHttps(url, allowedOrigin)) {
@@ -316,6 +320,7 @@ internal class DownloadStore(
             mimeType = mime,
             url = url,
             sourceLabel = sourceLabel,
+            totalBytes = size,
             status = DownloadStatus.QUEUED,
             localPath = File(downloadDir, "${now}_${safeName}").absolutePath,
             createdAt = now,
@@ -487,7 +492,17 @@ internal class DownloadStore(
         )
 
         try {
+            val target = if (sameOrigin) TransferTarget.from(call.request().url, centerState()) else null
+            if (target != null && startEntry.totalBytes >= RAW_LIMIT) {
+                downloadPeer(startEntry, destFile, client, requireNotNull(origin), target)
+                return
+            }
             call.execute().use { response ->
+                if (response.code == 413 && target != null) {
+                    response.close()
+                    downloadPeer(startEntry, destFile, client, requireNotNull(origin), target)
+                    return
+                }
                 val append = response.code == 206 && existingBytes > 0L
                 if (!response.isSuccessful && response.code != 206) {
                     throw IOException("HTTP ${response.code}")
@@ -553,7 +568,7 @@ internal class DownloadStore(
                     ),
                 )
             }
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             val now = System.currentTimeMillis()
             val curLen = if (destFile.isFile) destFile.length() else 0L
             when {
@@ -585,7 +600,7 @@ internal class DownloadStore(
                             last.copy(
                                 status = DownloadStatus.FAILED,
                                 downloadedBytes = curLen,
-                                error = UiText.download_failed_check_the_network_and_sign,
+                                error = (failure as? TransferFailure)?.message ?: UiText.download_failed_check_the_network_and_sign,
                                 updatedAt = now,
                             ),
                         )
@@ -595,6 +610,30 @@ internal class DownloadStore(
         } finally {
             activeCalls.remove(id)
         }
+    }
+
+    private fun downloadPeer(entry: DownloadEntry, file: File, client: OkHttpClient, origin: String, target: TransferTarget) {
+        val id = entry.id
+        fun checkActive() {
+            if (id in pauseFlags || id in cancelFlags || centerOrigin() != origin || executor.isShutdown)
+                throw InterruptedException("stopped")
+        }
+        // A new transfer has its own running hash and must start at offset zero.
+        val transfer = PeerDownload(context, client, origin, target, dial, ::checkActive)
+        var last = 0L
+        val size = transfer.save(file) { written, total ->
+            val now = System.currentTimeMillis()
+            if (now - last >= 150L) {
+                last = now
+                upsert(entry.copy(status = DownloadStatus.DOWNLOADING, localPath = file.absolutePath,
+                    totalBytes = total, downloadedBytes = written, updatedAt = now, error = null))
+            }
+        }
+        checkActive()
+        val uri = if (exportToPublicDownloads) exportToDownloads(file, entry.fileName, entry.mimeType) else null
+        upsert(entry.copy(status = DownloadStatus.COMPLETED, localPath = file.absolutePath,
+            contentUri = uri?.toString(), totalBytes = size, downloadedBytes = size,
+            updatedAt = System.currentTimeMillis(), error = null))
     }
 
     private fun exportToDownloads(source: File, fileName: String, mimeType: String): Uri? {

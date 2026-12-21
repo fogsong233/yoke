@@ -693,7 +693,7 @@ class BloomRenderTest {
         }) {
             val target = if (showPhone.value) phone else phone.copy(hostId = "other")
             com.arteam.node.ui.screens.surface.SurfaceScreen("t", state.copy(surfaces = listOf(target)),
-                client, loader, { _, _, _ -> }, {})
+                client, loader, { _, _, _, _ -> }, {})
         }
     }
 
@@ -726,7 +726,7 @@ class BloomRenderTest {
                     val loader = androidx.compose.runtime.remember {
                         ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { client.httpClient }, { null })
                     }
-                    FilesScreen("w", ws.name, false, null, null, 1, client, loader, { _, _ -> }, {})
+                    FilesScreen("w", ws.name, false, null, null, 1, client, loader, { _, _, _ -> }, {})
                 }
                 server.takeRequest()
                 draw("files", after = { view ->
@@ -739,7 +739,7 @@ class BloomRenderTest {
                     val loader = androidx.compose.runtime.remember {
                         ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { client.httpClient }, { null })
                     }
-                    FilesScreen("w", "Device", false, null, "D:/", 0, client, loader, { _, _ -> }, {}, deviceBrowser = true)
+                    FilesScreen("w", "Device", false, null, "D:/", 0, client, loader, { _, _, _ -> }, {}, deviceBrowser = true)
                 }
             } finally {
                 client.close()

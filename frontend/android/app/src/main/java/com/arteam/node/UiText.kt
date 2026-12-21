@@ -4,6 +4,8 @@ import java.util.Locale
 
 /** Local UI copy only. Keep wire values, user content and server messages unchanged. */
 internal object UiText {
+    val peer_unavailable get() = if (chinese) "设备不支持此文件的 P2P 传输" else "P2P transfer unavailable for this file on this device"
+    val peer_integrity get() = if (chinese) "文件不完整或校验失败，请重新下载" else "Incomplete file or checksum mismatch. Download again."
     val chinese get() = Locale.getDefault().language == "zh"
     val plugin_view get() = if (chinese) "视图" else "View"
     val plugin_chat get() = if (chinese) "对话" else "Chat"

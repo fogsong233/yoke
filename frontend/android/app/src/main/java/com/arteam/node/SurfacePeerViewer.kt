@@ -26,7 +26,6 @@ internal class SurfacePeerViewer(
     private val link = UUID.randomUUID().toString()
     private val label = UUID.randomUUID().toString()
     private val packets = Channel<DecodedPeerPacket>(Channel.CONFLATED)
-    private val gathering = CompletableDeferred<Unit>()
     private val http = client.httpClient.newBuilder().callTimeout(17, TimeUnit.SECONDS).build()
 
     private suspend fun signal(op: String, body: JSONObject = JSONObject()) = runInterruptible(Dispatchers.IO) {
@@ -43,32 +42,6 @@ internal class SurfacePeerViewer(
         }
     }
 
-    private val observer = object : PeerConnection.Observer {
-        override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {
-            if (s == PeerConnection.IceGatheringState.COMPLETE) gathering.complete(Unit)
-        }
-        override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
-            if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED)
-                packets.close()
-        }
-        override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
-        override fun onIceConnectionReceivingChange(b: Boolean) {}
-        override fun onIceCandidate(c: IceCandidate?) {}
-        override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
-        override fun onAddStream(s: MediaStream?) {}
-        override fun onRemoveStream(s: MediaStream?) {}
-        override fun onDataChannel(d: DataChannel?) {}
-        override fun onRenegotiationNeeded() {}
-    }
-
-    private class Description : SdpObserver {
-        val result = CompletableDeferred<SessionDescription?>()
-        override fun onCreateSuccess(sdp: SessionDescription?) { result.complete(sdp) }
-        override fun onSetSuccess() { result.complete(null) }
-        override fun onSetFailure(error: String?) { result.completeExceptionally(IllegalStateException(error)) }
-        override fun onCreateFailure(error: String?) = onSetFailure(error)
-    }
-
     suspend fun stream(context: Context, route: PeerRoute) = withContext(Dispatchers.IO) {
         var pc: PeerConnection? = null
         var control: PeerBlockChannel? = null
@@ -77,17 +50,8 @@ internal class SurfacePeerViewer(
         try {
             val offer = signal("offer", JSONObject().put("route", route.wire))
             check(offer.getString("op") == "description")
-            val servers = PeerIceServer.parseList(offer.optJSONArray("servers")).map { server ->
-                PeerConnection.IceServer.builder(server.urls).apply {
-                    server.username?.let(::setUsername)
-                    server.credential?.let(::setPassword)
-                }.createIceServer()
-            }
-            val config = PeerConnection.RTCConfiguration(servers).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                if (route == PeerRoute.RELAY) iceTransportsType = PeerConnection.IceTransportsType.RELAY
-            }
-            val connection = requireNotNull(factory(context).createPeerConnection(config, observer))
+            val session = PeerAnswer { packets.close() }
+            val connection = session.create(context, offer, route)
             pc = connection
             val channel = connection.createDataChannel(PEER_CONTROL_LABEL, DataChannel.Init().apply {
                 negotiated = true
@@ -95,18 +59,8 @@ internal class SurfacePeerViewer(
             })
             control = PeerBlockChannel(WebRtcDataChannelAdapter(channel), timer, { packets.close() },
                 onBlock = { CompletableFuture.completedFuture(it) })
-            withTimeout(10_000) {
-                val remote = Description()
-                connection.setRemoteDescription(remote, SessionDescription(SessionDescription.Type.OFFER, offer.getString("sdp")))
-                remote.result.await()
-                val answer = Description()
-                connection.createAnswer(answer, MediaConstraints())
-                val local = Description()
-                connection.setLocalDescription(local, requireNotNull(answer.result.await()))
-                local.result.await()
-                withTimeoutOrNull(3500) { gathering.await() }
-            }
-            check(signal("accept", JSONObject().put("sdp", connection.localDescription.description)).getString("op") == "ok")
+            val sdp = session.answer(connection, offer)
+            check(signal("accept", JSONObject().put("sdp", sdp)).getString("op") == "ok")
             val ready = control.ready()
             runInterruptible { ready.get(10, TimeUnit.SECONDS) }
             val data = WebRtcDataChannelAdapter(connection.createDataChannel(label, DataChannel.Init()))
@@ -134,18 +88,6 @@ internal class SurfacePeerViewer(
             withContext(NonCancellable) {
                 withTimeoutOrNull(1800) { runCatching { signal("close") } }
             }
-        }
-    }
-
-    companion object {
-        private var shared: PeerConnectionFactory? = null
-
-        @Synchronized
-        private fun factory(context: Context): PeerConnectionFactory {
-            shared?.let { return it }
-            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                .createInitializationOptions())
-            return PeerConnectionFactory.builder().createPeerConnectionFactory().also { shared = it }
         }
     }
 }

@@ -424,8 +424,8 @@ internal class MainActivity : ComponentActivity() {
                                                                 initialTab = current.initialTab,
                                                                 client = centerClient,
                                                                 imageLoader = imageLoader,
-                                                                onDownloadUrl = { url, name ->
-                                                                    runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
+                                                                onDownload = { url, name, size ->
+                                                                    runCatching { downloadStore.enqueue(url, name, sourceLabel = label, size = size) }
                                                                         .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
                                                                 },
                                                                 onBack = { viewModel.navigate(if (current.isProject) MainRoute.Board(current.workspaceId) else MainRoute.Chat) },
@@ -437,8 +437,8 @@ internal class MainActivity : ComponentActivity() {
                                                     MainRoute.Surfaces -> SurfaceScreen(
                                                         activeWorkspaceId = activeWorkspaceId,
                                                         state = centerState, client = centerClient, imageLoader = imageLoader,
-                                                        onDownload = { url, name, label ->
-                                                            runCatching { downloadStore.enqueue(url, name, sourceLabel = label) }
+                                                        onDownload = { url, name, label, size ->
+                                                            runCatching { downloadStore.enqueue(url, name, sourceLabel = label, size = size) }
                                                                 .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
                                                         },
                                                         onBack = { viewModel.navigate(MainRoute.Chat) },

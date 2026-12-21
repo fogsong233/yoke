@@ -26,6 +26,7 @@ internal class NativeAppContainer private constructor(context: Context) {
         context = appContext,
         httpClient = { centerClient.httpClient },
         centerOrigin = { centerClient.currentOrigin },
+        centerState = { centerClient.state.value },
     )
 
     init {

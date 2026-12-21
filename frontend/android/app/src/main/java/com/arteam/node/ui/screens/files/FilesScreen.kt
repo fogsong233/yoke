@@ -212,7 +212,7 @@ internal fun FilesScreen(
     initialTab: Int = 0,
     client: CenterClient,
     imageLoader: ImageLoader,
-    onDownloadUrl: (String, String?) -> Unit,
+    onDownload: (String, String?, Long) -> Unit,
     onBack: () -> Unit,
     deviceBrowser: Boolean = false,
 ) {
@@ -228,6 +228,7 @@ internal fun FilesScreen(
     }
     val tab = ui.tab
     val currentPath = ui.currentPath
+    val onDownloadUrl: (String, String?) -> Unit = { url, name -> onDownload(url, name, -1L) }
     val fileResult = ui.fileResult
     val loadingFile = ui.loadingFile
     val reloadTick = ui.reloadTick
@@ -379,7 +380,7 @@ internal fun FilesScreen(
                         client.rawFileUrl(rootId, currentPath, isProject, shared)?.let { rawUrl ->
                             Surface(
                                 onClick = {
-                                    onDownloadUrl(rawUrl, currentPath.substringAfterLast('/'))
+                                    onDownload(rawUrl, currentPath.substringAfterLast('/'), shared?.file?.size ?: fileResult?.size ?: -1L)
                                     Toast.makeText(context, UiText.added_to_downloads, Toast.LENGTH_SHORT).show()
                                 },
                                 shape = BloomShape(18.dp),

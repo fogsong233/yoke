@@ -575,7 +575,7 @@ internal class PeerBlockChannel(
             val cur = pendingExchange
             when {
                 cur != null && completed.offset == cur.expectedOffset &&
-                    (completed.offset != 0L || completed.data.isEmpty()) -> {
+                    (onBlock == null || completed.offset != 0L || completed.data.isEmpty()) -> {
                     pendingExchange = null
                     cur
                 }

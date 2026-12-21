@@ -124,7 +124,7 @@ internal fun SurfaceScreen(
     state: CenterUiState,
     client: CenterClient,
     imageLoader: com.arteam.node.data.media.ImageLoader,
-    onDownload: (String, String?, String) -> Unit,
+    onDownload: (String, String?, String, Long) -> Unit,
     onBack: () -> Unit,
 ) {
     val viewModel = remember(client) { SurfaceViewModel(client) }
@@ -195,7 +195,7 @@ internal fun SurfaceScreen(
             com.arteam.node.ui.screens.files.FilesScreen(
                 root.id, root.name, root.project, null, root.path.takeIf { root.device }, 0, client, imageLoader,
                 deviceBrowser = root.device,
-                onDownloadUrl = { url, name -> onDownload(url, name, root.name) },
+                onDownload = { url, name, size -> onDownload(url, name, root.name, size) },
                 onBack = { selectedRoot = null },
             )
             return
