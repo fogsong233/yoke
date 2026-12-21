@@ -34,3 +34,15 @@ jobs:
       - run: npm run cf:verify
         env:
           WRANGLER_SEND_METRICS: "false"
+
+  windows-node-manager:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-yoke-node.ps1

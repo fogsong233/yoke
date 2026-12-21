@@ -28,6 +28,22 @@
 
 旧配置可继续使用。`[hosts.local]` 指定本机标签。远程设备用独立的 `[nodes.<id>]` 登记。不要将旧设备 ID 分配给另一台机器，工作区和会话始终绑定该 ID。
 
+### Windows 节点管理
+
+运行 `npm run build:node` 后，可以用 `scripts\yoke-node.cmd` 管理由它启动的独立节点。配置目录按 `-BaseDir`、`AGENT_TEAM_BASE_DIR`、源码根目录的顺序确定。
+
+```powershell
+.\scripts\yoke-node.cmd start -BaseDir 'D:\yoke-device'
+.\scripts\yoke-node.cmd status -BaseDir 'D:\yoke-device'
+.\scripts\yoke-node.cmd logs -BaseDir 'D:\yoke-device'
+.\scripts\yoke-node.cmd restart -BaseDir 'D:\yoke-device'
+.\scripts\yoke-node.cmd stop -BaseDir 'D:\yoke-device'
+```
+
+`status` 显示运行状态、节点 PID、常驻内存字节数、入口脚本、配置及日志路径。工具在配置目录的 `.agent-team/yoke-node/node.pid` 记录 PID，并核验进程启动时间、可执行文件和命令行。`stop` 先请求节点正常退出，等待超时后才终止已核验的进程。每次启动生成一对标准输出和错误日志，`logs` 会跟随新的日志文件。按 `Ctrl+C` 可退出查看。
+
+运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-yoke-node.ps1` 可在临时目录用替身节点验证生命周期、进程校验和日志切换。
+
 ## 注册设备
 
 1. 在可信终端为每台设备单独运行一次下列命令。第一行是保存在设备上的令牌，第二行是中心保存的 SHA-256 摘要。保持两端配置仅服务用户可读，避免把命令输出贴入聊天或日志。
