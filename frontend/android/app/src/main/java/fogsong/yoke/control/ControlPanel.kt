@@ -51,7 +51,7 @@ internal class ControlPanel(
         setColorFilter(color)
         filterTouchesWhenObscured = true
     }
-    private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val header = FrameLayout(context)
     private val tip = label().apply {
         setSingleLine()
         maxWidth = minOf(dp(235), (resources.displayMetrics.widthPixels - dp(135)).coerceAtLeast(dp(96)))
@@ -139,8 +139,10 @@ internal class ControlPanel(
     init {
         orientation = VERTICAL
         layoutDirection = LAYOUT_DIRECTION_LTR
-        header.addView(tip, -2, dp(48))
-        header.addView(stop, dp(48), dp(48))
+        header.addView(tip, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply {
+            marginEnd = dp(48)
+        })
+        header.addView(stop, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END))
         addView(header, -2, dp(48))
         addView(body, -1, -2)
         body.addView(write, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.BOTTOM or Gravity.END))
@@ -215,6 +217,11 @@ internal class ControlPanel(
 
     private fun present(open: Boolean, edit: Boolean = false) {
         val animate = open && !expanded
+        if (expanded != open) {
+            header.layoutParams = header.layoutParams.apply {
+                width = if (open) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
+            }
+        }
         expanded = open
         editing = edit
         setPadding(dp(12), 0, dp(12), if (open) dp(13) else 0)

@@ -49,7 +49,7 @@ class ControlChatTest {
         assertEquals("", chat.draft)
     }
 
-    @Test fun compactStopStaysNextToTipAndEditorOnlyOpensOnDemand() {
+    @Test fun stopTracksExpandedRightEdgeAndReturnsToCompactTip() {
         val chat = ControlChat()
         var opened = false
         var editing = false
@@ -70,15 +70,26 @@ class ControlChatTest {
         measure()
         assertTrue(opened)
         assertFalse(editing)
-        assertEquals(tip.right, panel.stop.left)
+        val rightEdge = panel.width - panel.paddingLeft - panel.paddingRight
+        assertEquals(rightEdge, panel.stop.right)
+        assertTrue(tip.right < panel.stop.left)
+        panel.render(AiControlUiState(AiControlPhase.ACTING, intent = "Checking ".repeat(60)))
+        measure()
+        assertTrue(tip.right <= panel.stop.left)
+        assertEquals(rightEdge, panel.stop.right)
+        panel.render(AiControlUiState(AiControlPhase.ACTING, intent = "Checking"))
         panel.tree().single { it.contentDescription == UiText.message }.performClick()
         assertTrue(editing)
+        measure()
+        assertEquals(rightEdge, panel.stop.right)
         val editor = panel.tree().filterIsInstance<EditText>().single()
         assertTrue(editor.text.isEmpty())
         assertNull(editor.hint)
         editor.setText("unsent")
         tip.performClick()
         assertFalse(opened)
+        measure()
+        assertEquals(tip.right, panel.stop.left)
         assertEquals("unsent", chat.draft)
         panel.bind(ControlChat())
         assertTrue(editor.text.isEmpty())
