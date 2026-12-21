@@ -925,9 +925,11 @@ private fun TimelineBlockList(
  * - Expanded: `22dp` `10% accent + pane` surface; auto-opens while live thinking and auto-folds when done unless manually toggled
  * - DOUBLE-TAP anywhere inside expanded tool list collapses it immediately (`useToolCollapse`)!
  */
-@OptIn(ExperimentalLayoutApi::class)
+internal val LocalStepCollapse = androidx.compose.runtime.compositionLocalOf<(Int, Int, Int) -> Unit> { { _, _, _ -> } }
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun BloomStepBox(
+internal fun BloomStepBox(
     events: List<StreamEvent>,
     liveText: String?,
     liveSince: Long?,
@@ -948,9 +950,13 @@ private fun BloomStepBox(
         TimelineEngine.stepSummary(counted)
     }
     val canDoubleTapCollapse = open && events.any { it.kind == "tool_use" || it.kind == "tool_result" }
-    val collapseAction = remember(haptic) {
+    val anchor by rememberUpdatedState(LocalStepCollapse.current)
+    val headerHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
+    val bounds = remember { IntArray(2) }
+    val collapseAction = remember(haptic, headerHeight) {
         {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (toggled != false) anchor(bounds[0], bounds[1], headerHeight)
             toggled = false
         }
     }
@@ -967,7 +973,11 @@ private fun BloomStepBox(
         color = groupBg,
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(canDoubleTapCollapse) {
+            .onGloballyPositioned {
+                bounds[0] = it.positionInRoot().y.toInt()
+                bounds[1] = it.size.height
+            }
+            .pointerInput(canDoubleTapCollapse, collapseAction) {
                 if (canDoubleTapCollapse) {
                     detectTapGestures(onDoubleTap = { collapseAction() })
                 }
@@ -982,10 +992,13 @@ private fun BloomStepBox(
                         if (open) BloomShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 9.dp, bottomEnd = 9.dp)
                         else BloomShape(24.dp),
                     )
-                    .clickable {
-                        if (!open && summarized) onLoadDetails()
-                        toggled = !open
-                    }
+                    .combinedClickable(
+                        onClick = {
+                            if (!open && summarized) onLoadDetails()
+                            if (open) collapseAction() else toggled = true
+                        },
+                        onDoubleClick = if (open) collapseAction else null,
+                    )
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1031,7 +1044,7 @@ private fun BloomStepBox(
             AnimatedVisibility(
                 visible = open,
                 enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(130)),
+                exit = androidx.compose.animation.ExitTransition.None,
             ) {
                 Column(
                     modifier = Modifier.padding(top = 3.dp),
@@ -1094,7 +1107,7 @@ private fun EventItemRow(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var resultOpen by remember { mutableStateOf(false) }
-    var bodyOpen by remember { mutableStateOf(false) }
+    var bodyOverride by remember { mutableStateOf<Boolean?>(null) }
 
     val isResult = ev.kind == "tool_result"
     val isToolUse = ev.kind == "tool_use"
@@ -1127,11 +1140,13 @@ private fun EventItemRow(
     }
     val longBody = remember(ev.content, bodyLen) { TimelineEngine.longToolBody(ev.content, bodyLen) }
     val showBodyByDefault = isToolUse && !longBody && (multiLine || summary.isEmpty())
-    val hasHiddenBody = isToolUse && !showBodyByDefault && (longBody || bodyLen > summary.length + 16)
+    val raw = remember(ev.content, toolName) { TimelineEngine.rawCommand(ev.content, toolName) }
+    val bodyOpen = bodyOverride ?: showBodyByDefault
+    val hasHiddenBody = isToolUse && (raw.isNotBlank() || bodyLen > ev.content.length)
     val resultLen = if (isResult) (ev.contentLength ?: ev.content.length) else (ev.resultLength ?: ev.toolResult?.length ?: 0)
     val hasResult = isToolUse && (ev.toolResult != null || ev.resultLength != null)
     val bodyMissing = summarized && !isToolUse && ev.content.isEmpty() && (ev.contentLength ?: 0) > 0
-    val toolBodyMissing = summarized && isToolUse && showBodyByDefault && bodyLen > ev.content.length
+    val toolBodyMissing = summarized && isToolUse && bodyLen > ev.content.length
 
     val clickableFilePath = remember(viewImagePath, ev.toolInput?.filePath, summary) {
         viewImagePath
@@ -1214,8 +1229,8 @@ private fun EventItemRow(
                         label = if (bodyOpen) UiText.hide_label else UiText.details,
                         active = bodyOpen,
                         onClick = {
-                            if (summarized) onLoadDetails()
-                            bodyOpen = !bodyOpen
+                            if (summarized && !bodyOpen) onLoadDetails()
+                            bodyOverride = !bodyOpen
                         },
                     )
                 }
@@ -1234,7 +1249,7 @@ private fun EventItemRow(
             }
 
             // `.event-summary-line`
-            if (isToolUse && summary.isNotEmpty()) {
+            if (isToolUse && !bodyOpen && summary.isNotEmpty()) {
                 val summaryInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
@@ -1249,7 +1264,7 @@ private fun EventItemRow(
                             onDoubleClick = onDoubleTapCollapse,
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                copyToClipboard(context, UiText.command, summary)
+                                copyToClipboard(context, UiText.command, raw.ifBlank { summary })
                                 onCopied(UiText.copied_label)
                             },
                         )
@@ -1270,12 +1285,12 @@ private fun EventItemRow(
             }
 
             // Summary-page tap-to-load placeholder
-            if (bodyMissing || (toolBodyMissing && !bodyOpen)) {
+            if (bodyMissing || (toolBodyMissing && bodyOpen)) {
                 val missingLen = if (bodyMissing) (ev.contentLength ?: 0) else bodyLen
                 Surface(
                     onClick = {
                         onLoadDetails()
-                        if (isResult) resultOpen = true else bodyOpen = true
+                        if (isResult) resultOpen = true else bodyOverride = true
                     },
                     shape = BloomShape(12.dp),
                     color = bloom.soft,
@@ -1308,15 +1323,18 @@ private fun EventItemRow(
                 val bodyText = remember(ev.content, summary, isToolUse) {
                     if (isToolUse) TimelineEngine.commandBody(ev.content, toolName, summary) else ev.content
                 }
-                val showBody = !bodyMissing && !toolBodyMissing && bodyText.isNotBlank() &&
-                    (!isToolUse || showBodyByDefault || bodyOpen)
+                val showBody = !bodyMissing && !toolBodyMissing && (if (isToolUse) raw else bodyText).isNotBlank() &&
+                    (!isToolUse || bodyOpen)
                 AnimatedVisibility(
                     visible = showBody,
                     enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
                     exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
                     CompositionLocalProvider(LocalContentColor provides if (ev.kind == "thinking") bloom.dim else bloom.ink) {
-                        MarkdownView(
+                        if (isToolUse && !bodyText.startsWith("\u0060\u0060\u0060") && !bodyText.startsWith("~~~")) {
+                            BloomCodeBlockCard(MdBlock.CodeBlock("", raw), inToolCall = true,
+                                onHoldCopy = onCopied, onDoubleClick = onDoubleTapCollapse)
+                        } else MarkdownView(
                             markdown = bodyText,
                             onOpenFile = onOpenFile,
                             onHoldCopy = onCopied,
@@ -1407,11 +1425,10 @@ private fun EventResultBody(
     onDoubleTapCollapse: (() -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
-    val clipped = if (text.length > 12_000) text.take(12_000) + UiText.n_chars(text.length) else text
     if (isMarkdown) {
         CompositionLocalProvider(LocalContentColor provides bloom.ink) {
             MarkdownView(
-                markdown = clipped,
+                markdown = text,
                 onOpenFile = onOpenFile,
                 onHoldCopy = onCopied,
                 onDoubleClick = onDoubleTapCollapse,
@@ -1421,7 +1438,7 @@ private fun EventResultBody(
         }
     } else {
         BloomCodeBlockCard(
-            block = MdBlock.CodeBlock("", clipped),
+            block = MdBlock.CodeBlock("", text),
             inToolCall = true,
             onHoldCopy = onCopied,
             onDoubleClick = onDoubleTapCollapse,

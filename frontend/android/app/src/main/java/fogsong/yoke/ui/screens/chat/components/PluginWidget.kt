@@ -3,7 +3,6 @@ package fogsong.yoke.ui.screens.chat.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -430,14 +429,25 @@ private fun PluginForm(node: JSONObject, active: Boolean, act: WidgetAction) {
 private fun Table(node: JSONObject) {
     val bloom = LocalBloomColors.current
     val headers = node.optJSONArray("columns").strings()
-    Column(Modifier.horizontalScroll(rememberScrollState())) {
-        (listOf(headers) + node.optJSONArray("rows").arrays().map { it.strings() }).forEachIndexed { index, row ->
-            Row(Modifier.background(if (index % 2 == 0) bloom.soft else Color.Transparent)) {
-                for (cell in row) Text(
-                    cell, modifier = Modifier.size(width = 125.dp, height = 36.dp).padding(5.dp),
-                    maxLines = 2, style = MaterialTheme.typography.bodySmall,
-                    fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal,
-                )
+    val rows = node.optJSONArray("rows").arrays().map { it.strings() }
+    val columns = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
+    Column(Modifier.fillMaxWidth()) {
+        if (columns > 3 && rows.isNotEmpty()) {
+            rows.forEachIndexed { index, row ->
+                Column(Modifier.fillMaxWidth().background(if (index % 2 == 0) bloom.soft else Color.Transparent).padding(8.dp)) {
+                    repeat(columns) { c ->
+                        headers.getOrNull(c)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = bloom.dim) }
+                        Text(row.getOrNull(c).orEmpty(), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        } else (listOf(headers) + rows).forEachIndexed { index, row ->
+            Row(Modifier.fillMaxWidth().background(if (index % 2 == 0) bloom.soft else Color.Transparent)) {
+                repeat(columns) { c ->
+                    Text(row.getOrNull(c).orEmpty(), modifier = Modifier.weight(1f).padding(5.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal)
+                }
             }
         }
     }

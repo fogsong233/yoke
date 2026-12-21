@@ -111,6 +111,9 @@ class AlignmentReviewTest {
     @Test fun longToolsAndTallReplies() {
         val engine = fogsong.yoke.logic.TimelineEngine
         assertEquals("pwd", engine.commandBody("**Bash**\npwd", "Bash", ""))
+        assertEquals("echo a\\nb", engine.rawCommand("**Bash**\n\u0060\u0060\u0060sh\necho a\\nb\n\u0060\u0060\u0060", "Bash"))
+        assertEquals(-256, engine.collapsedOffset(0, 40, 300, 44))
+        assertEquals(44, engine.collapsedOffset(-100, -200, 300, 44))
         assertTrue(engine.longToolBody("x".repeat(180), 180))
         assertTrue(engine.longToolBody("x\n".repeat(12), 24))
         assertTrue(engine.longToolBody("short", 4000))

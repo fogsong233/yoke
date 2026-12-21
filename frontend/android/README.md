@@ -22,6 +22,8 @@ Center 的搜索和目录响应只回显查询词或设备与路径，不含请�
 
 ## 命令行构建
 
+在仓库根目录运行 `npm ci` 安装锁定的网页依赖。Android 构建通过 `tools/package-math.mjs` 将 KaTeX、样式、字体和许可证打入 APK。离线工作树也可将 `YOKE_KATEX_DIR` 指向同一锁定版本的本地 KaTeX 包目录。公式由不联网的系统 WebView 排版，正文选区保留 TeX 源码。系统缺少 WebView 或公式无法解析时显示原文。
+
 构建使用仓库内的 `frontend/webview/src/panels/vscode-icons.json` 与 `frontend/webview/public/file-icons/`。Gradle 将 SVG 转换为 Android 资源，保留授权说明，并将超出 AAPT 字符串长度限制的图标渲染为位图。生成物位于应用的构建目录。
 
 包含蒙版、文字等 Android 矢量转换器无法准确处理的 SVG 使用 `frontend/android/tools/icon-fallbacks.json` 内的浏览器渲染结果。构建核对原始 SVG 指纹，转换出现新诊断时会失败。更新图标后如需刷新位图，在仓库根目录运行 `node frontend/android/tools/render-icons.mjs <Chromium或Edge可执行文件路径>`。需要新增特殊图标时，在脚本的 `names` 中列入其文件名（不含扩展名）。常规构建无需浏览器。

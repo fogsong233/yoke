@@ -573,6 +573,31 @@ class BloomRenderTest {
         view.draw(Canvas(it))
     }
 
+    @Test fun doubleTapWrappedCommandCollapsesWithoutNeedingAnotherScroll() {
+        var height = 0
+        val command = "**Bash**\n" + "echo abcdefghijklmnop ".repeat(6)
+        val events = listOf(fogsong.yoke.data.model.StreamEvent("tool_use", command, "Bash"))
+        draw(null, after = { view ->
+            val compact = height
+            press(view, 100f, 45f)
+            settleLayout(view)
+            assertTrue("expanded height $height vs $compact", height > compact + 140)
+            val y = height - 60f
+            press(view, 150f, y)
+            settleLayout(view, 5)
+            press(view, 150f, y)
+            settleLayout(view, 12)
+            assertEquals(compact, height)
+        }) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.onSizeChanged { height = it.height }) {
+                    fogsong.yoke.ui.screens.chat.components.BloomStepBox(
+                        events, null, null, false, false, {}, {}, {})
+                }
+            }
+        }
+    }
+
     @Test fun titleSpriteUsesTheMatchingLiveTurn() {
         val message = ChatMessage("thinking", "agent", agent.id, status = MessageStatus.STREAMING, liveThinking = "Plan")
         val active = ws.copy(messages = listOf(message, message.copy(id = "other", agentId = "b", liveThinking = null)))

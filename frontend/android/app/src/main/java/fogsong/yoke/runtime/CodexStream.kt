@@ -119,7 +119,17 @@ internal class CodexStream(
                     val name = if (server == null) tool else "mcp__${server}__${tool}"
                     val start = System.currentTimeMillis()
                     started[id] = start
-                    emit("event", stream("tool_use", "**$name**").put("toolName", name)
+                    val command = when {
+                        type == "commandExecution" -> item.string("command")
+                        tool == "android_shell" -> item.optJSONObject("arguments")?.string("command")
+                        else -> null
+                    }
+                    val body = if (command.isNullOrBlank()) "**$name**" else {
+                        val fence = "\u0060".repeat(maxOf(3, 1 + (Regex("\u0060+").findAll(command)
+                            .maxOfOrNull { it.value.length } ?: 0)))
+                        "**$name**\n${fence}sh\n$command\n$fence"
+                    }
+                    emit("event", stream("tool_use", body).put("toolName", name)
                         .put("toolUseId", id).put("startedAt", start))
                 }
                 if (completed) {
