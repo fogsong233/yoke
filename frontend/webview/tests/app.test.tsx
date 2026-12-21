@@ -3658,11 +3658,21 @@ describe("message delivery", () => {
     });
     it("still sends text and warns about reload when both draft and retry database opens stall", async () => {
       const req = { onsuccess() {}, result: { close: vi.fn() } };
-      vi.stubGlobal("indexedDB", { open: () => req });
+      let onDeliveryOpen: (() => void) | undefined;
+      vi.stubGlobal("indexedDB", {
+        open: (name: string) => {
+          if (name === "agent-team.delivery") onDeliveryOpen?.();
+          return req;
+        },
+      });
       const socket = start([]);
       type("keep going");
       await act(() => vi.advanceTimersByTimeAsync(5000));
+      const deliveryOpened = new Promise<void>((resolve) => {
+        onDeliveryOpen = resolve;
+      });
       await send();
+      await act(() => deliveryOpened);
       await act(() => vi.advanceTimersByTimeAsync(5000));
       expect(messages(socket)[0]?.clientId).toBeTruthy();
       expect(document.querySelector(".error-toast")?.textContent).toMatch(

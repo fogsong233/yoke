@@ -79,8 +79,11 @@ def run(root, api):
             with apk.open("lib/arm64-v8a/" + name) as src, (root / name).open("wb") as dst:
                 shutil.copyfileobj(src, dst)
     # QEMU user-mode needs a trampoline for child execve on hosts without binfmt_misc.
+    host_err = root / "host.stderr"
     (root / host).rename(root / "host.arm64")
-    (root / host).write_text(f'#!/bin/sh\nexec {shlex.quote(qemu)} {shlex.quote(str(root / "host.arm64"))} "$@"\n')
+    (root / host).write_text(
+        f'#!/bin/sh\nexec {shlex.quote(qemu)} {shlex.quote(str(root / "host.arm64"))} "$@" 2>>{shlex.quote(str(host_err))}\n'
+    )
     (root / host).chmod(0o700)
     (root / "libcodex.so").chmod(0o700)
     (root / "tmp").mkdir()
@@ -102,7 +105,8 @@ def run(root, api):
     subprocess.run(cmd + ["test"], env=env, cwd=root, timeout=100, stdin=subprocess.DEVNULL, check=True)
     if (api.calls != ["android_shell", "android_snapshot"] or not api.output
             or "804349" not in api.output or "snapshot-fixture" not in api.output):
-        raise SystemExit(f"Tool execution failed: {api.calls} {str(api.output)[:700]}")
+        diag = host_err.read_text(errors="replace")[:700] if host_err.exists() else ""
+        raise SystemExit(f"Tool execution failed: {api.calls} {str(api.output)[:700]} host_stderr={diag!r}")
     print("APK ARM64 Codex -> Code Mode host -> MCP: Python result and snapshot fixture received")
 
 
