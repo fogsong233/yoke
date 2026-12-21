@@ -16,7 +16,7 @@ window.typeset = async (tex, displayMode) => {
       strict: "ignore",
     });
     if (displayMode) box.firstChild.style.margin = "0";
-    box.offsetWidth;
+    box.getBoundingClientRect();
     await document.fonts.ready;
     const w = box.offsetWidth,
       h = box.offsetHeight;
