@@ -450,6 +450,34 @@ class BloomRenderTest {
         }
     }
 
+    @Test fun commandCompletionMovesCaretPastSpaceAndKeepsManualSelection() {
+        val draft = androidx.compose.runtime.mutableStateOf("")
+        val commands = state.copy(commands = listOf(CommandInfo("review")))
+        draw(null, after = { view ->
+            fun input() = checkNotNull((view as ComposeView).getChildAt(0)
+                .onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+            input().commitText("/", 1)
+            settleLayout(view)
+            press(view, 80f, 1430f)
+            settleLayout(view)
+            assertEquals("/review ", draft.value)
+            input().commitText("file", 1)
+            settleLayout(view)
+            assertEquals("/review file", draft.value)
+            input().setSelection(8, 8)
+            settleLayout(view)
+            input().commitText("my ", 1)
+            settleLayout(view)
+            assertEquals("/review my file", draft.value)
+        }) {
+            Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomEnd) {
+                ChatComposer(ws, commands, draft.value, emptyList(), null, sending = false, expanded = true,
+                    onExpandedChange = {}, onDraftChange = { draft.value = it }, onClearQuote = {},
+                    onPickImages = {}, onRemoveAttachment = {}, onSend = {}, onSteer = {}, onStop = {})
+            }
+        }
+    }
+
     @Test fun sentSearchPagesFromEmptyAndShortResultsWithoutPriorScroll() {
         val cursor = androidx.compose.runtime.mutableStateOf(100L)
         val requests = mutableListOf<Long>()

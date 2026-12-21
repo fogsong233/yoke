@@ -58,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,7 +73,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -149,6 +152,11 @@ internal fun ChatComposer(
     val forceExpanded = expanded || hasContent || quotedMessage != null
     val focusRequester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
+    // Keep IME composition and selection for edits. A replacement from a command,
+    // mention or restored draft starts a new selection after the inserted text.
+    var edit by remember(workspace.id) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    val field = if (edit.text == draft) edit else TextFieldValue(draft, TextRange(draft.length))
+    if (edit !== field) SideEffect { edit = field }
 
     BackHandler(enabled = expanded && !hasContent && quotedMessage == null) {
         onExpandedChange(false)
@@ -429,8 +437,12 @@ internal fun ChatComposer(
                                     FocusMountedField(focusRequester, expanded, focused)
                                     BasicTextField(
                                         readOnly = !forceExpanded,
-                                        value = draft,
-                                        onValueChange = onDraftChange,
+                                        value = field,
+                                        onValueChange = { next ->
+                                            val textChanged = edit.text != next.text
+                                            edit = next
+                                            if (textChanged) onDraftChange(next.text)
+                                        },
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontSize = 16.sp),
                                         cursorBrush = SolidColor(bloom.accent),
                                         maxLines = 6,
