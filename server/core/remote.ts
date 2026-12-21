@@ -1,4 +1,8 @@
-import type { PluginNodeRequest, PluginScope } from "agent-team-wire/protocol/plugin";
+import {
+  pluginEventEnvelope,
+  type PluginNodeRequest,
+  type PluginScope,
+} from "agent-team-wire/protocol/plugin";
 import type { IceProvider } from "agent-team-wire/transport/signal";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
@@ -39,6 +43,7 @@ export class RemoteHost implements Host, RemoteDevice {
   libraryId?: string;
   onTaskSearch?: (raw: unknown) => Promise<string> | void;
   onLibrary?: (payload: unknown) => boolean;
+  onPluginEvent?: Host["onPluginEvent"];
   private ready = false;
   commands = mergeLocalCommands([]);
   readonly type = "remote" as const;
@@ -57,6 +62,11 @@ export class RemoteHost implements Host, RemoteDevice {
   ) {
     this.channel = new Channel(
       (method, payload) => {
+        if (method === "plugin_event") {
+          if (!this.connected || !this.onPluginEvent) return false;
+          const { scope, event } = pluginEventEnvelope.parse(payload);
+          return this.onPluginEvent(scope, event);
+        }
         if (method === "surface_lease_ended") {
           const target = z
             .object({ hostId: z.literal(this.id), surfaceId: z.string(), leaseId: z.string() })

@@ -49,6 +49,7 @@ export class LocalHost implements Host {
   private sessions = new Map<string, LocalSession>();
   private pluginBridges = new Map<string, McpBridge>();
   readonly plugins?: Plugins;
+  onPluginEvent?: Host["onPluginEvent"];
 
   constructor(
     private readonly restrictDirectory: (dir: string) => void,
@@ -59,7 +60,12 @@ export class LocalHost implements Host {
     private readonly models?: () => readonly ModelOption[],
     private readonly proxyOptions?: () => ProxyOptions | undefined,
   ) {
-    this.plugins = base ? new Plugins(base) : undefined;
+    this.plugins = base
+      ? new Plugins(
+          base,
+          (scope, event) => this.onPluginEvent?.(scope, event) ?? Promise.resolve(false),
+        )
+      : undefined;
     this.id = id;
     this.label = label;
   }

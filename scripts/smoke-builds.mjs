@@ -84,8 +84,10 @@ async function verifyWebview(origin, webview) {
 async function verify() {
   for (const file of [
     "dist/history-worker.js",
+    "dist/plugin-readonly-worker.js",
     "dist/node/node.js",
     "dist/node/history-worker.js",
+    "dist/node/plugin-readonly-worker.js",
     "dist/node/package.json",
     "dist/node/package-lock.json",
     "dist/node/skills/browser-control/SKILL.md",

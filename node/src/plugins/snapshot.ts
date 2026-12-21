@@ -6,16 +6,19 @@ import TOML from "@iarna/toml";
 import {
   pluginManifest,
   pluginUi,
+  webAppAssetLimit,
+  webAppPackageLimit,
   walkUi,
   type PluginApproval,
   type PluginManifest,
   type PluginScope,
   type PluginUi,
 } from "agent-team-wire/protocol/plugin";
+import { validateWebApp, webAssetType } from "./web-app";
 
 export const packageDirs = ["scripts", "mcp", "widgets"] as const;
-const maxFile = 512 * 1024;
-const maxPackage = 4 * 1024 * 1024;
+const maxFile = webAppAssetLimit;
+const maxPackage = webAppPackageLimit;
 const maxFiles = 384;
 const at = ".agent-team";
 export type Draft = Record<string, string | null>;
@@ -46,6 +49,7 @@ export function digest(plugin?: Package) {
 export function assetPath(value: string) {
   const parts = value.split("/");
   if (
+    value.length > 260 ||
     parts.some(
       (part) =>
         !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) ||
@@ -79,14 +83,39 @@ export function stagePath(root: string, input: string) {
   return relative;
 }
 
-function boundedFile(file: string) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+function boundedFile(root: string, file: string) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
   if (!stat) return;
   if (!stat.isFile() || stat.size > maxFile)
     throw Error("Invalid or oversized plugin file: " + path.basename(file));
-  const bytes = fs.readFileSync(file);
-  if (bytes.length > maxFile) throw Error("Oversized plugin file: " + path.basename(file));
-  return bytes;
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const relative = path.relative(root, fs.realpathSync(file));
+    if (
+      relative === ".." ||
+      relative.startsWith(".." + path.sep) ||
+      path.isAbsolute(relative) ||
+      !opened.isFile() ||
+      opened.size > maxFile ||
+      opened.dev !== stat.dev ||
+      opened.ino !== stat.ino
+    )
+      throw Error("Plugin file changed during validation: " + path.basename(file));
+    const size = Number(opened.size);
+    const buffer = Buffer.allocUnsafe(size + 1);
+    let count = 0;
+    while (count < buffer.length) {
+      const read = fs.readSync(fd, buffer, count, buffer.length - count, null);
+      if (!read) break;
+      count += read;
+    }
+    if (count !== size)
+      throw Error("Plugin file changed during validation: " + path.basename(file));
+    return buffer.subarray(0, count);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function readToml(input: Buffer | string, filename: string): unknown {
@@ -99,7 +128,10 @@ function readToml(input: Buffer | string, filename: string): unknown {
 
 function collect(root: string, draft?: Draft): Record<string, string> {
   const files = new Map<string, string>();
-  const put = (relative: string, bytes: Buffer) => files.set(relative, bytes.toString("base64"));
+  const put = (relative: string, bytes: Buffer) => {
+    if (bytes.length > maxFile) throw Error("Oversized plugin file: " + relative);
+    files.set(relative, bytes.toString("base64"));
+  };
   const visit = (relative: string) => {
     const target = ordinaryPath(root, relative);
     const stat = fs.lstatSync(target, { throwIfNoEntry: false });
@@ -108,10 +140,10 @@ function collect(root: string, draft?: Draft): Record<string, string> {
       for (const name of fs.readdirSync(target)) visit(assetPath(relative + "/" + name));
     } else {
       if (files.size >= maxFiles) throw Error("Too many plugin files");
-      put(relative, boundedFile(target)!);
+      put(relative, boundedFile(root, target)!);
     }
   };
-  const manifest = boundedFile(ordinaryPath(root, "plugin.toml"));
+  const manifest = boundedFile(root, ordinaryPath(root, "plugin.toml"));
   if (manifest) put("plugin.toml", manifest);
   for (const dir of packageDirs) visit(dir);
   if (draft)
@@ -135,6 +167,13 @@ function decode(files: Record<string, string>, file: string) {
   if (typeof value !== "string" || !Object.hasOwn(files, file))
     throw Error("Missing plugin file: " + file);
   return Buffer.from(value, "base64");
+}
+
+export function readApprovedScript(pkg: Package, script: string) {
+  const file = assetPath(script);
+  if (!file.startsWith("scripts/") || !file.endsWith(".mjs"))
+    throw Error("Plugin scripts must be .mjs files under scripts/");
+  return decode(pkg.files, file).toString("utf8");
 }
 
 export function readWidget(pkg: Package, filename: string): PluginUi {
@@ -207,6 +246,8 @@ function checkPackage(pkg: Package) {
   pluginEnv(m.env_refs ?? {});
   assertSafeOutput(m);
   for (const [name, bytes] of Object.entries(pkg.files)) {
+    if (name.startsWith("widgets/") && !webAssetType(name))
+      throw Error("Unsupported widget asset: " + name);
     const body = Buffer.from(bytes, "base64");
     if (containsSecrets(body.toString())) {
       throw Error("Plugin file contains an environment secret: " + name);
@@ -220,6 +261,24 @@ function checkPackage(pkg: Package) {
         env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
       });
       if (checked.status !== 0) throw Error("Invalid JavaScript: " + name);
+    }
+  }
+  for (const view of m.views ?? []) {
+    if (view.kind === "web_app") validateWebApp(pkg, view);
+  }
+  uniqueIds((m.triggers ?? []).map(({ id }) => id));
+  for (const trigger of m.triggers ?? []) {
+    if (trigger.type !== "cron" && !m.probes?.some(({ id }) => id === trigger.probe))
+      throw Error("Unknown trigger probe: " + trigger.probe);
+    readApprovedScript(pkg, trigger.gate.script);
+    readApprovedScript(pkg, trigger.worker.script);
+  }
+  const roles = m.roles ?? {};
+  uniqueIds(Object.values(roles).map((role) => role.workspace_id));
+  for (const role of Object.values(roles)) {
+    for (const query of Object.values(role.queries ?? {})) {
+      if (query.from.some((id) => !Object.hasOwn(roles, id))) throw Error("Unknown inquiry role");
+      readApprovedScript(pkg, query.run.script);
     }
   }
   for (const item of [
@@ -277,7 +336,9 @@ function confirmations(pkg: Package) {
         if ("confirm" in n && n.confirm) result.add(key + ":" + n.id + ":" + n.action);
       });
   };
-  for (const v of pkg.manifest.views ?? []) add("view:" + v.id, v.ui);
+  for (const v of pkg.manifest.views ?? []) {
+    if (v.kind !== "web_app") add("view:" + v.id, v.ui);
+  }
   for (const c of pkg.manifest.commands ?? []) add("command:" + c.id, c.content?.ui);
   return result;
 }
@@ -308,7 +369,12 @@ export function compareSnapshots(before: Snapshot | undefined, after: Snapshot) 
       commands: (p?.manifest.commands ?? [])
         .filter((c) => c.run)
         .map(({ id, run }) => ({ id, run })),
-      views: (p?.manifest.views ?? []).filter((v) => v.run).map(({ id, run }) => ({ id, run })),
+      views: (p?.manifest.views ?? []).flatMap((v) =>
+        v.kind !== "web_app" && v.run ? [{ id: v.id, run: v.run }] : [],
+      ),
+      webApps: (p?.manifest.views ?? [])
+        .filter((v) => v.kind === "web_app")
+        .map(({ id, entry, actions }) => ({ id, entry, actions })),
       forwarding: (p?.manifest.commands ?? [])
         .filter((c) => c.silent_to_agent === false)
         .map((c) => c.id),
@@ -347,7 +413,7 @@ export function compareSnapshots(before: Snapshot | undefined, after: Snapshot) 
             .map((line) => "+ " + line)
             .join("\n")
         : "");
-    const visible = diff && diff.length <= remaining && !containsSecrets(diff);
+    const visible = diff && diff.length <= Math.min(remaining, 32_000) && !containsSecrets(diff);
     if (visible) remaining -= diff.length;
     files.push({ path: key, before: a && hash(a), after: b && hash(b), ...(visible && { diff }) });
   }

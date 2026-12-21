@@ -68,6 +68,7 @@ const build = {
   entryPoints: {
     [name]: entry,
     "history-worker": "server/local/workspace/history-worker.ts",
+    ...(target !== "server" && { "plugin-readonly-worker": "node/src/plugins/readonly-worker.ts" }),
   },
   outdir,
   external: sdk,

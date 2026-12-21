@@ -14,10 +14,16 @@ import {
   pluginOutput,
   pluginTools,
   pluginUi,
+  webAppActionResult,
+  webAppAssetLimit,
+  webAppAssetTypes,
+  webAppPackageLimit,
+  webAppView,
   uiComponentTypes,
   walkUi,
   type PluginApproval,
   type PluginControlResult,
+  type PluginEvent,
   type PluginNodeRequest,
   type PluginScope,
   type PluginSummary,
@@ -42,6 +48,9 @@ import {
   writeAtomic,
 } from "./snapshot";
 import { materialize, runScript, serverSpec, testProbe } from "./runner";
+import { webAssets } from "./web-app";
+import { TriggerEngine } from "./triggers";
+import { runReadonly } from "./readonly";
 
 type Pending = { card: PluginApproval; candidate: Snapshot };
 type Stored = {
@@ -72,14 +81,18 @@ export class ProjectPlugin {
   private health = new Map<string, Probe>();
   private probeWork?: Promise<void>;
   private timer?: ReturnType<typeof setInterval>;
+  private closed = false;
   private order: Promise<unknown> = Promise.resolve();
   private readonly stateFile;
+  private readonly triggers: TriggerEngine;
 
   constructor(
     readonly scope: PluginScope,
     private readonly dir: string,
+    publish: (event: PluginEvent) => Promise<boolean>,
   ) {
     this.stateFile = path.join(dir, "approved.json");
+    this.triggers = new TriggerEngine(dir, publish);
     try {
       const parsed = JSON.parse(fs.readFileSync(this.stateFile, "utf8")) as Stored;
       for (const snap of [parsed.active, parsed.previous, parsed.pending?.candidate]) {
@@ -91,6 +104,7 @@ export class ProjectPlugin {
         throw Error("Cannot read the approved plugin state");
       this.stored = empty();
     }
+    this.triggers.activate(this.stored.active);
     this.startProbes();
   }
 
@@ -100,6 +114,7 @@ export class ProjectPlugin {
     this.stored = next;
     if (changed) {
       this.health.clear();
+      this.triggers.activate(next.active);
       this.startProbes();
     }
   }
@@ -114,7 +129,9 @@ export class ProjectPlugin {
   }
 
   close() {
+    this.closed = true;
     clearInterval(this.timer);
+    this.triggers.close();
   }
 
   private probe(force: boolean) {
@@ -133,14 +150,22 @@ export class ProjectPlugin {
         const up = await testProbe(p, pkg, () => materialize(this.dir, snapshot)).catch(
           () => false,
         );
-        if (this.stored.active === snapshot)
+        if (!this.closed && this.stored.active === snapshot) {
+          const status = up ? "up" : "down";
+          const latencyMs = Date.now() - checkedAt;
           this.health.set(p.id, {
             id: p.id,
             label: p.label,
             checkedAt,
-            latencyMs: Date.now() - checkedAt,
-            status: up ? "up" : "down",
+            latencyMs,
+            status,
           });
+          try {
+            this.triggers.observe(p.id, status, checkedAt, latencyMs);
+          } catch (error) {
+            this.error = errorMessage(error);
+          }
+        }
       }),
     )
       .then(() => {})
@@ -153,6 +178,12 @@ export class ProjectPlugin {
 
   private summary(): PluginSummary {
     const m = this.stored.active?.plugin?.manifest;
+    let triggerStates: ReturnType<TriggerEngine["summary"]> | undefined;
+    try {
+      triggerStates = this.triggers.summary();
+    } catch (error) {
+      this.error = errorMessage(error);
+    }
     return {
       hash: this.stored.active?.hash,
       previousHash: this.stored.previous?.hash,
@@ -166,7 +197,7 @@ export class ProjectPlugin {
           description,
           silentToAgent: silent_to_agent !== false,
         })),
-        views: (m.views ?? []).map(({ id, title }) => ({ id, title })),
+        views: (m.views ?? []).map(({ id, title, kind }) => ({ id, title, kind })),
         probes: (m.probes ?? []).map(
           (p) =>
             this.health.get(p.id) ?? {
@@ -176,6 +207,7 @@ export class ProjectPlugin {
             },
         ),
         roles: Object.keys(m.roles ?? {}),
+        triggerStates,
         triggers: (m.triggers ?? []).flatMap((trigger) =>
           typeof trigger.id === "string" ? [trigger.id] : [],
         ),
@@ -205,6 +237,23 @@ export class ProjectPlugin {
             return this.render(request.view);
           case "action":
             return await this.action(request.request, request.widget);
+          case "trigger":
+            await this.triggers.control(
+              request.request.hash,
+              request.request.triggerId,
+              request.request.operation,
+            );
+            return this.runtime();
+          case "inquire":
+            return await this.inquire(request);
+          case "web_app": {
+            const snapshot = this.stored.active;
+            const pkg = snapshot?.plugin;
+            const view = pkg?.manifest.views?.find(({ id }) => id === request.viewId);
+            if (!pkg || snapshot?.hash !== request.hash || view?.kind !== "web_app")
+              throw Error("Approved web app is out of date");
+            return webAssets(pkg, view);
+          }
         }
       } catch (error) {
         throw Error(errorMessage(error));
@@ -212,6 +261,26 @@ export class ProjectPlugin {
     });
     this.order = work.catch(() => {});
     return work;
+  }
+
+  private async inquire({ caller, inquiry }: Extract<PluginNodeRequest, { op: "inquire" }>) {
+    const pkg = this.stored.active?.plugin;
+    const roles = pluginManifest.shape.roles.safeParse(pkg?.manifest.roles).data;
+    if (!pkg || !roles || !Object.hasOwn(roles, inquiry.role))
+      throw Error("Role inquiry unavailable");
+    const sender = Object.entries(roles).find(([, role]) => role.workspace_id === caller)?.[0];
+    const queries = roles[inquiry.role].queries;
+    const query =
+      queries && Object.hasOwn(queries, inquiry.query) ? queries[inquiry.query] : undefined;
+    if (!sender || !query?.from.includes(sender)) throw Error("Role inquiry not allowed");
+    return runReadonly(pkg, query.run, {
+      type: "inquiry",
+      from: sender,
+      role: inquiry.role,
+      query: inquiry.query,
+      input: inquiry.input,
+      config: pkg.manifest.config ?? {},
+    });
   }
 
   private validate() {
@@ -283,6 +352,30 @@ export class ProjectPlugin {
             widget: z.toJSONSchema(pluginUi, { io: "input", unrepresentable: "any" }),
             components: uiComponentTypes,
             root: ".agent-team/",
+            web_app: {
+              assets: webAppAssetTypes,
+              maxAssetBytes: webAppAssetLimit,
+              maxPackageBytes: webAppPackageLimit,
+              bridge: {
+                object: "window.yoke",
+                alias: "window.arteam",
+                call: "call(action, payload?) → Promise<JSON>",
+                onPatch: "onPatch(fn) → unsubscribe. fn receives {revision, data, actionId?}.",
+                sendChat: "sendChat(text, {send?: boolean}) → Promise<void>. Draft by default.",
+                theme:
+                  "{mode, tokens: {background, surface, text, muted, accent, border, danger}, subscribe(fn)}",
+              },
+            },
+            triggers: {
+              cron: "Five fields in UTC, with ranges, lists, steps, month and weekday names.",
+              gate: "Read JSON from stdin. Return {trigger:false} or {trigger:true, summary?, payload?}.",
+              worker:
+                "Declare analyze(input) in a .mjs file under scripts/. Return {summary, payload?}.",
+              analyzer:
+                "Synchronous JavaScript, JSON input and output. No IO, environment or tools.",
+              roleInquiry:
+                "role_inquire({role, query, input?}) requires an approved source workspace and a query allowlist.",
+            },
           },
         };
       case "plugin_inspect":
@@ -324,7 +417,7 @@ export class ProjectPlugin {
           : await this.commandOutput(candidate, command!, true);
         if (!result) throw Error("Unknown slash command");
         const output = pluginOutput.parse({
-          ui: result.ui,
+          ui: result.ui?.kind === "ui" ? result.ui : undefined,
           text: "text" in result ? result.text : undefined,
         });
         return {
@@ -407,6 +500,14 @@ export class ProjectPlugin {
     const pkg = snapshot.plugin;
     const view = pkg?.manifest.views?.find(({ id }) => id === binding.viewId);
     if (!pkg || !view) throw Error("Plugin view unavailable");
+    if (view.kind === "web_app") {
+      if (preview) return { text: view.title + " · " + view.entry, ui: undefined };
+      const actions = (view.actions ?? []).map((id) => ({
+        id,
+        confirm: pkg.manifest.actions?.find((action) => action.id === id)?.confirm,
+      }));
+      return { ui: webAppView.parse({ kind: "web_app", viewId: view.id, actions }) };
+    }
     let ui = view.ui;
     if (view.widget) ui = readWidget(pkg, view.widget);
     if (view.run) {
@@ -436,6 +537,7 @@ export class ProjectPlugin {
     const snapshot = this.stored.active;
     if (!snapshot) throw Error("Plugin has no approved snapshot");
     const { ui } = await this.viewOutput(snapshot, view);
+    if (!ui) throw Error("Plugin view unavailable");
     return { widget: { id: "view:" + randomUUID(), hash: snapshot.hash, revision: 0, ui } };
   }
 
@@ -452,7 +554,9 @@ export class ProjectPlugin {
       };
       if (saved.fingerprint !== fingerprint) throw Error("Widget action ID is already in use");
       if (!saved.result) throw Error("Widget action outcome is unknown. Refresh the workspace.");
-      return pluginActionResult.parse(saved.result);
+      return (widget.ui.kind === "web_app" ? webAppActionResult : pluginActionResult).parse(
+        saved.result,
+      );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -467,6 +571,28 @@ export class ProjectPlugin {
       request.widgetId !== widget.id
     )
       throw Error("Widget is out of date");
+    if (widget.ui.kind === "web_app") {
+      const { viewId } = widget.ui;
+      const view = pkg.manifest.views?.find((v) => v.id === viewId);
+      const action = pkg.manifest.actions?.find((entry) => entry.id === request.nodeId);
+      if (!action || view?.kind !== "web_app" || !view.actions?.includes(action.id))
+        throw Error("Unknown web app action");
+      if (action.confirm && !request.confirmed)
+        throw Error("This widget action requires human confirmation");
+      writeAtomic(receipt, JSON.stringify({ fingerprint }));
+      const result = webAppActionResult.parse(
+        await runScript(materialize(this.dir, snapshot), action.run, pkg, {
+          type: "action",
+          action: action.id,
+          actionId: request.actionId,
+          value: request.value,
+          widget: widget.ui,
+          config: pkg.manifest.config ?? {},
+        }),
+      );
+      writeAtomic(receipt, JSON.stringify({ fingerprint, result }));
+      return result;
+    }
     const nodes: UiNode[] = [];
     walkUi(widget.ui.tree, (node) => {
       if (node.id === request.nodeId) nodes.push(node);
@@ -529,7 +655,11 @@ export class ProjectPlugin {
 export class Plugins {
   private readonly projects = new Map<string, ProjectPlugin>();
 
-  constructor(private readonly base: string) {}
+  constructor(
+    private readonly base: string,
+    private readonly publish: (scope: PluginScope, event: PluginEvent) => Promise<boolean> = () =>
+      Promise.resolve(false),
+  ) {}
 
   project(scope: PluginScope) {
     const key = hash(canonical(scope));
@@ -538,6 +668,7 @@ export class Plugins {
       project = new ProjectPlugin(
         scope,
         path.join(this.base, ".agent-team", "plugin-runtime", key),
+        (event) => this.publish(scope, event),
       );
       this.projects.set(key, project);
     }

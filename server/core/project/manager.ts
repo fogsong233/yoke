@@ -1,4 +1,4 @@
-import { pluginTools, isPluginTool } from "agent-team-wire/protocol/plugin";
+import { pluginTools, isPluginTool, roleInquiry } from "agent-team-wire/protocol/plugin";
 import type { ProjectPlugins } from "./plugins";
 import { restrictedProjectTools } from "./task-tools";
 import { taskConfig, taskName, taskRequest, type TaskModel } from "agent-team-wire/protocol/task";
@@ -214,6 +214,12 @@ export class ProjectManager {
       .list()
       .filter((p) => !p.taskProject || this.taskLead(p))
       .map((p) => ({ ...p, objectives: this.board(p.id).list() }));
+  }
+
+  pluginProjects(): Project[] {
+    return this.store
+      .list()
+      .filter((project) => project.root && !project.archivedAt && !project.taskProject);
   }
 
   private taskLead(project: Project) {
@@ -899,6 +905,16 @@ export class ProjectManager {
           handler: (args) => plugins.control(project, workspace, name, args, checkToolAccess),
         });
       }
+    }
+    if (plugins && !link.isolated && !link.unreported && plugins.supported(project)) {
+      tools.tools.push({
+        name: "role_inquire",
+        description:
+          "Submit a structured read-only inquiry to a role declared by this project's plugin.",
+        shape: roleInquiry.shape,
+        subagentRefusal: "Role inquiries use the assigned workspace's own session.",
+        handler: (args) => plugins.inquire(project, workspace, args, checkToolAccess),
+      });
     }
     if (this.host.toolDescriptions) {
       for (const tool of tools.tools) {

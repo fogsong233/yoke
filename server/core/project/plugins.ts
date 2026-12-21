@@ -13,11 +13,15 @@ import {
   pluginSummary,
   pluginTools,
   pluginViewResult,
+  roleInquiry,
+  webAppActionResult,
+  webAppBundle,
   widget,
   widgetPatch,
   walkUi,
   workspaceView,
   type PluginNodeRequest,
+  type PluginEvent,
   type PluginScope,
   type PluginTool,
   type PluginSummary,
@@ -84,6 +88,7 @@ const actionReceipt = z.object({ request: pluginClientRequest, patch: widgetPatc
 
 export class ProjectPlugins {
   private pending = new Map<string, Promise<unknown>>();
+  private liveHosts = new WeakSet<Host>();
   constructor(
     private readonly store: () => PluginStore,
     private readonly center: Center,
@@ -119,6 +124,30 @@ export class ProjectPlugins {
   supported(p: Project) {
     const host = this.center.host(p.hostId ?? "local");
     return !!host?.pluginRequest;
+  }
+
+  attach(host: Host) {
+    host.onPluginEvent = (scope, event) => this.event(host, scope, event);
+  }
+
+  resume(host: Host, projects: () => Project[]) {
+    if (!host.connected || host.getInfo().plugins !== 1) {
+      this.liveHosts.delete(host);
+      return;
+    }
+    if (this.liveHosts.has(host)) return;
+    this.liveHosts.add(host);
+    for (const project of projects()) {
+      if (
+        project.root &&
+        !project.archivedAt &&
+        (project.hostId ?? "local") === host.id &&
+        this.store().get("project", project.id, pluginSummary)?.plugin?.triggers?.length
+      ) {
+        const current = this.center.project(project.id);
+        if (current) void this.queue(current.id, () => this.inspect(current)).catch(() => {});
+      }
+    }
   }
 
   private call(p: Project, request: PluginNodeRequest) {
@@ -228,6 +257,109 @@ export class ProjectPlugins {
     this.center.emit({ type: "plugin_changed", projectId: p.id });
   }
 
+  async inquire(
+    project: Project,
+    workspace: Workspace,
+    args: Record<string, unknown>,
+    allowed: () => void,
+  ) {
+    return this.queue(project.id, async () => {
+      allowed();
+      this.assertWorkspace(workspace, project);
+      const link = workspace.projectLink;
+      if (!link || link.isolated || link.unreported) throw Error("Role inquiry unavailable");
+      const caller =
+        project.leadWorkspaceId === workspace.id && link.role === "lead" ? "lead" : workspace.id;
+      const result = await this.call(project, {
+        op: "inquire",
+        caller,
+        inquiry: roleInquiry.parse(args),
+      });
+      allowed();
+      this.assertWorkspace(workspace, project);
+      if (workspace.projectLink !== link) throw Error("Role inquiry permissions changed");
+      return JSON.stringify(result);
+    });
+  }
+
+  private event(host: Host, scope: PluginScope, event: PluginEvent) {
+    return this.queue(scope.projectId, async () => {
+      const project = this.center.project(scope.projectId);
+      const current = () =>
+        project &&
+        !project.archivedAt &&
+        project.root === scope.root &&
+        this.center.project(project.id) === project &&
+        this.node(project) === host;
+      if (!project || !current()) return false;
+      const store = this.store();
+      const summary = store.get("project", project.id, pluginSummary);
+      const trigger = summary?.plugin?.triggerStates?.find(({ id }) => id === event.triggerId);
+      if (
+        summary?.hash !== event.hash ||
+        !trigger?.enabled ||
+        JSON.stringify(trigger.target) !== JSON.stringify(event.target)
+      )
+        return false;
+      const { target } = event;
+      const id = target.kind === "lead" ? project.leadWorkspaceId : target.workspace_id;
+      const w = id ? this.center.workspace(id) : undefined;
+      if (!w || this.of(w) !== project || w.isArchived) return false;
+
+      if (target.kind !== "widget") {
+        if (event.op === "permit") return true;
+        const messageId = "plugin-trigger:" + event.eventId;
+        const payload =
+          event.result.payload === undefined ? "" : "\n\n" + JSON.stringify(event.result.payload);
+        if (!this.center.lookup?.(w, messageId))
+          this.message(w, messageId, event.result.summary + payload);
+        this.notify(project);
+        return true;
+      }
+
+      const render = await this.state(w, project);
+      if (!current() || this.of(w) !== project || w.isArchived || !w.view) return false;
+      const widget = render.view;
+      if (!widget || widget.hash !== event.hash) return false;
+      if (widget.lastEventId === event.eventId) return true;
+      let output = widget.ui;
+      if (output.kind === "ui") {
+        let accepted = false;
+        walkUi(output.tree, (node) => {
+          if (node.type === "log_stream" && node.id === target.node_id) accepted = true;
+        });
+        if (!accepted || !target.node_id) return false;
+        if (event.op === "deliver")
+          output = patchWidget(output, [
+            {
+              op: "append_logs",
+              nodeId: target.node_id,
+              lines: [event.result.summary],
+            },
+          ]);
+      } else if (event.op === "deliver") {
+        output = { ...output, data: { ...event.result, triggerId: event.triggerId } };
+      }
+      if (event.op === "permit") return true;
+      const next = {
+        ...widget,
+        ui: output,
+        revision: widget.revision + 1,
+        lastEventId: event.eventId,
+      };
+      const patch = widgetPatch.parse({
+        type: "widget_patch",
+        workspaceId: w.id,
+        actionId: event.eventId,
+        widget: next,
+      });
+      store.set("view", w.id, { binding: w.view, widget: next });
+      this.center.emit(patch);
+      this.notify(project);
+      return true;
+    });
+  }
+
   async receive(
     input: unknown,
     authorized: () => boolean,
@@ -236,12 +368,14 @@ export class ProjectPlugins {
   ) {
     if (!authorized()) throw Error("Plugin requests require an authenticated human client");
     const request = pluginClientRequest.parse(input);
-    if (
-      (request.type === "plugin_decide" ||
-        (request.type === "widget_action" && request.confirmed)) &&
-      !canConfirm()
-    )
-      throw Error("Sign in to approve plugin changes or confirm sensitive actions");
+    const needsConfirmation =
+      request.type === "plugin_decide" ||
+      request.type === "plugin_trigger" ||
+      (request.type === "widget_action" && request.confirmed);
+    if (needsConfirmation && !canConfirm())
+      throw Error(
+        "Sign in to manage plugin triggers, approve changes or confirm sensitive actions",
+      );
     const w = this.center.workspace(request.workspaceId);
     const project = w && this.of(w);
     if (!w || !project) {
@@ -250,12 +384,7 @@ export class ProjectPlugins {
     }
     await this.queue(project.id, async () => {
       const live = () => {
-        if (
-          !authorized() ||
-          ((request.type === "plugin_decide" ||
-            (request.type === "widget_action" && request.confirmed)) &&
-            !canConfirm())
-        )
+        if (!authorized() || (needsConfirmation && !canConfirm()))
           throw Error("Plugin requests require an authenticated human client");
         this.assertWorkspace(w, project);
       };
@@ -265,6 +394,14 @@ export class ProjectPlugins {
           return reply(await this.state(w, project, request.probe));
         case "plugin_command":
           return this.command(w, project, request);
+        case "plugin_trigger": {
+          const result = await this.call(project, { op: "trigger", request });
+          live();
+          this.update(project, pluginRuntime.parse(result));
+          reply(await this.state(w, project));
+          this.notify(project);
+          return;
+        }
         case "plugin_decide": {
           const card = this.store().get("approvals:" + project.id, request.id, pluginApproval);
           if (!card || card.hash !== request.hash || card.state !== "pending")
@@ -274,8 +411,48 @@ export class ProjectPlugins {
           this.notify(project);
           return;
         }
+        case "plugin_web_app": {
+          const page = this.store().get("view", w.id, viewRecord);
+          const ui = page?.widget.ui;
+          if (
+            ui?.kind !== "web_app" ||
+            w.view?.viewId !== ui.viewId ||
+            page?.widget.id !== request.widgetId ||
+            page.widget.hash !== request.hash
+          ) {
+            throw Error("Web app view is out of date");
+          }
+          const bundle = webAppBundle.parse(
+            await this.call(project, { op: "web_app", viewId: ui.viewId, hash: request.hash }),
+          );
+          live();
+          if (w.view?.viewId === ui.viewId) reply({ ...request, bundle });
+          return;
+        }
         case "widget_action":
-          return this.action(w, project, request);
+          try {
+            const patch = await this.action(w, project, request);
+            if (patch.widget.ui.kind === "web_app") {
+              live();
+              reply({
+                type: "widget_action_reply",
+                workspaceId: w.id,
+                actionId: request.actionId,
+                value: patch.widget.ui.data ?? null,
+              });
+            }
+            return;
+          } catch (error) {
+            live();
+            reply({
+              type: "widget_action_error",
+              workspaceId: w.id,
+              actionId: request.actionId,
+              message:
+                error instanceof Error ? error.message.slice(0, 500) : "Widget action failed",
+            });
+            throw error;
+          }
       }
     });
   }
@@ -293,6 +470,13 @@ export class ProjectPlugins {
       // Cached cards remain available while the execution device is unreachable.
     }
     if (!binding || binding.viewId !== view?.binding.viewId) view = undefined;
+    if (
+      view?.widget.ui.kind === "web_app" &&
+      (view.widget.hash !== summary.hash ||
+        !summary.plugin?.views.some(({ id }) => id === binding?.viewId))
+    ) {
+      view = undefined;
+    }
     if (
       binding &&
       index?.hash &&
@@ -403,7 +587,7 @@ export class ProjectPlugins {
       if (JSON.stringify(saved.request) !== JSON.stringify(request))
         throw Error("Widget action ID is already in use");
       this.center.emit(saved.patch);
-      return;
+      return saved.patch;
     }
     const isCard = request.widgetId.startsWith("plugin:");
     if (isCard && !this.center.lookup && !this.center.load(w))
@@ -414,26 +598,28 @@ export class ProjectPlugins {
     const current =
       message?.widget ?? (page?.widget.id === request.widgetId ? page.widget : undefined);
     if (current?.lastActionId === request.actionId) {
-      this.center.emit({
+      const patch = widgetPatch.parse({
         type: "widget_patch",
         workspaceId: w.id,
         messageId: message?.id,
         actionId: request.actionId,
         widget: current,
       });
-      return;
+      this.center.emit(patch);
+      return patch;
     }
     if (!current || current.revision !== request.revision || current.preview)
       throw Error("Widget is out of date");
-    const result = pluginActionResult.parse(
-      await this.call(p, { op: "action", request, widget: current }),
-    );
+    const result = await this.call(p, { op: "action", request, widget: current });
     this.assertWorkspace(w, p);
     const next = {
       ...current,
       revision: current.revision + 1,
       lastActionId: request.actionId,
-      ui: patchWidget(current.ui, result.operations),
+      ui:
+        current.ui.kind === "web_app"
+          ? { ...current.ui, data: webAppActionResult.parse(result).data }
+          : patchWidget(current.ui, pluginActionResult.parse(result).operations),
     };
     const patch = widgetPatch.parse({
       type: "widget_patch",
@@ -451,6 +637,7 @@ export class ProjectPlugins {
     } else if (page) store.set("view", w.id, { binding: page.binding, widget: next });
     store.set(bucket, request.actionId, { request, patch });
     this.center.emit(patch);
+    return patch;
   }
 
   restore(w: Workspace) {

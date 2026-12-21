@@ -141,6 +141,8 @@ export class Panel {
       host.attachSurfaces(this.surfaces.router, store.recordNodeMessage);
       this.searches.attach(host);
       this.libraries.attach(host);
+      this.plugins.attach(host);
+      this.plugins.resume(host, () => this.projects.manager.pluginProjects());
     }
   }
 
@@ -192,6 +194,7 @@ export class Panel {
     return [...this.hosts.values()].map((h) => h.getInfo());
   }
   changed(host: RemoteHost) {
+    this.plugins.resume(host, () => this.projects.manager.pluginProjects());
     this.searches.changed(host);
     this.libraries.changed(host);
     this.core.connectionChanged(host);
@@ -203,6 +206,8 @@ export class Panel {
     host.attachSurfaces(this.surfaces.router, this.store.recordNodeMessage);
     this.searches.attach(host);
     this.libraries.attach(host);
+    this.plugins.attach(host);
+    this.plugins.resume(host, () => this.projects.manager.pluginProjects());
     this.broadcast({ type: "hosts_update", hosts: this.info() });
   }
   removeHost(id: string) {
@@ -210,6 +215,7 @@ export class Panel {
     if (!host) return;
     this.hosts.delete(id);
     host.onTaskSearch = undefined;
+    host.onPluginEvent = undefined;
     host.channel.close(false);
     this.searches.changed(host);
     this.libraries.detach(host);

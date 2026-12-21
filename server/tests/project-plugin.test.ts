@@ -11,6 +11,7 @@ import WebSocket from "ws";
 import {
   pluginApproval,
   pluginState,
+  webAppResponse,
   widget,
   widgetPatch,
   workspaceView,
@@ -30,6 +31,21 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
   mkdirSync(root);
   execFileSync("git", ["init", "-q", root]);
   cpSync(fixture, join(root, ".agent-team"), { recursive: true });
+  const manifest = join(root, ".agent-team", "plugin.toml");
+  const healthy = "project-up:test-secret-marker";
+  vi.stubEnv("ARTEAM_PLUGIN_ENV_ALLOWLIST", "CENTER_PLUGIN_SERVICE");
+  vi.stubEnv("CENTER_PLUGIN_SERVICE", healthy);
+  writeFileSync(
+    manifest,
+    readFileSync(manifest, "utf8").replace(
+      "[[commands]]",
+      '[env_refs]\nHEALTH = "CENTER_PLUGIN_SERVICE"\n\n[[commands]]',
+    ),
+  );
+  writeFileSync(
+    join(root, ".agent-team", "scripts", "health.mjs"),
+    'process.exitCode = process.env.HEALTH?.startsWith("project-up:") ? 0 : 1;',
+  );
   writeFileSync(join(web, "index.html"), "<html>OK</html>");
   writeFileSync(
     join(base, "config.toml"),
@@ -117,6 +133,24 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
       (f) => workspace.safeParse(f.workspace).data?.name === "Cockpit",
     );
     const cockpit = workspace.parse(cockpitFrame.workspace);
+    writeFileSync(
+      manifest,
+      readFileSync(manifest, "utf8").replace(
+        "[roles.coordinator]",
+        [
+          "[[triggers]]",
+          'id = "service-change"',
+          'type = "probe_change"',
+          'probe = "service"',
+          "cooldown_sec = 60",
+          'gate = { script = "scripts/outage-gate.mjs" }',
+          'worker = { script = "scripts/outage-worker.mjs" }',
+          `target = { kind = "widget", workspace_id = "${cockpit.id}" }`,
+          "",
+          "[roles.coordinator]",
+        ].join("\n"),
+      ),
+    );
     const cockpitSession = server!["workspaces"].get(cockpit.id)!;
     expect(
       server!["projects"]
@@ -136,6 +170,13 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
         (f) => f.projectId === project.id,
       );
     await decide(staged, "approve");
+    const roleTool = controls.find((item) => item.name === "role_inquire");
+    assert.ok(roleTool);
+    expect(
+      JSON.parse(
+        await roleTool.handler({ role: "analyst", query: "health", input: { probe: "manual" } }),
+      ),
+    ).toMatchObject({ summary: "Health review for manual" });
 
     await expect(
       call("plugin_bind_workspace", {
@@ -183,8 +224,8 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
       confirmed: true,
     };
     const patch = widgetPatch.parse(await send(action, "widget_patch", cockpit.id));
-    expect(patch.widget.ui.tree).toMatchObject({
-      children: [{ items: [{ value: 1 }] }, { id: "increment" }, { id: "chat" }],
+    expect(patch.widget.ui).toMatchObject({
+      tree: { children: [{ items: [{ value: 1 }] }, { id: "increment" }, { id: "chat" }] },
     });
     expect(widgetPatch.parse(await send(action, "widget_patch", cockpit.id)).widget).toEqual(
       patch.widget,
@@ -205,6 +246,20 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
     );
     expect(z.array(message).parse(history.messages)).toContainEqual(
       expect.objectContaining({ content: "All systems operational" }),
+    );
+    await send(
+      {
+        type: "plugin_trigger",
+        workspaceId: cockpit.id,
+        hash: staged.hash,
+        triggerId: "inspect-outage",
+        operation: "test",
+      },
+      "plugin_state",
+      cockpit.id,
+      (f) =>
+        pluginState.safeParse(f).data?.summary.plugin?.triggerStates?.[0]?.lastGate?.dryRun ===
+        true,
     );
 
     const script = join(root, ".agent-team", "scripts", "status.mjs");
@@ -232,9 +287,67 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
     expect((await status()).content).toBe("Updated service status");
     await invoke("plugin_rollback");
     expect((await status()).content).toBe("All systems operational");
+    await invoke("plugin_bind_workspace", {
+      workspaceId: cockpit.id,
+      view: { viewId: "dashboard", mode: "split" },
+    });
+    const dashboard = (await readState()).view!;
+    const assets = {
+      type: "plugin_web_app",
+      workspaceId: cockpit.id,
+      widgetId: dashboard.id,
+      hash: dashboard.hash,
+    };
+    const bundle = webAppResponse.parse(await send(assets, "plugin_web_app", cockpit.id)).bundle;
+    expect(bundle.entry).toBe("index.html");
+    expect(Buffer.from(bundle.assets["index.html"], "base64").toString()).toContain("Operations");
+    await send(
+      { ...assets, workspaceId: lead.id },
+      "error",
+      undefined,
+      (f) => f.message === "Web app view is out of date",
+    );
+    const webAction = {
+      ...action,
+      widgetId: dashboard.id,
+      nodeId: "set-count",
+      actionId: crypto.randomUUID(),
+    };
+    const webPatch = widgetPatch.parse(await send(webAction, "widget_patch", cockpit.id));
+    expect(webPatch.widget.ui).toMatchObject({ kind: "web_app", data: { count: 1 } });
+    await send(
+      { type: "plugin_state", workspaceId: cockpit.id, probe: true },
+      "plugin_state",
+      cockpit.id,
+      (f) => pluginState.safeParse(f).data?.summary.plugin?.probes[0]?.status === "up",
+    );
+    const from = frames.length;
+    vi.stubEnv("CENTER_PLUGIN_SERVICE", "project-down:test-secret-marker");
+    ui!.send(JSON.stringify({ type: "plugin_state", workspaceId: cockpit.id, probe: true }));
+    const alert = await receive(
+      "new_message",
+      from,
+      lead.id,
+      (f) =>
+        message.safeParse(f.message).data?.content.includes("Health review for service") === true,
+    );
+    expect(message.parse(alert.message).content).not.toContain("secret-marker");
+    const update = widgetPatch.parse(
+      await receive(
+        "widget_patch",
+        from,
+        cockpit.id,
+        (f) => widgetPatch.safeParse(f).data?.widget.lastEventId !== undefined,
+      ),
+    );
+    expect(update.widget.ui).toMatchObject({
+      kind: "web_app",
+      data: { triggerId: "service-change", payload: { probe: "service", decision: "investigate" } },
+    });
     expect(frames.some((item) => item.type === "agent_busy")).toBe(false);
   } finally {
     close();
+    vi.unstubAllEnvs();
     rmSync(base, { recursive: true, force: true, maxRetries: 6 });
   }
 }, 35_000);

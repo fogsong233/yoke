@@ -19,7 +19,9 @@ const packet = z.union([
 type Handler = (method: string, payload: unknown) => unknown;
 
 function connectionScoped(method: string) {
-  return method.startsWith("surface_") || method.startsWith("node_sync_");
+  return (
+    method.startsWith("surface_") || method.startsWith("node_sync_") || method === "plugin_event"
+  );
 }
 
 export class DeviceUnavailable extends Error {

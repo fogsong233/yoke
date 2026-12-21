@@ -106,6 +106,8 @@ export class ExecutionNode {
         () => this.modelDiscovery.models,
         () => this.config.harnessProxy,
       );
+    this.host.onPluginEvent = (scope, event) =>
+      this.channel.call<boolean>("plugin_event", { scope, event }, 10_000);
     this.browser = new BrowserController(base, files, {
       skipGlobalSideEffects: Boolean(process.env.VITEST),
     });

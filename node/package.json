@@ -10,10 +10,13 @@
   },
   "dependencies": {
     "@iarna/toml": "2.2.5",
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
     "@roamhq/wrtc": "0.10.0",
     "agent-team-wire": "0.1.0",
     "avionics": "0.1.0",
     "chrome-devtools-mcp": "^1.15.0",
+    "parse5": "8.0.1",
+    "quickjs-emscripten-core": "0.32.0",
     "ws": "^8.20.0",
     "zod": "^4.6.5"
   },

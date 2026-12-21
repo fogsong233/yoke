@@ -13,11 +13,57 @@ id = "cockpit"
 title = "Operations"
 widget = "widgets/cockpit.json"
 
+[[views]]
+id = "dashboard"
+title = "Sandbox dashboard"
+kind = "web_app"
+entry = "widgets/dashboard/index.html"
+actions = ["set-count"]
+
 [[actions]]
 id = "increment"
 run = { script = "scripts/increment.mjs" }
 confirm = "Increment the counter?"
 
+[[actions]]
+id = "set-count"
+run = { script = "scripts/set-count.mjs" }
+confirm = "Save this count?"
+
 [[mcp]]
 name = "operations"
 run = { script = "mcp/operations.mjs" }
+
+[[probes]]
+id = "service"
+type = "command"
+interval_sec = 5
+run = { script = "scripts/health.mjs" }
+
+[[triggers]]
+id = "inspect-outage"
+type = "probe_down"
+probe = "service"
+cooldown_sec = 60
+gate = { script = "scripts/outage-gate.mjs" }
+worker = { script = "scripts/outage-worker.mjs" }
+
+[[triggers]]
+id = "daily-report"
+type = "cron"
+cron = "0 9 * * MON-FRI"
+enabled = false
+cooldown_sec = 60
+max_concurrency = 1
+gate = { script = "scripts/outage-gate.mjs" }
+worker = { script = "scripts/outage-worker.mjs" }
+
+[roles.coordinator]
+workspace_id = "lead"
+
+[roles.analyst]
+workspace_id = "replace-with-analyst-workspace-id"
+
+[roles.analyst.queries.health]
+from = ["coordinator"]
+run = { script = "scripts/outage-worker.mjs" }

@@ -1,4 +1,4 @@
-import type { PluginNodeRequest, PluginScope } from "./plugin";
+import type { PluginEvent, PluginNodeRequest, PluginScope } from "./plugin";
 import type {
   BackgroundTask,
   CommandInfo,
@@ -98,6 +98,7 @@ export interface Host {
   readonly connected: boolean;
   getInfo(): HostInfo;
   pluginRequest?(scope: PluginScope, request: PluginNodeRequest): Promise<unknown>;
+  onPluginEvent?: (scope: PluginScope, event: PluginEvent) => Promise<boolean>;
   closePlugins?(): void;
   createSession(
     agentId: string,

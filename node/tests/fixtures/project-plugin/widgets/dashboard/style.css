@@ -1,0 +1,13 @@
+body {
+  margin: 1rem;
+  background: var(--yoke-background);
+  color: var(--yoke-text);
+  font:
+    1rem system-ui,
+    sans-serif;
+}
+
+output {
+  display: block;
+  font-size: 2rem;
+}

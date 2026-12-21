@@ -3,10 +3,12 @@ import {
   patchWidget,
   pluginClientRequest,
   pluginCompletions,
+  pluginTrigger,
   pluginUi,
   widgetOperations,
   workspaceView,
 } from "../src/protocol/plugin";
+import { compileCron } from "../src/protocol/cron";
 
 describe("project plugin wire contracts", () => {
   const logs = { id: "log", type: "log_stream", lines: ["one"] };
@@ -73,5 +75,25 @@ describe("project plugin wire contracts", () => {
         },
       }),
     ).toEqual([{ name: "status", description: "", argumentHint: "" }]);
+  });
+
+  it("uses five UTC cron fields and bounds gate concurrency", () => {
+    const matches = compileCron("*/15 9-10 1 JAN MON");
+    expect(matches(new Date("2026-01-01T10:45:00Z"))).toBe(true);
+    expect(matches(new Date("2026-01-05T09:00:00Z"))).toBe(true);
+    expect(matches(new Date("2026-01-06T09:00:00Z"))).toBe(false);
+    expect(matches(new Date("2026-01-05T09:03:00Z"))).toBe(false);
+    const trigger = {
+      id: "daily",
+      type: "cron",
+      cron: "0 9 * * MON-FRI",
+      cooldown_sec: 60,
+      gate: { script: "scripts/gate.mjs" },
+      worker: { script: "scripts/worker.mjs" },
+    };
+    expect(pluginTrigger.safeParse(trigger).success).toBe(true);
+    expect(pluginTrigger.safeParse({ ...trigger, cron: "* 24 * * *" }).success).toBe(false);
+    expect(pluginTrigger.safeParse({ ...trigger, max_concurrency: 0 }).success).toBe(false);
+    expect(pluginTrigger.safeParse({ ...trigger, cooldown_sec: 0 }).success).toBe(false);
   });
 });

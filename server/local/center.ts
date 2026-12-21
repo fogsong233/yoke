@@ -98,6 +98,7 @@ export class LocalCenter extends LocalWorkspaces {
         host.setIdleReapSeconds?.(this.config.node.idle_reap_sec);
         this.localHosts.push(host);
         this.hostRegistry.register(host);
+        this.plugins.attach(host);
       }
       void execution.browser.init(this.config.browser).catch((e: unknown) => {
         console.error("[browser] setup failed:", e instanceof Error ? e.message : String(e));
@@ -247,6 +248,8 @@ export class LocalCenter extends LocalWorkspaces {
       });
     });
     this.restoreState({ missing: (id) => this.newRemote(id, id) });
+    for (const host of this.localHosts)
+      this.plugins.resume(host, () => this.projects.pluginProjects());
     for (const id of Object.keys(this.config.nodes)) this.attachLibrary(this.remote(id)!);
     this.startMaintenance();
 
@@ -278,12 +281,14 @@ export class LocalCenter extends LocalWorkspaces {
   }
   private newRemote(id: string, label: string) {
     const h = new RemoteHost(id, label, localUploads(this.uploadsDir), () => {
+      this.plugins.resume(h, () => this.projects.pluginProjects());
       this.searches.changed(h);
       this.libraries?.changed(h);
       this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
       this.core.connectionChanged(h);
     });
     this.searches.attach(h);
+    this.plugins.attach(h);
     h.attachSurfaces(this.surfaces.router, (host, message) =>
       historyOf(this.baseDir).recordNodeMessage(host, message),
     );

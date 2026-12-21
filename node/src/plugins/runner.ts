@@ -15,11 +15,11 @@ import {
 
 const outputLimit = 140_000;
 
-function scriptCommand(dir: string, script: PluginScript) {
+function scriptCommand(dir: string, script: PluginScript, network = true) {
   return [
     "--permission",
     "--allow-fs-read=" + dir,
-    "--allow-net",
+    ...(network ? ["--allow-net"] : []),
     path.join(dir, script.script),
     ...(script.args ?? []),
   ];
@@ -62,14 +62,17 @@ export function runScript(
   pkg: Package,
   input: unknown,
   ignoreOutput = false,
+  limits?: { signal?: AbortSignal; network?: boolean },
 ) {
   return new Promise<unknown>((resolve, reject) => {
-    const child = spawn(process.execPath, scriptCommand(dir, script), {
+    const child = spawn(process.execPath, scriptCommand(dir, script, limits?.network), {
       cwd: dir,
       env: environment(pkg),
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],
       timeout: script.timeout_ms ?? 6000,
+      signal: limits?.signal,
+      killSignal: "SIGKILL",
     });
     const output: Buffer[] = [];
     let size = 0;
@@ -79,9 +82,12 @@ export function runScript(
       if (size <= outputLimit) output.push(part);
       else child.kill();
     });
-    child.on("error", () => reject(Error("Unable to start the plugin script")));
+    let failed = false;
+    child.on("error", () => {
+      failed = true;
+    });
     child.on("close", (code) => {
-      if (code !== 0 || size > outputLimit)
+      if (failed || code !== 0 || size > outputLimit)
         return reject(Error("Plugin script failed or exceeded its limits"));
       if (ignoreOutput) return resolve(null);
       const text = Buffer.concat(output).toString();
