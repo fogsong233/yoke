@@ -212,6 +212,7 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += "**/libcodex.so"
+            keepDebugSymbols += "**/libcodexmode_host.so"
             keepDebugSymbols += "**/libpy*.so"
             keepDebugSymbols += "**/lib*_python.so"
         }
@@ -249,8 +250,29 @@ dependencies {
 }
 
 val codexBinary = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libcodex.so")
+val codexHost = codexBinary.asFile.resolveSibling("libcodexmode_host.so")
 val checkCodexBinary by tasks.registering {
     doLast {
+        if (codexBinary.asFile.isFile || codexHost.isFile) {
+            for ((file, expected) in listOf(
+                codexBinary.asFile to "ef161da2c75d77c3f2d87938fc56d0ad4814f52db545e2cefe99593bd8a698a7",
+                codexHost to "0142e06abfe1f2d4003d8821794dadba9b02011253ba891b9e9760580e3760b5",
+            )) {
+                val digest = MessageDigest.getInstance("SHA-256")
+                check(file.isFile) { "Missing ${file.name}. Run node scripts/fetch-codex-android.mjs" }
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                check(digest.digest().joinToString("") { "%02x".format(it) } == expected) {
+                    "Incompatible ${file.name}. Run node scripts/fetch-codex-android.mjs"
+                }
+            }
+        }
         if (!codexBinary.asFile.isFile) {
             val message = "Missing ARM64 Codex binary at ${codexBinary.asFile}. Run node scripts/fetch-codex-android.mjs from the repository root."
             if (System.getenv("ANDROID_REQUIRE_CODEX") == "true") {

@@ -431,16 +431,44 @@ class BloomRenderTest {
         }
     }
 
+    @Test fun sentSearchPagesFromEmptyAndShortResultsWithoutPriorScroll() {
+        val cursor = androidx.compose.runtime.mutableStateOf(100L)
+        val requests = mutableListOf<Long>()
+        val recent = List(30) { ChatMessage("m$it", "user", content = "Recent $it", timestamp = 100L + it) }
+        draw(null, after = { view ->
+            assertTrue(requests.isEmpty())
+            press(view, 630f, 1514f)
+            settleLayout(view)
+            val input = (view as ComposeView).getChildAt(0).onCreateInputConnection(android.view.inputmethod.EditorInfo())
+            checkNotNull(input).commitText("needle", 1)
+            settleLayout(view)
+            assertEquals(listOf(100L, 80L, 60L), requests)
+        }) {
+            val before = cursor.value
+            val rows = if (before > 60) recent else
+                listOf(ChatMessage("found", "user", content = "needle", timestamp = 60L)) + recent
+            sentFixture(rows, before, before > 40, null) {
+                requests.add(before)
+                cursor.value = before - 20
+            }
+        }
+    }
+
     @Composable
-    private fun sentFixture() {
+    private fun sentFixture(
+        rows: List<ChatMessage> = listOf(ChatMessage("a", "user", content = "Review the changes", timestamp = 12345)),
+        before: Long = 12345L,
+        more: Boolean = false,
+        origin: SentPortalSnapshot? = SentPortalSnapshot(310f, .7f, mapOf("a" to Rect(90f, 250f, 650f, 370f)), Rect(0f, 100f, 720f, 1600f)),
+        earlier: () -> Unit = {},
+    ) {
         val loader = androidx.compose.runtime.remember {
             ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
         }
         SentMessagesView(workspaceName = ws.name, memberName = null,
-            sentMessages = listOf(ChatMessage("a", "user", content = "Review the changes", timestamp = 12345)),
-            cursor = 12345L, hasMore = false, loadingOlder = false, connected = true,
-            portal = SentPortalSnapshot(310f, .7f, mapOf("a" to Rect(90f, 250f, 650f, 370f)), Rect(0f, 100f, 720f, 1600f)),
-            onReady = {}, transition = { Modifier }, agents = ws.agents, imageLoader = loader, onLoadEarlier = {},
+            sentMessages = rows, cursor = before, hasMore = more, loadingOlder = false, connected = true,
+            portal = origin,
+            onReady = {}, transition = { Modifier }, agents = ws.agents, imageLoader = loader, onLoadEarlier = earlier,
             onRefresh = {}, onAlignChatForJump = { _, _ -> }, onDismiss = {})
     }
 

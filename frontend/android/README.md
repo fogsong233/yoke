@@ -34,7 +34,9 @@ $env:ANDROID_USER_HOME = Join-Path $env:GRADLE_USER_HOME 'android'
 
 Linux 或 macOS 在 `frontend/android/` 运行 `./gradlew testDebugUnitTest assembleDebug`。产物位于 `frontend/android/app/build/outputs/apk/debug/app-debug.apk`。Wrapper 固定 Gradle 8.10.2，并校验下载的发行包。
 
-拉取脚本需要 Node.js、npm 和 tar。npm 可复用本地缓存。脚本校验正式发布包的 SHA-512 和静态 AArch64 ELF 头，再把 Codex 0.177.3 写入 `app/src/main/jniLibs/arm64-v8a/libcodex.so`。带 Codex 的 APK 需要 ARM64 设备。省略拉取命令可在其他 ABI 上构建和安装开发版，并运行全部 JVM 单测。
+拉取脚本需要 Node.js、npm 和 tar。可设置 `ARTEAM_CODEX_ARCHIVE` 指向已下载的 npm 压缩包。脚本校验 Codex 0.177.3 发行包的 SHA-512 和两个静态 AArch64 ELF 头。Android 按原生库名称解包可执行文件，脚本将主程序内的宿主文件名等长替换为 `libcodexmode_host.so`，与 `libcodex.so` 同目录打包。升级时需检查上游查找逻辑并更新脚本与 Gradle 的指纹。带 Codex 的 APK 需要 ARM64 设备。省略拉取命令可在其他 ABI 上构建和安装开发版，并运行全部 JVM 单测。
+
+在 Linux 安装 qemu-user 后，运行 `python3 frontend/android/test-codex-host.py <APK路径>`。发布流程也会从 APK 取出两个 ARM64 程序，以本地模拟模型和 MCP 服务验证 Code Mode 调用、主机 Python 计算和模拟截图回包。真机无障碍授权和 Android 内置 Python 仍须在设备验证。
 
 Python 构建使用 Python 3、Clang 和支持 ELF 的 LLD。运行 `python scripts/fetch-python-android.py` 下载并校验 CPython 3.14.4，也可传入本地官方压缩包路径。原生库和启动器由系统从 APK 安装，标准库首次使用时解压到应用私有目录。可用 `-PisolatedDebug=true` 构建独立的 `com.arteam.node.probe` 测试包。
 
