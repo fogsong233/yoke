@@ -1,6 +1,6 @@
 package com.arteam.node.ui.components
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import androidx.compose.foundation.layout.*
 import com.arteam.node.ui.theme.BloomShape
 import androidx.compose.material3.*

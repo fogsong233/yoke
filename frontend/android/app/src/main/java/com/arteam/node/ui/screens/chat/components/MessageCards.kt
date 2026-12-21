@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState

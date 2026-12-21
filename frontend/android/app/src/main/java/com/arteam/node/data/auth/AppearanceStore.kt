@@ -1,6 +1,6 @@
 package com.arteam.node.data.auth
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow

@@ -1,6 +1,6 @@
 package com.arteam.node.ui.components
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.data.model.taskModels
 import com.arteam.node.data.model.taskHosts
 import com.arteam.node.data.model.parentFolder

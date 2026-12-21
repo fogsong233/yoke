@@ -1,6 +1,6 @@
 package com.arteam.node.data.remote
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.data.model.SharedFile
 import com.arteam.node.data.model.FileDiff
 import android.content.Context
@@ -13,7 +13,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import com.arteam.node.data.media.withImageSnapshot
 import com.arteam.node.data.media.MAX_IMAGE_BYTES
-import com.arteam.node.CenterAddress
+import com.arteam.node.core.CenterAddress
 import com.arteam.node.data.media.readBoundedBytes
 import com.arteam.node.data.model.DirEntryItem
 import com.arteam.node.data.model.FileViewResult

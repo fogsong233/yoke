@@ -1,6 +1,6 @@
 package com.arteam.node.logic
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import android.os.Handler
 
 // Center echoes the key but no request id. Serialize duplicates on one

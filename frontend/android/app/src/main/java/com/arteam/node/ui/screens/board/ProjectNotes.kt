@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.board
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState

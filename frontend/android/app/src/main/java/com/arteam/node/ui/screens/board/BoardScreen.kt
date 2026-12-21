@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.board
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.data.model.FileViewResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState

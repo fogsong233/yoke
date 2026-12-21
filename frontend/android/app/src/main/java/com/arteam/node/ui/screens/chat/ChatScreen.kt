@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.chat
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.data.model.SharedFile
 import com.arteam.node.data.model.SearchTarget
 import com.arteam.node.ui.screens.chat.components.TaskSearchSheet

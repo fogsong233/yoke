@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.downloads
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box

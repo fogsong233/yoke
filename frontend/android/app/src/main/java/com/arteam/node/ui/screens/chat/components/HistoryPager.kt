@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*

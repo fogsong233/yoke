@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.surface
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -79,8 +79,8 @@ import com.arteam.node.logic.CenterClient
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.arteam.node.PeerRoute
-import com.arteam.node.SurfacePeerViewer
+import com.arteam.node.surface.PeerRoute
+import com.arteam.node.surface.SurfacePeerViewer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive

@@ -1,6 +1,6 @@
 package com.arteam.node.ui.components
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer

@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
-import com.arteam.node.CenterAddress
+import com.arteam.node.core.CenterAddress
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException

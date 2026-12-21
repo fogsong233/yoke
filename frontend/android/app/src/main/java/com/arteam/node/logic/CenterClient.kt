@@ -1,6 +1,6 @@
 package com.arteam.node.logic
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.data.model.SharedFile
 import com.arteam.node.data.model.FileDiff
 import com.arteam.node.data.model.TaskSearch
@@ -11,7 +11,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import com.arteam.node.CenterAddress
+import com.arteam.node.core.CenterAddress
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap

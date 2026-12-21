@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.files
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.data.model.SharedFile
 import androidx.lifecycle.ViewModel
 import com.arteam.node.data.model.FileViewResult

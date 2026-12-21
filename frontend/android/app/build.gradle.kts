@@ -45,7 +45,7 @@ val webview = rootProject.projectDir.resolveSibling("webview")
 val iconResources = layout.buildDirectory.dir("generated/bloomIcons/res")
 val iconTable = webview.resolve("src/panels/vscode-icons.json")
 val iconSources = webview.resolve("public/file-icons")
-val iconFallbacks = rootProject.file("icon-fallbacks.json")
+val iconFallbacks = rootProject.file("tools/icon-fallbacks.json")
 
 fun checkedIconNames(table: Map<*, *>): List<String> {
     val names = (table["icons"] as List<*>).map { it as String }
@@ -73,7 +73,7 @@ fun generateIconResources(res: File, names: List<String>) {
             val source = svg.readText().replace("\r\n", "\n").toByteArray()
             val digest = MessageDigest.getInstance("SHA-256").digest(source)
                 .joinToString("") { "%02x".format(it) }
-            check(digest == fallback["source"]) { "Changed $name. Refresh frontend/android/render-icons.mjs outputs." }
+            check(digest == fallback["source"]) { "Changed $name. Refresh frontend/android/tools/render-icons.mjs outputs." }
             bitmap.writeBytes(Base64.getDecoder().decode(fallback["png"] as String))
             val image = checkNotNull(ImageIO.read(bitmap))
             check(image.width == 96 && image.height == 96 && (0 until 96).any { y ->
@@ -107,13 +107,13 @@ fun generateIconResources(res: File, names: List<String>) {
 val bloomFontRes = layout.buildDirectory.dir("generated/bloomFont/res")
 val generateBloomFont = tasks.register("generateBloomFont") {
     val source = webview.resolve("src/fonts/google-sans-flex")
-    val resource = rootProject.file("google-sans-flex.txt")
+    val resource = rootProject.file("tools/google-sans-flex.txt")
     inputs.files(source, resource)
     outputs.dir(bloomFontRes)
     doLast {
         val (hash, data) = resource.readLines()
         val digest = MessageDigest.getInstance("SHA-256").digest(source.resolve("latin.woff2").readBytes())
-        check(hash == digest.joinToString("") { "%02x".format(it) }) { "Refresh with python frontend/android/prepare-font.py" }
+        check(hash == digest.joinToString("") { "%02x".format(it) }) { "Refresh with python frontend/android/tools/prepare-font.py" }
         val res = bloomFontRes.get().asFile
         res.resolve("font").mkdirs()
         res.resolve("font/google_sans_flex.ttf").writeBytes(Base64.getDecoder().decode(data))

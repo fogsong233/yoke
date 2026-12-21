@@ -1,8 +1,28 @@
 package com.arteam.node.ui.screens.settings
 
-import com.arteam.node.UiText
-import com.arteam.node.languageTag
-import com.arteam.node.switchLanguage
+import com.arteam.node.control.AiControlScope
+import com.arteam.node.core.CenterPhase
+import com.arteam.node.core.PairingDraft
+import com.arteam.node.core.SettingsSnapshot
+import com.arteam.node.core.accountLabel
+import com.arteam.node.core.changeEffort
+import com.arteam.node.core.diagnosticLines
+import com.arteam.node.core.hostActivity
+import com.arteam.node.core.modelLabel
+import com.arteam.node.core.safeDiagnostic
+import com.arteam.node.core.sharingLabel
+import com.arteam.node.core.switchTo
+import com.arteam.node.runtime.CodexSelection
+import com.arteam.node.runtime.DeviceAuthOutput
+import com.arteam.node.runtime.LoginMode
+import com.arteam.node.ui.CenterFormFields
+import com.arteam.node.ui.SecretField
+import com.arteam.node.ui.SelectionBottomSheet
+import com.arteam.node.ui.SheetOption
+
+import com.arteam.node.core.UiText
+import com.arteam.node.core.languageTag
+import com.arteam.node.core.switchLanguage
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -179,7 +199,6 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import com.arteam.node.*
 
 @Composable
 internal fun SettingsRootScreen(

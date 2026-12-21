@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.settings
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import androidx.lifecycle.ViewModel
 import com.arteam.node.data.model.CenterUiState
 import com.arteam.node.logic.CenterClient

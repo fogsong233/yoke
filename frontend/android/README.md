@@ -2,6 +2,12 @@
 
 正式应用包名为 `fogsong.yoke`。已安装的 Arteam 与 Yoke 使用各自的 Android 私有数据和系统授权。可在 Yoke 中连接原有 Center，继续访问 Center 上的项目和历史。
 
+## 源码与工具
+
+应用与测试均从 `com.arteam.node` 开始分包。根包保留清单注册的 Application、四个 Activity 和两个 Service。控屏与授权位于 `control/`，本机执行位于 `runtime/`，投屏和 WebRTC 位于 `surface/`，连接、IPC、存储与通用设置位于 `core/`。应用装配、数据、业务逻辑与界面分别位于 `app/`、`data/`、`logic/` 和 `ui/`。
+
+字体与图标的生成脚本和输入数据位于 `tools/`。发布验证仍从本目录运行 `test-codex-host.py` 和 Gradle Wrapper。
+
 ## 创建会话与工作区
 
 侧栏项目的加号根据项目类型分流。目录项目预填设备和根目录，提交 `create_workspace`，由 Center 解析路径并确定所属项目。新目录可能同时生成新项目。没有 Agent 的工作区可从空白页打开添加面板，选择名称、模型和推理强度。目录创建协议不携带这些参数。
@@ -18,7 +24,7 @@ Center 的搜索和目录响应只回显查询词或设备与路径，不含请�
 
 构建使用仓库内的 `frontend/webview/src/panels/vscode-icons.json` 与 `frontend/webview/public/file-icons/`。Gradle 将 SVG 转换为 Android 资源，保留授权说明，并将超出 AAPT 字符串长度限制的图标渲染为位图。生成物位于应用的构建目录。
 
-包含蒙版、文字等 Android 矢量转换器无法准确处理的 SVG 使用 `frontend/android/icon-fallbacks.json` 内的浏览器渲染结果。构建核对原始 SVG 指纹，转换出现新诊断时会失败。更新图标后如需刷新位图，在仓库根目录运行 `node frontend/android/render-icons.mjs <Chromium或Edge可执行文件路径>`。需要新增特殊图标时，在脚本的 `names` 中列入其文件名（不含扩展名）。常规构建无需浏览器。
+包含蒙版、文字等 Android 矢量转换器无法准确处理的 SVG 使用 `frontend/android/tools/icon-fallbacks.json` 内的浏览器渲染结果。构建核对原始 SVG 指纹，转换出现新诊断时会失败。更新图标后如需刷新位图，在仓库根目录运行 `node frontend/android/tools/render-icons.mjs <Chromium或Edge可执行文件路径>`。需要新增特殊图标时，在脚本的 `names` 中列入其文件名（不含扩展名）。常规构建无需浏览器。
 
 `:app:verifyBloomIcons` 检查索引和生成物，模拟图标清单增加一项再回退，并核对每个索引只有一个文件。该检查随 `:app:testDebugUnitTest` 运行。
 
@@ -67,7 +73,7 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 屏幕共享平时处于待命状态。远程画面或 AI 截屏回退到 `MediaProjection` 时，手机会显示共享请求。点击「继续共享」后还需系统授权。共享中可从本机设置或通知栏「停止共享」。最后一个观看者和需要共享的授权结束、锁屏或急停时会释放 `MediaProjection`、`VirtualDisplay` 与 `ImageReader`，前台服务类型切回 `dataSync`。
 
-AI 首次调用看屏、操作或应用管理工具时会等待手机确认。用户可允许本回合、本会话，或显式开启「以后默认允许」。Android 11 及以上优先通过无障碍服务截屏，控屏期间可从左上角悬浮按钮急停。远程用户手动接管仍走 Surface 授权。[Computer Use 工具与 Stage 2 接线指南](COMPUTER-USE.md)
+AI 首次调用看屏、操作或应用管理工具时会等待手机确认。用户可允许本回合、本会话，或显式开启「以后默认允许」。Android 11 及以上优先通过无障碍服务截屏，控屏期间可从左上角悬浮按钮急停。远程用户手动接管仍走 Surface 授权。[Computer Use 工具与授权界面](COMPUTER-USE.md)
 
 原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center（无 WebView），内置加密持久化会话 Cookie、Bloom 表达性主题（五套色板，含高对比黑白，另有深浅色、Material You 动态取色和阅读字号设置）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕快照接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Yoke` 并经 `FileProvider` 打开或分享）。
 
@@ -106,6 +112,6 @@ Center 和同机网页都可在 `node_sync_available` 或重连时按序拉取 o
 
 ## Bloom 外观与渲染测试
 
-默认使用网页的 Google Sans Flex 拉丁字形，其他文字由系统字体回退。外观面板和设置页都可以切回系统字体。离线构建从 `google-sans-flex.txt` 生成 Android 字体资源，并校验网页字体的 SHA-256。网页字体更新后，在仓库根目录运行 `python -B frontend/android/prepare-font.py` 刷新该文件。仅刷新时需要 fontTools 和 Brotli。
+默认使用网页的 Google Sans Flex 拉丁字形，其他文字由系统字体回退。外观面板和设置页都可以切回系统字体。离线构建从 `tools/google-sans-flex.txt` 生成 Android 字体资源，并校验网页字体的 SHA-256。网页字体更新后，在仓库根目录运行 `python -B frontend/android/tools/prepare-font.py` 刷新该文件。仅刷新时需要 fontTools 和 Brotli。
 
 `BloomRenderTest` 使用 Robolectric 的原生图形模式，在 `frontend/android/app/build/reports/bloom/` 输出窄屏渲染图供检查。图片使用模拟数据，真机上的字体回退、系统栏和输入法还需单独验证。

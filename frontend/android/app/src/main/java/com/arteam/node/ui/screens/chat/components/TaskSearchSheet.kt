@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.chat.components
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.ui.components.bloomSheetScroll
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory

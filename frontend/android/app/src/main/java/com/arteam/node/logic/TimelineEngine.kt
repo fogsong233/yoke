@@ -1,6 +1,6 @@
 package com.arteam.node.logic
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.data.model.ChatMessage
 import com.arteam.node.data.model.MessageOrigin
 import com.arteam.node.data.model.MessageStatus

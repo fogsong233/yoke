@@ -1,6 +1,6 @@
 package com.arteam.node.ui.components
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing

@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.chat
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.ui.components.resolveBloomPhase
 import com.arteam.node.data.model.AgentInfo
 import com.arteam.node.data.model.MessageStatus

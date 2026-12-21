@@ -1,6 +1,6 @@
 package com.arteam.node.ui.components
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context

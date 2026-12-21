@@ -1,6 +1,6 @@
 package com.arteam.node.data.download
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -12,7 +12,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
-import com.arteam.node.CenterAddress
+import com.arteam.node.core.CenterAddress
 import com.arteam.node.data.model.CenterUiState
 import java.io.File
 import java.io.FileOutputStream

@@ -1,6 +1,6 @@
 package com.arteam.node.ui.screens.files
 
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.data.model.SharedFile
 import android.widget.Toast
 import androidx.compose.foundation.clickable

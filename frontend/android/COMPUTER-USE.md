@@ -25,12 +25,14 @@
 
 API 30 及以上优先用无障碍服务抓取默认显示屏。遇到系统截屏频率限制会短暂退避并重试一次。API 26–29 或无障碍截图不可用时走现有的 `MediaProjection` 全屏授权。取消截屏时，专为该次截屏发起的共享确认会随请求关闭。两个路径都在读取像素前暂时隐藏 Yoke 悬浮层。若截屏前后的前台窗口或屏幕方向发生变化，工具会要求重新截屏。系统安全窗口、权限确认页和 Yoke 本身的屏幕内容继续受到保护，Home、Recents、Notifications、QuickSettings 和应用启动仍可执行。 [Android AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService.html)
 
-## Stage 2 界面接线
+## 控屏与授权界面
+
+源码路径相对于 `app/src/main/java/com/arteam/node/`。注册组件保留在根包，授权和显示逻辑位于 `control/`。
 
 | 入口 | 用途 |
 | --- | --- |
-| `AiControlUiState.kt`、`AiControlCoordinator.kt` | `state` 是 Node 主线程上的只读 `StateFlow<AiControlUiState>`。`phase` 给出 `IDLE`、`WAITING_CONSENT`、`OBSERVING` 或 `ACTING`。`scope` 是当前租约范围，`pending` 是请求详情，`cue` 是动作目标与时长。成功后短暂保留 `afterTip`。 |
-| `EmergencyOverlay.kt` | 实现 `AiControlOverlayContract`，由 `AndroidNodeService` 创建。用 `render(state)` 渲染意图及动作，用 `updateAnchor` 设置离左上边缘的 dp 偏移。`stopRegion()` 返回屏幕像素坐标中的可点击区域。`show()` 添加窗口，`ready()` 仅在 Stop 已可点击时返回真。Stop 按钮继续使用构造函数传入的急停回调。 |
+| `control/AiControlUiState.kt`、`control/AiControlCoordinator.kt` | `state` 是 Node 主线程上的只读 `StateFlow<AiControlUiState>`。`phase` 给出 `IDLE`、`WAITING_CONSENT`、`OBSERVING` 或 `ACTING`。`scope` 是当前租约范围，`pending` 是请求详情，`cue` 是动作目标与时长。成功后短暂保留 `afterTip`。 |
+| `control/EmergencyOverlay.kt`、`control/ControlCueView.kt` | 实现 `AiControlOverlayContract`，由 `AndroidNodeService` 创建。用 `render(state)` 渲染意图及动作，用 `updateAnchor` 设置离左上边缘的 dp 偏移。`stopRegion()` 返回屏幕像素坐标中的可点击区域。`show()` 添加窗口，`ready()` 仅在 Stop 已可点击时返回真。Stop 按钮继续使用构造函数传入的急停回调。 |
 | `EmergencyOverlay.withOverlayHidden` | 隐去该渲染器的所有视觉层，等窗口提交后才调用截屏回调。成功、失败或取消时都恢复可见性。实现需转发取消，并在画面迟到时调用 `onDiscard`。视觉动画使用 `AiVisualTarget` 的点、矩形、路径或两指中心，坐标与 `stopRegion()` 一致，触摸由底层应用继续接收。 |
-| `RemoteConsentActivity.kt`、`ScreenPrompt.kt` | `ScreenPrompt.aiConsent` 提供含 `requestId`、`workspaceId`、`intent`、`toolName`、`expiresAt` 和范围选项的 `PendingAiConsent`。`expiresAt` 用 Unix 毫秒显示，Node 用单调时钟判定有效期。用户操作通过 `decideScope(scope)` 回传，`null` 表示拒绝。 |
+| `RemoteConsentActivity.kt`、`control/ScreenPrompt.kt` | `ScreenPrompt.aiConsent` 提供含 `requestId`、`workspaceId`、`intent`、`toolName`、`expiresAt` 和范围选项的 `PendingAiConsent`。`expiresAt` 用 Unix 毫秒显示，Node 用单调时钟判定有效期。用户操作通过 `decideScope(scope)` 回传，`null` 表示拒绝。 |
 | `SettingsActivity.kt`、`ui/screens/settings/SettingsScreen.kt` | `SettingsSnapshot.aiControlScope` 提供默认设置。通过 `NodeIpc.SETTINGS_SET_AI_CONTROL_SCOPE` 写入选中的枚举值。设置页确认由用户操作触发。 |

@@ -1,7 +1,7 @@
 package com.arteam.node.ui.screens.drawer
 
 import com.arteam.node.R
-import com.arteam.node.UiText
+import com.arteam.node.core.UiText
 import com.arteam.node.ui.components.bloomSheetScroll
 import com.arteam.node.ui.components.PendingRemoval
 import com.arteam.node.ui.components.RemovalConfirmation
