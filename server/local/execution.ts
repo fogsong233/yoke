@@ -21,7 +21,7 @@ export type LocalExecution = {
     ): TransferEndpoint;
   };
   endpoint: (cwd: string, id?: string, principal?: string) => TransferEndpoint;
-  host(id: string, label: string): Host;
+  host(id: string, label: string): Host & { setIdleReapSeconds?(seconds: number): void };
   models: { refresh(): Promise<unknown>; close(): void };
   quota: {
     readonly entries: QuotaEntry[];

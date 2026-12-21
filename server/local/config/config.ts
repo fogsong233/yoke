@@ -9,6 +9,7 @@ import {
   type AccountConfig,
   type BrowserConfig,
   type DeviceConfig,
+  type NodeConfig,
   type ProjectsConfig,
   type ProviderConfig,
   type ProxyOptions,
@@ -81,6 +82,7 @@ function harnessProxyOptions(input: unknown): ProxyOptions {
 }
 
 export interface AppConfig extends DeviceConfig {
+  node: NodeConfig & { idle_reap_sec: number };
   serverEnabled: boolean;
   nodes: Record<string, { label: string; tokenHash: string }>;
   server: ServerConfig;
@@ -234,6 +236,7 @@ export function parseConfig(raw: string): AppConfig {
   const n = parsed.node as Record<string, unknown> | undefined;
   const node = {
     enabled: flag(n?.enabled),
+    idle_reap_sec: z.int().min(0).max(2_147_483).default(0).parse(n?.idle_reap_sec),
     portable: n?.portable !== undefined && flag(n.portable),
     proxy: nodeProxy(n?.proxy),
     ...(n?.shares !== undefined ? { shares: configuredShares.parse(n.shares) } : {}),

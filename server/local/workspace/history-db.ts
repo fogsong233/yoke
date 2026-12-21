@@ -3,6 +3,7 @@ import { createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { SendReceipts } from "../../core/workspace/receipts";
 import { NodeMessageStore, type PersistNodeMessage } from "../../core/workspace/node-sync";
+import type { ContextUsage } from "agent-team-wire/protocol/session";
 import type { Message } from "../../core/workspace/workspace";
 
 // Every workspace's messages, one row each, the Message as JSON. A save
@@ -61,6 +62,34 @@ export class HistoryDb {
         return { toArray: () => rows };
       },
     }));
+  }
+
+  // Steering messages are queued until acknowledged. Check the persisted
+  // envelope before loading a transcript for crash/queue recovery.
+  dormantAt(session: string, before: number): number | undefined {
+    const last = this.db
+      .prepare("select ts from messages where session = ? order by seq desc limit 1")
+      .get(session) as { ts: number } | undefined;
+    if (!last || last.ts > before) return;
+    const recover = this.db
+      .prepare(
+        "select 1 from messages where session = ? and (kind = '' or status in ('queued', 'streaming')) limit 1",
+      )
+      .get(session);
+    return recover ? undefined : last.ts;
+  }
+
+  lastContext(session: string, agent: string): ContextUsage | null {
+    const row = this.db
+      .prepare(
+        `select json_extract(body, '$.context') as context from messages
+         where session = ? and kind = 'agent'
+           and json_extract(body, '$.agentId') = ?
+           and json_extract(body, '$.context') is not null
+         order by seq desc limit 1`,
+      )
+      .get(session, agent) as { context: string } | undefined;
+    return row ? (JSON.parse(row.context) as ContextUsage) : null;
   }
 
   // Throws when a row cannot be parsed: an empty list would be saved over it.

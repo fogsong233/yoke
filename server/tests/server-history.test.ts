@@ -338,6 +338,13 @@ describe("a real server saving histories", () => {
       workspace.projectLink = link;
       await server["releaseIdleHistories"]();
       expect(workspace.messagesLoaded).toBe(false);
+      session.emit("event", {
+        kind: "tool_result",
+        toolUseId: "late",
+        content: "changed after release",
+      });
+      expect(workspace.messagesLoaded).toBe(true);
+      expect(workspace.messages[0].events?.[0].toolResult).toBe("changed after release");
     } finally {
       stop();
       vi.useRealTimers();
@@ -396,6 +403,44 @@ describe("a real server saving histories", () => {
       stop();
     }
     expect(rows(base, "quiet").map((m) => m.id)).toContain("first");
+  });
+
+  it("hydrates reporting and scheduled wakes across the daily maintenance boundary", async () => {
+    const timestamp = Date.now() - 3600_000;
+    const old = ws("quiet", [msg("first", "old reply", 0, { timestamp })]);
+    old.state.createdAt = timestamp;
+    const { base, web } = seed([old]);
+    const { server, send, stop } = await start(base, web);
+    const workspace = server["workspaces"].get("quiet")!;
+    const session = workspace.agents.get("a-1")!.session as ClaudeSession;
+    try {
+      expect(workspace.messagesLoaded).toBe(false);
+      send({ type: "set_reporting", workspaceId: workspace.id, reports: true });
+      await until(() => workspace.projectLink?.unreported !== true, "enable reporting");
+      expect(workspace.messagesLoaded).toBe(true);
+
+      send({ type: "set_reporting", workspaceId: workspace.id, reports: false });
+      await until(() => workspace.projectLink?.unreported === true, "disable reporting");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 25 * 3600_000);
+      await server["releaseIdleHistories"]();
+      expect(workspace.messagesLoaded).toBe(false);
+
+      vi.spyOn(session, "wakeDue", "get").mockReturnValueOnce(true);
+      vi.spyOn(session, "takeWake").mockReturnValueOnce({
+        prompt: "continue",
+        reason: "scheduled",
+      });
+      const dispatch = vi.spyOn(session, "send").mockResolvedValue();
+      session.emit("wakeDue");
+      await until(() => dispatch.mock.calls.length > 0, "scheduled prompt");
+      expect(dispatch).toHaveBeenCalledWith("continue", []);
+      expect(workspace.messages[0]).toMatchObject({ id: "first", content: "old reply" });
+      expect(workspace.messagesLoaded).toBe(true);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps old queued and rate-limited sessions ready for restart recovery", async () => {
@@ -564,11 +609,20 @@ describe("a real server saving histories", () => {
     ]);
     item.state.createdAt = timestamp;
     const { base, web } = seed([item]);
+    const load = vi.spyOn(HistoryDb.prototype, "load");
     const first = await start(base, web);
     const db = new HistoryDb(historyFile(base));
     try {
       expect(first.server["workspaces"].get("legacy")!.messagesLoaded).toBe(false);
-      expect(db.load("legacy")[0].events?.[0].content).toBe("");
+      expect(load).not.toHaveBeenCalledWith("legacy");
+      expect(db.load("legacy")[0].events?.[0].content).toBeUndefined();
+      expect(await first.search("narwhal")).toEqual(["legacy/first"]);
+      first.send({ type: "load_messages", workspaceId: "legacy" });
+      await until(() => first.frames.some((f) => f.type === "workspace_messages"), "legacy page");
+      expect(first.frames.find((f) => f.type === "workspace_messages")?.messages).toMatchObject([
+        { events: [{ kind: "tool_use", content: "" }] },
+      ]);
+      expect(first.server["workspaces"].get("legacy")!.messagesLoaded).toBe(false);
     } finally {
       db.close();
       first.stop();

@@ -99,7 +99,7 @@ export function closeHistory(baseDir: string): void {
   unreadableMetadata.delete(file);
 }
 
-// A state without `messages` describes an unloaded (archived) workspace:
+// A state without `messages` describes an unloaded workspace:
 // its history stays as it is. `changed` names the messages to write (new
 // and removed ones are found anyway); "all" compares every one. True when
 // the history changed.
@@ -240,6 +240,7 @@ export function loadAll(
   local: (id: string) => boolean = () => true,
   include?: (id: string, state: WorkspaceState | null) => boolean,
   headers = workspaceHeaders(baseDir),
+  deferHistory?: (state: WorkspaceState) => boolean,
 ): WorkspaceState[] {
   const results: WorkspaceState[] = [];
   for (const { id, state: ws } of headers) {
@@ -259,8 +260,7 @@ export function loadAll(
     }
     delete ws.messages;
     if (stripProviderEnv(ws)) writeJson(file, ws);
-    // Leave archived histories unloaded at startup.
-    if (!ws.archivedAt) {
+    if (!ws.archivedAt && !deferHistory?.(ws)) {
       try {
         ws.messages = loadWorkspaceMessages(baseDir, id);
       } catch (e) {

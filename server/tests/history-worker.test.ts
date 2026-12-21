@@ -116,8 +116,8 @@ describe("the history index in its worker thread", () => {
     expect(worker()).toBeNull();
 
     save("w1", [msg("m1", "the edited transcript", 100)]);
-    threaded.warm();
-    expect(worker()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(worker()).toBeNull();
     expect((await search("original")).hits).toHaveLength(0);
     expect((await search("edited")).hits).toHaveLength(1);
     expect(worker()).not.toBe(first);

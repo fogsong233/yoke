@@ -58,13 +58,9 @@ export class HistoryService {
       return;
     }
     if (this.notifyTimer) return;
-    if (!this.worker && !fs.existsSync(this.historyFile)) return;
+    if (!this.worker) return;
     this.clearIdleTimer();
     this.notifyTimer = setTimeout(() => this.publishChange(), 1000);
-  }
-
-  warm(): void {
-    if (this.usesWorker && !this.worker && fs.existsSync(this.historyFile)) this.publishChange();
   }
 
   search(query: SearchQuery): Promise<SearchResult> {

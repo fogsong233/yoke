@@ -104,7 +104,7 @@ export function spawnJsonRpc(
       if (reason === undefined) closers.add(listener);
       else listener(reason);
     },
-    close() {
+    close(graceful = false) {
       if (stopping) return;
       stopping = true;
       child.stdin.end();
@@ -113,9 +113,12 @@ export function spawnJsonRpc(
         return;
       }
       if (child.pid === undefined) return;
-      child.kill("SIGTERM");
+      // EOF lets an idle harness flush its session and stop its own helpers.
+      // On Windows SIGTERM terminates the native process immediately.
+      if (!graceful) child.kill("SIGTERM");
       const timer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        child.kill("SIGKILL");
       }, 5_000);
       timer.unref();
       void exited.then(() => clearTimeout(timer));

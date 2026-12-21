@@ -14,7 +14,10 @@ import { AgySession } from "./agy";
 
 import { QoderSession } from "./qoder";
 
-type LocalSession = HostSessionHandle & { setLaunch(options: DriverLaunchOptions): void };
+type LocalSession = HostSessionHandle & {
+  setLaunch(options: DriverLaunchOptions): void;
+  setIdleReapMs?(ms: number): void;
+};
 
 // Keep the original key casing on Windows: Node deduplicates Path/PATH on spawn.
 export function pythonPath(env: NodeJS.ProcessEnv) {
@@ -35,6 +38,7 @@ export function pythonPath(env: NodeJS.ProcessEnv) {
 }
 
 export class LocalHost implements Host {
+  private idleReapMs = 0;
   readonly id: string;
   readonly label: string;
   readonly type = "local" as const;
@@ -90,6 +94,7 @@ export class LocalHost implements Host {
       session.setLaunch(launch);
     }
     this.sessions.set(id, session);
+    session.setIdleReapMs?.(this.idleReapMs);
     return session;
   }
 
@@ -112,6 +117,7 @@ export class LocalHost implements Host {
   destroySession(agentId: string): void {
     const s = this.sessions.get(agentId);
     if (s) {
+      s.setIdleReapMs?.(0);
       s.abort();
       this.sessions.delete(agentId);
     }
@@ -131,5 +137,12 @@ export class LocalHost implements Host {
               ? QoderSession.fromState(state)
               : ClaudeSession.fromState(state);
     return this.attach(agentId, session, state.config);
+  }
+
+  setIdleReapSeconds(seconds: number): void {
+    const ms = seconds * 1000;
+    if (ms === this.idleReapMs) return;
+    this.idleReapMs = ms;
+    for (const session of this.sessions.values()) session.setIdleReapMs?.(this.idleReapMs);
   }
 }

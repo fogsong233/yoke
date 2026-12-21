@@ -50,6 +50,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       update("agent_message_chunk", { content: { type: "text", text: "past text" } });
       reply(request, {});
       return;
+    case "session/resume":
+      reply(request, { sessionId: id });
+      return;
     case "session/new":
       reply(request, {
         sessionId: id,

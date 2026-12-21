@@ -60,6 +60,7 @@ export class ExecutionNode {
   private quota: QuotaMonitor;
   private modelDiscovery: ModelDiscovery;
   private host: Host;
+  private portableHost?: Host;
   private system: ReturnType<DeviceServices["system"]>;
   private metrics: DeviceSettings["metrics"];
   private account: string | null;
@@ -118,9 +119,7 @@ export class ExecutionNode {
       () => this.hasAgents("qoder"),
     );
     if (this.config.node.portable && openSource) {
-      this.source = openSource(
-        base,
-        (frame) => this.publishFrame(frame),
+      this.portableHost =
         this.host instanceof LocalHost
           ? new LocalHost(
               files.restrictDirectory,
@@ -131,12 +130,22 @@ export class ExecutionNode {
               () => this.modelDiscovery.models,
               () => this.config.harnessProxy,
             )
-          : this.host,
+          : this.host;
+      this.source = openSource(
+        base,
+        (frame) => this.publishFrame(frame),
+        this.portableHost,
         (limits) => this.quota.noteCodex(limits),
       );
     }
+    this.configureIdleReap();
     this.watch(base);
     this.connect();
+  }
+  private configureIdleReap() {
+    const seconds = this.config.node.idle_reap_sec ?? 0;
+    for (const host of new Set([this.host, this.portableHost]))
+      if (host instanceof LocalHost) host.setIdleReapSeconds(seconds);
   }
   private hasAgents(backend: "agy" | "qoder") {
     return (
@@ -188,6 +197,7 @@ export class ExecutionNode {
         if (move && !rotate) throw Error("Use separate credentials for each center");
         if (move || reroute) this.agent = nodeAgent(next.node);
         this.config = next;
+        this.configureIdleReap();
         this.shares.configure(next.node.shares, this.transferScope.signal);
         if (move) {
           clearTimeout(this.timer);

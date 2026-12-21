@@ -47,3 +47,30 @@ it("does not start a replacement daemon after a close races retirement", async (
   await rejected;
   expect(startDaemon).toHaveBeenCalledOnce();
 });
+
+it("waits for an idle daemon to stop before opening another", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let finish!: () => void;
+  const exiting = new Promise<void>((resolve) => (finish = resolve));
+  const stop = vi.fn(() => exiting);
+  vi.mocked(startDaemon)
+    .mockResolvedValueOnce(fake("ready", stop))
+    .mockResolvedValueOnce(fake("ready", () => Promise.resolve()));
+  const session = new QoderSession({ cwd: process.cwd() });
+  session.setLaunch({ executable: process.execPath, proxy: false });
+  session.setIdleReapMs(1000);
+  try {
+    await session.ready();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(stop).toHaveBeenCalledOnce();
+    const ready = session.ready();
+    expect(startDaemon).toHaveBeenCalledOnce();
+    finish();
+    await ready;
+    expect(startDaemon).toHaveBeenCalledTimes(2);
+  } finally {
+    finish();
+    await session.stopped();
+    vi.useRealTimers();
+  }
+});

@@ -61,6 +61,7 @@ export class LocalCenter extends LocalWorkspaces {
   private readonly peers: BrowserPeers;
   private readonly http: HttpHandler;
   private readonly execution?: LocalExecution;
+  private readonly localHosts: ReturnType<LocalExecution["host"]>[] = [];
   private system = new SystemMonitor();
   private readonly searches: TaskSearches;
   private readonly core: ServerCore;
@@ -91,8 +92,12 @@ export class LocalCenter extends LocalWorkspaces {
       }));
       execution.shares.configure(this.config.node.shares, this.transferScope.signal);
       this.localFiles = execution.endpoint;
-      for (const [id, cfg] of Object.entries(this.config.hosts))
-        this.hostRegistry.register(execution.host(id, cfg.label));
+      for (const [id, cfg] of Object.entries(this.config.hosts)) {
+        const host = execution.host(id, cfg.label);
+        host.setIdleReapSeconds?.(this.config.node.idle_reap_sec);
+        this.localHosts.push(host);
+        this.hostRegistry.register(host);
+      }
       void execution.browser.init(this.config.browser).catch((e: unknown) => {
         console.error("[browser] setup failed:", e instanceof Error ? e.message : String(e));
       });
@@ -468,7 +473,6 @@ export class LocalCenter extends LocalWorkspaces {
         }),
       () => ws.terminate(),
     );
-    if (this.uiClients.size === 1) this.history.warm();
     this.alive.add(ws);
     ws.on("pong", () => this.alive.add(ws));
     // ws emits 'error' for frames it cannot parse (invalid UTF-8, bad
@@ -651,6 +655,7 @@ export class LocalCenter extends LocalWorkspaces {
         const surfaceChanged =
           JSON.stringify(this.config.liveBrowser) !== JSON.stringify(next.liveBrowser);
         this.config = next;
+        for (const host of this.localHosts) host.setIdleReapSeconds?.(next.node.idle_reap_sec);
         if (surfaceChanged) this.configureSurface();
         this.execution?.shares.configure(next.node.shares, this.transferScope.signal);
         this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });

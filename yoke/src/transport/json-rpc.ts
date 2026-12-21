@@ -24,7 +24,7 @@ export interface Transport {
   write(msg: RpcMessage): void;
   onMessage(cb: (msg: RpcMessage) => void): void;
   onClose(cb: (reason: string) => void): void;
-  close(): void;
+  close(graceful?: boolean): void;
   readonly pid?: number;
   readonly exited?: Promise<void>;
   drainLog?(): void;
@@ -39,6 +39,7 @@ interface RpcHandlers {
   ) => Promise<unknown>;
   close?: (reason: string) => void;
   replyWhileClosing?: boolean;
+  activity?: () => void;
 }
 
 interface RequestOptions {
@@ -51,7 +52,12 @@ export class JsonRpcClient {
   private nextId = 0;
   private readonly pending = new Map<number, (message: RpcMessage | Error) => void>();
   private readonly controller = new AbortController();
+  private incoming = 0;
   closed: string | null = null;
+
+  get hasPendingWork(): boolean {
+    return this.pending.size > 0 || this.incoming > 0;
+  }
 
   get exited(): Promise<void> | undefined {
     return this.transport.exited;
@@ -67,21 +73,33 @@ export class JsonRpcClient {
       const { id, method } = message;
       if (typeof method === "string") {
         const params = asRecord(message.params);
-        if (id == null) handlers.notification?.(method, params);
-        else {
+        if (id == null) {
+          handlers.notification?.(method, params);
+          handlers.activity?.();
+        } else {
           const request = handlers.request;
           if (!request) {
             transport.write({ id, error: { code: -32601, message: "Method not found" } });
             return;
           }
-          const handle = async () => request(method, params, this.controller.signal);
-          void handle().then(
-            (result) => transport.write({ id, result }),
-            (error: unknown) =>
-              transport.write({ id, error: { code: -32603, message: errorMessage(error) } }),
-          );
+          this.incoming++;
+          const handle = async () => {
+            try {
+              const result = await request(method, params, this.controller.signal);
+              transport.write({ id, result });
+            } catch (error) {
+              transport.write({ id, error: { code: -32603, message: errorMessage(error) } });
+            } finally {
+              this.incoming--;
+              handlers.activity?.();
+            }
+          };
+          void handle();
         }
-      } else if (typeof id === "number") this.pending.get(id)?.(message);
+      } else if (typeof id === "number") {
+        this.pending.get(id)?.(message);
+        handlers.activity?.();
+      }
     });
     transport.onClose((reason) => {
       transportClosed = true;
@@ -131,9 +149,9 @@ export class JsonRpcClient {
     }
   }
 
-  close(): void {
+  close(graceful = false): void {
     this.end("Connection closed");
-    this.transport.close();
+    this.transport.close(graceful);
   }
 
   private end(reason: string): void {

@@ -231,6 +231,31 @@ function session(model = "agy/gemini-3.8-flash", effort: string | undefined = "l
 }
 
 describe("AgySession", () => {
+  it("keeps an active prompt and resumes the same conversation after idle retirement", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { s } = session();
+    s.setIdleReapMs(1000);
+    try {
+      const first = s.send("hi");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(s.canReleaseHistory).toBe(false);
+      fake.turn([agent("ok")]);
+      await first;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.canReleaseHistory).toBe(true);
+      expect(s.getState()).toMatchObject({ sessionId: "s1", usage: { input_tokens: 100 } });
+      const second = s.send("continue");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.sent("session/new")).toHaveLength(1);
+      expect(fake.sent("session/resume")).toEqual([expect.objectContaining({ sessionId: "s1" })]);
+      fake.turn([agent("ok")]);
+      await second;
+    } finally {
+      s.abort();
+      vi.useRealTimers();
+    }
+  });
+
   it("lets history be released once a retained background task has ended", () => {
     const { s } = session();
     const task = {
