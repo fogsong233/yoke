@@ -20,6 +20,7 @@ import {
   type PluginNodeRequest,
   type PluginScope,
 } from "agent-team-wire/protocol/plugin";
+import { webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
 import { Plugins } from "../../node/src/plugins/runtime";
 import { ExecutionNode } from "../../scripts/device-runtime";
 import { FakeHost } from "../tests/fakes";
@@ -31,6 +32,7 @@ const workspace = z.object({
   name: z.string(),
   view: workspaceView.optional(),
   portable: z.boolean().optional(),
+  agents: z.array(z.unknown()),
 });
 
 async function fixture(t: TestContext, portable = false) {
@@ -151,6 +153,7 @@ async function fixture(t: TestContext, portable = false) {
     return {
       wait,
       frames,
+      frame: () => fetch(origin + webAppFramePath, { headers }),
       cursor: () => frames.length,
       async send(
         body: Record<string, unknown>,
@@ -290,6 +293,10 @@ void test("Cloudflare relays portable plugin views, commands, confirmations and 
   const { root, label, device, connect, online } = await fixture(t, true);
   const panel = await connect(true);
   await online(panel);
+  const sandbox = await panel.frame();
+  assert.equal(sandbox.status, 200);
+  assert.equal(sandbox.headers.get("Connection-Allowlist"), "()");
+  assert.match(await sandbox.text(), /sandbox="allow-scripts"/);
   const project = z
     .object({ id: z.string(), leadWorkspaceId: z.string() })
     .parse(
@@ -346,6 +353,52 @@ void test("Cloudflare relays portable plugin views, commands, confirmations and 
   await panel.send(decision, "plugin_changed", changed);
   await shared.wait("plugin_changed", beforeApproval, changed);
   assert.equal((await read(project.leadWorkspaceId)).summary.hash, pending.hash);
+
+  const beforeStandalone = panel.cursor();
+  const standalone = { viewId: "dashboard", mode: "standalone" };
+  const { workspaceId } = z
+    .object({ workspaceId: z.string() })
+    .parse(
+      JSON.parse(
+        await control("plugin_bind_workspace", { title: "Read-only dashboard", view: standalone }),
+      ),
+    );
+  const created = await panel.wait(
+    "workspace_created",
+    beforeStandalone,
+    (f) => workspace.safeParse(f.workspace).data?.id === workspaceId,
+  );
+  assert.deepEqual(workspace.parse(created.workspace).view, standalone);
+  assert.equal(workspace.parse(created.workspace).portable, true);
+  assert.deepEqual(workspace.parse(created.workspace).agents, []);
+  assert.equal(device.lastSession, lead);
+  assert.equal((await read(workspaceId)).view?.ui.kind, "web_app");
+  const rejectedMessage = await panel.send(
+    {
+      type: "send_message",
+      workspaceId,
+      content: "/status",
+      clientId: crypto.randomUUID(),
+    },
+    "send_ack",
+  );
+  assert.equal(rejectedMessage.ok, false);
+  assert.match(JSON.stringify(rejectedMessage), /view-only workspace has no conversation agent/);
+  await panel.send(
+    { type: "archive_workspace", workspaceId },
+    "workspace_archived",
+    (f) => f.workspaceId === workspaceId,
+  );
+  await panel.send(
+    { type: "delete_workspace", workspaceId },
+    "workspace_deleted",
+    (f) => f.workspaceId === workspaceId,
+  );
+  await control("plugin_bind_workspace", {
+    workspaceId: project.leadWorkspaceId,
+    view: { viewId: "dashboard", mode: "launcher" },
+  });
+  assert.equal((await read(project.leadWorkspaceId)).view?.ui.kind, "web_app");
 
   const channel = workspace.parse(
     (

@@ -20,7 +20,12 @@ import { Server } from "../../scripts/local-center";
 
 const fixture = fileURLToPath(new URL("../../node/tests/fixtures/project-plugin", import.meta.url));
 const frame = z.looseObject({ type: z.string(), workspaceId: z.string().optional() });
-const workspace = z.object({ id: z.string(), name: z.string(), view: workspaceView.optional() });
+const workspace = z.object({
+  id: z.string(),
+  name: z.string(),
+  view: workspaceView.optional(),
+  agents: z.array(z.unknown()),
+});
 const message = z.object({ id: z.string(), content: z.string(), widget: widget.optional() });
 
 it("binds a project view, runs /status without a turn, and persists a human-approved revision and rollback", async () => {
@@ -37,10 +42,9 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
   vi.stubEnv("CENTER_PLUGIN_SERVICE", healthy);
   writeFileSync(
     manifest,
-    readFileSync(manifest, "utf8").replace(
-      "[[commands]]",
-      '[env_refs]\nHEALTH = "CENTER_PLUGIN_SERVICE"\n\n[[commands]]',
-    ),
+    readFileSync(manifest, "utf8")
+      .replace("[[commands]]", '[env_refs]\nHEALTH = "CENTER_PLUGIN_SERVICE"\n\n[[commands]]')
+      .replace('kind = "web_app"', 'kind = "web_app"\nmode = "launcher"'),
   );
   writeFileSync(
     join(root, ".agent-team", "scripts", "health.mjs"),
@@ -185,7 +189,45 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
         workspaceId: lead.id,
         view: { viewId: "cockpit", mode: "fullscreen" },
       }),
-    ).rejects.toThrow("dedicated workspace");
+    ).rejects.toThrow("only use launcher");
+    const launchBinding = { viewId: "dashboard", mode: "launcher" };
+    expect(
+      await call("plugin_bind_workspace", { workspaceId: lead.id, view: { viewId: "dashboard" } }),
+    ).toMatchObject({ view: launchBinding });
+    await expect(
+      call("plugin_bind_workspace", { title: "Invalid", view: { viewId: "dashboard" } }),
+    ).rejects.toThrow("requires a standalone view");
+    const standaloneBinding = { viewId: "cockpit", mode: "standalone" };
+    const beforeStandalone = frames.length;
+    const standaloneId = z
+      .object({ workspaceId: z.string() })
+      .parse(
+        await call("plugin_bind_workspace", { title: "Monitor", view: { viewId: "cockpit" } }),
+      ).workspaceId;
+    const standalone = workspace.parse(
+      (
+        await receive(
+          "workspace_created",
+          beforeStandalone,
+          undefined,
+          (f) => workspace.safeParse(f.workspace).data?.id === standaloneId,
+        )
+      ).workspace,
+    );
+    expect(standalone).toMatchObject({ name: "Monitor", view: standaloneBinding, agents: [] });
+    await send(
+      { type: "archive_workspace", workspaceId: standalone.id },
+      "workspace_archived",
+      standalone.id,
+    );
+    for (const content of ["Hello", "/status"]) {
+      const rejected = await send(
+        { type: "send_message", workspaceId: standalone.id, content },
+        "error",
+      );
+      expect(rejected.message).toMatch(/view-only workspace has no conversation agent/);
+    }
+    expect(server!["workspaces"].get(standalone.id)?.isArchived).toBe(true);
     await call("plugin_bind_workspace", {
       workspaceId: cockpit.id,
       view: { viewId: "cockpit", mode: "fullscreen" },
@@ -236,6 +278,41 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
     close();
     await start();
     const restored = z.array(workspace).parse((await receive("init")).workspaces);
+    expect(restored.find((w) => w.id === lead.id)?.view).toEqual(launchBinding);
+    expect(restored.find((w) => w.id === standalone.id)).toMatchObject({
+      view: standaloneBinding,
+      agents: [],
+    });
+    await send(
+      { type: "unarchive_workspace", workspaceId: standalone.id },
+      "workspace_unarchived",
+      standalone.id,
+    );
+    const pureState = pluginState.parse(
+      await send(
+        { type: "plugin_state", workspaceId: standalone.id },
+        "plugin_state",
+        standalone.id,
+      ),
+    );
+    expect(pureState.view?.ui.kind).toBe("ui");
+    const rejectedAgent = await send(
+      {
+        type: "add_agent",
+        workspaceId: standalone.id,
+        name: "Test",
+        model: "claude-opus",
+        avatar: "",
+        color: "",
+      },
+      "error",
+    );
+    expect(rejectedAgent.message).toMatch(/view-only workspace has no conversation agent/);
+    await send(
+      { type: "delete_workspace", workspaceId: standalone.id },
+      "workspace_deleted",
+      standalone.id,
+    );
     expect(restored.find((w) => w.id === cockpit.id)?.view).toEqual({
       viewId: "cockpit",
       mode: "fullscreen",

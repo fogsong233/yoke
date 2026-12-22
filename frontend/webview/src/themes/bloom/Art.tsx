@@ -1,4 +1,7 @@
 const shapes = {
+  view_quilt: (
+    <path d="M3 4h18v16H3zM3 9h18M12 9v11" fill="none" stroke="currentColor" strokeWidth="2" />
+  ),
   alarm: (
     <g fill="currentColor">
       <circle cx="12" cy="13" r="9" opacity=".18" />
@@ -329,7 +332,9 @@ export function bloomPanelIcon(id: string) {
             ? "changes"
             : id === "files"
               ? "folder_open"
-              : "view_kanban"
+              : id === "view"
+                ? "view_quilt"
+                : "view_kanban"
       }
     />
   );

@@ -14,12 +14,14 @@ export function StageHeader({
   tasksOpen,
   onToggleTasks,
   pluginTools,
+  onOpenView,
   ...props
 }: ThemeProps & {
   tabs: EditorTabsModel;
   tasksOpen: boolean;
   onToggleTasks: () => void;
   pluginTools?: React.ReactNode;
+  onOpenView?: () => void;
 }) {
   const { controllers, nav, server } = props;
   const { session, inspector, tree, notify } = controllers;
@@ -46,6 +48,46 @@ export function StageHeader({
           {ws && (
             <div className="wb-editor-actions">
               {pluginTools}
+              {onOpenView && project && (
+                <nav className="wb-view-tools" aria-label="Workspace tools">
+                  <button
+                    type="button"
+                    className="wb-head-action"
+                    aria-label="Board"
+                    title="Board"
+                    onClick={() => tabs.openBoard(project.id)}
+                  >
+                    <WbIcon name="board" size={15} />
+                  </button>
+                  {(["files", "changes"] as const).map((panel) => (
+                    <button
+                      type="button"
+                      key={panel}
+                      className="wb-head-action"
+                      aria-label={panel === "files" ? "Files" : "Changes"}
+                      title={panel === "files" ? "Files" : "Changes"}
+                      aria-pressed={!tasksOpen && inspector.openPanel === panel}
+                      onClick={() => {
+                        if (tasksOpen) {
+                          inspector.selectPanel(panel);
+                          onToggleTasks();
+                        } else inspector.togglePanel(panel);
+                      }}
+                    >
+                      <WbIcon name={panel} size={15} />
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="wb-head-action"
+                    aria-label="Open view"
+                    title="Open view"
+                    onClick={onOpenView}
+                  >
+                    <WbIcon name="view" size={15} />
+                  </button>
+                </nav>
+              )}
               {git?.branch && (
                 <button
                   type="button"

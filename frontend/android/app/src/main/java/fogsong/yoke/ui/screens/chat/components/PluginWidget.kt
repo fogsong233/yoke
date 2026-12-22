@@ -180,20 +180,16 @@ internal fun PluginTriggers(state: PluginWorkspaceState, online: Boolean, send: 
 @Composable
 internal fun PluginApprovals(state: PluginWorkspaceState, online: Boolean, send: (JSONObject) -> Boolean) {
     val bloom = LocalBloomColors.current
-    for ((index, approval) in state.approvals.withIndex()) {
-        val pending = approval.optString("state") == "pending"
-        if (index != 0 && !pending) continue
-        key(approval.optString("id"), pending) {
-            var open by remember { mutableStateOf(pending) }
+    for (approval in state.approvals) {
+        if (approval.optString("state") != "pending") continue
+        key(approval.optString("id")) {
+            var open by remember { mutableStateOf(true) }
             Surface(
                 shape = BloomShape(15.dp), color = bloom.soft,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    PluginButton(
-                        if (pending) UiText.plugin_approval else UiText.plugin_change + " · " + approval.optString("state"),
-                        selected = open,
-                    ) { open = !open }
+                    PluginButton(UiText.plugin_approval, selected = open) { open = !open }
                     if (open) {
                         Column(Modifier.heightIn(max = 185.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -220,7 +216,7 @@ internal fun PluginApprovals(state: PluginWorkspaceState, online: Boolean, send:
                                 }
                             }
                         }
-                        if (pending) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             for ((decision, label) in listOf("reject" to UiText.plugin_reject, "approve" to UiText.plugin_approve)) {
                                 PluginButton(label, enabled = online, selected = decision == "approve") {
                                     send(JSONObject().put("type", "plugin_decide").put("workspaceId", state.workspaceId)

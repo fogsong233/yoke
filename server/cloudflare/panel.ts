@@ -486,6 +486,7 @@ export class Panel {
   private async submit(socket: WorkerSocket, m: z.infer<typeof message>) {
     const w = this.workspaces.get(m.workspaceId ?? "");
     if (!w) throw Error("Unknown workspace");
+    w.assertConversation();
     const content = z.string().parse(m.content);
     if (m.images?.length && !this.uploads) throw Error("Attachments unavailable");
     const images = this.uploads?.resolve(m.images);
@@ -502,6 +503,7 @@ export class Panel {
     )
       return;
     const run = async (beforePublish?: (message: Message) => void) => {
+      w.assertConversation();
       this.projects.restore(w);
       await w.sendMessage(content, m.target, images, m.quote, beforePublish, m.delivery);
     };

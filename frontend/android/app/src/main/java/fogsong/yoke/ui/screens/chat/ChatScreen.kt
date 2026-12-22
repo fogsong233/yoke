@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.SharedTransitionLayout
@@ -201,8 +204,14 @@ internal fun ChatScreen(
     var initialAgent by remember(workspace?.id) { mutableStateOf<String?>(null) }
     val showSentView = overlay.showSentOverlay
     val pluginState = state.pluginStates[workspace?.id]
-    var showPluginChat by remember(workspace?.id, workspace?.view) { mutableStateOf(false) }
-    val viewMode = workspace?.view?.mode.takeUnless { showPluginChat || highlightTarget != null }
+    val bindingMode = workspace?.view?.mode
+    var showPluginChat by remember(workspace?.id, workspace?.view) { mutableStateOf(bindingMode == "launcher") }
+    val standalone = bindingMode == "standalone"
+    val viewMode = bindingMode.takeUnless { !standalone && (showPluginChat || highlightTarget != null) }
+    val launcherOpen = viewMode == "launcher"
+    val fullPage = standalone || launcherOpen
+    val showConversation = !fullPage && viewMode != "fullscreen"
+    BackHandler(enabled = launcherOpen) { showPluginChat = true }
     LaunchedEffect(workspace?.id, workspace?.view, state.projectPlugins, state.connected, state.initCount) {
         val w = workspace ?: return@LaunchedEffect
         if (!state.projectPlugins || !state.connected || w.projectLink == null || w.task) return@LaunchedEffect
@@ -264,7 +273,7 @@ internal fun ChatScreen(
         }
     }
 
-    val drawerGesturesBlocked = showSentView || showAgentsSheet || actionTarget != null ||
+    val drawerGesturesBlocked = launcherOpen || showSentView || showAgentsSheet || actionTarget != null ||
         showUpgradeSheet || (showSearchSheet && workspace?.task == true)
     val notifyDrawer by androidx.compose.runtime.rememberUpdatedState(onDrawerGesturesBlocked)
     DisposableEffect(drawerGesturesBlocked) {
@@ -436,25 +445,28 @@ internal fun ChatScreen(
                     onViewMode = { showPluginChat = it },
                 )
 
-                if (pluginState != null) {
+                if (pluginState != null && !fullPage) {
+                    val online = state.connected && (host?.connected != false)
                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-                        PluginProbes(pluginState, state.connected && (host?.connected != false), onPluginRequest)
+                        PluginProbes(pluginState, online, onPluginRequest)
                     }
-                    PluginApprovals(pluginState, state.connected && (host?.connected != false), onPluginRequest)
-                    PluginTriggers(pluginState, state.connected && (host?.connected != false), onPluginRequest)
+                    if (workspace?.projectLink?.role == "lead") {
+                        PluginApprovals(pluginState, online, onPluginRequest)
+                        PluginTriggers(pluginState, online, onPluginRequest)
+                    }
                 }
                 if (workspace != null && viewMode != null) {
                     val widget = pluginState?.view
                     val pluginOnline = state.connected && (host?.connected != false) && !workspace.isArchived
                     Surface(
-                        color = bloom.pane, shape = BloomShape(18.dp),
+                        color = bloom.pane, shape = BloomShape(if (fullPage) 0.dp else 18.dp),
                         modifier = Modifier.fillMaxWidth().weight(if (viewMode == "split") .75f else 1f),
                     ) {
-                        if (widget?.webApp != null) key(widget.id) {
+                        if (widget?.webApp != null) key(workspace.id, widget.id, widget.hash) {
                             PluginWebView(
                                 widget, workspace.id, pluginState.webAssets, pluginState.actionReply,
                                 pluginOnline, onPluginRequest,
-                                sendChat = { text, explicit ->
+                                sendChat = if (standalone) null else { text, explicit ->
                                     if (explicit) onSendMessage(workspace, text, emptyList(), null, null)
                                     else {
                                         onDraftChange(listOf(latestDraft.trimEnd(), text).filter { it.isNotEmpty() }.joinToString("\n\n"))
@@ -470,22 +482,25 @@ internal fun ChatScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (widget == null) Text(if (pluginState == null) UiText.plugin_loading else UiText.plugin_unavailable)
-                            else PluginWidget(widget, workspace.id, pluginOnline, onPluginRequest) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    for (entry in allMessages.filter { it.kind != "system" && it.content.isNotBlank() }.takeLast(5)) {
-                                        val author = workspace.agents.firstOrNull { it.id == entry.agentId }?.name
-                                        Text(listOfNotNull(author, entry.content.take(500)).joinToString(" · "),
-                                            style = MaterialTheme.typography.bodySmall)
+                            else key(workspace.id, widget.id, widget.hash) {
+                                val chat: @Composable () -> Unit = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        for (entry in allMessages.filter { it.kind != "system" && it.content.isNotBlank() }.takeLast(5)) {
+                                            val author = workspace.agents.firstOrNull { it.id == entry.agentId }?.name
+                                            Text(listOfNotNull(author, entry.content.take(500)).joinToString(" · "),
+                                                style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        PluginButton(UiText.plugin_chat) { showPluginChat = true }
                                     }
-                                    PluginButton(UiText.plugin_chat) { showPluginChat = true }
                                 }
+                                PluginWidget(widget, workspace.id, pluginOnline, onPluginRequest, if (standalone) null else chat)
                             }
                         }
                     }
                 }
 
                 // Archived workspace banner (`WorkspaceUI.tsx:1196`)
-                if (workspace?.isArchived == true) {
+                if (!fullPage && workspace?.isArchived == true) {
                     Surface(
                         shape = BloomShape(16.dp),
                         color = bloom.soft,
@@ -528,7 +543,7 @@ internal fun ChatScreen(
                         onNewProject = onNewProject,
                         onOpenDrawer = onOpenDrawer,
                     )
-                } else if (viewMode != "fullscreen") {
+                } else if (showConversation) {
                     val listBottom = composerHeight + 10.dp
                     Surface(
                         shape = BloomShape(topStart = 28.dp, topEnd = 28.dp),
@@ -872,7 +887,7 @@ internal fun ChatScreen(
             }
 
             // Shared message transition to "任意门" Sent View (`SentMessages.tsx` + `landing.ts`)
-            if (showSentView && workspace != null) {
+            if (showSentView && workspace != null && !fullPage) {
                 SentMessagesView(
                     workspaceName = workspace.name,
                     memberName = filteredAgent?.name,
@@ -946,7 +961,7 @@ internal fun ChatScreen(
         )
     }
 
-    if (showAgentsSheet && workspace != null) {
+    if (showAgentsSheet && workspace != null && !fullPage) {
         ManageAgentsSheet(
             workspace = workspace,
             state = state,
@@ -1010,6 +1025,8 @@ private fun BloomChatHeader(
     onViewMode: (Boolean) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
+    val launcherOpen = viewMode == "launcher"
+    val fullPage = launcherOpen || viewMode == "standalone"
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1025,14 +1042,15 @@ private fun BloomChatHeader(
         ) {
             val menuInteraction = remember { MutableInteractionSource() }
             Surface(
-                onClick = onOpenDrawer,
+                onClick = if (launcherOpen) ({ onViewMode(true) }) else onOpenDrawer,
                 interactionSource = menuInteraction,
                 shape = CircleShape,
                 color = bloom.bg,
-                modifier = Modifier.size(40.dp).bloomPressScale(menuInteraction, 0.90f),
+                modifier = Modifier.size(40.dp).bloomPressScale(menuInteraction, 0.90f)
+                    .semantics { contentDescription = if (launcherOpen) UiText.plugin_back_to_chat else UiText.plugin_open_workspaces },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    BloomArtIcon("menu", size = 25.dp, tint = bloom.ink)
+                    BloomArtIcon(if (launcherOpen) "back" else "menu", size = 25.dp, tint = bloom.ink)
                 }
             }
 
@@ -1052,7 +1070,7 @@ private fun BloomChatHeader(
                 )
             }
 
-            if (workspace?.view != null) {
+            if (workspace?.view?.mode == "fullscreen" || workspace?.view?.mode == "split") {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     PluginButton(UiText.plugin_view, selected = viewMode != null) { onViewMode(false) }
                     PluginButton(UiText.plugin_chat, selected = viewMode == null) { onViewMode(true) }
@@ -1102,6 +1120,14 @@ private fun BloomChatHeader(
                                     BloomArtIcon("changes", size = 20.dp, tint = bloom.strong)
                                 }
                             }
+                            if (workspace.view?.mode == "launcher") {
+                                IconButton(
+                                    onClick = { onViewMode(false) },
+                                    modifier = Modifier.size(34.dp).semantics { contentDescription = UiText.plugin_open_view },
+                                ) {
+                                    BloomArtIcon("view_quilt", size = 20.dp, tint = bloom.strong)
+                                }
+                            }
                         }
                     }
                 }
@@ -1109,7 +1135,7 @@ private fun BloomChatHeader(
         }
 
         // Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` | `GitBar`) + `Upgrade` + `Archive`
-        if (workspace != null && viewMode != "fullscreen") {
+        if (workspace != null && !fullPage && viewMode != "fullscreen") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

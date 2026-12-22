@@ -1,4 +1,9 @@
-import { pluginTools, isPluginTool, roleInquiry } from "agent-team-wire/protocol/plugin";
+import {
+  pluginTools,
+  isPluginTool,
+  roleInquiry,
+  type WorkspaceView,
+} from "agent-team-wire/protocol/plugin";
 import type { ProjectPlugins } from "./plugins";
 import { restrictedProjectTools } from "./task-tools";
 import { taskConfig, taskName, taskRequest, type TaskModel } from "agent-team-wire/protocol/task";
@@ -107,7 +112,13 @@ export interface ProjectHost {
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
   createTask?(name: string, hostId: string, selection: TaskModel, link?: ProjectLink): Workspace;
-  createWorkspace(name: string, cwd: string, link: ProjectLink, hostId?: string): Workspace;
+  createWorkspace(
+    name: string,
+    cwd: string,
+    link: ProjectLink,
+    hostId?: string,
+    view?: WorkspaceView,
+  ): Workspace;
   remote?(
     id?: string,
   ): (Pick<RemoteDevice, "request" | "connected"> & { readonly libraryId?: string }) | undefined;
@@ -906,7 +917,16 @@ export class ProjectManager {
           description,
           shape,
           subagentRefusal: "Only the Project Lead can manage plugins.",
-          handler: (args) => plugins.control(project, workspace, name, args, checkToolAccess),
+          handler: (args) =>
+            plugins.control(project, workspace, name, args, checkToolAccess, (title, view) =>
+              this.host.createWorkspace(
+                title,
+                project.root,
+                { projectId: project.id, role: "worker", unreported: true },
+                project.hostId ?? "local",
+                view,
+              ),
+            ),
         });
       }
     }

@@ -9,9 +9,10 @@ const list = <T extends z.ZodType>(item: T) => z.array(item).max(128);
 const keyed = <T extends z.ZodType>(item: T) => z.record(name, item);
 const jsonObject = z.record(key, z.json());
 export const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+export const workspaceViewMode = z.enum(["fullscreen", "split", "launcher", "standalone"]);
 export const workspaceView = z.strictObject({
   viewId: name,
-  mode: z.enum(["fullscreen", "split"]),
+  mode: workspaceViewMode,
 });
 export type WorkspaceView = z.infer<typeof workspaceView>;
 
@@ -231,6 +232,7 @@ const nativeView = z
     id: name,
     title: label,
     kind: z.literal("ui").optional(),
+    mode: workspaceViewMode.optional(),
     ui: pluginUi.optional(),
     widget: asset.optional(),
     run: script.optional(),
@@ -245,6 +247,7 @@ const view = z.discriminatedUnion("kind", [
     kind: z.literal("web_app"),
     id: name,
     title: label,
+    mode: workspaceViewMode.optional(),
     entry: webAppEntry,
     actions: list(name).optional(),
   }),
@@ -411,7 +414,14 @@ export const pluginDetails = z.object({
   version: pluginManifest.shape.version,
   hideAgentCommands: z.boolean().optional(),
   commands: list(z.object({ id: name, description: label.optional(), silentToAgent: z.boolean() })),
-  views: list(z.object({ id: name, title: label, kind: z.enum(["ui", "web_app"]).optional() })),
+  views: list(
+    z.object({
+      id: name,
+      title: label,
+      kind: z.enum(["ui", "web_app"]).optional(),
+      mode: workspaceViewMode.optional(),
+    }),
+  ),
   probes: list(probeStatus),
   triggers: list(name).optional(),
   triggerStates: list(triggerStatus).optional(),
@@ -657,8 +667,13 @@ export const pluginTools = {
     shape: empty,
   },
   plugin_bind_workspace: {
-    description: "Bind or clear an approved view on a workspace in this project.",
-    shape: { workspaceId: key, view: workspaceView.nullable() },
+    description:
+      "Bind an approved view to workspaceId, or clear it with view: null. To create a workspace with no agents, provide title and a standalone view instead of workspaceId.",
+    shape: {
+      workspaceId: key.optional(),
+      title: label.trim().min(1).optional(),
+      view: workspaceView.partial({ mode: true }).nullable(),
+    },
   },
 } as const;
 export type PluginTool = keyof typeof pluginTools;

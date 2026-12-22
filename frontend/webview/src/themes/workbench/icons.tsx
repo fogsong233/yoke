@@ -34,6 +34,7 @@ const icons: Record<string, ReactNode> = {
   ),
   files: <path d="M3.5 2.5h5.2l3.3 3.3v7.7h-8.5zM8.7 2.5v3.3H12" />,
   changes: <path d="M8 2.8v5.4M5.3 5.5h5.4M5.3 12.2h5.4" />,
+  view: <path d="M2.5 3h11v10h-11zM2.5 6.5h11M8 6.5V13" />,
   tasks: (
     <>
       <path d="M3 4.5h10M3 8h7M3 11.5h5" />

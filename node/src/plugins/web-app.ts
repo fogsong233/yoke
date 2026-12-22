@@ -42,6 +42,17 @@ export function validateWebApp(pkg: Package, view: WebApp) {
       throw Error("Web app references must use approved local assets: " + from);
     }
   };
+  const css = (body: string, from: string) => {
+    const rules = body.replace(/\/\*[\s\S]*?\*\//g, "");
+    if (/@import\b/i.test(rules))
+      throw Error("Web apps load local CSS with stylesheet links: " + from);
+    for (const [, quoted, single, bare] of rules.matchAll(
+      /url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]+))\s*\)/gi,
+    )) {
+      const url = quoted ?? single ?? bare;
+      if (url && !url.startsWith("#")) local(from, url);
+    }
+  };
   const visit = (node: DefaultTreeAdapterTypes.Node, from: string) => {
     if ("tagName" in node) {
       const attrs = new Map(node.attrs.map(({ name, value }) => [name, value]));
@@ -53,19 +64,35 @@ export function validateWebApp(pkg: Package, view: WebApp) {
           throw Error("Web app link elements must point to a local stylesheet: " + from);
         local(from, href, "text/css");
       }
-      if (node.tagName === "img" && src !== undefined) local(from, src);
-      if (attrs.has("srcset") || node.attrs.some(({ name }) => name.startsWith("on"))) {
+      if (
+        attrs.has("srcset") ||
+        attrs.has("ping") ||
+        attrs.has("srcdoc") ||
+        node.attrs.some(({ name }) => name.startsWith("on"))
+      ) {
         throw Error("Web apps use local image sources and script event listeners: " + from);
       }
+      if (node.tagName === "base" || (node.tagName === "meta" && attrs.has("http-equiv")))
+        throw Error("Web apps cannot change document policy or navigation: " + from);
+      for (const { name, value } of node.attrs) {
+        if (
+          ["src", "poster", "background", "data", "action", "formaction", "cite"].includes(name) &&
+          value
+        )
+          local(from, value);
+        if (name === "href" && value && !value.startsWith("#")) local(from, value);
+        if (name === "style" || /url\(/i.test(value)) css(value, from);
+      }
+      if (node.tagName === "style")
+        for (const child of node.childNodes) if ("value" in child) css(child.value, from);
+      if ("content" in node) visit(node.content, from);
     }
     if ("childNodes" in node) for (const child of node.childNodes) visit(child, from);
   };
   for (const file of Object.keys(assets)) {
-    if (webAssetType(file) === "text/html") visit(parse(read(file)), file);
-    if (webAssetType(file) === "text/css") {
-      for (const match of read(file).matchAll(/url\(\s*["']?([^\s"')]+)["']?\s*\)/gi))
-        local(file, match[1]);
-    }
+    const type = webAssetType(file);
+    if (type === "text/html" || type === "image/svg+xml") visit(parse(read(file)), file);
+    if (type === "text/css") css(read(file), file);
   }
   const ids = view.actions ?? [];
   if (

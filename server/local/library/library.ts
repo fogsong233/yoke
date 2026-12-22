@@ -169,6 +169,7 @@ export class Library extends LocalWorkspaces {
   private async submitLibraryMessage(msg: Record<string, unknown>) {
     const w = this.workspaces.get(msg.workspaceId as string);
     if (!w) throw Error("Unknown workspace");
+    w.assertConversation();
     const content = msg.content;
     const target = msg.target as string | undefined;
     const quote = msg.quote as Parameters<Workspace["sendMessage"]>[3];
@@ -205,6 +206,7 @@ export class Library extends LocalWorkspaces {
         ...(delivery === "queue" ? { delivery } : {}),
       },
       async (publishing) => {
+        w.assertConversation();
         if (!this.unarchiveWorkspace(w)) throw Error("Could not load workspace");
         await w.sendMessage(
           content,

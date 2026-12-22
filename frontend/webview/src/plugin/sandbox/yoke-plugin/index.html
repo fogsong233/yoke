@@ -4,13 +4,14 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; connect-src 'none'; script-src 'nonce-yoke-runtime'; worker-src blob:; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; form-action 'none'; base-uri 'none'"
+      content="default-src 'none'; connect-src 'none'; script-src 'nonce-YOKE_NONCE'; worker-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; media-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; require-trusted-types-for 'script'; trusted-types yoke-runtime default"
     />
+    <meta http-equiv="x-dns-prefetch-control" content="off" />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
   </head>
   <body>
-    <script nonce="yoke-runtime">
+    <script nonce="YOKE_NONCE">
       /* YOKE_RUNTIME */
     </script>
   </body>

@@ -1,21 +1,11 @@
 (() => {
   "use strict";
 
-  const htmlTags = new Set(
-    "a article aside b blockquote br button caption code dd details div dl dt em fieldset figure figcaption footer form h1 h2 h3 h4 h5 h6 header hr i img input label legend li main meter nav ol optgroup option p pre progress section select small span strong sub summary sup table tbody td textarea tfoot th thead tr u ul".split(
-      " ",
-    ),
-  );
-  const svgTags = new Set("svg g circle ellipse line path polygon polyline rect text".split(" "));
-  const attrs = new Set(
-    "id class style title role hidden tabindex dir lang alt width height name value placeholder checked disabled readonly multiple min max step minlength maxlength rows cols for selected open colspan rowspan scope viewbox fill stroke stroke-width opacity transform d points x x1 x2 y y1 y2 cx cy rx ry r text-anchor".split(
-      " ",
-    ),
-  );
-  const inputTypes = new Set(
-    "button checkbox color date number radio range search text".split(" "),
-  );
-  const events = new Set("click input change submit keydown keyup".split(" "));
+  const bootstrap = document.currentScript;
+  const nonce = bootstrap.nonce;
+  bootstrap.remove();
+  const stringify = JSON.stringify;
+  const parse = JSON.parse;
   const imageTypes = {
     svg: "image/svg+xml",
     png: "image/png",
@@ -30,31 +20,123 @@
     ttf: "font/ttf",
   };
 
-  // This function runs in a dedicated blob Worker. Its inherited CSP denies connections.
-  // The Worker owns app code and data. Only this document owns real DOM elements.
-  function guest(initial) {
-    const send = postMessage.bind(globalThis);
+  function protectDocument() {
+    // Chromium can open connections for resource hints outside the CSP fetch checks.
+    // The entry's approved styles and scripts are materialized before guest code runs.
+    const tags = "applet|base|embed|fencedframe|frame|iframe|link|meta|object|portal|script";
+    const reservedTag = RegExp.prototype.exec.bind(
+      new RegExp("^(?:[^:]*:)?(?:" + tags + ")$", "i"),
+    );
+    const reservedMarkup = RegExp.prototype.exec.bind(
+      new RegExp("<(?:[^\\s<>/]+:)?(?:" + tags + ")(?=[\\s/>])", "i"),
+    );
+    const toString = String;
+    const markup = (source) => {
+      const body = toString(source);
+      if (reservedMarkup(body)) throw TypeError("Declare web app resources in the approved entry");
+      return body;
+    };
+    const tag = (name) => {
+      if (name === null) return name;
+      const element = toString(name);
+      if (reservedTag(element)) throw TypeError("Declare web app resources in the approved entry");
+      return element;
+    };
+    const apply = Reflect.apply;
+    function guard(target, name, check, index = 0) {
+      const original = target[name];
+      if (typeof original !== "function") return;
+      Object.defineProperty(target, name, {
+        configurable: false,
+        writable: false,
+        value: function (...args) {
+          if (index < args.length) args[index] = check(args[index]);
+          return apply(original, this, args);
+        },
+      });
+    }
+    // Trusted Types covers HTML parsing sinks. These factories and sanitized
+    // HTML APIs can create elements without invoking the default policy.
+    trustedTypes.createPolicy("default", { createHTML: markup });
+    guard(Document.prototype, "createElement", tag);
+    guard(Document.prototype, "createElementNS", tag, 1);
+    guard(DOMImplementation.prototype, "createDocument", tag, 1);
+    guard(Document, "parseHTML", markup);
+    guard(Element.prototype, "setHTML", markup);
+    guard(ShadowRoot.prototype, "setHTML", markup);
+    for (const name of ["open", "write", "writeln"])
+      Object.defineProperty(Document.prototype, name, {
+        configurable: false,
+        writable: false,
+        value: undefined,
+      });
+  }
+
+  function start(port, { bundle, patch, theme }) {
+    const template = document.createElement("template");
+    if (!window.trustedTypes) {
+      document.body.append("Update your browser or WebView to open this web app.");
+      port.close();
+      return;
+    }
+    const trusted = trustedTypes.createPolicy("yoke-runtime", {
+      createHTML: (source) => source,
+      createScript: (source) => source,
+    });
+    const post = port.postMessage.bind(port);
+    const close = port.close.bind(port);
+    const assets = bundle.assets;
+    const root = "https://widget.invalid/";
+    const entry = new URL(bundle.entry, root);
+    const localPath = (file, base = entry) => {
+      if (
+        typeof file !== "string" ||
+        file.length > 260 ||
+        /^(?:[a-z][a-z\d+.-]*:|[/\\]{2})/i.test(file.trim())
+      )
+        return;
+      const url = new URL(file, base);
+      const path = url.pathname.slice(1);
+      if (url.origin === entry.origin && Object.hasOwn(assets, path)) return path;
+    };
+    const decode = atob.bind(window);
+    const bytes = (path) => Uint8Array.from(decode(assets[path]), (char) => char.charCodeAt(0));
+    const decoder = new TextDecoder();
+    const read = (path) => decoder.decode(bytes(path));
+    const dataUrl = (file, base) => {
+      if (file.startsWith("#")) return file;
+      const path = localPath(file, base);
+      const extension = path?.split(".").pop().toLowerCase();
+      return extension && Object.hasOwn(imageTypes, extension)
+        ? "data:" + imageTypes[extension] + ";base64," + assets[path]
+        : "";
+    };
+    const css = (body, base) =>
+      body.replace(/url\(\s*["']?([^\s"')]+)["']?\s*\)/gi, (_, url) => {
+        try {
+          return 'url("' + dataUrl(url, base) + '")';
+        } catch {
+          return 'url("")';
+        }
+      });
+
     const pending = new Map();
     const patches = new Set();
     const themes = new Set();
-    const listeners = new Map();
-    const values = new Map(Object.entries(initial.values));
-    let snapshot = initial.patch;
-    let theme = initial.theme;
     let next = 0;
-    let nextElement = 0;
-
     const rpc = (method, args) =>
       new Promise((resolve, reject) => {
         if (pending.size >= 16) return reject(Error("Too many pending requests"));
         const id = ++next;
+        const message = stringify({ type: "rpc", id, method, args });
+        if (message.length > 140_000) return reject(Error("Request is too large"));
         const timer = setTimeout(() => {
           pending.delete(id);
           reject(Error("Host request timed out"));
         }, 90_000);
         pending.set(id, { resolve, reject, timer });
         try {
-          send({ type: "rpc", id, method, args });
+          post(message);
         } catch (error) {
           clearTimeout(timer);
           pending.delete(id);
@@ -70,7 +152,7 @@
     const api = Object.freeze({
       call: (action, payload) => rpc("call", [action, payload]),
       sendChat: (text, opts) => rpc("sendChat", [text, opts]),
-      onPatch: (fn) => subscribe(patches, fn, snapshot),
+      onPatch: (fn) => subscribe(patches, fn, patch),
       theme: Object.freeze({
         get mode() {
           return theme.mode;
@@ -81,379 +163,189 @@
         subscribe: (fn) => subscribe(themes, fn, theme),
       }),
     });
-    Object.defineProperties(globalThis, {
-      window: { value: globalThis },
+
+    const LocalResponse = Response;
+    Object.defineProperties(window, {
       yoke: { value: api },
       arteam: { value: api },
-    });
-
-    const dom = (op, target, ...args) => send({ type: "dom", op, target, args });
-    const references = new WeakMap();
-    function element(target) {
-      const read = (key) => (values.get(target) ?? {})[key];
-      const write = (key, value) => {
-        values.set(target, { ...values.get(target), [key]: value });
-        dom("set", target, key, value);
-      };
-      const ref = {
-        get textContent() {
-          return read("textContent") ?? "";
-        },
-        set textContent(value) {
-          write("textContent", String(value));
-        },
-        get value() {
-          return read("value") ?? "";
-        },
-        set value(value) {
-          write("value", String(value));
-        },
-        get checked() {
-          return read("checked") === true;
-        },
-        set checked(value) {
-          write("checked", Boolean(value));
-        },
-        set className(value) {
-          write("className", String(value));
-        },
-        set hidden(value) {
-          write("hidden", Boolean(value));
-        },
-        append(...children) {
-          for (const child of children)
-            dom("append", target, references.get(child) ?? null, String(child));
-        },
-        appendChild(child) {
-          this.append(child);
-          return child;
-        },
-        remove() {
-          dom("remove", target);
-        },
-        setAttribute(key, value) {
-          dom("attr", target, String(key), String(value));
-        },
-        addEventListener(event, fn) {
-          if (typeof fn !== "function") throw TypeError("Expected an event listener");
-          const key = JSON.stringify([target, event]);
-          if (!listeners.has(key)) {
-            listeners.set(key, new Set());
-            dom("listen", target, event, key);
-          }
-          listeners.get(key).add(fn);
-        },
-        removeEventListener(event, fn) {
-          listeners.get(JSON.stringify([target, event]))?.delete(fn);
-        },
-      };
-      references.set(ref, target);
-      return ref;
-    }
-    const create = (tag) => {
-      const target = ++nextElement;
-      dom("create", target, tag);
-      return element(target);
-    };
-    Object.defineProperty(globalThis, "document", {
-      value: Object.freeze({
-        getElementById: (id) => element("#" + id),
-        querySelector: element,
-        createElement: create,
-        createElementNS: (_namespace, tag) => create(tag),
-        get body() {
-          return element("body");
-        },
-      }),
-    });
-
-    // Use the ordinary Response API for files in this snapshot without invoking browser fetch.
-    const assetBase = "https://widget.invalid/";
-    const assetRoot = new URL(initial.entry, assetBase);
-    Object.defineProperty(globalThis, "fetch", {
-      value: async (file) => {
-        if (typeof file !== "string") throw TypeError("Expected a local path");
-        const url = new URL(file, assetRoot);
-        const path = url.pathname.slice(1);
-        if (url.origin !== assetRoot.origin || !Object.hasOwn(initial.assets, path))
-          throw Error("Asset is outside this web app");
-        const bytes = Uint8Array.from(atob(initial.assets[path]), (char) => char.charCodeAt(0));
-        return new Response(bytes);
+      fetch: {
+        configurable: false,
+        writable: false,
+        value: Object.freeze(async (file) => {
+          const path = localPath(file);
+          if (!path) throw Error("Asset is outside this web app");
+          return new LocalResponse(bytes(path));
+        }),
       },
     });
-    for (const name of ["Worker", "SharedWorker"])
-      Object.defineProperty(globalThis, name, { value: undefined });
+    // CSP governs resource loading. WebRTC does not use the resource loader.
+    for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection"])
+      Object.defineProperty(window, name, {
+        configurable: false,
+        writable: false,
+        value: undefined,
+      });
 
-    addEventListener("message", ({ data }) => {
-      switch (data.type) {
+    const applyTheme = (value) => {
+      theme = Object.freeze({ mode: value.mode, tokens: Object.freeze(value.tokens) });
+      const { style, dataset } = document.documentElement;
+      dataset.theme = theme.mode;
+      style.colorScheme = theme.mode;
+      for (const [key, token] of Object.entries(theme.tokens))
+        style.setProperty("--yoke-" + key, token);
+    };
+    const publish = (listeners, value) => {
+      for (const fn of [...listeners]) {
+        try {
+          fn(value);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+    };
+    applyTheme(theme);
+    port.onmessage = ({ data }) => {
+      const message = parse(data);
+      switch (message.type) {
         case "reply": {
-          const request = pending.get(data.id);
+          const request = pending.get(message.id);
           if (!request) return;
-          pending.delete(data.id);
+          pending.delete(message.id);
           clearTimeout(request.timer);
-          if (data.error) request.reject(Error(data.error));
-          else request.resolve(data.value);
+          if (message.error) request.reject(Error(message.error));
+          else request.resolve(message.value);
           break;
         }
         case "patch":
-          snapshot = data.value;
-          for (const fn of [...patches]) fn(snapshot);
+          patch = message.value;
+          publish(patches, patch);
           break;
         case "theme":
-          theme = data.value;
-          for (const fn of [...themes]) fn(theme);
-          break;
-        case "event":
-          values.set(data.target, data.values);
-          for (const fn of listeners.get(data.key) ?? []) {
-            const currentTarget = element(data.target);
-            fn({ ...data.event, currentTarget, target: currentTarget });
-          }
+          applyTheme(message.value);
+          publish(themes, theme);
           break;
       }
-    });
-  }
-
-  function start(port, { bundle, patch, theme }) {
-    const root = "https://widget.invalid/";
-    const entry = new URL(bundle.entry, root);
-    const load = (asset) => {
-      if (typeof asset !== "string" || asset.length > 260) return;
-      const url = new URL(asset, entry);
-      const path = url.pathname.slice(1);
-      if (url.origin === entry.origin && Object.hasOwn(bundle.assets, path)) return path;
     };
-    const read = (path) =>
-      new TextDecoder().decode(
-        Uint8Array.from(atob(bundle.assets[path]), (char) => char.charCodeAt(0)),
-      );
-    const image = (asset, base = entry) => {
-      const url = new URL(asset, base);
-      const path = url.origin === entry.origin ? load("/" + url.pathname.slice(1)) : undefined;
-      if (!path) return "";
-      const extension = path.split(".").pop().toLowerCase();
-      return Object.hasOwn(imageTypes, extension)
-        ? "data:" + imageTypes[extension] + ";base64," + bundle.assets[path]
-        : "";
-    };
-    const css = (body, base) =>
-      body.replace(/url\(\s*["']?([^\s"')]+)["']?\s*\)/gi, (_, url) => {
-        try {
-          return 'url("' + image(url, base) + '")';
-        } catch {
-          return 'url("")';
-        }
-      });
-    const style = (body, base) => {
-      const sheet = document.createElement("style");
-      sheet.textContent = css(body, base);
-      document.head.append(sheet);
-    };
-    const create = (tag) =>
-      htmlTags.has(tag)
-        ? document.createElement(tag)
-        : svgTags.has(tag)
-          ? document.createElementNS("http://www.w3.org/2000/svg", tag)
-          : null;
-    const attr = (node, name, value) => {
-      if (name === "src" && node.localName === "img") {
-        const url = image(value);
-        if (url) node.src = url;
-      } else if (name === "type" && node.localName === "input" && inputTypes.has(value)) {
-        node.type = value;
-      } else if (attrs.has(name) || /^(?:aria|data)-[a-z0-9_-]+$/.test(name)) {
-        node.setAttribute(
-          name === "viewbox" ? "viewBox" : name,
-          name === "style" ? css(value, entry) : value,
-        );
-      }
-    };
-    const scripts = [];
-    const template = document.createElement("template");
-    template.innerHTML = read(bundle.entry);
-    function mount(parent, source) {
-      if (source.nodeType === Node.TEXT_NODE) {
-        parent.append(source.textContent);
-        return;
-      }
-      const tag = source.localName;
-      if (tag === "style") style(source.textContent, entry);
-      if (tag === "link") {
-        const path = load(source.getAttribute("href"));
-        if (source.getAttribute("rel")?.toLowerCase() === "stylesheet" && path?.endsWith(".css"))
-          style(read(path), new URL(path, root));
-      }
-      if (tag === "script") {
-        const type = source.getAttribute("type");
-        if (type && !["text/javascript", "application/javascript"].includes(type)) return;
-        const path = load(source.getAttribute("src"));
-        if (path && /\.m?js$/i.test(path)) scripts.push(read(path));
-        else if (!source.hasAttribute("src")) scripts.push(source.textContent);
-      }
-      const node = create(tag);
-      if (!node) return;
-      for (const { name, value } of source.attributes) attr(node, name.toLowerCase(), value);
-      if (tag === "button") node.type = "button";
-      for (const child of source.childNodes) mount(node, child);
-      parent.append(node);
-    }
-    // Parsing in a template keeps the original nodes inert. Mount only freshly created elements.
-    for (const child of template.content.childNodes) mount(document.body, child);
+    addEventListener("pagehide", close, { once: true });
     document.addEventListener("submit", (event) => event.preventDefault(), true);
-    const values = (node) => ({
-      textContent: node.textContent.slice(0, 64_000),
-      value: typeof node.value === "string" ? node.value.slice(0, 64_000) : undefined,
-      checked: node.checked,
-    });
-    const initialValues = Object.fromEntries(
-      [...document.querySelectorAll("[id]")].map((node) => ["#" + node.id, values(node)]),
+    document.addEventListener(
+      "click",
+      (event) => {
+        const link = event.target.closest?.("a[href], area[href]");
+        if (!link) return;
+        event.preventDefault();
+        const href = link.getAttribute("href");
+        if (href.startsWith("#")) document.getElementById(href.slice(1))?.scrollIntoView();
+      },
+      true,
     );
-    const prelude =
-      "(" +
-      guest.toString() +
-      ")(" +
-      JSON.stringify({
-        entry: bundle.entry,
-        assets: bundle.assets,
-        values: initialValues,
-        theme,
-        patch,
-      }) +
-      ");\n";
-    const url = URL.createObjectURL(
-      new Blob([prelude, scripts.join("\n;\n")], { type: "text/javascript" }),
-    );
-    const worker = new Worker(url);
-    URL.revokeObjectURL(url);
-    const elements = new Map();
-    const lookup = (target) =>
-      Number.isSafeInteger(target)
-        ? elements.get(target)
-        : typeof target === "string" && target.length <= 260
-          ? document.querySelector(target)
-          : undefined;
-    const subscriptions = new Set();
-    let since = performance.now();
-    let count = 0;
 
-    worker.onmessage = ({ data }) => {
-      if (performance.now() - since >= 1000) {
-        since = performance.now();
-        count = 0;
-      }
-      if (++count > 6000) {
-        worker.terminate();
-        return;
-      }
-      if (!data || !Array.isArray(data.args)) return;
-      if (data.type === "rpc" && ["call", "sendChat"].includes(data.method)) {
-        try {
-          const message = JSON.stringify(data);
-          if (message.length <= 140_000) port.postMessage(message);
-          else worker.postMessage({ type: "reply", id: data.id, error: "Request is too large" });
-        } catch {
-          worker.postMessage({ type: "reply", id: data.id, error: "Expected a JSON request" });
-        }
-        return;
-      }
-      if (data.type !== "dom") return;
-      const { op, target, args } = data;
-      const [key, value] = args;
-      try {
-        if (op === "create" && Number.isSafeInteger(target) && elements.size < 3000) {
-          const node = create(key);
-          if (node) elements.set(target, node);
-          return;
-        }
-        const node = lookup(target);
-        if (!node) return;
-        if (
-          op === "attr" &&
-          typeof key === "string" &&
-          typeof value === "string" &&
-          value.length <= 64_000
-        )
-          attr(node, key.toLowerCase(), value);
-        if (op === "append") {
-          const child = elements.get(key);
-          if (child) node.append(child);
-          else if (typeof value === "string" && value.length <= 64_000) node.append(value);
-        }
-        if (op === "remove" && Number.isSafeInteger(target)) {
+    const scripts = [];
+    template.innerHTML = trusted.createHTML(read(bundle.entry));
+    function prepare(parent, execute) {
+      for (const node of [...parent.children]) {
+        const tag = node.localName;
+        if (tag === "script") {
+          const type = node.getAttribute("type")?.trim().toLowerCase();
+          const src = node.getAttribute("src");
+          const path = localPath(src);
+          if (execute && (!type || ["text/javascript", "application/javascript"].includes(type))) {
+            if (path && /\.m?js$/i.test(path)) scripts.push(read(path));
+            else if (src === null) scripts.push(node.textContent);
+          }
           node.remove();
-          elements.delete(target);
+          continue;
         }
-        if (op === "set") {
-          if (
-            ["textContent", "className", "value"].includes(key) &&
-            typeof value === "string" &&
-            value.length <= 64_000
-          )
-            node[key] = value;
-          if (["checked", "hidden"].includes(key) && typeof value === "boolean") node[key] = value;
+        if (tag === "link") {
+          const path = localPath(node.getAttribute("href"));
+          if (node.getAttribute("rel")?.toLowerCase() === "stylesheet" && path?.endsWith(".css")) {
+            const sheet = document.createElement("style");
+            sheet.media = node.media;
+            sheet.textContent = css(read(path), new URL(path, root));
+            node.replaceWith(sheet);
+          } else node.remove();
+          continue;
         }
+        // Keep navigation and document policy under the host's control.
         if (
-          op === "listen" &&
-          events.has(key) &&
-          typeof value === "string" &&
-          value.length < 500 &&
-          !subscriptions.has(value) &&
-          subscriptions.size < 1000
+          [
+            "applet",
+            "base",
+            "embed",
+            "fencedframe",
+            "frame",
+            "iframe",
+            "meta",
+            "object",
+            "portal",
+          ].includes(tag)
         ) {
-          subscriptions.add(value);
-          node.addEventListener(key, (event) => {
-            worker.postMessage({
-              type: "event",
-              key: value,
-              target,
-              values: values(node),
-              event: { type: key, key: event.key },
-            });
-          });
+          node.remove();
+          continue;
         }
-      } catch {
-        // A selector or mutation can be invalid for this view.
+        if (tag === "style") node.textContent = css(node.textContent, entry);
+        for (const attr of [...node.attributes]) {
+          const { name, localName, value } = attr;
+          if (localName === "style") attr.value = css(value, entry);
+          else if (["src", "poster", "background"].includes(localName)) {
+            const url = dataUrl(value, entry);
+            if (url) attr.value = url;
+            else node.removeAttribute(name);
+          } else if (localName === "href" && tag === "image") {
+            const url = dataUrl(value, entry);
+            if (url) attr.value = url;
+            else node.removeAttribute(name);
+          } else if (
+            (localName === "href" && !value.startsWith("#")) ||
+            localName.startsWith("on") ||
+            ["action", "formaction", "ping", "srcdoc", "srcset", "target"].includes(localName)
+          ) {
+            node.removeAttribute(name);
+          }
+        }
+        prepare(node, execute);
+        if (tag === "template" && node.content) prepare(node.content, false);
       }
-    };
-    worker.onerror = () => {
-      document.body.prepend(document.createTextNode("Web app script failed."));
-      worker.terminate();
-    };
-    const applyTheme = ({ mode, tokens }) => {
-      const style = document.documentElement.style;
-      style.colorScheme = mode;
-      for (const [key, value] of Object.entries(tokens)) style.setProperty("--yoke-" + key, value);
-    };
-    port.onmessage = ({ data }) => {
-      const message = JSON.parse(data);
-      if (message.type === "theme") applyTheme(message.value);
-      worker.postMessage(message);
-    };
-    applyTheme(theme);
+    }
+    // The template keeps the entry inert while local resources are materialized.
+    prepare(template.content, true);
+    document.body.append(template.content);
+    // Capture the DOM operations before handing control to approved scripts.
+    const append = document.body.append.bind(document.body);
+    const create = document.createElement.bind(document);
+    protectDocument();
     addEventListener(
-      "pagehide",
-      () => {
-        port.close();
-        worker.terminate();
+      "error",
+      (event) => {
+        if (event instanceof ErrorEvent) append("Web app script failed.");
       },
       { once: true },
     );
+    for (const source of scripts) {
+      const script = create("script");
+      script.nonce = nonce;
+      script.text = trusted.createScript(source);
+      append(script);
+      script.remove();
+    }
   }
 
   function connect(event) {
     if (event.data !== "yoke-web-app" || event.ports.length !== 1) return;
+    // The enclosing Web frame forwards the host port once.
+    // Android posts it to the top-level in-memory WebView document.
     if (parent !== window && event.source !== parent) return;
     removeEventListener("message", connect);
     const port = event.ports[0];
     port.onmessage = ({ data }) => {
       try {
-        start(port, JSON.parse(data));
+        start(port, parse(data));
       } catch {
         document.body.append("Unable to open this web app.");
         port.close();
       }
     };
-    port.postMessage(JSON.stringify({ type: "ready" }));
+    port.postMessage(stringify({ type: "ready" }));
   }
   addEventListener("message", connect);
 })();

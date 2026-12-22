@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { z } from "zod";
 import type {
@@ -10,6 +10,7 @@ import type {
   Widget,
 } from "agent-team-wire/protocol/plugin";
 import { MdBlock } from "../chat/markdown";
+import { Icon } from "../panels/Icon";
 import type { Message, Workspace } from "../state/useServer";
 import { ConfirmDialog } from "../workspace/dialogs";
 import { WebAppView } from "./WebAppView";
@@ -30,16 +31,52 @@ export const PluginContext = createContext<{
 
 export function usePluginPresentation(workspace?: Workspace) {
   const binding = workspace?.view;
-  const identity = binding && workspace.id + ":" + binding.viewId + ":" + binding.mode;
-  const [selection, setSelection] = useState({ identity, chat: false });
-  if (selection.identity !== identity) setSelection({ identity, chat: false });
+  const identity = binding && JSON.stringify([workspace.id, binding.viewId, binding.mode]);
+  const [selection, setSelection] = useState<{ identity: string; chat: boolean }>();
+  useEffect(() => setSelection(undefined), [identity]);
+  const launcher = binding?.mode === "launcher";
+  const standalone = binding?.mode === "standalone";
+  const chat = selection?.identity === identity ? selection?.chat : undefined;
+  const mode =
+    !binding || (launcher ? chat !== false : !standalone && chat) ? "chat" : binding.mode;
   return {
-    mode:
-      !binding || !identity || (selection.identity === identity && selection.chat)
-        ? "chat"
-        : binding.mode,
-    toggle: (showChat: boolean) => setSelection({ identity, chat: showChat }),
+    mode,
+    launcher,
+    standalone,
+    fullPage: mode === "standalone" || mode === "launcher",
+    switchable: binding?.mode === "fullscreen" || binding?.mode === "split",
+    toggle: (showChat: boolean) => {
+      if (identity && !standalone) setSelection({ identity, chat: showChat });
+    },
   };
+}
+
+export function PluginPageHeader({
+  title,
+  onBack,
+  onOpenDrawer,
+}: {
+  title: string;
+  onBack?: () => void;
+  onOpenDrawer?: () => void;
+}) {
+  return (
+    <header className="plugin-page-header">
+      {onBack && (
+        <button type="button" onClick={onBack}>
+          <Icon name="back" /> Back to chat
+        </button>
+      )}
+      {onOpenDrawer && (
+        <button type="button" onClick={onOpenDrawer} aria-label="Open workspaces">
+          <Icon name="menu" />
+        </button>
+      )}
+      <span className="plugin-page-title" title={title}>
+        {title}
+      </span>
+    </header>
+  );
 }
 
 export function ViewToggle({ chat, toggle }: { chat: boolean; toggle: (chat: boolean) => void }) {
@@ -101,19 +138,13 @@ export function PluginApprovals({
   send: Send;
   online: boolean;
 }) {
-  if (!state?.approvals.length) return null;
-  const cards = state.approvals.filter((card, index) => card.state === "pending" || index === 0);
+  const cards = state?.approvals.filter((card) => card.state === "pending");
+  if (!state || !cards?.length) return null;
   return (
     <div className="plugin-approvals">
       {cards.map((card) => (
-        <details
-          key={card.id}
-          className="plugin-card"
-          open={card.state === "pending" ? true : undefined}
-        >
-          <summary>
-            {card.state === "pending" ? "Plugin approval" : "Plugin change · " + card.state}
-          </summary>
+        <details key={card.id} className="plugin-card" open>
+          <summary>Plugin approval</summary>
           <p className="plugin-hash">
             <strong>SHA-256</strong> <code>{card.hash}</code>
           </p>
@@ -137,28 +168,26 @@ export function PluginApprovals({
               </details>
             ))}
           </div>
-          {card.state === "pending" && (
-            <div className="plugin-actions">
-              {(["reject", "approve"] as const).map((decision) => (
-                <button
-                  key={decision}
-                  type="button"
-                  disabled={!online}
-                  onClick={() =>
-                    send({
-                      type: "plugin_decide",
-                      workspaceId: state.workspaceId,
-                      id: card.id,
-                      hash: card.hash,
-                      decision,
-                    })
-                  }
-                >
-                  {decision === "approve" ? "Approve" : "Reject"}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="plugin-actions">
+            {(["reject", "approve"] as const).map((decision) => (
+              <button
+                key={decision}
+                type="button"
+                disabled={!online}
+                onClick={() =>
+                  send({
+                    type: "plugin_decide",
+                    workspaceId: state.workspaceId,
+                    id: card.id,
+                    hash: card.hash,
+                    decision,
+                  })
+                }
+              >
+                {decision === "approve" ? "Approve" : "Reject"}
+              </button>
+            ))}
+          </div>
         </details>
       ))}
     </div>
@@ -232,15 +261,20 @@ export function PluginTriggers({
 
 export function PluginWorkspace({
   state,
+  workspaceId,
   onChat,
   messages,
 }: {
   state?: State;
-  onChat: () => void;
+  workspaceId: string;
+  onChat?: () => void;
   messages?: readonly Message[];
 }) {
   const gateway = useContext(PluginContext);
-  const transcript = (
+  const page = state?.workspaceId === workspaceId ? state : undefined;
+  const widget = page?.view;
+  const key = widget && JSON.stringify([workspaceId, widget.id, widget.hash]);
+  const transcript = onChat && (
     <section aria-label="Recent conversation" className="plugin-chat-embed">
       {(messages ?? [])
         .filter((m) => m.kind !== "system" && m.content.trim())
@@ -259,23 +293,24 @@ export function PluginWorkspace({
   return (
     <section
       className="plugin-workspace-view"
-      data-web-app={state?.view?.ui.kind === "web_app" ? "" : undefined}
+      data-web-app={widget?.ui.kind === "web_app" ? "" : undefined}
       aria-label="Workspace view"
     >
-      {state?.view ? (
-        state.view.ui.kind === "web_app" ? (
+      {widget ? (
+        widget.ui.kind === "web_app" ? (
           <WebAppView
-            key={state.view.id}
-            widget={state.view}
-            ui={state.view.ui}
+            key={key}
+            workspaceId={workspaceId}
+            widget={widget}
+            ui={widget.ui}
             gateway={gateway}
             onChat={onChat}
           />
         ) : (
-          <PluginWidget widget={state.view} chat={transcript} />
+          <PluginWidget key={key} widget={widget} chat={transcript} />
         )
       ) : (
-        <p role="status">{state ? "View unavailable" : "Loading view…"}</p>
+        <p role="status">{page ? "View unavailable" : "Loading view…"}</p>
       )}
     </section>
   );

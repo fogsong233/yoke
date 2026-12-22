@@ -215,8 +215,21 @@ it("serves web app assets and scoped actions from the current approved hash", as
     const html = readFileSync(entry, "utf8");
     writeFileSync(entry, html.replace('src="app.js"', 'src="https://example.invalid/app.js"'));
     await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
+    writeFileSync(entry, html + '<template><canvas onpointermove="draw()"></canvas></template>');
+    await expect(control("plugin_validate")).rejects.toThrow("script event listeners");
+    writeFileSync(
+      entry,
+      html + '<section style="background: url(https://example.invalid/a.png)"></section>',
+    );
+    await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
+    writeFileSync(entry, html + '<a href="https://example.invalid/">External</a>');
+    await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
     expect(await assets(approval.hash)).toEqual(original);
-    writeFileSync(entry, html.replace("Operations", "Second dashboard"));
+    writeFileSync(
+      entry,
+      html.replace("Operations", "Second dashboard") +
+        '<canvas id="plot"></canvas><svg><g id="chart"></g></svg>',
+    );
     const next = await apply();
     expect(next.hash).not.toBe(approval.hash);
     await expect(assets(next.hash)).rejects.toThrow("out of date");

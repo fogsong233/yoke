@@ -2,15 +2,34 @@ import * as fs from "fs";
 import * as path from "path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
 import { brandPage, manifest } from "./manifest";
 
 const outDir = "../../dist/webview";
 const fileName = "manifest.webmanifest";
 const source = JSON.stringify(manifest);
+function frameHeaders(
+  req: { url?: string },
+  res: { setHeader(name: string, value: string): void },
+  next: () => void,
+) {
+  if (req.url?.split("?")[0] === webAppFramePath)
+    for (const [name, value] of Object.entries(webAppFrameHeaders)) res.setHeader(name, value);
+  next();
+}
 
 export default defineConfig({
   plugins: [
     react(),
+    {
+      name: "plugin-frame-headers",
+      configureServer(server) {
+        server.middlewares.use(frameHeaders);
+      },
+      configurePreviewServer(server) {
+        server.middlewares.use(frameHeaders);
+      },
+    },
     {
       name: "application-identity",
       transformIndexHtml: brandPage,

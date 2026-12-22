@@ -537,9 +537,11 @@ internal class CenterClient(
                 }
             }
             "plugin_changed" -> {
-                val w = mutableState.value.workspaceById(activeWorkspaceId) ?: return
                 val changedWorkspace = msg.optStringOrNull("workspaceId")
                 val changedProject = msg.optStringOrNull("projectId")
+                if (changedWorkspace != null)
+                    mutableState.update { it.copy(pluginStates = it.pluginStates - changedWorkspace) }
+                val w = mutableState.value.workspaceById(activeWorkspaceId) ?: return
                 if (changedWorkspace == w.id || (changedProject != null && changedProject == w.projectLink?.projectId)) {
                     sendJson(JSONObject().put("type", "plugin_state").put("workspaceId", w.id))
                 }
@@ -570,7 +572,9 @@ internal class CenterClient(
             }
             "workspace_deleted" -> {
                 val wsId = msg.optStringOrNull("workspaceId") ?: return
-                mutableState.update { cur -> cur.copy(workspaces = cur.workspaces.filterNot { it.id == wsId }) }
+                mutableState.update { cur ->
+                    cur.copy(workspaces = cur.workspaces.filterNot { it.id == wsId }, pluginStates = cur.pluginStates - wsId)
+                }
             }
             "workspace_seen" -> {
                 val wsId = msg.optStringOrNull("workspaceId") ?: return

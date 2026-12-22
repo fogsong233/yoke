@@ -2,6 +2,7 @@ import {
   PluginApprovals,
   PluginTriggers,
   PluginProbes,
+  PluginPageHeader,
   PluginWorkspace,
   usePluginPresentation,
   ViewToggle,
@@ -95,7 +96,6 @@ function resizeComposer(el: HTMLTextAreaElement) {
 export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: ThemeProps) {
   const { theme, device: viewport } = useSyncExternalStore(subscribeAppearance, getAppearance);
   const expressive = theme.layout === "expressive";
-  const docked = expressive && viewport === "desktop";
   const Sidebar = theme.Sidebar ?? BaseSidebar;
   const MessageItem = theme.Message ?? BaseMessage;
   const themePanelIcon = theme.widgets?.PanelIcon;
@@ -242,6 +242,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
   } = composer;
   const pluginState = activeWsId ? server.pluginStates?.[activeWsId] : undefined;
   const plugin = usePluginPresentation(activeWs);
+  const docked = expressive && viewport === "desktop" && !plugin.fullPage;
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
@@ -466,7 +467,10 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
     [textareaRef],
   );
 
-  useEdgeStretch(appRef, expressive && !docked ? (activeWs?.id ?? "empty") : undefined);
+  useEdgeStretch(
+    appRef,
+    expressive && !docked && !plugin.fullPage ? (activeWs?.id ?? "empty") : undefined,
+  );
   const railItems: RailItem[] = [
     ...(searchable
       ? [
@@ -515,6 +519,15 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
           },
         ]),
   ];
+  if (plugin.launcher)
+    railItems.push({
+      id: "view",
+      label: "Open view",
+      icon: "view",
+      page: true,
+      active: false,
+      onClick: () => plugin.toggle(false),
+    });
   const startupStatus = !server.initialized && (
     <div className="empty-state workspace-loading" role="status">
       <span className="spinner" aria-hidden="true" />
@@ -1036,7 +1049,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
   );
   return (
     <SessionLinkContext.Provider value={sessionLinks}>
-      <div className="app" ref={appRef}>
+      <div className="app" ref={appRef} data-plugin-page={plugin.fullPage || undefined}>
         {notice && (
           <div className="info-toast" onClick={() => notify(null)} title="Dismiss">
             {notice}
@@ -1099,10 +1112,26 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
           />
         </div>
 
-        {(!docked || !collapsed) && <div className="resize-handle" onMouseDown={onResizeStart} />}
+        {!plugin.fullPage && (!docked || !collapsed) && (
+          <div className="resize-handle" onMouseDown={onResizeStart} />
+        )}
 
         <div className="main-panel" data-plugin-layout={activeWs?.view && plugin.mode}>
-          {activeWs ? (
+          {activeWs && plugin.fullPage ? (
+            <>
+              <PluginPageHeader
+                title={activeWs.name}
+                onBack={plugin.launcher ? () => plugin.toggle(true) : undefined}
+                onOpenDrawer={plugin.standalone ? openDrawer : undefined}
+              />
+              <PluginWorkspace
+                workspaceId={activeWs.id}
+                state={pluginState}
+                onChat={plugin.launcher ? () => plugin.toggle(true) : undefined}
+                messages={plugin.launcher ? activeWs.messages : undefined}
+              />
+            </>
+          ) : activeWs ? (
             <>
               <div className="panel-header" ref={headerRef} inert={showingSent}>
                 <div className="panel-header-top">
@@ -1127,7 +1156,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                       {headerTitle(activeWs)}
                     </span>
                   )}
-                  {activeWs.view && (
+                  {plugin.switchable && (
                     <ViewToggle chat={plugin.mode === "chat"} toggle={plugin.toggle} />
                   )}
                   {plugin.mode === "chat" && (expressive ? !docked && headerRail : sessionButton)}
@@ -1238,18 +1267,23 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                 )}
               </div>
 
-              <PluginApprovals
-                state={pluginState}
-                send={server.sendPlugin}
-                online={connected && !missingDevice}
-              />
-              <PluginTriggers
-                state={pluginState}
-                send={server.sendPlugin}
-                online={connected && !missingDevice}
-              />
+              {activeWs.projectLink?.role === "lead" && (
+                <>
+                  <PluginApprovals
+                    state={pluginState}
+                    send={server.sendPlugin}
+                    online={connected && !missingDevice}
+                  />
+                  <PluginTriggers
+                    state={pluginState}
+                    send={server.sendPlugin}
+                    online={connected && !missingDevice}
+                  />
+                </>
+              )}
               {plugin.mode !== "chat" && (
                 <PluginWorkspace
+                  workspaceId={activeWs.id}
                   state={pluginState}
                   onChat={() => plugin.toggle(true)}
                   messages={activeWs?.messages}
@@ -1645,7 +1679,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
           )}
         </div>
 
-        {!isTaskWs && files && !fileOwner?.task && openPanel === "files" && (
+        {!plugin.fullPage && !isTaskWs && files && !fileOwner?.task && openPanel === "files" && (
           <SidePanel
             title="Files"
             subtitle={activeProject?.name ?? activeWs?.name}
@@ -1671,7 +1705,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
             />
           </SidePanel>
         )}
-        {!isTaskWs && activeWs && openPanel === "changes" && (
+        {!plugin.fullPage && !isTaskWs && activeWs && openPanel === "changes" && (
           <SidePanel
             title="Changes"
             subtitle={activeWs.name}
@@ -1698,7 +1732,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
             />
           </SidePanel>
         )}
-        {activeWs && (
+        {activeWs && !plugin.fullPage && (
           <Rail
             className="side-rail"
             items={railItems}
@@ -1706,7 +1740,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
           />
         )}
 
-        {inspector.devicesOpen && (
+        {!plugin.fullPage && inspector.devicesOpen && (
           <DeviceBrowser
             key={activeWsId}
             hosts={hosts}
@@ -1798,7 +1832,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
         )}
 
         {expressive && showLook && <LookSheet close={() => setShowLook(false)} />}
-        {activeWs && agentPopover && (
+        {activeWs && !plugin.fullPage && agentPopover && (
           <AgentPopover
             expressive={expressive}
             session={activeWs}

@@ -102,7 +102,7 @@ private fun localWebView(
         cookies.setAcceptCookie(false)
         cookies.setAcceptThirdPartyCookies(this, false)
         webViewClient = object : WebViewClient() {
-            // The only document is supplied in memory. The app uses approved data URLs and a blob Worker.
+            // The document and its approved scripts are supplied in memory.
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 if (request.url.scheme == "data" || request.url.toString() == "about:blank") return null
                 return WebResourceResponse(
@@ -126,7 +126,9 @@ private fun localWebView(
         }
         val html = context.assets.open("yoke-plugin/index.html").bufferedReader().use { it.readText() }
         val runtime = context.assets.open("yoke-plugin/runtime.js").bufferedReader().use { it.readText() }
-        loadDataWithBaseURL(null, html.replace("/* YOKE_RUNTIME */", runtime), "text/html", "UTF-8", null)
+        val document = html.replace("YOKE_NONCE", UUID.randomUUID().toString())
+            .replace("/* YOKE_RUNTIME */", runtime)
+        loadDataWithBaseURL(null, document, "text/html", "UTF-8", null)
     }
 
 @Composable
@@ -137,10 +139,10 @@ internal fun PluginWebView(
     actionReply: JSONObject?,
     online: Boolean,
     send: (JSONObject) -> Boolean,
-    sendChat: suspend (String, Boolean) -> Boolean,
+    sendChat: (suspend (String, Boolean) -> Boolean)?,
     modifier: Modifier = Modifier,
 ) {
-    LaunchedEffect(widget.id, online, assets) {
+    LaunchedEffect(workspaceId, widget.id, widget.hash, online, assets) {
         if (online && assets == null) {
             send(JSONObject().put("type", "plugin_web_app").put("workspaceId", workspaceId)
                 .put("hash", widget.hash).put("widgetId", widget.id))
@@ -175,7 +177,7 @@ internal fun PluginWebView(
     fun perform(request: WebRequest, confirmed: Boolean) {
         if (request.chat != null) {
             scope.launch {
-                val delivered = giveToChat(request.chat, confirmed)
+                val delivered = giveToChat?.invoke(request.chat, confirmed) == true
                 reply(request.id, if (delivered) null else UiText.plugin_unavailable)
             }
             return
@@ -231,6 +233,10 @@ internal fun PluginWebView(
                     confirm = action.optString("confirm").takeIf { it.isNotBlank() })
             }
             "sendChat" -> {
+                if (giveToChat == null) {
+                    reply(id, UiText.plugin_unavailable)
+                    return
+                }
                 val text = (args.opt(0) as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 8000 } ?: return
                 WebRequest(id, chat = text, confirm = text.takeIf { args.optJSONObject(1)?.optBoolean("send") == true })
             }

@@ -8,7 +8,10 @@ internal data class WorkspaceView(val viewId: String, val mode: String) {
         fun parse(obj: JSONObject?): WorkspaceView? {
             val id = obj?.optStringOrNull("viewId") ?: return null
             val mode = obj.optString("mode")
-            return if (mode == "fullscreen" || mode == "split") WorkspaceView(id, mode) else null
+            return when (mode) {
+                "fullscreen", "split", "launcher", "standalone" -> WorkspaceView(id, mode)
+                else -> null
+            }
         }
     }
 }
@@ -80,6 +83,7 @@ internal data class PluginWorkspaceState(
 }
 
 internal fun CenterUiState.composerCommands(workspace: WorkspaceInfo): List<CommandInfo> {
+    if (workspace.view?.mode == "standalone") return emptyList()
     val plugin = pluginStates[workspace.id]
     val builtIns = if (plugin?.hideAgentCommands == true) emptyList()
     else hostById(workspace.hostId)?.commands.orEmpty().ifEmpty { commands }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { pluginState, webAppResponse, widget, widgetAction } from "agent-team-wire/protocol/plugin";
 import {
@@ -10,8 +10,38 @@ import {
   PluginWorkspace,
   ViewToggle,
 } from "../src/plugin/PluginView";
+import { useServer } from "../src/state/useServer";
+import { FakeSocket } from "./fakeSocket";
 
 describe("native project plugins", () => {
+  it("retains widget action replies independently for each workspace", () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const hook = renderHook(useServer);
+    try {
+      const socket = FakeSocket.instances.at(-1)!;
+      act(() => socket.open());
+      const actionId = crypto.randomUUID();
+      act(() => {
+        socket.receive({ type: "widget_action_reply", workspaceId: "a", actionId, value: 1 });
+        socket.receive({
+          type: "widget_action_error",
+          workspaceId: "b",
+          actionId,
+          message: "Failed",
+        });
+      });
+      expect(hook.result.current.pluginActionReplies).toMatchObject({
+        a: { actionId, value: 1 },
+        b: { actionId, message: "Failed" },
+      });
+      act(() => socket.receive({ type: "workspace_deleted", workspaceId: "b" }));
+      expect(Object.keys(hook.result.current.pluginActionReplies)).toEqual(["a"]);
+    } finally {
+      hook.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("confirms an action and keeps its idempotency key for a repeat on the same revision", () => {
     const send = vi.fn<(request: unknown) => boolean>(() => true);
     const card = widget.parse({
@@ -85,7 +115,7 @@ describe("native project plugins", () => {
       <PluginContext.Provider
         value={{ workspaceId: "board", send, webApp: webAppResponse.safeParse(webApp).data }}
       >
-        <PluginWorkspace state={state} onChat={() => {}} />
+        <PluginWorkspace workspaceId="board" state={state} onChat={() => {}} />
         <PluginTriggers state={state} online send={send} />
       </PluginContext.Provider>
     );
@@ -98,7 +128,29 @@ describe("native project plugins", () => {
     rerender(mount({ ...request, bundle }));
     const slot = screen.getByTitle("dashboard");
     expect(slot.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(slot.getAttribute("srcdoc")).toContain("connect-src 'none'");
+    expect(slot.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(slot.getAttribute("src")).toMatch(/\/yoke-plugin\/frame\.html$/);
+    const close = vi.fn();
+    const post = vi
+      .spyOn((slot as HTMLIFrameElement).contentWindow!, "postMessage")
+      .mockImplementation(() => {});
+    vi.stubGlobal(
+      "MessageChannel",
+      class {
+        port1 = { close };
+        port2 = {};
+      },
+    );
+    try {
+      fireEvent.load(slot);
+      expect(post).toHaveBeenCalledTimes(1);
+      rerender(mount({ ...request, bundle }));
+      expect(screen.getByTitle("dashboard")).toBe(slot);
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      post.mockRestore();
+      vi.unstubAllGlobals();
+    }
     fireEvent.click(screen.getByText("Triggers (1)"));
     fireEvent.click(screen.getByRole("button", { name: "Test gate" }));
     expect(send).toHaveBeenCalledWith({
@@ -138,7 +190,7 @@ describe("native project plugins", () => {
         },
       ],
     });
-    render(
+    const { rerender } = render(
       <>
         <ViewToggle chat={false} toggle={toggle} />
         <PluginProbes state={state} online send={send} />
@@ -157,5 +209,16 @@ describe("native project plugins", () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ hash, decision: "approve" }));
     fireEvent.click(screen.getByRole("button", { name: "Chat" }));
     expect(toggle).toHaveBeenCalledWith(true);
+    for (const decision of ["approved", "rejected"] as const) {
+      rerender(
+        <PluginApprovals
+          state={{ ...state, approvals: [{ ...state.approvals[0], state: decision }] }}
+          online
+          send={send}
+        />,
+      );
+      expect(screen.queryByText(/Plugin (approval|change)/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    }
   });
 });

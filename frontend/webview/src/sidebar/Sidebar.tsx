@@ -181,7 +181,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       directory: ws.cwd,
       device: device(ws.hostId),
       report:
-        link?.role === "worker" && p.onSetReporting ? (
+        link?.role === "worker" && ws.view?.mode !== "standalone" && p.onSetReporting ? (
           <ReportSwitch
             sheet
             link={link}
@@ -259,6 +259,11 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       <div className="task-info">
         <div className="task-name">
           <span className="task-name-text">
+            {ws.view && (
+              <span className="plugin-workspace-mark" role="img" aria-label="Application workspace">
+                <Icon name="view" />
+              </span>
+            )}
             <span className="clip">{ws.name}</span>
             {deviceMark(ws, leadHost)}
           </span>
@@ -405,14 +410,16 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
               <div className="task-info">
                 <div className="task-name">
                   <span className="task-name-text">
-                    <RoleTag link={ws.projectLink} name={isLead ? ws.name : undefined} />
+                    {ws.view?.mode !== "standalone" && (
+                      <RoleTag link={ws.projectLink} name={isLead ? ws.name : undefined} />
+                    )}
                     {ws.view && (
                       <span
                         className="plugin-workspace-mark"
                         role="img"
                         aria-label="Application workspace"
                       >
-                        ▦
+                        <Icon name="view" />
                       </span>
                     )}
                     <span className="clip" title={ws.name}>

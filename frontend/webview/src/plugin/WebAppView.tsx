@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ContextType } from "react";
 import { createPortal } from "react-dom";
 import { webAppRpc, type webAppView, type Widget } from "agent-team-wire/protocol/plugin";
+import { webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
 import type { z } from "zod";
 import { subscribeAppearance } from "../appearance";
 import { ConfirmDialog } from "../workspace/dialogs";
@@ -8,7 +9,12 @@ import type { PluginContext } from "./PluginView";
 import html from "./sandbox/yoke-plugin/index.html?raw";
 import runtime from "./sandbox/yoke-plugin/runtime.js?raw";
 
-const documentSource = html.replace("/* YOKE_RUNTIME */", () => runtime);
+function webAppDocument() {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return html.replaceAll("YOKE_NONCE", nonce).replace("/* YOKE_RUNTIME */", () => runtime);
+}
 type Rpc = z.infer<typeof webAppRpc>;
 type Confirmation = { request: Rpc; title: string; body: string };
 
@@ -31,24 +37,28 @@ function readTheme(frame: HTMLIFrameElement) {
 }
 
 export function WebAppView({
+  workspaceId,
   widget,
   ui,
   gateway,
   onChat,
 }: {
+  workspaceId: string;
   widget: Widget;
   ui: z.infer<typeof webAppView>;
   gateway: ContextType<typeof PluginContext>;
-  onChat: () => void;
+  onChat?: () => void;
 }) {
-  const workspaceId = gateway?.workspaceId;
+  const online = gateway?.workspaceId === workspaceId;
   const send = gateway?.send;
   const app = gateway?.webApp;
   const bundle =
     app && workspaceId === app.workspaceId && widget.id === app.widgetId && widget.hash === app.hash
       ? app.bundle
       : undefined;
+  const hasBundle = bundle !== undefined;
   const frame = useRef<HTMLIFrameElement>(null);
+  const [documentSource] = useState(webAppDocument);
   const port = useRef<MessagePort | null>(null);
   const started = useRef(false);
   const pending = useRef<{ id: number; actionId: string } | undefined>(undefined);
@@ -63,9 +73,9 @@ export function WebAppView({
   latestPatch.current = patch;
 
   useEffect(() => {
-    if (workspaceId && !bundle)
+    if (online && !bundle)
       send?.({ type: "plugin_web_app", workspaceId, widgetId: widget.id, hash: widget.hash });
-  }, [workspaceId, widget.id, widget.hash, bundle, send]);
+  }, [online, workspaceId, widget.id, widget.hash, bundle, send]);
 
   function reply(id: number, error?: string, value?: unknown) {
     port.current?.postMessage(JSON.stringify({ type: "reply", id, error, value }));
@@ -109,7 +119,7 @@ export function WebAppView({
       pending.current = undefined;
       confirming.current = false;
     },
-    [bundle, workspaceId],
+    [hasBundle, workspaceId],
   );
 
   function perform(request: Rpc, confirmed?: true) {
@@ -124,7 +134,7 @@ export function WebAppView({
       void sendChat(text, !!confirmed).then(
         (ok) => {
           reply(request.id, ok ? undefined : "Chat is unavailable");
-          if (ok && !confirmed) current.onChat();
+          if (ok && !confirmed) current.onChat?.();
         },
         () => reply(request.id, "Chat is unavailable"),
       );
@@ -196,6 +206,7 @@ export function WebAppView({
         title = action.id;
         body = action.confirm;
       } else {
+        if (!current.gateway?.sendChat) return reply(request.id, "Chat is unavailable");
         title = "Send to chat";
         body = request.args[1]?.send ? request.args[0] : undefined;
       }
@@ -204,18 +215,19 @@ export function WebAppView({
         setConfirmation({ request, title, body });
       } else perform(request);
     };
-    element.contentWindow.postMessage("yoke-web-app", "*", [channel.port2]);
+    element.contentWindow.postMessage({ type: "yoke-web-app", document: documentSource }, "*", [
+      channel.port2,
+    ]);
   }
 
-  if (!bundle)
-    return <p role="status">{workspaceId ? "Loading web app…" : "Web app unavailable"}</p>;
+  if (!bundle) return <p role="status">{online ? "Loading web app…" : "Web app unavailable"}</p>;
   return (
     <>
       <iframe
         ref={frame}
         className="plugin-web-app"
         title={ui.viewId}
-        srcDoc={documentSource}
+        src={import.meta.env.BASE_URL + webAppFramePath.slice(1)}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         onLoad={open}

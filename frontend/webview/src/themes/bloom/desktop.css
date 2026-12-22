@@ -137,6 +137,9 @@
       &:has(> .side-rail > .rail-page) {
         --rail-arm: 44px;
       }
+      &:has(> .side-rail > .rail-btn:nth-child(4)) {
+        --rail-arm: 66px;
+      }
       &:has(> .side-panel) {
         padding-right: 44px;
       }

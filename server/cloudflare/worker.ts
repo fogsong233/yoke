@@ -16,6 +16,7 @@ import { z } from "zod";
 import { RemoteHost } from "../core/remote";
 import { BrowserPeers, browserAccess as peerAccess, browserPrincipal } from "../core/browser-peers";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
 import { sharedDevice } from "../core/files";
 import { installFiles } from "../core/login-brand";
 import { remoteEndpoint } from "../core/workspace/transfer";
@@ -154,7 +155,11 @@ export default {
     const response = new Response(asset.body, asset);
     response.headers.set("X-Content-Type-Options", "nosniff");
     response.headers.set("Referrer-Policy", "same-origin");
-    if (!installFiles.has(url.pathname))
+    // Static Assets can redirect an HTML file to its extensionless URL.
+    if (url.pathname === webAppFramePath || url.pathname + ".html" === webAppFramePath) {
+      for (const [name, value] of Object.entries(webAppFrameHeaders))
+        response.headers.set(name, value);
+    } else if (!installFiles.has(url.pathname))
       response.headers.set(
         "Cache-Control",
         asset.headers.get("Content-Type")?.startsWith("text/html")

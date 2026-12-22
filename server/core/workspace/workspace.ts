@@ -973,6 +973,7 @@ export class Workspace {
     config: Partial<SessionConfig>,
     account?: string,
   ): AgentInfo {
+    this.assertConversation();
     const host = this.hostRegistry.get(this.hostId);
     if (!host) throw new Error(`Host not found: ${this.hostId}`);
     if (!host.connected) throw new Error(`Host not connected: ${this.hostId}`);
@@ -1354,6 +1355,11 @@ export class Workspace {
       : "Applies from the next message.";
   }
 
+  assertConversation() {
+    if (this.view?.mode === "standalone")
+      throw Error("This view-only workspace has no conversation agent");
+  }
+
   async sendMessage(
     content: string,
     target?: string,
@@ -1362,6 +1368,7 @@ export class Workspace {
     beforePublish?: (message: Message) => void,
     delivery: MessageDelivery = "steer",
   ): Promise<void> {
+    this.assertConversation();
     if (this.task && !this.online) throw Error("Conversation device unavailable");
     let resolvedTarget = target;
     let cleanContent = content;

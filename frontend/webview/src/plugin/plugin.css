@@ -24,6 +24,58 @@
   border: 0;
   flex: 1;
 }
+.plugin-page-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) 12px 6px;
+  border-bottom: 1px solid var(--line, var(--wb-border, #8884));
+}
+.plugin-page-header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--pane, var(--wb-bg, transparent));
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.plugin-page-header .icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+.plugin-page-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (width > 768px) and (height > 500px) {
+  .app[data-plugin-page] > .sidebar {
+    display: none;
+  }
+  .app[data-plugin-page] > .sidebar-open {
+    position: absolute;
+    display: flex;
+    inset: 0 auto 0 0;
+    z-index: 100;
+  }
+  .app[data-plugin-page] > .sidebar-overlay {
+    position: absolute;
+    display: block;
+    inset: 0;
+    z-index: 99;
+    background: #1114275c;
+  }
+}
 .plugin-triggers {
   flex-shrink: 0;
   max-height: 28vh;
@@ -219,6 +271,12 @@
 }
 .plugin-workspace-mark {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.plugin-workspace-mark > .icon {
+  width: 14px;
+  height: 14px;
 }
 
 [data-plugin-layout="fullscreen"] .workspace-info-bar {

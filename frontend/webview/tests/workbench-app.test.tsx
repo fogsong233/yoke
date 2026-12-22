@@ -133,6 +133,135 @@ async function openTranscript(hash: string, mobile = false) {
   return resize;
 }
 
+it.each(["bloom", "workbench"] as const)(
+  "%s scopes plugin toolbars and keeps launcher and standalone views isolated",
+  async (theme) => {
+    const { container, open, init, receive } = await launch({
+      mobile: theme === "bloom",
+      hash: "#/workspace/lead",
+    });
+    await act(async () => {
+      updateAppearance({ theme });
+      await appearanceReady();
+    });
+    const project: Project = {
+      id: "repo",
+      name: "Repo",
+      root: "/repo",
+      createdAt: 1,
+      leadWorkspaceId: "lead",
+      objectives: [],
+    };
+    open();
+    init(
+      [
+        workspace("lead", {
+          view: { viewId: "launcher-app", mode: "launcher" },
+          projectLink: { projectId: project.id, role: "lead" },
+        }),
+        workspace("worker", { projectLink: { projectId: project.id, role: "worker" } }),
+        workspace("dashboard", {
+          agents: [],
+          view: { viewId: "pure-app", mode: "standalone" },
+          projectLink: { projectId: project.id, role: "worker", unreported: true },
+        }),
+      ],
+      [project],
+    );
+    const hash = "a".repeat(64);
+    const approval = {
+      kind: "plugin_approval",
+      id: crypto.randomUUID(),
+      hash,
+      state: "pending",
+      reasons: [],
+      files: [],
+      createdAt: 1,
+    };
+    const summary = {
+      hash,
+      plugin: {
+        id: "repo",
+        version: "1",
+        commands: [],
+        views: [],
+        probes: [{ id: "health", status: "up" }],
+        triggerStates: [{ id: "check", running: 0, enabled: true, type: "cron" }],
+      },
+    };
+    for (const [workspaceId, viewId] of [
+      ["lead", "launcher-app"],
+      ["worker", null],
+      ["dashboard", "pure-app"],
+    ] as const) {
+      receive({
+        type: "plugin_state",
+        workspaceId,
+        approvals: [approval],
+        summary,
+        view: viewId
+          ? {
+              id: "shared-widget-id",
+              hash,
+              revision: 0,
+              ui: { kind: "web_app", viewId, actions: [] },
+            }
+          : undefined,
+      });
+    }
+    const bundle = (workspaceId: string) => ({
+      type: "plugin_web_app",
+      workspaceId,
+      widgetId: "shared-widget-id",
+      hash,
+      bundle: { entry: "index.html", assets: { "index.html": "PHA+aGk8L3A+" } },
+    });
+    receive(bundle("lead"));
+    expect(screen.getByText("Plugin approval")).toBeTruthy();
+    expect(screen.getByText("Triggers (1)")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Workspace presentation" })).toBeNull();
+    const openView = () => {
+      const toolbar = container.querySelector(
+        theme === "bloom" ? ".header-rail" : ".wb-view-tools",
+      );
+      expect(toolbar?.querySelectorAll("button")).toHaveLength(4);
+      const entry = toolbar?.querySelector('[aria-label="Open view"]');
+      expect(entry).toBeTruthy();
+      fireEvent.click(entry!);
+    };
+    openView();
+    const firstFrame = screen.getByTitle("launcher-app");
+    receive(bundle("dashboard"));
+    expect(screen.getByTitle("launcher-app")).toBe(firstFrame);
+    expect(screen.queryByTitle("pure-app")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(screen.queryByTitle("launcher-app")).toBeNull();
+    openView();
+    const goTo = (id: string) =>
+      act(() => {
+        history.pushState(null, "", "#/workspace/" + id);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+    goTo("dashboard");
+    expect(screen.queryByTitle("launcher-app")).toBeNull();
+    expect(screen.getByTitle("pure-app")).not.toBe(firstFrame);
+    expect(screen.queryByRole("group", { name: "Workspace presentation" })).toBeNull();
+    expect(
+      container.querySelector(".input-area, .wb-composer-dock, .plugin-probes, .git-bar"),
+    ).toBeNull();
+    expect(screen.queryByText("Plugin approval")).toBeNull();
+    expect(screen.queryByText("Triggers (1)")).toBeNull();
+    expect(screen.getByRole("button", { name: "Open workspaces" })).toBeTruthy();
+    goTo("worker");
+    expect(screen.queryByTitle("pure-app")).toBeNull();
+    expect(screen.queryByText("Plugin approval")).toBeNull();
+    expect(screen.queryByText("Triggers (1)")).toBeNull();
+    goTo("lead");
+    expect(screen.queryByTitle("launcher-app")).toBeNull();
+    expect(screen.getByText("Plugin approval")).toBeTruthy();
+  },
+);
+
 it.each(["changes", "files"])(
   "opens %s from the transcript while Devices is visible",
   async (panel) => {

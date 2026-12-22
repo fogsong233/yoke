@@ -3,6 +3,7 @@ import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfe
 import { browserAccess, type BrowserPeers } from "../core/browser-peers";
 import { peerClientHeader } from "agent-team-wire/transport/pool-signal";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
 import type { Libraries } from "../core/libraries";
 import { requestFile } from "../core/files";
 import { installFiles } from "../core/login-brand";
@@ -367,7 +368,9 @@ export class HttpHandler {
       }
       res.setHeader("Content-Type", MIME[ext] ?? "application/octet-stream");
       // Everything under assets/ is content-hashed by Vite (JS, CSS, fonts).
-      if (pathname.startsWith("/assets/")) {
+      if (pathname === webAppFramePath) {
+        for (const [name, value] of Object.entries(webAppFrameHeaders)) res.setHeader(name, value);
+      } else if (pathname.startsWith("/assets/")) {
         res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       } else if (
         pathname.startsWith("/avatars/") ||

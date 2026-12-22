@@ -14,6 +14,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PluginProtocolTest {
+    @Test fun parsesBothViewModesAndOmitsCommandsForAStandaloneWorkspace() {
+        val state = CenterUiState(commands = listOf(CommandInfo("effort")))
+        for (mode in listOf("fullscreen", "split", "launcher", "standalone")) {
+            val workspace = requireNotNull(WorkspaceInfo.parse(JSONObject("""
+                {"id":"view","view":{"viewId":"ops","mode":"$mode"},"agents":[]}
+            """)))
+            assertEquals(mode, workspace.view?.mode)
+            assertEquals(emptyList<String>(), workspace.agents.map { it.id })
+            val expected = if (mode == "standalone") emptyList() else listOf("effort")
+            assertEquals(expected, state.composerCommands(workspace).map { it.name })
+        }
+    }
+
     @Test fun composerOnlyHidesAgentCompletionsForAnOptedInPlugin() {
         val workspace = requireNotNull(WorkspaceInfo.parse(JSONObject("""{"id":"cockpit"}""")))
         val state = CenterUiState(commands = listOf(CommandInfo("effort"), CommandInfo("compact")))

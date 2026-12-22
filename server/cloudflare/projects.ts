@@ -1,6 +1,7 @@
 import type { ProjectPlugins } from "../core/project/plugins";
 import { initializeTask } from "../core/workspace/tasks";
 import { type TaskModel } from "agent-team-wire/protocol/task";
+import type { WorkspaceView } from "agent-team-wire/protocol/plugin";
 import { randomUUID } from "node:crypto";
 import type { Store } from "./store";
 import { z } from "zod";
@@ -78,7 +79,8 @@ export class Projects {
       workspace: (id) => workspaces.get(id),
       workspaces: () => workspaces.values(),
       createTask: (name, device, selection, link) => this.create(name, "", link, device, selection),
-      createWorkspace: (name, cwd, link, device) => this.create(name, cwd, link, id.parse(device)),
+      createWorkspace: (name, cwd, link, device, view) =>
+        this.create(name, cwd, link, id.parse(device), undefined, view),
       remote: (device) => hosts.get(device ?? "") ?? missing,
       transferEndpoint: (w, principal) => {
         const node = this.target(id.parse(w.hostId));
@@ -163,6 +165,7 @@ export class Projects {
     link: ProjectLink | undefined,
     device: string,
     taskModel?: TaskModel,
+    view?: WorkspaceView,
   ) {
     const host = this.target(device);
     const w = new Workspace(
@@ -175,6 +178,7 @@ export class Projects {
       this.callbacks,
     );
     w.projectLink = link;
+    w.view = view;
     this.workspaces.set(w.id, w);
     try {
       if (taskModel) {

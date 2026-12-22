@@ -31,9 +31,9 @@ function subscribeViewport(listener: () => void) {
   return () => window.removeEventListener("resize", listener);
 }
 
-export function usePrimarySidebar(secondaryOpen: boolean) {
+export function usePrimarySidebar(secondaryOpen: boolean, viewOpen = false) {
   const viewportWidth = useSyncExternalStore(subscribeViewport, () => window.innerWidth);
-  const floating = viewportWidth <= 680 || (secondaryOpen && viewportWidth <= 1100);
+  const floating = viewOpen || viewportWidth <= 680 || (secondaryOpen && viewportWidth <= 1100);
   const [dockedOpen, setDockedOpen] = useState(true);
   const [floatingOpen, setFloatingOpen] = useState(false);
   const dismiss = useCallback(() => setFloatingOpen(false), []);
@@ -195,7 +195,13 @@ export function Sidebar({
         ? "waiting"
         : (session.finishedStatus[w.id] ?? "idle");
     const device = deviceName(w.hostId);
-    const role = lead ? "Leader" : link ? "Worker" : undefined;
+    const role = lead
+      ? "Leader"
+      : w.view?.mode === "standalone"
+        ? "View"
+        : link
+          ? "Worker"
+          : undefined;
     const folder = conversations && !w.task ? w.cwd : "";
     const deviceStatus = `${device} · ${online ? "online" : "offline"}`;
     const showDevice = w.task || w.hostId !== "local" || !online || (conversations && !folder);
@@ -242,7 +248,7 @@ export function Sidebar({
           <span className="wb-tree-label">
             {w.view && (
               <span className="plugin-workspace-mark" role="img" aria-label="Application workspace">
-                ▦
+                <WbIcon name="view" size={14} />
               </span>
             )}
             <span className="wb-clip">{w.name}</span>

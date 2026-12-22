@@ -217,6 +217,7 @@ export class ProjectPlugins {
     name: PluginTool,
     args: Record<string, unknown>,
     allowed: () => void,
+    createViewWorkspace: (title: string, view: WorkspaceView) => Workspace,
   ) {
     return this.queue(p.id, async () => {
       const live = () => {
@@ -228,20 +229,36 @@ export class ProjectPlugins {
       };
       live();
       if (name === "plugin_bind_workspace") {
-        const { workspaceId, view } = z
+        const { workspaceId, title, view } = z
           .strictObject(pluginTools.plugin_bind_workspace.shape)
           .parse(args);
-        const w = this.center.workspace(workspaceId);
-        if (!w || w.projectLink?.role === "lead")
-          throw Error("Select a dedicated workspace in this project");
-        this.assertWorkspace(w, p);
+        if (Boolean(workspaceId) === Boolean(title))
+          throw Error("Provide either workspaceId to bind a view or title to create a workspace");
+        if (!workspaceId && !view) throw Error("A new workspace requires a standalone view");
+        const w = workspaceId ? this.center.workspace(workspaceId) : undefined;
+        if (workspaceId && !w) throw Error("Select a workspace in this project");
+        if (w) this.assertWorkspace(w, p);
         const summary = view ? await this.inspect(p) : undefined;
         live();
+        const approved = summary?.plugin?.views.find((v) => v.id === view?.viewId);
+        if (view && !approved) throw Error("Select a view in the approved plugin snapshot");
+        const binding = view && {
+          viewId: view.viewId,
+          mode: view.mode ?? approved?.mode ?? (w ? "fullscreen" : "standalone"),
+        };
+        if (!w) {
+          if (!binding || binding.mode !== "standalone")
+            throw Error("A new workspace requires a standalone view");
+          const created = createViewWorkspace(title!, binding);
+          return JSON.stringify({ workspaceId: created.id, view: binding });
+        }
         this.assertWorkspace(w, p);
-        if (view && !summary?.plugin?.views.some((v) => v.id === view.viewId))
-          throw Error("Select a view in the approved plugin snapshot");
-        this.bind(w, view);
-        return JSON.stringify({ workspaceId, view });
+        if (w.projectLink?.role === "lead" && binding && binding.mode !== "launcher")
+          throw Error("The Project Lead can only use launcher views");
+        if (binding?.mode === "standalone" && w.agents.size > 0)
+          throw Error("A standalone view requires a workspace with no agents");
+        this.bind(w, binding);
+        return JSON.stringify({ workspaceId: w.id, view: binding });
       }
       const data = pluginControlResult.parse(await this.call(p, { op: "control", name, args }));
       live();
@@ -416,6 +433,7 @@ export class ProjectPlugins {
         case "plugin_state":
           return reply(await this.state(w, project, request.probe));
         case "plugin_command":
+          w.assertConversation();
           return this.command(w, project, request);
         case "plugin_trigger": {
           const result = await this.call(project, { op: "trigger", request });
@@ -548,6 +566,7 @@ export class ProjectPlugins {
     requestId: string = crypto.randomUUID(),
     allowed: () => boolean = () => true,
   ) {
+    if (w.view?.mode === "standalone") return false;
     const name = pluginCommandText.exec(content.trim())?.[1];
     const project = name && this.of(w);
     if (!project || !allowed()) return false;
@@ -667,8 +686,11 @@ export class ProjectPlugins {
   }
 
   restore(w: Workspace) {
-    const saved = this.store().get("binding", w.id, workspaceView);
-    w.view = this.of(w) && w.projectLink?.role !== "lead" ? saved : undefined;
+    const saved = this.store().get("binding", w.id, workspaceView) ?? w.view;
+    w.view =
+      this.of(w) && (w.projectLink?.role !== "lead" || saved?.mode === "launcher")
+        ? saved
+        : undefined;
   }
 
   forgetWorkspace(id: string) {

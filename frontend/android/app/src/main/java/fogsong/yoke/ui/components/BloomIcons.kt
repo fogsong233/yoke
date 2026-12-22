@@ -129,7 +129,7 @@ internal object BloomArtPaths {
     val allShapeNames: List<String> = listOf(
         "alarm", "warning", "error", "info", "checklist", "compact", "expand_more", "tune",
         "mark", "conversation", "project", "devices", "palette", "light_mode", "dark_mode",
-        "stop_all", "attach", "send", "queue", "drawer_reply", "drawer_arrow", "drawer_cloud",
+        "stop_all", "attach", "send", "queue", "drawer_reply", "drawer_arrow", "drawer_cloud", "view_quilt", "back",
     ) + symbols.keys.toList()
 }
 
@@ -166,6 +166,12 @@ internal fun BloomArtIcon(
         }
 
         when (name) {
+            "view_quilt" -> draw24(s24) {
+                drawPath(BloomArtPaths.path("M3 4H21V20H3ZM3 9H21M12 9V20"), color = tint, style = Stroke(2f))
+            }
+            "back" -> draw24(s24) {
+                drawPath(BloomArtPaths.path("M20 12H4M11 5L4 12L11 19"), color = tint, style = Stroke(2f))
+            }
             "mark" -> draw24(s24) {
                 drawPath(BloomArtPaths.path(BloomArtPaths.MARK), color = tint)
             }

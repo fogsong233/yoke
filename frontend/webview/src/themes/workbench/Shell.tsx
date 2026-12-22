@@ -2,6 +2,7 @@ import {
   PluginApprovals,
   PluginTriggers,
   PluginProbes,
+  PluginPageHeader,
   PluginWorkspace,
   usePluginPresentation,
   ViewToggle,
@@ -53,6 +54,7 @@ export function Shell(props: ThemeProps) {
   const { activeWs, activeWsId, activeProject } = session;
   const pluginState = activeWsId ? server.pluginStates?.[activeWsId] : undefined;
   const plugin = usePluginPresentation(activeWs);
+  const pluginPage = plugin.fullPage && !inspector.boardProject;
   const tasksOpen =
     taskWorkspace !== null &&
     taskWorkspace === activeWsId &&
@@ -65,7 +67,7 @@ export function Shell(props: ThemeProps) {
     setOpen: setPrimaryOpen,
     floating,
     dismiss,
-  } = usePrimarySidebar(secondaryOpen);
+  } = usePrimarySidebar(secondaryOpen, pluginPage);
   const creating = !!tree.start || !!tree.showCreate;
   const operable = server.connected && server.initialized;
   const modal = !!(
@@ -407,7 +409,7 @@ export function Shell(props: ThemeProps) {
       id: "view.agents",
       title: "Show session agents",
       icon: "layers",
-      disabled: !activeWs || !!inspector.boardProjectId,
+      disabled: !activeWs || plugin.standalone || !!inspector.boardProjectId,
       run: () => session.openAgents(),
     },
     {
@@ -417,6 +419,7 @@ export function Shell(props: ThemeProps) {
       disabled:
         !operable ||
         !activeWs ||
+        plugin.standalone ||
         archived ||
         !!inspector.boardProjectId ||
         session.missingDevice ||
@@ -480,35 +483,39 @@ export function Shell(props: ThemeProps) {
   }
 
   return (
-    <div className="wb-root">
-      <Titlebar
-        {...props}
-        primaryOpen={primaryOpen}
-        secondaryOpen={secondaryOpen}
-        menuOpen={launcher?.mode === "menu"}
-        onMenu={() =>
-          setLauncher((current) => (current?.mode === "menu" ? null : { mode: "menu" }))
-        }
-        onPalette={togglePalette}
-        onTogglePrimary={togglePrimary}
-        onToggleSecondary={toggleSecondary}
-        onSearch={() => showView("search")}
-        shortcutsDisabled={modal || telemetryOpen}
-      />
-      <div className="wb-body" data-primary-docked={primaryOpen && !floating}>
-        <ActivityBar
+    <div className="wb-root" data-plugin-page={pluginPage || undefined}>
+      {!pluginPage && (
+        <Titlebar
           {...props}
-          openSettings={showSettings}
-          view={view}
           primaryOpen={primaryOpen}
-          onView={toggleView}
-          onToggleBoard={toggleBoard}
+          secondaryOpen={secondaryOpen}
+          menuOpen={launcher?.mode === "menu"}
+          onMenu={() =>
+            setLauncher((current) => (current?.mode === "menu" ? null : { mode: "menu" }))
+          }
+          onPalette={togglePalette}
+          onTogglePrimary={togglePrimary}
+          onToggleSecondary={toggleSecondary}
+          onSearch={() => showView("search")}
+          shortcutsDisabled={modal || telemetryOpen}
         />
+      )}
+      <div className="wb-body" data-primary-docked={primaryOpen && !floating}>
+        {!pluginPage && (
+          <ActivityBar
+            {...props}
+            openSettings={showSettings}
+            view={view}
+            primaryOpen={primaryOpen}
+            onView={toggleView}
+            onToggleBoard={toggleBoard}
+          />
+        )}
         <Sidebar
           {...props}
           view={view}
           project={sidebarProject}
-          open={primaryOpen}
+          open={primaryOpen && (!pluginPage || plugin.standalone)}
           floating={floating}
           onDismiss={dismiss}
           onShowProject={(projectId) => setSidebar({ view: "projects", projectId })}
@@ -520,42 +527,76 @@ export function Shell(props: ThemeProps) {
           onDeleteWorkspace={beginDelete}
         />
         <main className="wb-stage" data-plugin-layout={activeWs?.view && plugin.mode}>
-          <StageHeader
-            {...props}
-            tabs={tabs}
-            tasksOpen={tasksOpen}
-            onToggleTasks={toggleTasks}
-            pluginTools={
-              !inspector.boardProject && (
+          {!pluginPage && (
+            <StageHeader
+              {...props}
+              tabs={tabs}
+              tasksOpen={tasksOpen}
+              onToggleTasks={toggleTasks}
+              onOpenView={
+                plugin.launcher && !inspector.boardProject ? () => plugin.toggle(false) : undefined
+              }
+              pluginTools={
+                !inspector.boardProject && (
+                  <>
+                    <PluginProbes
+                      state={pluginState}
+                      send={server.sendPlugin}
+                      online={server.connected}
+                    />
+                    {plugin.switchable && (
+                      <ViewToggle chat={plugin.mode === "chat"} toggle={plugin.toggle} />
+                    )}
+                  </>
+                )
+              }
+            />
+          )}
+          {inspector.boardProject ? (
+            <BoardStage {...props} onRenameProject={beginRename} onCloseBoard={tabs.closeBoard} />
+          ) : activeWs && pluginPage ? (
+            <>
+              <PluginPageHeader
+                title={activeWs.name}
+                onBack={plugin.launcher ? () => plugin.toggle(true) : undefined}
+                onOpenDrawer={
+                  plugin.standalone
+                    ? () => {
+                        if (primaryOpen) dismiss();
+                        else {
+                          revealWorkspace(activeWs);
+                          setPrimaryOpen(true);
+                        }
+                      }
+                    : undefined
+                }
+              />
+              <PluginWorkspace
+                workspaceId={activeWs.id}
+                state={pluginState}
+                onChat={plugin.launcher ? () => plugin.toggle(true) : undefined}
+                messages={plugin.launcher ? activeWs.messages : undefined}
+              />
+            </>
+          ) : activeWs ? (
+            <>
+              {leader && (
                 <>
-                  <PluginProbes
+                  <PluginApprovals
                     state={pluginState}
                     send={server.sendPlugin}
                     online={server.connected}
                   />
-                  {activeWs?.view && (
-                    <ViewToggle chat={plugin.mode === "chat"} toggle={plugin.toggle} />
-                  )}
+                  <PluginTriggers
+                    state={pluginState}
+                    send={server.sendPlugin}
+                    online={server.connected}
+                  />
                 </>
-              )
-            }
-          />
-          {inspector.boardProject ? (
-            <BoardStage {...props} onRenameProject={beginRename} onCloseBoard={tabs.closeBoard} />
-          ) : activeWs ? (
-            <>
-              <PluginApprovals
-                state={pluginState}
-                send={server.sendPlugin}
-                online={server.connected}
-              />
-              <PluginTriggers
-                state={pluginState}
-                send={server.sendPlugin}
-                online={server.connected}
-              />
+              )}
               {plugin.mode !== "chat" && (
                 <PluginWorkspace
+                  workspaceId={activeWs.id}
                   state={pluginState}
                   onChat={() => plugin.toggle(true)}
                   messages={activeWs?.messages}
@@ -570,17 +611,21 @@ export function Shell(props: ThemeProps) {
             <StartStage {...props} />
           )}
         </main>
-        <InspectorDock {...props} tasksOpen={tasksOpen} onToggleTasks={toggleTasks} />
+        {!pluginPage && (
+          <InspectorDock {...props} tasksOpen={tasksOpen} onToggleTasks={toggleTasks} />
+        )}
       </div>
-      <StatusBar
-        {...props}
-        tasksOpen={tasksOpen}
-        telemetryOpen={telemetryOpen}
-        onToggleTasks={toggleTasks}
-        onShowChanges={() => showPanel("changes")}
-        onShowHosts={() => showView("hosts")}
-        onToggleTelemetry={toggleTelemetry}
-      />
+      {!pluginPage && (
+        <StatusBar
+          {...props}
+          tasksOpen={tasksOpen}
+          telemetryOpen={telemetryOpen}
+          onToggleTasks={toggleTasks}
+          onShowChanges={() => showPanel("changes")}
+          onShowHosts={() => showView("hosts")}
+          onToggleTelemetry={toggleTelemetry}
+        />
+      )}
       {launcher && (
         <CommandPalette
           key={launcher.mode}

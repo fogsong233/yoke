@@ -7,9 +7,32 @@
 1. 将示例目录中的 `plugin.toml`、`scripts/`、`mcp/` 和 `widgets/` 放入项目的 `.agent-team/`。Leader 可以直接编辑仓库文件，也可以用 `plugin_stage_write` 原子暂存一组插件文件。暂存内容由执行节点保管，并优先于同路径的工作树文件。
 2. 让 Leader 调用 `plugin_validate` 校验候选快照，再用 `plugin_preview` 查看静态视图或静态命令。用 `post = true` 可在 Lead 对话发出带 PREVIEW 标记的卡片。
 3. 用 `plugin_apply` 提交校验结果，可传入校验得到的 `hash` 锁定候选版本。执行代码、MCP、环境映射、探针、触发器和 `widgets/` 的改动需要登录客户端批准。审批卡包含候选 SHA-256、基础 SHA-256、逐文件哈希和可显示的文本差异。Approve 切换到审批卡锁定的快照，Reject 保留当前版本。`plugin_rollback` 切回上一份已批准快照。
-4. 在项目下建一个专用 Workspace，使用 `plugin_bind_workspace` 传入其 ID 和 `{ "viewId": "cockpit", "mode": "fullscreen" }`。`split` 同时显示视图与对话。传入 `view: null` 清除绑定。Leader 工作区继续用于对话。
+4. 用 `plugin_bind_workspace` 将已批准的视图绑定到工作区，或创建一个纯视图工作区。待处理的审批与触发器控制显示在 Project Lead 工作区。审批完成后，卡片从顶部移除。
 
 以 `portable = true` 运行时，插件与视图状态保存在便携节点，登录客户端通过 Center 访问。审批、触发器控制和操作确认使用有效的登录会话。
+
+## 工作区视图
+
+`[[views]]` 可以声明默认 `mode`。绑定时可显式覆盖它。两处均省略时，新建工作区使用 `standalone`，已有工作区使用 `fullscreen`。
+
+| 模式         | 用法                                                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `launcher`   | 对话保持原样。工具栏的 View 图标与 Board、Files、Changes 并排，打开全屏视图后可返回原对话。支持 Project Lead 和普通工作区。 |
+| `standalone` | 进入工作区即显示全屏视图。工作区没有 Agent、聊天输入框或斜杠命令。可在侧栏打开、归档、恢复和删除。                          |
+| `fullscreen` | 保留全屏视图和 View / Chat 切换。                                                                                           |
+| `split`      | 保留分屏视图和对话。                                                                                                        |
+
+给已有工作区绑定入口视图时传入如下参数。用 `{ "workspaceId": "…", "view": null }` 清除绑定。
+
+```json
+{ "workspaceId": "…", "view": { "viewId": "dashboard", "mode": "launcher" } }
+```
+
+传入 `title` 可直接在当前项目创建纯视图工作区，工具返回新 `workspaceId`。创建由 Center 完成，`agents` 为空，不调用 `start_session`，也不启动模型进程。已有的无 Agent 工作区也可绑定 `standalone`。
+
+```json
+{ "title": "服务仪表盘", "view": { "viewId": "dashboard", "mode": "standalone" } }
+```
 
 ## 清单与脚本
 
@@ -32,22 +55,27 @@
 id = "dashboard"
 title = "Operations dashboard"
 kind = "web_app"
+mode = "launcher"
 entry = "widgets/dashboard/index.html"
 actions = ["set-count"]
 ```
 
-`entry` 指向 `.agent-team/widgets/<name>/` 下的 HTML。`actions` 列出应用可调用的 `[[actions]]` ID。沙箱应用使用既有全屏、分屏和 View | Chat 切换。在审批、回滚或重新绑定后，Center 根据已批准哈希为当前工作区发放入口所属目录的资产包。
+`entry` 指向 `.agent-team/widgets/<name>/` 下的 HTML。`actions` 列出应用可调用的 `[[actions]]` ID。在审批、回滚或重新绑定后，Center 根据已批准哈希为当前工作区发放入口所属目录的资产包。
 
-单个资产限 512 KiB，插件快照总大小限 4 MiB。支持 HTML、JavaScript、CSS、JSON、纯文本、SVG、PNG、JPEG、GIF、WebP、AVIF、ICO 和字体。HTML 用相对路径引用本目录的脚本、样式表和图片。脚本使用普通 JavaScript 或预先打包的 classic bundle。应用可以用 `fetch("./data.json")` 读取同目录的快照数据。外部脚本引用会使校验失败。
+单个资产限 512 KiB，插件快照总大小限 4 MiB。支持 HTML、JavaScript、CSS、JSON、纯文本、SVG、PNG、JPEG、GIF、WebP、AVIF、ICO 和字体。入口通过相对路径引用本目录的脚本、样式表和图片。脚本使用普通 JavaScript 或预先打包的 classic bundle。样式表用本地 `<link rel="stylesheet">` 引入，CSS 的 `url()` 可指向本地图片或字体。应用用 `fetch("./data.json")` 读取已批准的资产。校验会拒绝外链、CSS `@import` 和内联 `on*` 属性。
 
-Web 在仅授予 `allow-scripts` 的 iframe 中挂载应用。Android 使用按需创建的隔离 WebView。两端使用同一渲染器和 CSP，页面脚本在 Worker 内运行，获准的 HTML、CSS、表单控件、事件和 SVG 元素通过受控接口渲染。可用的 DOM 接口包括 `document.getElementById`、`querySelector`、`createElement`、`createElementNS`、`append`、`setAttribute`、`textContent`、`value`、`checked` 和 `addEventListener`。在脚本中注册事件监听器。此环境适用于静态资源与本地交互组成的仪表盘。[浏览器 CSP](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy) [Android WebView 设置](https://developer.android.com/reference/android/webkit/WebSettings)
+已批准的脚本在沙箱文档主线程执行，可使用原生 HTML、SVG、Canvas 2D、`document.documentElement`、`classList`、`innerHTML`、`querySelectorAll` 和 `ResizeObserver`。用 `addEventListener` 注册点击、鼠标、指针、触摸和键盘事件。脚本和样式表在入口声明。动态页面内容可创建普通 DOM 元素，资源提示、子框架及脚本文档写入由沙箱拦截。
+
+Web 使用仅授予 `allow-scripts` 的匿名源 iframe。外层文档通过 CSP 阻止子框架导航，并在 Chromium 152 及以上通过 `Connection-Allowlist: ()` 拦截网络连接。Android 使用隔离 WebView，禁用网络访问、Cookie 和本地文件。两端共用运行时、CSP 和 Trusted Types 规则，需要支持 Trusted Types 的浏览器或 WebView。Web 端低于 152 的 Chromium 和缺少 Trusted Types 的客户端会显示更新提示。[浏览器 CSP](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy) [Connection Allowlist](https://developer.chrome.com/blog/connection-allowlist-announcement) [Android WebView 设置](https://developer.android.com/reference/android/webkit/WebSettings)
 
 - `window.yoke.call(action, payload?)` 返回解析为动作 JSON `data` 的 Promise。`[[actions]]` 的 `confirm` 经宿主对话框确认。动作脚本返回 `{ data: … }`，并可从 `widget.data` 读取上一次的状态。
 - `window.yoke.onPatch(fn)` 订阅当前状态与后续 `widget_patch`，回调收到 `{ revision, data, actionId? }`，返回的函数取消订阅。
-- `window.yoke.sendChat(text, { send: true })` 经宿主确认后发送到当前工作区。省略 `send` 时，文本追加到草稿并切到 Chat。
-- `window.yoke.theme` 提供 `mode`、`tokens` 和返回取消订阅函数的 `subscribe(fn)`。语义色对应 CSS 变量 `--yoke-background`、`--yoke-surface`、`--yoke-text`、`--yoke-muted`、`--yoke-accent`、`--yoke-border` 和 `--yoke-danger`。
+- `window.yoke.sendChat(text, { send: true })` 经宿主确认后发送到当前工作区。省略 `send` 时，文本追加到草稿并切到 Chat。纯视图工作区会拒绝此调用。
+- `window.yoke.theme` 提供 `mode`、`tokens` 和返回取消订阅函数的 `subscribe(fn)`。主题同步到 `document.documentElement.dataset.theme`、`colorScheme` 和 CSS 变量 `--yoke-background`、`--yoke-surface`、`--yoke-text`、`--yoke-muted`、`--yoke-accent`、`--yoke-border`、`--yoke-danger`。
 
-`window.arteam` 是同一对象的兼容别名。
+`window.arteam` 是同一冻结对象的兼容别名。宿主的消息通道保存在运行时的私有闭包中。
+
+运行 `node --import tsx --test frontend/webview/tests/sandbox-browser.mjs`，可用无头 Edge 和 Firefox 检查绘图、DOM 事件、桥接和出站阻断。其他安装路径可通过 `YOKE_EDGE`、`YOKE_FIREFOX` 指定。
 
 ## 触发器与只读任务
 

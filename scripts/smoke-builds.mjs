@@ -78,6 +78,10 @@ async function verifyWebview(origin, webview) {
   const page = await fetch(origin, { headers: { cookie }, redirect: "manual" });
   assert.equal(page.status, 200);
   assert.equal(await page.text(), readFileSync(join(webview, "index.html"), "utf8"));
+  const frame = await fetch(origin + "/yoke-plugin/frame.html", { headers: { cookie } });
+  assert.equal(frame.status, 200);
+  assert.equal(frame.headers.get("Connection-Allowlist"), "()");
+  assert.equal(await frame.text(), readFileSync(join(webview, "yoke-plugin/frame.html"), "utf8"));
   return cookie;
 }
 

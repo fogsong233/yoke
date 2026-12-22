@@ -6,6 +6,7 @@ import {
   pluginCompletions,
   pluginManifest,
   pluginSummary,
+  pluginTools,
   pluginTrigger,
   pluginUi,
   widgetOperations,
@@ -78,6 +79,34 @@ describe("project plugin wire contracts", () => {
         },
       }),
     ).toEqual([{ name: "status", description: "", argumentHint: "" }]);
+  });
+
+  it("accepts saved modes and optional manifest defaults for native and web views", () => {
+    for (const mode of ["split", "fullscreen", "launcher", "standalone"]) {
+      expect(workspaceView.parse({ viewId: "status", mode }).mode).toBe(mode);
+    }
+    const manifest = pluginManifest.parse({
+      id: "demo",
+      version: "1",
+      views: [
+        { id: "status", title: "Status", ui, mode: "standalone" },
+        {
+          id: "app",
+          title: "App",
+          kind: "web_app",
+          entry: "widgets/app/index.html",
+          mode: "launcher",
+        },
+      ],
+    });
+    expect(manifest.views?.map((view) => view.mode)).toEqual(["standalone", "launcher"]);
+    const bind = z.strictObject(pluginTools.plugin_bind_workspace.shape);
+    expect(bind.parse({ workspaceId: "lead", view: { viewId: "app" } }).view).toEqual({
+      viewId: "app",
+    });
+    expect(
+      bind.parse({ title: "Status", view: { viewId: "status", mode: "standalone" } }).title,
+    ).toBe("Status");
   });
 
   it("uses five UTC cron fields and bounds gate concurrency", () => {

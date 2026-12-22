@@ -494,8 +494,10 @@ export function useServer() {
   const [pluginsEnabled, setPluginsEnabled] = useState(false);
   const [pluginStates, setPluginStates] = useState<Record<string, z.infer<typeof pluginState>>>({});
   const [pluginChange, setPluginChange] = useState<{ projectId?: string; workspaceId?: string }>();
-  const [pluginWebApp, setPluginWebApp] = useState<WebAppResponse>();
-  const [pluginActionReply, setPluginActionReply] = useState<z.infer<typeof widgetActionReply>>();
+  const [pluginWebApps, setPluginWebApps] = useState<Record<string, WebAppResponse>>({});
+  const [pluginActionReplies, setPluginActionReplies] = useState<
+    Record<string, z.infer<typeof widgetActionReply>>
+  >({});
   const [accounts, setAccounts] = useState<string[]>([]);
   const [defaultAccount, setDefaultAccountState] = useState<string | null>(null);
   const [hosts, setHosts] = useState<HostInfo[]>([]);
@@ -684,6 +686,9 @@ export function useServer() {
             capabilities?: { projectPlugins?: boolean };
           };
           setPluginsEnabled(cfgExtra.capabilities?.projectPlugins === true);
+          setPluginStates({});
+          setPluginWebApps({});
+          setPluginActionReplies({});
           setAccounts(cfgExtra.accounts ?? []);
           setDefaultAccountState(cfgExtra.defaultAccount ?? null);
           setArchiveAfterDays(cfgExtra.archiveAfterDays ?? 0);
@@ -701,21 +706,25 @@ export function useServer() {
           break;
         }
         case "plugin_changed": {
+          const workspaceId = typeof msg.workspaceId === "string" ? msg.workspaceId : undefined;
+          if (workspaceId)
+            setPluginStates(({ [workspaceId]: _previous, ...remaining }) => remaining);
           setPluginChange({
             projectId: typeof msg.projectId === "string" ? msg.projectId : undefined,
-            workspaceId: typeof msg.workspaceId === "string" ? msg.workspaceId : undefined,
+            workspaceId,
           });
           break;
         }
         case "plugin_web_app": {
           const app = webAppResponse.safeParse(msg).data;
-          if (app) setPluginWebApp(app);
+          if (app) setPluginWebApps((prev) => ({ ...prev, [app.workspaceId]: app }));
           break;
         }
         case "widget_action_reply":
         case "widget_action_error": {
           const response = widgetActionReply.safeParse(msg).data;
-          if (response) setPluginActionReply(response);
+          if (response)
+            setPluginActionReplies((prev) => ({ ...prev, [response.workspaceId]: response }));
           break;
         }
         case "widget_patch": {
@@ -895,9 +904,14 @@ export function useServer() {
           setWorkspaces((prev) => [...prev, msg.workspace as Workspace]);
           break;
 
-        case "workspace_deleted":
-          setWorkspaces((prev) => prev.filter((w) => w.id !== msg.workspaceId));
+        case "workspace_deleted": {
+          const workspaceId = msg.workspaceId as string;
+          setWorkspaces((prev) => prev.filter((w) => w.id !== workspaceId));
+          setPluginStates(({ [workspaceId]: _state, ...remaining }) => remaining);
+          setPluginWebApps(({ [workspaceId]: _app, ...remaining }) => remaining);
+          setPluginActionReplies(({ [workspaceId]: _reply, ...remaining }) => remaining);
           break;
+        }
 
         case "agent_added": {
           const wsId = msg.workspaceId as string;
@@ -1487,8 +1501,8 @@ export function useServer() {
 
   return {
     pluginStates,
-    pluginWebApp,
-    pluginActionReply,
+    pluginWebApps,
+    pluginActionReplies,
     pluginChange,
     pluginsEnabled,
     sendPlugin: send,

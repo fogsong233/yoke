@@ -204,7 +204,7 @@ export class ProjectPlugin {
           description,
           silentToAgent: silent_to_agent !== false,
         })),
-        views: (m.views ?? []).map(({ id, title, kind }) => ({ id, title, kind })),
+        views: (m.views ?? []).map(({ id, title, kind, mode }) => ({ id, title, kind, mode })),
         probes: (m.probes ?? []).map(
           (p) =>
             this.health.get(p.id) ?? {
@@ -362,16 +362,31 @@ export class ProjectPlugin {
             widget: z.toJSONSchema(pluginUi, { io: "input", unrepresentable: "any" }),
             components: uiComponentTypes,
             root: ".agent-team/",
+            workspace_views: {
+              binding: z.toJSONSchema(z.strictObject(pluginTools.plugin_bind_workspace.shape)),
+              launcher: "Open the view from the workspace toolbar, including on the Project Lead.",
+              standalone:
+                "Full-screen view in an agentless workspace. Create it with title and view.",
+              fullscreen: "Full-screen view with a View | Chat switch.",
+              split: "Show the view beside the conversation.",
+              default_mode:
+                "Use the view's manifest mode if omitted. With no manifest mode, a new workspace defaults to standalone and an existing workspace defaults to fullscreen.",
+            },
             web_app: {
               assets: webAppAssetTypes,
               maxAssetBytes: webAppAssetLimit,
               maxPackageBytes: webAppPackageLimit,
+              browser:
+                "Approved classic scripts run in an isolated document with native DOM, Canvas and events. Fetch reads approved bundle assets only.",
+              resources:
+                "Declare local scripts and stylesheet links in the entry. Dynamic resource hints, child frames and document writes are disabled.",
               bridge: {
                 object: "window.yoke",
                 alias: "window.arteam",
                 call: "call(action, payload?) → Promise<JSON>",
                 onPatch: "onPatch(fn) → unsubscribe. fn receives {revision, data, actionId?}.",
-                sendChat: "sendChat(text, {send?: boolean}) → Promise<void>. Draft by default.",
+                sendChat:
+                  "sendChat(text, {send?: boolean}) → Promise<void>. Draft by default. Unavailable in standalone workspaces.",
                 theme:
                   "{mode, tokens: {background, surface, text, muted, accent, border, danger}, subscribe(fn)}",
               },

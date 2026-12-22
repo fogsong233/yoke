@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
+    <meta http-equiv="x-dns-prefetch-control" content="off" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      html,
+      body,
+      iframe {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        border: 0;
+        overflow: hidden;
+      }
+      iframe {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe title="View" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+    <script>
+      (() => {
+        if (parent === window) return;
+        // Chromium before 152 does not enforce the outer connection allowlist.
+        const chromium = /(?:Chrome|Chromium)\/(\d+)/.exec(navigator.userAgent);
+        if (chromium && Number(chromium[1]) < 152) {
+          document.body.textContent = "Update your browser to open this web app.";
+          return;
+        }
+        const frame = document.querySelector("iframe");
+        function mount(event) {
+          if (
+            event.source !== parent ||
+            event.data?.type !== "yoke-web-app" ||
+            typeof event.data.document !== "string" ||
+            event.ports.length !== 1
+          )
+            return;
+          removeEventListener("message", mount);
+          const port = event.ports[0];
+          frame.addEventListener(
+            "load",
+            () => frame.contentWindow.postMessage("yoke-web-app", "*", [port]),
+            { once: true },
+          );
+          frame.srcdoc = event.data.document;
+        }
+        addEventListener("message", mount);
+      })();
+    </script>
+  </body>
+</html>

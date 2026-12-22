@@ -1,6 +1,7 @@
 import { ProjectPlugins } from "../../core/project/plugins";
 import { initializeTask } from "../../core/workspace/tasks";
 import { type TaskModel } from "agent-team-wire/protocol/task";
+import type { WorkspaceView } from "agent-team-wire/protocol/plugin";
 import { sessionEnvironment } from "agent-team-wire/environment";
 import type { RemoteDevice } from "agent-team-wire/protocol/device";
 import * as fs from "fs";
@@ -305,6 +306,10 @@ export abstract class LocalWorkspaces {
         return;
 
       case "send_message": {
+        if (this.workspaces.get(String(msg.workspaceId))?.view?.mode === "standalone") {
+          ws({ type: "error", message: "This view-only workspace has no conversation agent" });
+          return;
+        }
         const rawImages = msg.images as Array<{ name: string; url: string }> | undefined;
         const images = rawImages?.length
           ? rawImages.map((img) => ({
@@ -579,6 +584,7 @@ export abstract class LocalWorkspaces {
     hostId?: string,
     projectLink?: ProjectLink,
     taskModel?: TaskModel,
+    view?: WorkspaceView,
   ): Workspace {
     const resolvedHostId = this.target(hostId).id;
     const id = genId("ws");
@@ -600,6 +606,7 @@ export abstract class LocalWorkspaces {
       workspace.pr = cached.pr;
     }
     workspace.projectLink = projectLink;
+    workspace.view = view;
     this.workspaces.set(id, workspace);
     try {
       if (taskModel) {
@@ -806,9 +813,9 @@ export abstract class LocalWorkspaces {
       this.broadcastUI({ type: "error", message: "Workspace not found" });
       return;
     }
-    if (!this.unarchiveWorkspace(workspace)) return;
-
     try {
+      workspace.assertConversation();
+      if (!this.unarchiveWorkspace(workspace)) return;
       await workspace.sendMessage(content, target, images, quote, undefined, delivery);
     } catch (e) {
       this.broadcastUI({
@@ -1139,7 +1146,8 @@ export abstract class LocalWorkspaces {
       workspaces: () => this.workspaces.values(),
       workspace: (id) => this.workspaces.get(id),
       createTask: (name, id, selection, link) => this.makeWorkspace(name, "", id, link, selection),
-      createWorkspace: (name, cwd, link, id) => this.makeWorkspace(name, cwd, id, link),
+      createWorkspace: (name, cwd, link, id, view) =>
+        this.makeWorkspace(name, cwd, id, link, undefined, view),
       remote: (id) => this.remote(id ?? "local"),
       transferEndpoint: (w, principal) => {
         if (w.task) throw Error("Conversation files unavailable");
