@@ -198,6 +198,7 @@ export class ProjectPlugin {
         id: m.id,
         title: m.title,
         version: m.version,
+        hideAgentCommands: m.hide_agent_commands ?? false,
         commands: (m.commands ?? []).map(({ id, description, silent_to_agent }) => ({
           id,
           description,

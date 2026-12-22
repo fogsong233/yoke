@@ -83,6 +83,7 @@ import fogsong.yoke.data.model.AgentInfo
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.ChatMessage
 import fogsong.yoke.data.model.WorkspaceInfo
+import fogsong.yoke.data.model.composerCommands
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.screens.chat.PendingAttachment
 import fogsong.yoke.ui.theme.BloomEase
@@ -246,8 +247,7 @@ internal fun ChatComposer(
                 }
             }
             if (forceExpanded || reveal > 0f) {
-                val commands = state.pluginStates[workspace.id]?.commands.orEmpty() +
-                    state.hostById(workspace.hostId)?.commands.orEmpty().ifEmpty { state.commands }
+                val commands = state.composerCommands(workspace)
                 val showSlash = draft.startsWith("/") && draft.none { it.isWhitespace() } && commands.isNotEmpty()
                 val mention = draft.substringAfterLast('@', "")
                 val at = draft.lastIndexOf('@')

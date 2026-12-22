@@ -57,6 +57,25 @@ function sample(
   return { root, scope, plugins, control, apply, decide };
 }
 
+it("auto-applies completion visibility and restores the default after rollback", async () => {
+  const { root, plugins, control, apply, decide } = sample();
+  try {
+    const original = await apply();
+    expect((await decide(original, "approve")).summary.plugin?.hideAgentCommands).toBe(false);
+    const manifest = join(root, ".agent-team", "plugin.toml");
+    writeFileSync(manifest, "hide_agent_commands = true\n" + readFileSync(manifest, "utf8"));
+    expect((await control("plugin_validate")).result).toMatchObject({ risk: "auto" });
+    const applied = await control("plugin_apply");
+    expect(applied.result).toBe("Applied");
+    expect(applied.runtime?.summary.plugin?.hideAgentCommands).toBe(true);
+    expect((await control("plugin_rollback")).runtime?.summary.plugin?.hideAgentCommands).toBe(
+      false,
+    );
+  } finally {
+    plugins.close();
+  }
+});
+
 it("runs approved commands, native views and local MCP and preserves the previous snapshot", async () => {
   const { root, scope, plugins, control, apply, decide } = sample();
   try {

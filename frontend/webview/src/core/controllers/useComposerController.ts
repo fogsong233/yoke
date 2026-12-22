@@ -244,7 +244,10 @@ export function useComposerController(
       mention ? agent.name.toLowerCase().startsWith(mention.query.toLowerCase()) : false,
     ) ?? [];
   const availableCommands = new Map(
-    (missingDevice ? [] : (device?.commands ?? server.commands)).map((cmd) => [cmd.name, cmd]),
+    (missingDevice || pluginSummary?.plugin?.hideAgentCommands
+      ? []
+      : (device?.commands ?? server.commands)
+    ).map((cmd) => [cmd.name, cmd]),
   );
   for (const cmd of pluginCommands) availableCommands.set(cmd.name, cmd);
   const filteredCmds = [...availableCommands.values()].filter((cmd) =>

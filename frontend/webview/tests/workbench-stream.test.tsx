@@ -494,6 +494,34 @@ it("completes a mention at the caret and clamps command selection after choices 
   expect(frames("send_message")).toHaveLength(0);
 });
 
+it("shows only plugin slash completions when the active plugin hides agent commands", async () => {
+  const { receive } = await boot([workspace({ agents: [architect] })]);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  const plugin = {
+    id: "operations",
+    version: "1",
+    commands: [{ id: "status", silentToAgent: true }],
+    views: [],
+    probes: [],
+  };
+  const show = (details?: typeof plugin & { hideAgentCommands?: boolean }) =>
+    receive({
+      type: "plugin_state",
+      workspaceId: "ws-main",
+      summary: { plugin: details },
+      approvals: [],
+    });
+  show(plugin);
+  fireEvent.change(input, { target: { value: "/" } });
+  expect(screen.getByRole("option", { name: /^\/status/ })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /^\/compact/ })).toBeTruthy();
+  show({ ...plugin, hideAgentCommands: true });
+  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["/status"]);
+  show();
+  expect(screen.queryByRole("option", { name: /^\/status/ })).toBeNull();
+  expect(screen.getByRole("option", { name: /^\/clear/ })).toBeTruthy();
+});
+
 it("opens and switches Board, Agents and Tasks, and dispatches live member and project operations", async () => {
   const { frames } = await boot(
     [

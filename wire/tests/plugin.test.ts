@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   patchWidget,
   pluginClientRequest,
   pluginCompletions,
+  pluginManifest,
+  pluginSummary,
   pluginTrigger,
   pluginUi,
   widgetOperations,
@@ -95,5 +98,27 @@ describe("project plugin wire contracts", () => {
     expect(pluginTrigger.safeParse({ ...trigger, cron: "* 24 * * *" }).success).toBe(false);
     expect(pluginTrigger.safeParse({ ...trigger, max_concurrency: 0 }).success).toBe(false);
     expect(pluginTrigger.safeParse({ ...trigger, cooldown_sec: 0 }).success).toBe(false);
+  });
+
+  it("advertises a boolean opt-in for hiding agent completions", () => {
+    const manifest = { id: "demo", version: "1" };
+    expect(pluginManifest.parse(manifest)).toEqual(manifest);
+    expect(
+      pluginManifest.parse({ ...manifest, hide_agent_commands: true }).hide_agent_commands,
+    ).toBe(true);
+    expect(pluginManifest.safeParse({ ...manifest, hide_agent_commands: "true" }).success).toBe(
+      false,
+    );
+    const schema = z.toJSONSchema(pluginManifest, { io: "input", unrepresentable: "any" });
+    expect(schema.properties?.hide_agent_commands).toMatchObject({
+      type: "boolean",
+      default: false,
+    });
+    const plugin = { ...manifest, commands: [], views: [], probes: [] };
+    expect(pluginSummary.parse({ plugin }).plugin?.hideAgentCommands).toBeUndefined();
+    expect(
+      pluginSummary.parse({ plugin: { ...plugin, hideAgentCommands: true } }).plugin
+        ?.hideAgentCommands,
+    ).toBe(true);
   });
 });

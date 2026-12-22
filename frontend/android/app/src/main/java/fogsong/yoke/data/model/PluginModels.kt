@@ -55,6 +55,7 @@ internal data class PluginWorkspaceState(
     val triggers: List<JSONObject> = emptyList(),
     val webAssets: JSONObject? = null,
     val actionReply: JSONObject? = null,
+    val hideAgentCommands: Boolean = false,
 ) {
     companion object {
         fun parse(obj: JSONObject): PluginWorkspaceState? {
@@ -72,9 +73,17 @@ internal data class PluginWorkspaceState(
                 view = PluginWidgetState.parse(obj.optJSONObject("view")),
                 hash = summary?.optStringOrNull("hash"),
                 triggers = plugin?.optJSONArray("triggerStates")?.toObjects { it }.orEmpty(),
+                hideAgentCommands = plugin?.opt("hideAgentCommands") == true,
             )
         }
     }
+}
+
+internal fun CenterUiState.composerCommands(workspace: WorkspaceInfo): List<CommandInfo> {
+    val plugin = pluginStates[workspace.id]
+    val builtIns = if (plugin?.hideAgentCommands == true) emptyList()
+    else hostById(workspace.hostId)?.commands.orEmpty().ifEmpty { commands }
+    return plugin?.commands.orEmpty() + builtIns
 }
 
 internal fun applyPluginAssets(state: CenterUiState, frame: JSONObject): CenterUiState {

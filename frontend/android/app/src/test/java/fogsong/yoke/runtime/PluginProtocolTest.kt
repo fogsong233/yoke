@@ -2,16 +2,34 @@
 package fogsong.yoke.runtime
 
 import fogsong.yoke.data.model.CenterUiState
+import fogsong.yoke.data.model.CommandInfo
 import fogsong.yoke.data.model.WorkspaceInfo
 import fogsong.yoke.data.model.PluginWorkspaceState
 import fogsong.yoke.data.model.applyPluginAssets
 import fogsong.yoke.data.model.applyPluginPatch
+import fogsong.yoke.data.model.composerCommands
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PluginProtocolTest {
+    @Test fun composerOnlyHidesAgentCompletionsForAnOptedInPlugin() {
+        val workspace = requireNotNull(WorkspaceInfo.parse(JSONObject("""{"id":"cockpit"}""")))
+        val state = CenterUiState(commands = listOf(CommandInfo("effort"), CommandInfo("compact")))
+        val legacy = JSONObject("""{"workspaceId":"cockpit","summary":{"plugin":{"commands":[{"id":"status"}]}}}""")
+        val mixed = requireNotNull(PluginWorkspaceState.parse(legacy))
+        assertEquals(false, mixed.hideAgentCommands)
+        assertEquals(listOf("status", "effort", "compact"),
+            state.copy(pluginStates = mapOf(workspace.id to mixed)).composerCommands(workspace).map { it.name })
+        legacy.getJSONObject("summary").getJSONObject("plugin").put("hideAgentCommands", true)
+        val hidden = requireNotNull(PluginWorkspaceState.parse(legacy))
+        assertEquals(true, hidden.hideAgentCommands)
+        assertEquals(listOf("status"),
+            state.copy(pluginStates = mapOf(workspace.id to hidden)).composerCommands(workspace).map { it.name })
+        assertEquals(listOf("effort", "compact"), state.composerCommands(workspace).map { it.name })
+    }
+
     @Test fun webAppBundleMustMatchWorkspaceWidgetAndApprovedHash() {
         val hash = "a".repeat(64)
         val page = requireNotNull(PluginWorkspaceState.parse(JSONObject("""

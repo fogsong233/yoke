@@ -9,9 +9,13 @@
 3. 用 `plugin_apply` 提交校验结果，可传入校验得到的 `hash` 锁定候选版本。执行代码、MCP、环境映射、探针、触发器和 `widgets/` 的改动需要登录客户端批准。审批卡包含候选 SHA-256、基础 SHA-256、逐文件哈希和可显示的文本差异。Approve 切换到审批卡锁定的快照，Reject 保留当前版本。`plugin_rollback` 切回上一份已批准快照。
 4. 在项目下建一个专用 Workspace，使用 `plugin_bind_workspace` 传入其 ID 和 `{ "viewId": "cockpit", "mode": "fullscreen" }`。`split` 同时显示视图与对话。传入 `view: null` 清除绑定。Leader 工作区继续用于对话。
 
+以 `portable = true` 运行时，插件与视图状态保存在便携节点，登录客户端通过 Center 访问。审批、触发器控制和操作确认使用有效的登录会话。
+
 ## 清单与脚本
 
 `plugin_schema` 返回清单 JSON Schema、组件目录、沙箱桥接和触发器契约。`[[commands]]` 声明 `/cmd`，可使用静态 `content` 或配置 `run.script`。命令默认由插件直接处理，回复可通过 Quote 放入 AI 对话草稿。`silent_to_agent = false` 会将命令输出交给当前会话的默认代理。`[[views]]` 默认使用 `kind = "ui"`，可以内联 `ui`、引用 `widgets/` 中的 JSON，或使用脚本生成声明式树。
+
+在 `plugin.toml` 顶层设置 `hide_agent_commands = true` 后，当前项目的 Web 和 Android 输入框只提供插件自定义的 `/` 命令补全。默认值为 `false`，补全同时包含插件和代理命令。该选项只影响补全显示，单独修改时可自动应用。
 
 `run.script` 指向部署目录中已批准的 `.mjs` 文件。Node 执行命令、视图和操作时，通过标准输入传入一份 JSON，通过标准输出读取一份 JSON。操作响应的 `operations` 可替换指定 ID 的组件，或向 `log_stream` 追加日志。需要二次确认的操作可在积木或 `[[actions]]` 中填写 `confirm`。操作执行器在响应不确定时保留原 ID 的记录，避免重试造成重复执行。
 
