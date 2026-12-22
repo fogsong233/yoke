@@ -20,6 +20,12 @@ Center 的搜索和目录响应只回显查询词或设备与路径，不含请�
 
 项目 Notes 中以 `./` 或 `../` 开头的链接以当前文档所在目录为基准，`notes/` 开头的链接以项目为基准。这两类链接解析后须留在 `notes/` 下。其他仓库路径与绝对路径原样交给文件查看器。
 
+## Markdown 渲染
+
+聊天、文件预览和项目笔记使用 commonmark-java 生成语法树。GFM 表格、任务列表、删除线由官方扩展解析。独立的 MathExtension 识别公式，DetailsExtension 处理折叠内容。MarkdownParser 将节点映射为 Compose 可选择的正文，公式保留可复制、可引用的 TeX 源码。
+
+改动解析规则时，在安装网页依赖后运行 `node frontend/android/tools/markdown-parity.mjs`，检查由网页端预处理和 remark 插件生成的 `web-markdown.json` 差异，再运行 Android 测试。运行 `python frontend/android/tools/test-markdown-icu.py` 可在装有 ICU 的开发机上检查 Android 正则兼容性。
+
 ## 命令行构建
 
 在仓库根目录运行 `npm ci` 安装锁定的网页依赖。Android 构建通过 `tools/package-math.mjs` 将 KaTeX、样式、字体和许可证打入 APK。离线工作树也可将 `YOKE_KATEX_DIR` 指向同一锁定版本的本地 KaTeX 包目录。公式由不联网的系统 WebView 排版，正文选区保留 TeX 源码。系统缺少 WebView 或公式无法解析时显示原文。

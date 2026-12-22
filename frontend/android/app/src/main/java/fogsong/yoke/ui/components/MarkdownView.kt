@@ -704,7 +704,7 @@ private fun DetailsBlockCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = block.summary,
+                    text = block.summary.ifBlank { UiText.details },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = bloom.strong,

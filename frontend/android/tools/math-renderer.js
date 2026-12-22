@@ -4,6 +4,9 @@ window.typeset = async (tex, displayMode) => {
   box.setAttribute("style", "display:inline-block;white-space:nowrap;font:32px serif;padding:4px;color:black");
   document.body.append(box);
   try {
+    // Mirror mdSource.textMode without modifying the selectable TeX in Compose.
+    tex = tex.replace(/\\(?:text(?:rm|bf|it|tt|sf|normal)?|mbox)\s*\{[^{}]*\}/g,
+      part => part.replace(/(^|[^\\])_/g, "$1\\_"));
     katex.render(tex, box, { displayMode, output: "html", trust: false, maxExpand: 500, maxSize: 20, strict: "ignore" });
     if (displayMode) box.firstChild.style.margin = "0";
     box.offsetWidth;

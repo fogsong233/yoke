@@ -16,6 +16,32 @@ import fogsong.yoke.ui.components.formula
 import fogsong.yoke.ui.components.withSelectedFormulas
 
 class MarkdownParserTest {
+    @Test fun referencesEntitiesAndEscapesUseCommonMark() {
+        val input = "A &amp; B [guide][ref] and \\*literal\\*\n\n[ref]: docs/intro.md"
+        val p = MarkdownParser.parse(input).single() as MdBlock.Paragraph
+        assertEquals("docs/intro.md", p.inlines.filterIsInstance<MdInline.Link>().single().fileRef)
+        assertEquals("A & B  and *literal*", p.inlines.filterIsInstance<MdInline.Text>().joinToString("") { it.text })
+    }
+
+    @Test fun streamedDetailsKeepNestedMarkdownAndTrailingText() {
+        val start = "<details open><summary>Trace</summary>\n\n- **a**: \u0060b\u0060"
+        val partial = MarkdownParser.parse(start).single() as MdBlock.Details
+        assertTrue(partial.defaultOpen)
+        assertTrue(partial.blocks.single() is MdBlock.ListBlock)
+        val complete = MarkdownParser.parse(start + "\n\n</details>\nafter")
+        assertEquals(partial, complete.first())
+        assertTrue(complete.last() is MdBlock.Paragraph)
+    }
+
+    @Test fun punctuationNormalizationDoesNotTouchCodeOrMath() {
+        val line = "这是**粗体。**紧跟"
+        val source = "$line\n\n~~~text\n$line\n~~~\n\n\\($line\\)"
+        val blocks = MarkdownParser.parse(source)
+        assertTrue((blocks.first() as MdBlock.Paragraph).inlines.any { it is MdInline.Strong })
+        assertEquals(line, (blocks[1] as MdBlock.CodeBlock).code)
+        assertEquals(line, ((blocks.last() as MdBlock.Paragraph).inlines.single() as MdInline.Math).latex)
+    }
+
     @Test fun firstMessageAndMathWithChineseTextArguments() {
         assertTrue(MarkdownParser.parse("普通消息").single() is MdBlock.Paragraph)
         val paragraph = MarkdownParser.parse("共有 \$7\\text{ 个实例}\$。").single() as MdBlock.Paragraph
