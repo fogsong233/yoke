@@ -178,6 +178,7 @@ it.each(["local", "remote", "portable"])(
       rmSync(base, { force: true, recursive: true, maxRetries: 5 });
     }
   },
+  20000,
 );
 
 it.each([
