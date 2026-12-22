@@ -6,6 +6,12 @@ import fogsong.yoke.core.UiText
 import fogsong.yoke.runtime.line
 
 import android.graphics.Bitmap
+import fogsong.yoke.ui.components.Typeset
+import fogsong.yoke.ui.components.formula
+import fogsong.yoke.ui.components.selectableFormula
+import fogsong.yoke.ui.components.formulaInk
+import fogsong.yoke.ui.components.layoutFormulas
+import fogsong.yoke.ui.components.withSelectedFormulas
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
@@ -97,6 +103,54 @@ class BloomRenderTest {
         assertEquals("previous", manager.value.text)
         scoped.setText(androidx.compose.ui.text.AnnotatedString("normal copy"))
         assertEquals("normal copy", manager.value.text)
+        val mixed = androidx.compose.ui.text.buildAnnotatedString {
+            append("before ")
+            selectableFormula("\$a+b\$", "a+b")
+            append("\n")
+            selectableFormula("\$\$x^2+y\$\$", "x\u00b2+y")
+            append("\nafter")
+        }
+        scoped.setText(mixed.subSequence(8, 13))
+        assertEquals("+b\nx\u00b2", manager.value.text)
+        scoped.quote({ scoped.setText(mixed.subSequence(0, 12)) }) { quote = it }
+        assertEquals("before \$a+b\$\nx", quote)
+        assertEquals("+b\nx\u00b2", manager.value.text)
+        scoped.setText(mixed)
+        assertEquals("before \$a+b\$\n\$\$x^2+y\$\$\nafter", manager.value.text)
+    }
+
+    @Test fun selectionTraversesTypesetGlyphsAndKeepsOnlyTheSelectedRange() {
+        val image = Bitmap.createBitmap(125, 48, Bitmap.Config.ARGB_8888)
+        val typeset = Typeset(image, "a+b=c", listOf(.18f, .38f, .59f, .8f, .97f))
+        for (display in listOf(false, true)) {
+            val raw = androidx.compose.ui.text.buildAnnotatedString {
+                append("pre ")
+                formula("a+b=c", display)
+                append(" post")
+            }
+            val prepared = layoutFormulas(raw, mapOf(raw.text.removePrefix("pre ").removeSuffix(" post") to typeset), 20f)
+            val text = prepared.text
+            assertEquals("pre a+b=c post", text.text)
+            assertEquals(raw.text, text.withSelectedFormulas().text)
+            assertEquals("pre a+b", text.subSequence(0, 7).withSelectedFormulas().text)
+            assertEquals("b=c post", text.subSequence(6, text.length).withSelectedFormulas().text)
+            assertEquals("+b=", text.subSequence(5, 8).withSelectedFormulas().text)
+            var measured: androidx.compose.ui.text.TextLayoutResult? = null
+            draw(null, after = { view ->
+                view.draw(android.graphics.Canvas(Bitmap.createBitmap(720, 1600, Bitmap.Config.ARGB_8888)))
+                val layout = requireNotNull(measured)
+                for (i in text.indices) {
+                    val box = layout.getBoundingBox(i)
+                    assertTrue("No selection stop at $i", box.width > 0f)
+                    assertEquals(i, layout.getOffsetForPosition(box.center.copy(x = box.left + box.width * .25f)))
+                }
+            }) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    androidx.compose.material3.Text(text, onTextLayout = { measured = it },
+                        modifier = androidx.compose.ui.Modifier.formulaInk(prepared, androidx.compose.ui.graphics.Color.Black) { measured })
+                }
+            }
+        }
     }
 
     @Test fun appearanceAndGestureBoundaries() {

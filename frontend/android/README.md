@@ -22,7 +22,7 @@ Center 的搜索和目录响应只回显查询词或设备与路径，不含请�
 
 ## Markdown 渲染
 
-聊天、文件预览和项目笔记使用 commonmark-java 生成语法树。GFM 表格、任务列表、删除线由官方扩展解析。独立的 MathExtension 识别公式，DetailsExtension 处理折叠内容。MarkdownParser 将节点映射为 Compose 可选择的正文，公式保留可复制、可引用的 TeX 源码。
+聊天、文件预览和项目笔记使用 commonmark-java 生成语法树。GFM 表格、任务列表、删除线由官方扩展解析。独立的 MathExtension 识别公式，DetailsExtension 处理折叠内容。MarkdownParser 将节点映射为 Compose 可选择的正文，行内和行间公式共用正文选区。聊天中复制或引用完整公式保留 TeX 源码，局部选择只提取所选字符。分式等叠排内容按读取顺序展开。
 
 改动解析规则时，在安装网页依赖后运行 `node frontend/android/tools/markdown-parity.mjs`，检查由网页端预处理和 remark 插件生成的 `web-markdown.json` 差异，再运行 Android 测试。运行 `python frontend/android/tools/test-markdown-icu.py` 可在装有 ICU 的开发机上检查 Android 正则兼容性。
 

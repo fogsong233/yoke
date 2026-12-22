@@ -217,14 +217,14 @@ private fun BloomInlineText(
     val bloom = LocalBloomColors.current
     val background = bloom.mix(bloom.accent, bloom.soft, 0.12f)
     val shape = remember { BloomShape(4.dp) }
-    var measured by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-    Text(text, style = style, color = color, fontWeight = fontWeight, textAlign = textAlign,
-        inlineContent = formulaContent(text, color),
+    val prepared = formulaText(text)
+    var measured by remember(prepared.text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    Text(prepared.text, style = style, color = color, fontWeight = fontWeight, textAlign = textAlign,
         onTextLayout = { measured = it },
-        modifier = Modifier.drawBehind {
+        modifier = Modifier.formulaInk(prepared, color) { measured }.drawBehind {
             val layout = measured ?: return@drawBehind
             if (layout.lineCount == 0) return@drawBehind
-            for (span in text.getStringAnnotations("bloom-code", 0, text.length)) {
+            for (span in prepared.text.getStringAnnotations("bloom-code", 0, prepared.text.length)) {
                 if (span.start >= span.end) continue
                 for (line in layout.getLineForOffset(span.start)..layout.getLineForOffset(span.end - 1)) {
                     val start = maxOf(span.start, layout.getLineStart(line))
@@ -502,7 +502,11 @@ private fun MathBlockCard(latex: String, onHoldCopy: ((String) -> Unit)?) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             val width = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx() / size.toPx() }
-            Text(expression, inlineContent = formulaContent(expression, bloom.ink, width), color = bloom.ink, fontSize = size)
+            val prepared = formulaText(expression, width * 0.97f)
+            var measured by remember(prepared.text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+            Text(prepared.text, color = bloom.ink, fontSize = size,
+                style = androidx.compose.ui.text.TextStyle.Default, onTextLayout = { measured = it },
+                modifier = Modifier.formulaInk(prepared, bloom.ink) { measured })
         }
         androidx.compose.foundation.text.selection.DisableSelection {
             Surface(
