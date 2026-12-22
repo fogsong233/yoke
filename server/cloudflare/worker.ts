@@ -249,6 +249,7 @@ export class Center {
           ref,
           tier,
         ),
+      (socket) => this.auth.canConfirm(socket),
     );
     this.nodesApi = {
       list: () => {

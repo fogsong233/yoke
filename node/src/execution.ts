@@ -317,8 +317,8 @@ export class ExecutionNode {
     this.channel.close();
     this.ws?.terminate();
     this.disposeSessions();
-    this.host.closePlugins?.();
     this.source?.close();
+    for (const host of new Set([this.host, this.portableHost])) host?.closePlugins?.();
     this.browser.close();
     this.modelDiscovery.close();
   }

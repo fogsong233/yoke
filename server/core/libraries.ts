@@ -2,6 +2,15 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { RemoteHost } from "./remote";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import {
+  pluginChanged,
+  pluginClientReply,
+  pluginClientRequest,
+  pluginClientTypes,
+  pluginNeedsConfirmation,
+  widgetPatch,
+  type PluginClientRequest,
+} from "agent-team-wire/protocol/plugin";
 import type { PageCache } from "./cache";
 
 type Frame = Record<string, unknown>;
@@ -26,6 +35,7 @@ const directory = z.object({
 });
 type Listing = z.infer<typeof directory>;
 type Owner = { host: RemoteHost; library: string; scope: string; list: Listing };
+type PluginAccess = { authorized: () => boolean; canConfirm: () => boolean };
 const hit = z.object({
   workspaceId: id,
   workspaceName: z.string(),
@@ -226,22 +236,39 @@ export class Libraries {
   }
   private event(o: Owner, frame: Frame) {
     const type = frame.type;
+    if (type === "plugin_changed") {
+      const change = pluginChanged.safeParse(frame).data;
+      if (!change) return;
+      const owner =
+        "workspaceId" in change
+          ? this.owner(change.workspaceId)
+          : this.owner(change.projectId, true);
+      if (owner === o) this.emit(change);
+      return;
+    }
+    if (type === "widget_patch") {
+      const patch = widgetPatch.safeParse(frame).data;
+      if (patch && this.owner(patch.workspaceId) === o) this.emit(patch);
+      return;
+    }
     if (typeof type !== "string" || !allowedEvents.has(type) || this.owner(frame.workspaceId) !== o)
       return;
     this.emit({ ...this.rewrite(o, frame), type });
   }
   private online(o: Owner) {
+    const current = this.owners.get(o.host.id);
     return (
       o.host.connected &&
       o.host.libraryId === o.library &&
-      this.owners.get(o.host.id)?.scope === o.scope
+      current?.host === o.host &&
+      current.library === o.library
     );
   }
   private async read(
     o: Owner,
     body: Frame,
     key?: string,
-    uploads?: Record<string, string>,
+    extra?: { uploads?: Record<string, string>; canConfirm?: true },
   ): Promise<unknown> {
     const old = key ? this.safely(() => this.cache.get(o.scope, key)) : undefined;
     if (!this.online(o)) {
@@ -249,7 +276,7 @@ export class Libraries {
       throw new DeviceUnavailable(503);
     }
     const result = response.parse(
-      await o.host.request("library", { id: o.library, body, tag: old?.tag, uploads }),
+      await o.host.request("library", { id: o.library, body, tag: old?.tag, ...extra }),
     );
     if (!this.online(o)) throw new DeviceUnavailable(503);
     const data = result.data ?? old?.data;
@@ -316,10 +343,22 @@ export class Libraries {
     );
     return matches.flat();
   }
-  route(raw: unknown, send: (f: Frame) => void) {
+  route(raw: unknown, send: (f: Frame) => void, access?: PluginAccess) {
     const parsed = fields.safeParse(raw);
     if (!parsed.success) return;
     const { type, workspaceId, projectId, hostId } = parsed.data;
+    if (pluginClientTypes.has(type)) {
+      const request = pluginClientRequest.parse(raw);
+      const o = this.owner(request.workspaceId);
+      if (!o) return;
+      const workspace = o.list.workspaces.find((w) => w.id === request.workspaceId);
+      if (
+        (hostId !== undefined && hostId !== o.host.id) ||
+        (projectId != null && projectId !== workspace?.projectLink?.projectId)
+      )
+        throw Error("Workspace belongs to another device or project");
+      return this.plugin(o, request, send, access);
+    }
     const creating =
       type === "create_task" || type === "create_workspace" || type === "create_project";
     const o = creating
@@ -335,6 +374,37 @@ export class Libraries {
       throw Error("Project belongs to another device");
     if (creating) body.hostId = "local";
     return this.execute(o, body, send);
+  }
+  private async plugin(
+    o: Owner,
+    request: PluginClientRequest,
+    send: (f: Frame) => void,
+    access?: PluginAccess,
+  ) {
+    if (!access?.authorized()) throw Error("Plugin requests require an authenticated human client");
+    const confirmed = pluginNeedsConfirmation(request);
+    if (confirmed && !access.canConfirm())
+      throw Error(
+        "Sign in to manage plugin triggers, approve changes or confirm sensitive actions",
+      );
+    const result = await this.read(o, request, undefined, {
+      canConfirm: confirmed ? true : undefined,
+    });
+    if (!access.authorized() || (confirmed && !access.canConfirm())) return;
+    if (this.owner(request.workspaceId)?.scope !== o.scope) throw new DeviceUnavailable(503);
+    if (result === null) return;
+    const reply = pluginClientReply.parse(result);
+    if (reply.workspaceId !== request.workspaceId) throw Error("Invalid library plugin response");
+    const expected =
+      reply.type === "plugin_state"
+        ? request.type === "plugin_state" || request.type === "plugin_trigger"
+        : reply.type === "plugin_web_app"
+          ? request.type === "plugin_web_app" &&
+            reply.widgetId === request.widgetId &&
+            reply.hash === request.hash
+          : request.type === "widget_action" && reply.actionId === request.actionId;
+    if (!expected) throw Error("Invalid library plugin response");
+    send(reply);
   }
   private async execute(o: Owner, body: Frame, send: (f: Frame) => void) {
     const type = String(body.type);
@@ -364,7 +434,7 @@ export class Libraries {
         type === "send_message" && Array.isArray(body.images) && body.images.length
           ? this.attachments(body.images)
           : undefined;
-      const result = await this.read(o, body, undefined, uploads);
+      const result = await this.read(o, body, undefined, { uploads });
       if (receipt?.success) send({ type: "send_ack", ...receipt.data, ok: true });
       else if (result) send(record.parse(result));
     } catch (e) {

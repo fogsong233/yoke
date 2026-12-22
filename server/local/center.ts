@@ -503,13 +503,14 @@ export class LocalCenter extends LocalWorkspaces {
         }
         const reply: Reply = (body) => this.sendJson(ws, body);
         if (typeof msg.type === "string" && pluginClientTypes.has(msg.type)) {
-          void this.route(reply, () =>
-            this.plugins.receive(
-              msg,
-              () => this.uiClients.has(ws) && ws.readyState === WebSocket.OPEN && session.allowed(),
-              reply,
-              () => !session.shared && session.allowed(),
-            ),
+          const authorized = () =>
+            this.uiClients.has(ws) && ws.readyState === WebSocket.OPEN && session.allowed();
+          const canConfirm = () => !session.shared && authorized();
+          void this.route(
+            reply,
+            () =>
+              this.libraries?.route(msg, reply, { authorized, canConfirm }) ??
+              this.plugins.receive(msg, authorized, reply, canConfirm),
           );
           return;
         }

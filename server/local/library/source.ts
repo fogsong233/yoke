@@ -9,6 +9,7 @@ import { directory, read, projectNote } from "../project/local-files";
 import { Library, libraryWrites, type LibraryFiles } from "./library";
 import { format } from "agent-team-wire/protocol/image";
 import type { Host } from "agent-team-wire/protocol/host";
+import { portablePluginRequest } from "agent-team-wire/protocol/plugin";
 
 const reads = new Set([
   "load_messages",
@@ -217,13 +218,29 @@ export class Source {
   }
   async request(params: unknown): Promise<{ tag: string; data?: string }> {
     if (this.closed) throw Error("Library closed");
-    const input = request.safeParse(params);
-    if (!input.success) throw Error("Invalid library request");
-    const { body, tag: previous } = input.data;
-    const query = reads.has(body.type);
-    if (!query && !libraryWrites.has(body.type)) throw Error("Unsupported library action");
-    let data: string;
     try {
+      const plugin = portablePluginRequest.safeParse(params).data;
+      if (plugin) {
+        const result = await this.library.pluginRequest(
+          plugin.body,
+          () => !this.closed && this.subscribed,
+          () => plugin.canConfirm === true,
+        );
+        if (result?.type === "plugin_web_app") {
+          for (const asset of Object.values(result.bundle.assets)) {
+            const text = Buffer.from(asset, "base64").toString("utf8");
+            if (this.redact(text) !== text) throw Error("Web app contains a device credential");
+          }
+          return this.response(JSON.stringify(result));
+        }
+        return this.response(this.encode(result));
+      }
+      const input = request.safeParse(params);
+      if (!input.success) throw Error("Invalid library request");
+      const { body, tag: previous } = input.data;
+      const query = reads.has(body.type);
+      if (!query && !libraryWrites.has(body.type)) throw Error("Unsupported library action");
+      let data: string;
       if (body.type === "library_image") {
         if (!body.url) throw Error("Unknown image");
         const bytes = read(
@@ -242,12 +259,15 @@ export class Source {
         }
         data = this.encode(await this.library.request(body));
       }
+      return this.response(data, query ? previous : undefined);
     } catch (error) {
       if (error instanceof Error && !("code" in error)) throw Error(this.redact(error.message));
       throw Error("Library request failed");
     }
+  }
+  private response(data: string, previous?: string) {
     if (this.closed) throw Error("Library closed");
     const tag = createHash("sha256").update(data).digest("hex");
-    return query && tag === previous ? { tag } : { tag, data };
+    return tag === previous ? { tag } : { tag, data };
   }
 }

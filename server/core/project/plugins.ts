@@ -8,6 +8,7 @@ import {
   pluginCommandResult,
   pluginCommandText,
   pluginControlResult,
+  pluginNeedsConfirmation,
   pluginRuntime,
   pluginState,
   pluginSummary,
@@ -393,10 +394,7 @@ export class ProjectPlugins {
   ) {
     if (!authorized()) throw Error("Plugin requests require an authenticated human client");
     const request = pluginClientRequest.parse(input);
-    const needsConfirmation =
-      request.type === "plugin_decide" ||
-      request.type === "plugin_trigger" ||
-      (request.type === "widget_action" && request.confirmed);
+    const needsConfirmation = pluginNeedsConfirmation(request);
     if (needsConfirmation && !canConfirm())
       throw Error(
         "Sign in to manage plugin triggers, approve changes or confirm sensitive actions",
@@ -553,8 +551,10 @@ export class ProjectPlugins {
     const name = pluginCommandText.exec(content.trim())?.[1];
     const project = name && this.of(w);
     if (!project || !allowed()) return false;
-    const summary = this.store().get("project", project.id, pluginSummary);
-    if (!summary?.plugin?.commands.some((command) => command.id === name)) return false;
+    const store = this.store();
+    const prior = store.get("commands:" + w.id, "plugin:" + requestId, commandReceipt);
+    const summary = store.get("project", project.id, pluginSummary);
+    if (!prior && !summary?.plugin?.commands.some((command) => command.id === name)) return false;
     await this.receive(
       { type: "plugin_command", workspaceId: w.id, content, requestId },
       allowed,

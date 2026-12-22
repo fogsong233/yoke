@@ -8,6 +8,11 @@ import { Workspace, WorkspaceCallbacks } from "../../core/workspace/workspace";
 import { historyOf, loadSettings, libraryIndex } from "../workspace/state";
 import { loadConfig } from "../config/config";
 import type { Host } from "agent-team-wire/protocol/host";
+import {
+  pluginClientReply,
+  type PluginClientReply,
+  type PluginClientRequest,
+} from "agent-team-wire/protocol/plugin";
 
 import { LocalWorkspaces } from "../workspace/local";
 export const libraryWrites = new Set([
@@ -79,7 +84,9 @@ export class Library extends LocalWorkspaces {
     );
     this.localFiles = (cwd, id, principal) => files(cwd, this.transferScope.signal, id, principal);
     this.hostRegistry.register(host);
+    this.plugins.attach(host);
     this.restoreState({ index });
+    this.plugins.resume(host, () => this.projects.pluginProjects());
     this.setGitPolling(pollGit);
     this.startMaintenance();
   }
@@ -178,11 +185,18 @@ export class Library extends LocalWorkspaces {
     );
     if (typeof content !== "string" || (!content.trim() && !images?.length))
       throw Error("Empty message");
+    const clientId = typeof msg.clientId === "string" ? msg.clientId : randomUUID();
+    if (
+      !quote &&
+      !images?.length &&
+      (await this.plugins.slash(w, content, clientId, () => !this.closed))
+    )
+      return;
     const db = historyOf(this.baseDir);
     const receipts = db.sendReceipts();
     await receipts.submit(
       w.id,
-      typeof msg.clientId === "string" ? msg.clientId : randomUUID(),
+      clientId,
       {
         content,
         target,
@@ -211,6 +225,28 @@ export class Library extends LocalWorkspaces {
         );
       },
     );
+  }
+
+  async pluginRequest(
+    request: PluginClientRequest,
+    allowed: () => boolean,
+    canConfirm: () => boolean,
+  ) {
+    if (this.closed || !this.workspaces.has(request.workspaceId)) throw Error("Unknown workspace");
+    const result: { reply: PluginClientReply | null } = { reply: null };
+    try {
+      await this.plugins.receive(
+        request,
+        allowed,
+        (body) => {
+          result.reply = pluginClientReply.parse(body);
+        },
+        canConfirm,
+      );
+    } catch (error) {
+      if (result.reply?.type !== "widget_action_error") throw error;
+    }
+    return result.reply;
   }
 
   async request(body: Record<string, unknown>): Promise<Record<string, unknown> | null> {

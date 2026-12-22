@@ -210,6 +210,11 @@ export class BrowserSessions {
     };
   }
 
+  canConfirm(socket: WorkerSocket) {
+    const [tag] = this.state.getTags(socket);
+    return socket.readyState === 1 && !!tag && this.valid(tag);
+  }
+
   allow(socket: WorkerSocket) {
     if (socket.readyState !== 1) {
       this.disconnect(socket);

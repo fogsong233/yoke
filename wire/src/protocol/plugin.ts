@@ -588,6 +588,7 @@ export const pluginClientRequest = z.discriminatedUnion("type", [
   webAppRequest,
   triggerControl,
 ]);
+export type PluginClientRequest = z.infer<typeof pluginClientRequest>;
 export const pluginClientTypes = new Set([
   "plugin_state",
   "plugin_command",
@@ -595,6 +596,23 @@ export const pluginClientTypes = new Set([
   "widget_action",
   "plugin_web_app",
   "plugin_trigger",
+]);
+export function pluginNeedsConfirmation(request: PluginClientRequest) {
+  return (
+    request.type === "plugin_decide" ||
+    request.type === "plugin_trigger" ||
+    (request.type === "widget_action" && request.confirmed === true)
+  );
+}
+export const portablePluginRequest = z.object({
+  body: pluginClientRequest,
+  canConfirm: z.literal(true).optional(),
+});
+export const pluginClientReply = z.union([pluginState, webAppResponse, widgetActionReply]);
+export type PluginClientReply = z.infer<typeof pluginClientReply>;
+export const pluginChanged = z.union([
+  z.strictObject({ type: z.literal("plugin_changed"), workspaceId: key }),
+  z.strictObject({ type: z.literal("plugin_changed"), projectId: key }),
 ]);
 
 export const pluginScope = z.strictObject({ projectId: key, root: z.string().min(1).max(4096) });

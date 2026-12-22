@@ -90,6 +90,56 @@ it("drops a replaced library before announcing reused workspace IDs", () => {
   ]);
 });
 
+it("relays plugin events only for workspaces and projects owned by the publishing library", () => {
+  const emit = vi.fn<(event: { type: string; [key: string]: unknown }) => void>();
+  const hub = new Libraries(
+    { get: () => undefined, put: () => {}, remove: () => {}, clear: () => {} },
+    emit,
+    () => false,
+    () => ({}),
+  );
+  const attach = (name: string) => {
+    const host = new RemoteHost(name, name, undefined, () => {});
+    hub.attach(host);
+    vi.spyOn(host, "connected", "get").mockReturnValue(true);
+    const id = (host.libraryId = randomUUID());
+    const publish = (frame: object) => host.onLibrary!({ id, frame });
+    publish({
+      type: "library_snapshot",
+      workspaces: [
+        { id: "w-" + name, agents: [], cwd: "/tmp", projectLink: { projectId: "p-" + name } },
+      ],
+      projects: [{ id: "p-" + name, root: "/tmp", leadWorkspaceId: "w-" + name }],
+      issues: {},
+    });
+    return publish;
+  };
+  const first = attach("first");
+  const second = attach("second");
+  emit.mockClear();
+  const project = { type: "plugin_changed", projectId: "p-first" };
+  const binding = { type: "plugin_changed", workspaceId: "w-first" };
+  const patch = {
+    type: "widget_patch",
+    workspaceId: "w-first",
+    actionId: randomUUID(),
+    widget: {
+      id: "view:counter",
+      hash: "a".repeat(64),
+      revision: 1,
+      ui: { kind: "web_app", viewId: "counter", actions: [], data: { count: 1 } },
+    },
+  };
+  second(project);
+  second(binding);
+  second(patch);
+  expect(emit).not.toHaveBeenCalled();
+  first(project);
+  first(binding);
+  first(patch);
+  expect(emit.mock.calls.map(([event]) => event)).toEqual([project, binding, patch]);
+});
+
 class Wire extends EventEmitter {
   peer?: Wire;
   sent: string[] = [];

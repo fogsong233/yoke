@@ -67,6 +67,7 @@ export class Panel {
     private authorized: (socket: WorkerSocket) => boolean = () => true,
     private resourceChanged: () => void = () => {},
     private bindSurface?: (socket: WorkerSocket) => SurfaceClientAccess["bindPeer"],
+    private canConfirm: (socket: WorkerSocket) => boolean = () => false,
   ) {
     this.receipts = new Receipts(store.state);
     this.workspaces = store.restore(hosts, this.callbacks);
@@ -316,12 +317,15 @@ export class Panel {
       "type" in raw &&
       typeof raw.type === "string" &&
       pluginClientTypes.has(raw.type)
-    )
-      return this.plugins.receive(
-        raw,
-        () => this.clients.has(socket) && this.authorized(socket),
-        (body) => this.send(socket, JSON.stringify(body)),
+    ) {
+      const authorized = () => this.clients.has(socket) && this.authorized(socket);
+      const canConfirm = () => authorized() && this.canConfirm(socket);
+      const reply = (body: unknown) => this.send(socket, JSON.stringify(body));
+      return (
+        this.libraries.route(raw, reply, { authorized, canConfirm }) ??
+        this.plugins.receive(raw, authorized, reply, canConfirm)
       );
+    }
     if (this.surfaces.route(socket, raw)) return;
     if (this.searches.route(socket, raw, (body) => this.send(socket, body))) return;
     const routed = this.libraries.route(raw, (body) => this.send(socket, body));
