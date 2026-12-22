@@ -36,6 +36,7 @@ import org.json.JSONObject
 import fogsong.yoke.data.model.AgentInfo
 import fogsong.yoke.data.model.AgentPreset
 import fogsong.yoke.data.auth.CenterCookieJar
+import fogsong.yoke.data.auth.PanelPasswords
 import fogsong.yoke.data.model.PluginWorkspaceState
 import fogsong.yoke.data.model.applyPluginPatch
 import fogsong.yoke.data.model.CenterUiState
@@ -362,8 +363,18 @@ internal class CenterClient(
         main.postDelayed(probeTask, PROBE_TIMEOUT_MS)
     }
 
-    suspend fun login(password: String, username: String? = null): LoginResult = withContext(Dispatchers.IO) {
+    suspend fun login(
+        password: String,
+        username: String? = null,
+        expectedOrigin: String? = null,
+        rememberIn: PanelPasswords? = null,
+        onSaveFailed: () -> Unit = {},
+    ): LoginResult = withContext(Dispatchers.IO) {
         val target = address ?: return@withContext LoginResult.Failure(UiText.center_address_not_configured)
+        if ((expectedOrigin != null && target.origin != expectedOrigin) ||
+            (rememberIn != null && rememberIn.origin != target.origin)) {
+            return@withContext LoginResult.Failure(UiText.center_address_not_configured)
+        }
         mutableState.update { it.copy(authChecking = true, authError = null) }
         try {
             // Clear any stale session cookies for this origin so an HTTP 200 failure cannot masquerade as success.
@@ -389,7 +400,12 @@ internal class CenterClient(
                     else -> LoginResult.Failure(UiText.sign_in_failed_http(resp.code))
                 }
             }
+            if (result is LoginResult.Success && rememberIn != null &&
+                (!cookieJar.hasSessionCookie(target.origin) || !rememberIn.save(username, password))) {
+                main.post { onSaveFailed() }
+            }
             main.post {
+                if (address?.origin != target.origin) return@post
                 mutableState.update {
                     it.copy(
                         authChecking = false,
@@ -406,7 +422,7 @@ internal class CenterClient(
             result
         } catch (e: IOException) {
             val msg = UiText.cannot_connect(e.message ?: UiText.network_error)
-            main.post { mutableState.update { it.copy(authChecking = false, authError = msg) } }
+            main.post { if (address?.origin == target.origin) mutableState.update { it.copy(authChecking = false, authError = msg) } }
             LoginResult.Failure(msg)
         }
     }
