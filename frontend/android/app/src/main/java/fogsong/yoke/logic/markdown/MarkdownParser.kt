@@ -732,7 +732,8 @@ internal object MarkdownParser {
         return -1
     }
 
-    private val textArgument = Regex("""\\(?:text(?:rm|bf|it|tt|sf|normal)?|mbox|mathrm|operatorname)\s*\{[^{}]*}""")
+    // Android ICU requires both literal braces escaped. A bare closing brace fails class initialization.
+    private val textArgument = Regex("""\\(?:text(?:rm|bf|it|tt|sf|normal)?|mbox|mathrm|operatorname)\s*\{[^{}]*\}""")
     private fun looksLikeMath(expr: String, before: Char?, after: Char?): Boolean {
         val bare = textArgument.replace(expr, "")
         if (bare.any { it in '\u2e80'..'\u9fff' || it in "\"\u0060" }) return false

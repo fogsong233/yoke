@@ -16,6 +16,12 @@ import fogsong.yoke.ui.components.formula
 import fogsong.yoke.ui.components.withSelectedFormulas
 
 class MarkdownParserTest {
+    @Test fun firstMessageAndMathWithChineseTextArguments() {
+        assertTrue(MarkdownParser.parse("普通消息").single() is MdBlock.Paragraph)
+        val paragraph = MarkdownParser.parse("共有 \$7\\text{ 个实例}\$。").single() as MdBlock.Paragraph
+        assertEquals("7\\text{ 个实例}", paragraph.inlines.filterIsInstance<MdInline.Math>().single().latex)
+    }
+
     @Test fun webMathAndSelectionKeepSource() {
         val p = MarkdownParser.parse("a \\(x^2\\) and \$\$y+1\$\$, " + "$" + "5 and " + "$" + "10").single() as MdBlock.Paragraph
         assertEquals(listOf("x^2", "y+1"), p.inlines.filterIsInstance<MdInline.Math>().map { it.latex })
