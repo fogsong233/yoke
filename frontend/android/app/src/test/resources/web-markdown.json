@@ -1,0 +1,130 @@
+[
+  {
+    "md": "area $\\pi r^2$ here",
+    "expected": "area I(\\pi r^2) here"
+  },
+  {
+    "md": "$x$",
+    "expected": "I(x)"
+  },
+  {
+    "md": "$a + b$ and $O(n log n)$",
+    "expected": "I(a + b) and I(O(n log n))"
+  },
+  {
+    "md": "长度为$n$的数组",
+    "expected": "长度为I(n)的数组"
+  },
+  {
+    "md": "SiO$_2$ at 25$^\\circ$C",
+    "expected": "SiOI(_2) at 25I(^\\circ)C"
+  },
+  {
+    "md": "0.20$\\sim$0.25 cm$^3$/g",
+    "expected": "0.20I(\\sim)0.25 cmI(^3)/g"
+  },
+  {
+    "md": "costs $5 and $10",
+    "expected": "costs $5 and $10"
+  },
+  {
+    "md": "set $HOME and $PATH",
+    "expected": "set $HOME and $PATH"
+  },
+  {
+    "md": "path: $T/$d/.clice",
+    "expected": "path: $T/$d/.clice"
+  },
+  {
+    "md": "rewrite it as \"${T:?}\"/\"${d:?}\"",
+    "expected": "rewrite it as \"${T:?}\"/\"${d:?}\""
+  },
+  {
+    "md": "{\"$ref\": \"#/$defs/Node\"}",
+    "expected": "{\"$ref\": \"#/$defs/Node\"}"
+  },
+  {
+    "md": ".debug$S section while keeping .debug$T",
+    "expected": ".debug$S section while keeping .debug$T"
+  },
+  {
+    "md": "write \"$x$\" for inline math",
+    "expected": "write \"$x$\" for inline math"
+  },
+  {
+    "md": "hash(${pkg.version}_${nodeVersion}_${x})",
+    "expected": "hash(${pkg.version}${nodeVersion}${x})"
+  },
+  {
+    "md": "$\\alpha 是角度$",
+    "expected": "$\\alpha 是角度$"
+  },
+  {
+    "md": "so \\(a_1\\) holds",
+    "expected": "so I(a_1) holds"
+  },
+  {
+    "md": "\\[\nE = mc^2\n\\]",
+    "expected": "M(E = mc^2)"
+  },
+  {
+    "md": "$$x^2$$",
+    "expected": "M(x^2)"
+  },
+  {
+    "md": "a $$x^2$$ b",
+    "expected": "a I(x^2) b"
+  },
+  {
+    "md": "$$ some text\n\nlater $x$",
+    "expected": "$$ some text\nlater I(x)"
+  },
+  {
+    "md": "a\n\n$$\nx\n\nb\n$$\n\nb",
+    "expected": "a\nM(x\n\nb)\nb"
+  },
+  {
+    "md": "costs $5 and $10, run `echo $a$`",
+    "expected": "costs $5 and $10, run C(echo $a$)"
+  },
+  {
+    "md": "~~~sh\r\necho $a$b\r\n~~~\r\n",
+    "expected": "F(echo $a$b)"
+  },
+  {
+    "md": "见 https://github.com/a/b，然后看",
+    "expected": "见 L(https://github.com/a/b)，然后看"
+  },
+  {
+    "md": "https://x.com/path的说明",
+    "expected": "L(https://x.com/path)的说明"
+  },
+  {
+    "md": "访问https://x.com/a.。好",
+    "expected": "访问L(https://x.com/a).。好"
+  },
+  {
+    "md": "www.example.com。下一句",
+    "expected": "L(http://www.example.com)。下一句"
+  },
+  {
+    "md": "https://a.com，https://b.com/x。",
+    "expected": "L(https://a.com)，L(https://b.com/x)。"
+  },
+  {
+    "md": "链接：**https://x.com/a**，然后看",
+    "expected": "链接：B(L(https://x.com/a))，然后看"
+  },
+  {
+    "md": "这是**粗体。**紧跟",
+    "expected": "这是B(粗体。)紧跟"
+  },
+  {
+    "md": "~~删除~~",
+    "expected": "S(删除)"
+  },
+  {
+    "md": "[中文](https://zh.wikipedia.org/wiki/中文)",
+    "expected": "L(https://zh.wikipedia.org/wiki/中文)"
+  }
+]

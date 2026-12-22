@@ -7,6 +7,10 @@ window.typeset = async (tex, displayMode) => {
   );
   document.body.append(box);
   try {
+    // Mirror mdSource.textMode without modifying the selectable TeX in Compose.
+    tex = tex.replace(/\\(?:text(?:rm|bf|it|tt|sf|normal)?|mbox)\s*\{[^{}]*\}/g, (part) =>
+      part.replace(/(^|[^\\])_/g, "$1\\_"),
+    );
     katex.render(tex, box, {
       displayMode,
       output: "html",

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-source = Path(__file__).resolve().parents[1] / "app/src/main/java/fogsong/yoke/logic/markdown/MarkdownParser.kt"
+source = Path(__file__).resolve().parents[1] / "app/src/main/java/fogsong/yoke/logic/markdown"
 library = "icu.dll" if sys.platform == "win32" else find_library("icui18n") or find_library("icucore")
 if not library:
     sys.exit("ICU library not found")
@@ -19,7 +19,7 @@ close_pattern = getattr(icu, "uregex_close" + suffix)
 close_pattern.argtypes = [c.c_void_p]
 close_pattern.restype = None
 
-patterns = re.findall(r'Regex\("""(.*?)"""', source.read_text(encoding="utf-8"))
+patterns = re.findall(r'Regex\("""(.*?)"""', "\n".join(p.read_text(encoding="utf-8") for p in source.glob("*.kt")))
 if not any("operatorname" in pattern for pattern in patterns):
     sys.exit("Math text pattern not covered")
 for pattern in patterns:
