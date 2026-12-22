@@ -207,9 +207,9 @@ internal class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Keep FLAG_SECURE enabled on pairing & consent screens
-            LaunchedEffect(nodeReady, centerAddress, consentPrompt) {
-                val secure = (nodeReady && centerAddress == null) || consentPrompt != null
+            // Keep credentials, pairing and consent screens out of screen capture
+            LaunchedEffect(nodeReady, centerAddress, consentPrompt, centerState.authRequired) {
+                val secure = (nodeReady && centerAddress == null) || consentPrompt != null || centerState.authRequired
                 if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
@@ -241,12 +241,18 @@ internal class MainActivity : ComponentActivity() {
                             )
                         }
                         centerState.authRequired -> {
+                            val origin = centerAddress!!.origin
+                            val passwords = remember(origin) { fogsong.yoke.data.auth.PanelPasswords(applicationContext, origin) }
                             CenterLoginScreen(
-                                origin = centerAddress!!.origin,
+                                passwords = passwords,
                                 checking = centerState.authChecking,
                                 error = centerState.authError,
-                                onLogin = { pass, user ->
-                                    scope.launch { centerClient.login(pass, user) }
+                                onLogin = { pass, user, save ->
+                                    scope.launch {
+                                        centerClient.login(pass, user, origin, passwords.takeIf { save }) {
+                                            toast(UiText.panel_password_failed)
+                                        }
+                                    }
                                 },
                                 onOpenSettings = { openSettings() },
                             )

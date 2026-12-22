@@ -1,6 +1,12 @@
 package fogsong.yoke.ui.components
 
 import fogsong.yoke.core.UiText
+import fogsong.yoke.data.auth.PanelPasswords
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import fogsong.yoke.data.model.taskModels
 import fogsong.yoke.data.model.taskHosts
 import fogsong.yoke.data.model.parentFolder
@@ -79,16 +85,31 @@ import fogsong.yoke.ui.theme.bloomSplicedShape
 
 @Composable
 internal fun CenterLoginScreen(
-    origin: String,
+    passwords: PanelPasswords,
     checking: Boolean,
     error: String?,
-    onLogin: (password: String, username: String?) -> Unit,
+    onLogin: (password: String, username: String?, rememberPassword: Boolean) -> Unit,
     onOpenSettings: () -> Unit,
-) {
+) = androidx.compose.runtime.key(passwords) {
     val bloom = LocalBloomColors.current
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showUsername by remember { mutableStateOf(false) }
+    var rememberPassword by remember { mutableStateOf(true) }
+    var saved by remember { mutableStateOf<PanelPasswords.Login?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(passwords) {
+        val login = withContext(Dispatchers.IO) { passwords.read() }
+        saved = login
+        username = login?.username.orEmpty()
+        showUsername = login?.username != null
+        rememberPassword = passwords.enabled
+        loaded = true
+    }
+    val account = username.trim().takeIf { showUsername }
+    // Keep the stored secret out of editable text, selection, IME and saved instance state.
+    val stored = saved?.takeIf { it.username == account && password.isEmpty() }
+    val editable = loaded && !checking
 
     Box(
         modifier = Modifier
@@ -113,7 +134,7 @@ internal fun CenterLoginScreen(
                 color = bloom.ink,
             )
             Text(
-                text = origin,
+                text = passwords.origin,
                 style = MaterialTheme.typography.bodySmall,
                 color = bloom.dim,
                 fontFamily = FontFamily.Monospace,
@@ -130,6 +151,7 @@ internal fun CenterLoginScreen(
                     if (showUsername) {
                         OutlinedTextField(
                             value = username,
+                            enabled = editable,
                             onValueChange = { username = it },
                             label = { Text(UiText.username_self_hosted) },
                             singleLine = true,
@@ -139,8 +161,9 @@ internal fun CenterLoginScreen(
                     }
                     OutlinedTextField(
                         value = password,
+                        enabled = editable,
                         onValueChange = { password = it },
-                        label = { Text(if (showUsername) UiText.password else UiText.panel_password) },
+                        label = { Text(if (stored != null) UiText.saved_panel_password else if (showUsername) UiText.password else UiText.panel_password) },
                         leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -148,12 +171,37 @@ internal fun CenterLoginScreen(
                         shape = BloomShape(18.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.weight(1f).clip(BloomShape(14.dp))
+                                .toggleable(rememberPassword, enabled = editable) { enabled ->
+                                    rememberPassword = enabled
+                                    if (!enabled) {
+                                        passwords.forget()
+                                        saved = null
+                                    }
+                                }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Checkbox(checked = rememberPassword, onCheckedChange = null, enabled = editable,
+                                colors = CheckboxDefaults.colors(checkedColor = bloom.accent, checkmarkColor = bloom.on))
+                            Text(UiText.remember_panel_password, color = bloom.ink, fontSize = 14.sp)
+                        }
+                        if (saved != null) {
+                            TextButton(enabled = editable, onClick = {
+                                passwords.forget()
+                                saved = null
+                                rememberPassword = false
+                            }) { Text(UiText.forget_panel_password, color = bloom.dim) }
+                        }
+                    }
                     if (!error.isNullOrBlank()) {
                         Text(error, style = MaterialTheme.typography.bodySmall, color = bloom.error)
                     }
                     Button(
-                        onClick = { onLogin(password, username.takeIf { showUsername }) },
-                        enabled = password.isNotEmpty() && !checking,
+                        onClick = { onLogin(stored?.password ?: password, account, rememberPassword) },
+                        enabled = editable && (stored != null || password.isNotEmpty()) && account?.isBlank() != true,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                         modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -172,7 +220,7 @@ internal fun CenterLoginScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        TextButton(onClick = { showUsername = !showUsername }) {
+                        TextButton(enabled = editable, onClick = { showUsername = !showUsername; password = "" }) {
                             Text(if (showUsername) UiText.password_only else UiText.self_hosted_account, color = bloom.dim)
                         }
                         TextButton(onClick = onOpenSettings) {

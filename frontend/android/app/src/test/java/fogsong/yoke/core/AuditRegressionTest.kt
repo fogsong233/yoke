@@ -1065,16 +1065,22 @@ class AuditRegressionTest {
             client.configure(CenterAddress.parse(origin))
             shadowOf(Looper.getMainLooper()).idle()
 
-            val failed = client.login("wrong-pass")
+            val passwords = fogsong.yoke.data.auth.PanelPasswords(
+                org.robolectric.RuntimeEnvironment.getApplication(), origin, FakeCipher())
+            assertTrue(passwords.save(null, "saved-pass"))
+            val failed = client.login("wrong-pass", rememberIn = passwords)
+            assertEquals("saved-pass", passwords.read()?.password)
             assertTrue(failed is LoginResult.Failure)
             assertFalse(jar.hasSessionCookie(origin))
 
             returnFreshCookie = true
-            val ok = client.login("right-pass")
+            val ok = client.login("right-pass", rememberIn = passwords)
+            assertEquals("right-pass", passwords.read()?.password)
             assertTrue(ok is LoginResult.Success)
             assertTrue(jar.hasSessionCookie(origin))
 
             client.logout()
+            assertEquals("right-pass", passwords.read()?.password)
             assertEquals(1, loggedOutCount.get())
             assertFalse(jar.hasSessionCookie(origin))
         } finally {

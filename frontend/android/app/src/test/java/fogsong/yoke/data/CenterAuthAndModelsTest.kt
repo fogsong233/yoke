@@ -11,6 +11,8 @@ import fogsong.yoke.data.model.HostInfo
 import fogsong.yoke.logic.LoginResult
 import fogsong.yoke.data.model.ModelOption
 import fogsong.yoke.data.auth.SessionCipher
+import fogsong.yoke.data.auth.PanelPasswords
+import org.robolectric.RuntimeEnvironment
 import kotlinx.coroutines.runBlocking
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -34,6 +36,30 @@ class CenterAuthAndModelsTest {
         override fun encrypt(plain: String): String = "enc:$plain"
         override fun decrypt(encoded: String): String? =
             if (encoded.startsWith("enc:")) encoded.removePrefix("enc:") else null
+    }
+
+    @Test fun panelPasswordIsOriginBoundSurvivesRestartAndCanBeForgotten() {
+        val context = RuntimeEnvironment.getApplication()
+        fun panel(origin: String) = PanelPasswords(context, origin, FakeCipher())
+        val first = panel("https://panel.example")
+        val second = panel("https://panel.example:8443")
+        assertTrue(first.save("  alice  ", " secret "))
+        assertTrue(second.read() == null)
+        assertTrue(second.save(null, "another"))
+        val restored = panel(first.origin)
+        assertEquals("alice", restored.read()?.username)
+        assertEquals(" secret ", restored.read()?.password)
+        val broken = PanelPasswords(context, first.origin, object : SessionCipher {
+            override fun encrypt(plain: String) = ""
+            override fun decrypt(encoded: String): String? = null
+        })
+        assertFalse(broken.save(null, "not saved"))
+        assertEquals(" secret ", restored.read()?.password)
+        restored.forget()
+        assertFalse(first.enabled)
+        assertTrue(first.read() == null)
+        assertEquals("another", second.read()?.password)
+        assertTrue(second.read()?.username == null)
     }
 
     @Test
@@ -93,7 +119,10 @@ class CenterAuthAndModelsTest {
             val origin = server.url("/").toString().trimEnd('/')
             client.configure(CenterAddress.parse(origin))
             shadowOf(Looper.getMainLooper()).idle()
-            val result = client.login("my-panel-pass")
+            val panel = PanelPasswords(RuntimeEnvironment.getApplication(), origin, FakeCipher())
+            assertTrue(client.login("other", expectedOrigin = "https://other.example") is LoginResult.Failure)
+            val result = client.login("my-panel-pass", expectedOrigin = origin, rememberIn = panel)
+            assertEquals("my-panel-pass", panel.read()?.password)
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(result is LoginResult.Success)
             assertTrue(jar.hasSessionCookie(origin))
