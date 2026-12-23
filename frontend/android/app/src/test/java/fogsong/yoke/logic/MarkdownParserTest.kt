@@ -60,7 +60,7 @@ class MarkdownParserTest {
             formula("x\n+1", true)
         }
         assertEquals("a \$x^2\$ b \$\$x\n+1\$\$", text.withSelectedFormulas().text)
-        assertEquals("\$x^2\$ b ", text.subSequence(3, 10).withSelectedFormulas().text)
+        assertEquals("x^2\$ b ", text.subSequence(3, 10).withSelectedFormulas().text)
     }
 
     @Test

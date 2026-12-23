@@ -59,7 +59,7 @@ import androidx.compose.material3.Button
 import fogsong.yoke.ui.screens.drawer.BloomDrawerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import fogsong.yoke.ui.screens.drawer.BloomDrawer
+import fogsong.yoke.ui.screens.main.WorkspaceLayout
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -264,11 +264,13 @@ internal class MainActivity : ComponentActivity() {
                                 if (highlight?.messageFor(activeWorkspaceId) == null) highlight = null
                             }
                             var drawerGesturesBlocked by remember { mutableStateOf(false) }
-                            BloomDrawer(
+                            WorkspaceLayout(
+                                route = route,
+                                closePanel = { viewModel.navigate(MainRoute.Chat) },
                                 drawerState = drawerState,
                                 gesturesEnabled = route == MainRoute.Chat && !drawerGesturesBlocked &&
                                     !showLookSheet && !uiState.showNewChat && !uiState.showNewProject,
-                                drawerContent = {
+                                drawerContent = { closeDrawer ->
                                     WorkspaceDrawerSheet(
                                         state = centerState,
                                         activeWorkspaceId = activeWorkspaceId,
@@ -298,9 +300,7 @@ internal class MainActivity : ComponentActivity() {
                                         onOpenAppearance = {
                                             showLookSheet = true
                                         },
-                                        onCloseDrawer = {
-                                            scope.launch { drawerState.close() }
-                                        },
+                                        onCloseDrawer = closeDrawer,
                                         onOpenSurfaces = {
                                             viewModel.navigate(MainRoute.Surfaces)
                                             scope.launch { drawerState.close() }
@@ -324,11 +324,11 @@ internal class MainActivity : ComponentActivity() {
                                         onSetDefaultAccount = { acc -> centerClient.setDefaultAccount(acc) },
                                     )
                                 },
-                            ) {
+                            ) { paneRoute, toggleDrawer, primary ->
                                 Surface(modifier = Modifier.fillMaxSize(), color = fogsong.yoke.ui.theme.LocalBloomColors.current.bg) {
                                     Box(Modifier.fillMaxSize()) {
                                         AnimatedContent(
-                                            targetState = route,
+                                            targetState = paneRoute,
                                             transitionSpec = {
                                                 val forward = targetState != MainRoute.Chat
                                                 (fadeIn(tween(180)) + slideInHorizontally(tween(380, easing = BloomEase)) { if (forward) it / 8 else -it / 8 }) togetherWith
@@ -351,7 +351,7 @@ internal class MainActivity : ComponentActivity() {
                                                             draftText = next
                                                             viewModel.saveDraft(activeWorkspaceId, next)
                                                         },
-                                                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                                                        onOpenDrawer = toggleDrawer,
                                                         onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
                                                         onOpenFiles = { wsId, path, tab -> viewModel.navigate(MainRoute.Files(wsId, path, tab)) },
                                                         onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
@@ -464,7 +464,7 @@ internal class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
-                                        SnackbarHost(
+                                        if (primary) SnackbarHost(
                                             hostState = snackbarHost,
                                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
                                         )

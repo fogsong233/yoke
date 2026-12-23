@@ -6,6 +6,16 @@ import fogsong.yoke.core.UiText
 import fogsong.yoke.runtime.line
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.layout.fillMaxSize
+import fogsong.yoke.app.MainRoute
+import fogsong.yoke.ui.screens.main.WorkspaceLayout
+import fogsong.yoke.ui.screens.main.paneWidths
+import fogsong.yoke.ui.components.Typeset
+import fogsong.yoke.ui.components.formula
+import fogsong.yoke.ui.components.selectableFormula
+import fogsong.yoke.ui.components.formulaInk
+import fogsong.yoke.ui.components.layoutFormulas
+import fogsong.yoke.ui.components.withSelectedFormulas
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
@@ -97,6 +107,117 @@ class BloomRenderTest {
         assertEquals("previous", manager.value.text)
         scoped.setText(androidx.compose.ui.text.AnnotatedString("normal copy"))
         assertEquals("normal copy", manager.value.text)
+        val mixed = androidx.compose.ui.text.buildAnnotatedString {
+            append("before ")
+            selectableFormula("\$a+b\$", "a+b")
+            append("\n")
+            selectableFormula("\$\$x^2+y\$\$", "x\u00b2+y")
+            append("\nafter")
+        }
+        scoped.setText(mixed.subSequence(8, 13))
+        assertEquals("+b\nx\u00b2", manager.value.text)
+        scoped.quote({ scoped.setText(mixed.subSequence(0, 12)) }) { quote = it }
+        assertEquals("before \$a+b\$\nx", quote)
+        assertEquals("+b\nx\u00b2", manager.value.text)
+        scoped.setText(mixed)
+        assertEquals("before \$a+b\$\n\$\$x^2+y\$\$\nafter", manager.value.text)
+    }
+
+    @Test fun selectionTraversesTypesetGlyphsAndKeepsOnlyTheSelectedRange() {
+        val image = Bitmap.createBitmap(125, 48, Bitmap.Config.ARGB_8888)
+        val typeset = Typeset(image, "a+b=c", listOf(.18f, .38f, .59f, .8f, .97f))
+        for (display in listOf(false, true)) {
+            val raw = androidx.compose.ui.text.buildAnnotatedString {
+                append("pre ")
+                formula("a+b=c", display)
+                append(" post")
+            }
+            val prepared = layoutFormulas(raw, mapOf(raw.text.removePrefix("pre ").removeSuffix(" post") to typeset), 20f)
+            val text = prepared.text
+            assertEquals("pre a+b=c post", text.text)
+            assertEquals(raw.text, text.withSelectedFormulas().text)
+            assertEquals("pre a+b", text.subSequence(0, 7).withSelectedFormulas().text)
+            assertEquals("b=c post", text.subSequence(6, text.length).withSelectedFormulas().text)
+            assertEquals("+b=", text.subSequence(5, 8).withSelectedFormulas().text)
+            var measured: androidx.compose.ui.text.TextLayoutResult? = null
+            draw(null, after = { view ->
+                view.draw(android.graphics.Canvas(Bitmap.createBitmap(720, 1600, Bitmap.Config.ARGB_8888)))
+                val layout = requireNotNull(measured)
+                for (i in text.indices) {
+                    val box = layout.getBoundingBox(i)
+                    assertTrue("No selection stop at $i", box.width > 0f)
+                    assertEquals(i, layout.getOffsetForPosition(box.center.copy(x = box.left + box.width * .25f)))
+                }
+            }) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    androidx.compose.material3.Text(text, onTextLayout = { measured = it },
+                        modifier = androidx.compose.ui.Modifier.formulaInk(prepared, androidx.compose.ui.graphics.Color.Black) { measured })
+                }
+            }
+        }
+    }
+
+    @Test fun tabletSizingPreservesChatAndBoundsBothHandles() {
+        for (w in listOf(916f, 960f, 1200f, 1600f)) {
+            for (l in listOf(.01f, .3f, .99f)) for (r in listOf(.01f, .3f, .99f)) {
+                val panes = paneWidths(w, l, r, true)
+                assertTrue(panes.left in 248f..460f)
+                assertTrue(panes.right >= 292f)
+                assertTrue(w - panes.left - panes.right - 32f >= 343.99f)
+            }
+        }
+    }
+
+    @Test fun tabletKeepsChatMountedWhilePanelOpensResizesAndCloses() {
+        val route = androidx.compose.runtime.mutableStateOf<MainRoute>(MainRoute.Chat)
+        var left = 0
+        var chat = 0
+        var right = 0
+        var mounts = 0
+        val drawer = fogsong.yoke.ui.screens.drawer.BloomDrawerState()
+        draw(null, after = { view ->
+            val original = chat
+            assertTrue(left > 0 && original > 0 && right == 0)
+            route.value = MainRoute.Files("w", null)
+            settleLayout(view)
+            assertTrue(right > 0 && chat < original && chat >= 205)
+            val initialRight = right
+            val start = android.os.SystemClock.uptimeMillis()
+            val handle = 720f - right - 5f
+            for (i in 0..10) {
+                val action = when (i) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    10 -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                val event = MotionEvent.obtain(start, start + i * 16L, action, handle - i * 7f, 800f, 0)
+                view.dispatchTouchEvent(event)
+                event.recycle()
+                settleLayout(view, 1)
+            }
+            settleLayout(view)
+            assertTrue("Inspector did not resize: $initialRight -> $right", right > initialRight)
+            route.value = MainRoute.Chat
+            settleLayout(view)
+            assertEquals(original, chat)
+            assertEquals(1, mounts)
+        }) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(.6f)
+            ) {
+                WorkspaceLayout(route.value, drawer, true, { route.value = MainRoute.Chat }, {
+                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().onSizeChanged { left = it.width })
+                }) { current, _, primary ->
+                    if (primary) {
+                        assertEquals(MainRoute.Chat, current)
+                        androidx.compose.runtime.DisposableEffect(Unit) { mounts++; onDispose {} }
+                    }
+                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().onSizeChanged {
+                        if (primary) chat = it.width else right = it.width
+                    })
+                }
+            }
+        }
     }
 
     @Test fun appearanceAndGestureBoundaries() {

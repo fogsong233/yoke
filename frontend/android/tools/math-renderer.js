@@ -13,7 +13,7 @@ window.typeset = async (tex, displayMode) => {
     );
     katex.render(tex, box, {
       displayMode,
-      output: "html",
+      output: "htmlAndMathml",
       trust: false,
       maxExpand: 500,
       maxSize: 20,
@@ -45,7 +45,69 @@ window.typeset = async (tex, displayMode) => {
     ctx.drawImage(img, 0, 0);
     if (!ctx.getImageData(0, 0, w, h).data.some((v, i) => i % 4 === 3 && v))
       throw Error("Empty formula");
-    return canvas.toDataURL().split(",")[1];
+    // Derive selection stops from the same glyphs that produced the bitmap.
+    const root = box.querySelector(".katex-html");
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const origin = box.getBoundingClientRect().left;
+    let label = "",
+      last = 0,
+      stacked = false;
+    const ends = [];
+    for (let node; (node = walker.nextNode());) {
+      let i = 0;
+      for (const ch of node.data) {
+        const start = i;
+        i += ch.length;
+        if (/[\u200b\u2061-\u2064\ufeff]/.test(ch)) continue;
+        range.setStart(node, start);
+        range.setEnd(node, i);
+        const rect = range.getBoundingClientRect();
+        if (!rect.width) continue;
+        const x = rect.right - origin;
+        if (x <= last) stacked = true;
+        const script = node.parentElement.closest(".msupsub");
+        const digit = script && ch >= "0" && ch <= "9";
+        const upper = rect.top < (script?.getBoundingClientRect().top ?? 0);
+        label += digit
+          ? (upper
+              ? "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079"
+              : "\u2080\u2081\u2082\u2083\u2084\u2085\u2086\u2087\u2088\u2089")[Number(ch)]
+          : ch;
+        ends.push(x / w);
+        last = x;
+      }
+    }
+    // A native text selection is linear. Preserve the logical order of stacked
+    // expressions instead of interleaving numerator and denominator by x.
+    if (stacked || !label || root.querySelector("svg,.mfrac,.sqrt,.mtable")) {
+      const linear = (el) => {
+        const parts = Array.from(el.children, linear);
+        switch (el.localName) {
+          case "annotation":
+            return "";
+          case "mfrac":
+            return "(" + parts[0] + ")/(" + parts[1] + ")";
+          case "msqrt":
+            return "\u221a(" + parts.join("") + ")";
+          case "mroot":
+            return "root(" + parts[1] + "," + parts[0] + ")";
+          case "msup":
+            return parts[0] + "^(" + parts[1] + ")";
+          case "msub":
+            return parts[0] + "_(" + parts[1] + ")";
+          case "mtr":
+            return parts.join(" ");
+          case "mtable":
+            return parts.join("; ");
+          default:
+            return parts.length ? parts.join("") : el.textContent;
+        }
+      };
+      label = linear(box.querySelector("math")).replace(/[\u200b\u2061-\u2064\ufeff]/g, "");
+      ends.length = 0;
+    }
+    return { png: canvas.toDataURL().split(",")[1], label, ends };
   } finally {
     box.remove();
   }
