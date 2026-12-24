@@ -1,0 +1,601 @@
+import { useContext, useState, type MouseEventHandler, type ReactNode } from "react";
+import { deviceLabel } from "../core/device-label";
+import { fileQuery } from "../panels/file-target";
+import { gitUrl, useResource } from "../panels/fileResources";
+import type { ChangedFile, Changes } from "../panels/ChangesView";
+import { isAgentActive } from "../workspace/agents";
+import type { HostInfo, Project, Workspace } from "../state/useServer";
+import { SurfaceContext } from "../surface/surface-context";
+import { useColorMode, setColorMode } from "../ui/colorMode";
+import { YokeLogo } from "../ui/YokeLogo";
+import { WbIcon } from "../themes/workbench/icons";
+import { ChangesTree, useChangesView } from "./ChangesTree";
+import { FileTree } from "./FileTree";
+import { isTemporary, type OpenConversations } from "./openConversations";
+import type { ShellProps } from "./types";
+import "./explorer.css";
+
+const globalPanels = { Open: "open", Projects: "projectTree", Chats: "chat", Devices: "device" };
+const scopedPanels = { Files: "folder", Changes: "branch" };
+export type ExplorerPanel = keyof typeof globalPanels | keyof typeof scopedPanels;
+
+export function Rail({
+  panel,
+  expanded,
+  count,
+  scoped,
+  onPanel,
+  onQuickOpen,
+  onUsage,
+  onSettings,
+  usageOpen,
+}: {
+  panel: ExplorerPanel;
+  expanded: boolean;
+  count: number;
+  scoped: boolean;
+  onPanel: (panel: ExplorerPanel) => void;
+  onQuickOpen: () => void;
+  onUsage: MouseEventHandler<HTMLButtonElement>;
+  onSettings: () => void;
+  usageOpen: boolean;
+}) {
+  const mode = useColorMode();
+  function panelButton(label: ExplorerPanel, icon: string, unavailable = false) {
+    return (
+      <button
+        type="button"
+        className="rail-button"
+        key={label}
+        aria-label={label}
+        title={unavailable ? `${label} · No workspace` : label}
+        aria-pressed={expanded && panel === label}
+        data-unavailable={unavailable}
+        onClick={() => onPanel(label)}
+      >
+        <WbIcon name={icon} />
+        {label === "Open" && count > 0 && (
+          <span className="rail-count" aria-hidden="true">
+            {count}
+          </span>
+        )}
+      </button>
+    );
+  }
+  return (
+    <nav className="navigation-rail" aria-label="Primary navigation">
+      <YokeLogo className="rail-logo" label="Yoke" />
+      <div className="rail-group">
+        {(Object.entries(globalPanels) as [keyof typeof globalPanels, string][]).map(
+          ([label, icon]) => panelButton(label, icon),
+        )}
+      </div>
+      <div className="rail-rule" />
+      <div className="rail-group">
+        {(Object.entries(scopedPanels) as [keyof typeof scopedPanels, string][]).map(
+          ([label, icon]) => panelButton(label, icon, !scoped),
+        )}
+      </div>
+      <div className="rail-tools">
+        <button
+          type="button"
+          className="rail-button"
+          aria-label="Quick open"
+          aria-keyshortcuts="Control+K Meta+K"
+          title="Quick open · Ctrl+K"
+          onClick={onQuickOpen}
+        >
+          <WbIcon name="search" />
+        </button>
+        <button
+          type="button"
+          className="rail-button"
+          aria-label="Usage"
+          aria-haspopup="dialog"
+          aria-expanded={usageOpen}
+          title="Usage"
+          onClick={onUsage}
+        >
+          <WbIcon name="usage" />
+        </button>
+        <button
+          type="button"
+          className="rail-button"
+          aria-label="Theme"
+          title={mode === "dark" ? "Switch to Light" : "Switch to Dark"}
+          onClick={() => setColorMode(mode === "dark" ? "light" : "dark")}
+        >
+          <WbIcon name={mode === "dark" ? "sun" : "moon"} />
+        </button>
+        <button
+          type="button"
+          className="rail-button"
+          aria-label="Settings"
+          title="Settings"
+          onClick={onSettings}
+        >
+          <WbIcon name="settings" />
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+function Group({
+  title,
+  children,
+  size,
+  folded = false,
+  icon,
+}: {
+  title: string;
+  children: ReactNode;
+  size?: number;
+  folded?: boolean;
+  icon?: string;
+}) {
+  return (
+    <details className="explorer-group" open={!folded}>
+      <summary>
+        <WbIcon name="chevron" size={12} />
+        {icon && <WbIcon name={icon} size={14} />}
+        <span className="explorer-label">{title}</span>
+        {size !== undefined && <span className="explorer-count">{size}</span>}
+      </summary>
+      <div className="explorer-group-body">{children}</div>
+    </details>
+  );
+}
+
+function StatusDot({ online }: { online: boolean }) {
+  return <span className="explorer-dot" data-online={online} aria-hidden="true" />;
+}
+
+function WorkspaceRow({
+  workspace,
+  current,
+  opened,
+  device,
+  onOpen,
+  onClose,
+  rich,
+}: {
+  workspace: Workspace;
+  current: boolean;
+  opened?: boolean;
+  device?: string;
+  onOpen: () => void;
+  onClose?: () => void;
+  rich?: boolean;
+}) {
+  const { name, git, archivedAt, unread, agents, view } = workspace;
+  const busy = agents.some(isAgentActive);
+  const sub = [git?.branch, device, archivedAt != null && "Archived"].filter(Boolean).join(" · ");
+  const icon = view?.mode === "standalone" ? "view" : isTemporary(workspace) ? "chat" : "branch";
+  return (
+    <div className="explorer-workspace" data-current={current}>
+      <button
+        className="explorer-workspace-action"
+        type="button"
+        title={workspace.cwd || name}
+        aria-current={current ? "page" : undefined}
+        onClick={onOpen}
+      >
+        <WbIcon name={icon} size={14} />
+        <span className="explorer-label">
+          <span>{name}</span>
+          {sub && <small>{sub}</small>}
+        </span>
+        {rich && (busy || !!unread) && (
+          <span
+            className="explorer-dot"
+            data-online={busy}
+            title={busy ? "Working" : `${unread} unread`}
+          />
+        )}
+        {opened && <span className="explorer-open-dot" aria-label="Open" title="Open" />}
+      </button>
+      {onClose && (
+        <button
+          type="button"
+          className="open-close"
+          aria-label={`Close ${name}`}
+          title="Close"
+          onClick={onClose}
+        >
+          <WbIcon name="close" size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+type Rows = (
+  workspace: Workspace,
+  options?: { close?: boolean; dot?: boolean; device?: boolean },
+) => ReactNode;
+
+function groupBy<T, K>(items: readonly T[], key: (item: T) => K) {
+  const groups = new Map<K, T[]>();
+  for (const item of items) {
+    const id = key(item);
+    const group = groups.get(id);
+    if (group) group.push(item);
+    else groups.set(id, [item]);
+  }
+  return groups;
+}
+
+export function chatDate(timestamp: number, now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  return timestamp >= +today ? "Today" : timestamp >= +yesterday ? "Yesterday" : "Earlier";
+}
+
+function Projects({
+  workspaces,
+  projects,
+  hosts,
+  online,
+  row,
+  openBoard,
+}: {
+  workspaces: Workspace[];
+  projects: Project[];
+  hosts: HostInfo[];
+  online: boolean;
+  row: Rows;
+  openBoard: (id: string) => void;
+}) {
+  function byDevice(entries: Workspace[]) {
+    const groups = groupBy(entries, (ws) => ws.hostId);
+    return [...groups].map(([id, entries]) => {
+      const host = hosts.find((item) => item.id === id);
+      const connected = online && !!host?.connected;
+      return (
+        <div className="explorer-device-group" key={id}>
+          <div className="explorer-device-sub">
+            <StatusDot online={connected} />
+            <span className="explorer-label">{host ? deviceLabel(host, hosts) : id}</span>
+            <small>{connected ? "online" : "offline"}</small>
+          </div>
+          {entries.map((ws) => row(ws, { dot: true }))}
+        </div>
+      );
+    });
+  }
+  const known = new Set(projects.map((project) => project.id));
+  const loose = workspaces.filter(
+    (ws) => !isTemporary(ws) && !(ws.projectLink && known.has(ws.projectLink.projectId)),
+  );
+  return (
+    <>
+      {projects.map((project) => {
+        const all = workspaces.filter((ws) => ws.projectLink?.projectId === project.id);
+        const live = all.filter((ws) => ws.archivedAt == null);
+        const archived = all.filter((ws) => ws.archivedAt != null);
+        return (
+          <Group
+            title={project.name}
+            size={all.length}
+            key={project.id}
+            folded={project.archivedAt != null}
+            icon="projectTree"
+          >
+            {byDevice(live)}
+            {!all.length && (
+              <button className="shell-action" onClick={() => openBoard(project.id)}>
+                Open board
+              </button>
+            )}
+            {!!archived.length && (
+              <Group title="Archived" size={archived.length} folded>
+                {byDevice(archived)}
+              </Group>
+            )}
+          </Group>
+        );
+      })}
+      {!!loose.length && (
+        <Group title="Workspaces" size={loose.length}>
+          {byDevice(loose)}
+        </Group>
+      )}
+      {!projects.length && !loose.length && (
+        <p className="explorer-note">No projects or workspaces</p>
+      )}
+    </>
+  );
+}
+
+type ExplorerProps = ShellProps & {
+  panel: ExplorerPanel;
+  conversations: OpenConversations;
+  activeFile?: string;
+  activeDiff?: string;
+  onCollapse: () => void;
+  onProjects: () => void;
+  onOpenFile: (path: string) => void;
+  onOpenDiff: (changes: Changes, file: ChangedFile) => void;
+  onOpenBoard: (id: string) => void;
+  onOpenScreen: (hostId: string, title: string) => void;
+  onDeviceFiles: () => void;
+};
+
+export function Explorer({
+  panel,
+  conversations,
+  activeFile,
+  activeDiff,
+  onCollapse,
+  onProjects,
+  onOpenFile,
+  onOpenDiff,
+  onOpenBoard,
+  onOpenScreen,
+  onDeviceFiles,
+  server,
+  controllers: { session, tree },
+}: ExplorerProps) {
+  const { activeWs, activeWsId, sortedWorkspaces, deviceName } = session;
+  const { openIds, open, close } = conversations;
+  const { hosts, connected } = server;
+  const { surfaces } = useContext(SurfaceContext);
+  const scoped = panel === "Files" || panel === "Changes";
+  const workspace = activeWs && !activeWs.task ? activeWs : undefined;
+  const mode = useChangesView();
+  const [revision, refresh] = useState(0);
+  const version = `${server.connectionGeneration}:${workspace?.git?.branch ?? ""}:${workspace?.git?.dirty ?? ""}:${revision}`;
+  const result = useResource<Changes>(
+    connected && panel === "Changes" && workspace
+      ? gitUrl(fileQuery(workspace.id), workspace.cwd || ".")
+      : undefined,
+    version,
+  );
+
+  const openSet = new Set(openIds);
+  const byId = new Map(sortedWorkspaces.map((ws) => [ws.id, ws]));
+  const projects = new Map(tree.projects.map((project) => [project.id, project]));
+  const row: Rows = (ws, options) => (
+    <WorkspaceRow
+      key={ws.id}
+      workspace={ws}
+      device={
+        options?.device
+          ? hosts.find((host) => host.id === ws.hostId)?.label || ws.hostId
+          : undefined
+      }
+      current={activeWsId === ws.id}
+      opened={options?.dot && openSet.has(ws.id)}
+      onOpen={() => open(ws.id)}
+      onClose={options?.close ? () => close(ws.id) : undefined}
+      rich={panel === "Open" || panel === "Chats"}
+    />
+  );
+
+  function body() {
+    if (scoped && !workspace)
+      return (
+        <div className="explorer-empty">
+          <span>
+            <WbIcon name={scopedPanels[panel]} />
+          </span>
+          <strong>No workspace</strong>
+          <p>
+            {activeWs && isTemporary(activeWs)
+              ? "This chat is not linked to a workspace."
+              : "Choose a folder workspace to browse its contents."}
+          </p>
+          <button type="button" className="shell-action" onClick={onProjects}>
+            Browse projects
+          </button>
+        </div>
+      );
+    if (panel === "Open") {
+      const entries = openIds.flatMap((id) => {
+        const ws = byId.get(id);
+        return ws ? [ws] : [];
+      });
+      const groups = groupBy(entries, (ws) =>
+        isTemporary(ws)
+          ? "chats"
+          : ws.projectLink && projects.has(ws.projectLink.projectId)
+            ? `project:${ws.projectLink.projectId}`
+            : "workspaces",
+      );
+      return entries.length ? (
+        [...groups].map(([key, members]) => (
+          <Group
+            key={key}
+            title={key === "chats" ? "Chats" : (projects.get(key.slice(8))?.name ?? "Workspaces")}
+            size={members.length}
+          >
+            {members.map((ws) => row(ws, { close: true, device: !isTemporary(ws) }))}
+          </Group>
+        ))
+      ) : (
+        <p className="explorer-note">No open workspaces or chats</p>
+      );
+    }
+    if (panel === "Projects")
+      return (
+        <Projects
+          workspaces={sortedWorkspaces}
+          projects={tree.projects}
+          hosts={hosts}
+          online={connected}
+          row={row}
+          openBoard={onOpenBoard}
+        />
+      );
+    if (panel === "Chats") {
+      const buckets = groupBy(sortedWorkspaces.filter(isTemporary), (ws) =>
+        chatDate(ws.lastMessageAt ?? ws.createdAt),
+      );
+      return buckets.size ? (
+        (["Today", "Yesterday", "Earlier"] as const).map((day) => {
+          const entries = buckets.get(day);
+          return entries?.length ? (
+            <Group key={day} title={day} size={entries.length}>
+              {entries.map((ws) => row(ws))}
+            </Group>
+          ) : null;
+        })
+      ) : (
+        <p className="explorer-note">No temporary chats</p>
+      );
+    }
+    if (panel === "Devices") {
+      const ids = new Set([
+        ...hosts.map((host) => host.id),
+        ...sortedWorkspaces.filter((ws) => !isTemporary(ws)).map((ws) => ws.hostId),
+        ...surfaces.map((surface) => surface.hostId),
+      ]);
+      return (
+        <>
+          {[...ids].map((id) => {
+            const host = hosts.find((item) => item.id === id);
+            const screen = surfaces.find(
+              (surface) => surface.hostId === id && surface.kind === "android",
+            );
+            const online = connected && !!host?.connected;
+            const title = host ? deviceLabel(host, hosts) : (screen?.title ?? id);
+            return (
+              <div className="explorer-device-card" key={id}>
+                <div className="explorer-device-title">
+                  <StatusDot online={online || !!screen} />
+                  <strong className="explorer-label">{title}</strong>
+                  <small>{online || screen ? "Online" : "Offline"}</small>
+                </div>
+                {sortedWorkspaces
+                  .filter((ws) => ws.hostId === id && !isTemporary(ws) && ws.archivedAt == null)
+                  .map((ws) => row(ws, { dot: true }))}
+                {screen && (
+                  <button
+                    type="button"
+                    className="shell-action"
+                    onClick={() => onOpenScreen(id, title)}
+                  >
+                    <WbIcon name="screen" size={14} /> Open live screen
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {!ids.size && <p className="explorer-note">No devices available</p>}
+          <button type="button" className="shell-action" onClick={onDeviceFiles}>
+            Browse device files
+          </button>
+        </>
+      );
+    }
+    if (!workspace) return null;
+    if (!connected || session.device?.connected === false || session.missingDevice)
+      return (
+        <p className="explorer-note" role="status">
+          Device offline
+        </p>
+      );
+    if (panel === "Files")
+      return (
+        <FileTree
+          key={workspace.id}
+          query={fileQuery(workspace.id)}
+          revision={version}
+          activePath={activeFile}
+          onOpen={onOpenFile}
+        />
+      );
+    if (!result || "error" in result)
+      return (
+        <p className="explorer-note" role="status">
+          {result && "error" in result ? result.error : "Loading changes…"}
+        </p>
+      );
+    const changes = result.value;
+    return (
+      <ChangesTree
+        key={workspace.id}
+        changes={changes}
+        mode={mode.mode}
+        activePath={activeDiff}
+        onOpen={(file) => onOpenDiff(changes, file)}
+      />
+    );
+  }
+
+  return (
+    <aside className="explorer-sidebar" aria-label="Explorer">
+      <header className="explorer-header">
+        <h2>{panel}</h2>
+        {scoped && workspace && (
+          <span className="explorer-scope" title={workspace.cwd}>
+            {workspace.name}
+          </span>
+        )}
+        <div className="explorer-header-actions">
+          {(panel === "Open" || panel === "Chats") && (
+            <button
+              type="button"
+              className="shell-icon"
+              aria-label="New chat"
+              title="New chat"
+              disabled={!connected || !tree.canCreateConversation}
+              onClick={tree.startConversation}
+            >
+              <WbIcon name="plus" size={14} />
+            </button>
+          )}
+          {panel === "Changes" && workspace && (
+            <button
+              type="button"
+              className="shell-icon"
+              aria-label={mode.mode === "tree" ? "View as list" : "View as tree"}
+              title={mode.mode === "tree" ? "View as list" : "View as tree"}
+              onClick={mode.toggle}
+            >
+              <WbIcon name={mode.mode === "tree" ? "list" : "tree"} size={14} />
+            </button>
+          )}
+          {scoped && workspace && (
+            <button
+              type="button"
+              className="shell-icon"
+              aria-label={`Refresh ${panel.toLowerCase()}`}
+              title="Refresh"
+              onClick={() => refresh((value) => value + 1)}
+            >
+              <WbIcon name="refresh" size={14} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="shell-icon"
+            aria-label="Hide Explorer"
+            title="Hide Explorer"
+            onClick={onCollapse}
+          >
+            <WbIcon name="sidebar" size={14} />
+          </button>
+        </div>
+      </header>
+      <div className="explorer-body" key={panel}>
+        {body()}
+      </div>
+      {activeWs && (
+        <footer className="explorer-foot" title={activeWs.cwd || deviceName}>
+          <WbIcon name={activeWs.task ? "chat" : "branch"} size={14} />
+          <span className="explorer-label">
+            {isTemporary(activeWs)
+              ? "Temporary chat"
+              : (activeWs.git?.branch ?? deviceName ?? activeWs.name)}
+          </span>
+          <StatusDot
+            online={connected && !session.missingDevice && session.device?.connected !== false}
+          />
+        </footer>
+      )}
+    </aside>
+  );
+}
