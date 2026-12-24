@@ -208,10 +208,8 @@ export function pluginEnv(refs: NonNullable<PluginManifest["env_refs"]>): Record
   );
 }
 
-export function containsSecrets(
-  text: string,
-  secrets = referenceNames().map((name) => process.env[name]),
-) {
+export function containsSecrets(text: string, extraSecrets?: readonly (string | undefined)[]) {
+  const secrets = [...referenceNames().map((name) => process.env[name]), ...(extraSecrets ?? [])];
   return secrets.some(
     (secret) =>
       secret && (text.includes(secret) || text.includes(JSON.stringify(secret).slice(1, -1))),
@@ -365,6 +363,12 @@ export function compareSnapshots(before: Snapshot | undefined, after: Snapshot) 
       reasons.add("Environment references changed");
     if (canonical(a?.manifest.config ?? {}) !== canonical(b?.manifest.config ?? {}))
       reasons.add("Plugin configuration changed");
+    const webAppOrigins = (p?: Package) =>
+      (p?.manifest.views ?? [])
+        .filter((v) => v.kind === "web_app")
+        .map(({ id, allow_origins }) => ({ id, allow_origins: allow_origins ?? [] }));
+    if (canonical(webAppOrigins(a)) !== canonical(webAppOrigins(b)))
+      reasons.add("Web app external network origins (allow_origins) changed");
     const execution = (p?: Package) => ({
       commands: (p?.manifest.commands ?? [])
         .filter((c) => c.run)

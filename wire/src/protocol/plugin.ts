@@ -193,11 +193,190 @@ export const webAppAssetLimit = 512 * 1024;
 export const webAppPackageLimit = 4 * 1024 * 1024;
 const webAppPath = asset.regex(/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(?:\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$/);
 const webAppEntry = webAppPath.regex(/^widgets\/[^/]+\/.+\.html?$/i);
+
+function parseIpv4(host: string): number[] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9][0-9]{0,2})$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return nums;
+}
+
+function isBlockedIpv4(octets: number[]): boolean {
+  const [a, b, c] = octets;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10
+  if (a === 127) return true; // 127.0.0.0/8
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24
+  if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+  return false;
+}
+
+function parseIpv6(raw: string): number[] | null {
+  const host = raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+  const zoneIdx = host.indexOf("%");
+  const clean = zoneIdx >= 0 ? host.slice(0, zoneIdx) : host;
+  if (!clean.includes(":")) return null;
+  const halves = clean.split("::");
+  if (halves.length > 2) return null;
+  const expandSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIpv4(token);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(token)) return null;
+        out.push(parseInt(token, 16));
+      }
+    }
+    return out;
+  };
+  const left = expandSide(halves[0]);
+  const right = halves.length === 2 ? expandSide(halves[1]) : [];
+  if (!left || !right) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function isBlockedIpv6(groups: number[]): boolean {
+  const allZero = groups.every((g) => g === 0);
+  if (allZero) return true; // ::
+  if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true; // ::1
+  // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::/96
+  if (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    (groups[5] === 0xffff || groups[5] === 0)
+  ) {
+    const octets = [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff];
+    return isBlockedIpv4(octets);
+  }
+  // IPv4-translated ::ffff:0:0:0/96
+  if (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0xffff &&
+    groups[5] === 0
+  )
+    return true;
+  // NAT64 64:ff9b::/96 and 64:ff9b:1::/48
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b) return true;
+  // Discard 100::/64
+  if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true;
+  // Teredo 2001::/32, Documentation 2001:db8::/32, 6to4 2002::/16
+  if (groups[0] === 0x2001 && (groups[1] === 0x0000 || groups[1] === 0x0db8)) return true;
+  if (groups[0] === 0x2002) return true;
+  // Unique local fc00::/7
+  if ((groups[0] & 0xfe00) === 0xfc00) return true;
+  // Link-local fe80::/10 & deprecated site-local fec0::/10
+  if ((groups[0] & 0xffc0) === 0xfe80 || (groups[0] & 0xffc0) === 0xfec0) return true;
+  // Multicast ff00::/8
+  if ((groups[0] & 0xff00) === 0xff00) return true;
+  return false;
+}
+
+export function isBlockedNetworkAddress(ip: string): boolean {
+  const trimmed = ip.trim();
+  const v4 = parseIpv4(trimmed);
+  if (v4) return isBlockedIpv4(v4);
+  const v6 = parseIpv6(trimmed);
+  if (v6) return isBlockedIpv6(v6);
+  return true;
+}
+
+export function isBlockedNetworkHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/\.+$/, "");
+  if (!normalized) return true;
+  if (normalized.includes("*") || normalized.includes("%")) return true;
+  if (normalized.startsWith("[") && normalized.endsWith("]")) {
+    const v6 = parseIpv6(normalized);
+    return !v6 || isBlockedIpv6(v6);
+  }
+  if (normalized.includes(":")) {
+    const v6 = parseIpv6(normalized);
+    return !v6 || isBlockedIpv6(v6);
+  }
+  const v4 = parseIpv4(normalized);
+  if (v4) return isBlockedIpv4(v4);
+  if (
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized.endsWith(".local") ||
+    normalized.endsWith(".localdomain") ||
+    normalized.endsWith(".internal") ||
+    normalized.endsWith(".home.arpa") ||
+    normalized.endsWith(".lan") ||
+    normalized.endsWith(".intranet") ||
+    !normalized.includes(".")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export const webAppOrigin = z
+  .string()
+  .min(8)
+  .max(256)
+  .refine((value) => {
+    if (value.includes("*") || /\s/.test(value)) return false;
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return false;
+    }
+    if (url.protocol !== "https:") return false;
+    if (url.username || url.password) return false;
+    if (url.pathname !== "/" || url.search || url.hash) return false;
+    if (url.origin !== value) return false;
+    if (url.port === "0") return false;
+    return !isBlockedNetworkHost(url.hostname);
+  }, "Allow origins must be exact public https:// origins without wildcards, paths or credentials");
+
+export const webAppFetchMethod = z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
+export const webAppFetchHeaders = z
+  .record(z.string().min(1).max(128), z.string().max(4096))
+  .refine((headers) => Object.keys(headers).length <= 32, "Too many request headers");
+export const webAppFetchInit = z.strictObject({
+  method: webAppFetchMethod.optional(),
+  headers: webAppFetchHeaders.optional(),
+  body: z.string().max(64_000).optional(),
+});
+export type WebAppFetchInit = z.infer<typeof webAppFetchInit>;
 const webAppData = z.unknown().refine(boundedJson, "Widget data exceeds its limit").pipe(z.json());
 export const webAppView = z.strictObject({
   kind: z.literal("web_app"),
   viewId: name,
   actions: list(z.strictObject({ id: name, confirm: label.optional() })),
+  allowOrigins: list(webAppOrigin).optional(),
   data: webAppData.optional(),
 });
 export const webAppBundle = z.strictObject({
@@ -250,6 +429,7 @@ const view = z.discriminatedUnion("kind", [
     mode: workspaceViewMode.optional(),
     entry: webAppEntry,
     actions: list(name).optional(),
+    allow_origins: list(webAppOrigin).optional(),
   }),
 ]);
 const actionSpec = z.strictObject({ id: name, run: script, confirm: label.optional() });
@@ -565,12 +745,55 @@ const webAppRequest = z.object({
 });
 export const webAppResponse = webAppRequest.extend({ bundle: webAppBundle });
 export type WebAppResponse = z.infer<typeof webAppResponse>;
+export const pluginFetchRequest = z.object({
+  type: z.literal("plugin_fetch"),
+  workspaceId: key,
+  widgetId: key,
+  hash: sha256,
+  requestId: z.uuid(),
+  url: z.string().min(1).max(4096),
+  method: webAppFetchMethod.optional(),
+  headers: webAppFetchHeaders.optional(),
+  body: z.string().max(64_000).optional(),
+});
+export type PluginFetchRequest = z.infer<typeof pluginFetchRequest>;
+export const pluginFetchResult = z.strictObject({
+  ok: z.boolean(),
+  status: z.int().min(100).max(599),
+  statusText: z.string().max(256),
+  url: z.string().max(4096),
+  headers: z.record(z.string().max(128), z.string().max(4096)),
+  body: z.string(),
+  encoding: z.enum(["utf8", "base64"]),
+  contentType: z.string().max(256).optional(),
+});
+export type PluginFetchResult = z.infer<typeof pluginFetchResult>;
+export const pluginFetchReply = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("plugin_fetch_reply"),
+    workspaceId: key,
+    requestId: z.uuid(),
+    response: pluginFetchResult,
+  }),
+  z.object({
+    type: z.literal("plugin_fetch_error"),
+    workspaceId: key,
+    requestId: z.uuid(),
+    message: label,
+  }),
+]);
+export type PluginFetchReply = z.infer<typeof pluginFetchReply>;
 const rpc = { type: z.literal("rpc"), id: z.int().positive() };
 export const webAppRpc = z.discriminatedUnion("method", [
   z.strictObject({
     ...rpc,
     method: z.literal("call"),
     args: z.tuple([name, webAppData.optional()]),
+  }),
+  z.strictObject({
+    ...rpc,
+    method: z.literal("fetch"),
+    args: z.tuple([z.string().min(1).max(4096), webAppFetchInit.nullish()]),
   }),
   z.strictObject({
     ...rpc,
@@ -598,6 +821,7 @@ export const pluginClientRequest = z.discriminatedUnion("type", [
   widgetAction,
   approvalDecision,
   webAppRequest,
+  pluginFetchRequest,
   triggerControl,
 ]);
 export type PluginClientRequest = z.infer<typeof pluginClientRequest>;
@@ -607,6 +831,7 @@ export const pluginClientTypes = new Set([
   "plugin_decide",
   "widget_action",
   "plugin_web_app",
+  "plugin_fetch",
   "plugin_trigger",
 ]);
 export function pluginNeedsConfirmation(request: PluginClientRequest) {
@@ -620,7 +845,12 @@ export const portablePluginRequest = z.object({
   body: pluginClientRequest,
   canConfirm: z.literal(true).optional(),
 });
-export const pluginClientReply = z.union([pluginState, webAppResponse, widgetActionReply]);
+export const pluginClientReply = z.union([
+  pluginState,
+  webAppResponse,
+  widgetActionReply,
+  pluginFetchReply,
+]);
 export type PluginClientReply = z.infer<typeof pluginClientReply>;
 export const pluginChanged = z.union([
   z.strictObject({ type: z.literal("plugin_changed"), workspaceId: key }),
@@ -703,6 +933,15 @@ export const pluginNodeRequest = z.discriminatedUnion("op", [
   z.object({ op: z.literal("render"), view: workspaceView, workspaceId: key }),
   z.object({ op: z.literal("action"), request: widgetAction, widget }),
   z.object({ op: z.literal("web_app"), viewId: name, hash: sha256 }),
+  z.object({
+    op: z.literal("web_app_fetch"),
+    viewId: name,
+    hash: sha256,
+    url: z.string().min(1).max(4096),
+    method: webAppFetchMethod.optional(),
+    headers: webAppFetchHeaders.optional(),
+    body: z.string().max(64_000).optional(),
+  }),
   z.object({ op: z.literal("trigger"), request: triggerControl }),
   z.object({ op: z.literal("inquire"), caller: key, inquiry: roleInquiry }),
   z.object({ op: z.literal("decide"), request: approvalDecision }),

@@ -31,6 +31,7 @@ export class Server extends LocalCenter {
               baseDir,
               () => models.models,
               () => config().harnessProxy,
+              () => config().node.proxy,
             ),
           quota: new QuotaMonitor(
             () => config().accounts,

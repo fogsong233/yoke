@@ -246,7 +246,11 @@ export class Library extends LocalWorkspaces {
         canConfirm,
       );
     } catch (error) {
-      if (result.reply?.type !== "widget_action_error") throw error;
+      if (
+        result.reply?.type !== "widget_action_error" &&
+        result.reply?.type !== "plugin_fetch_error"
+      )
+        throw error;
     }
     return result.reply;
   }

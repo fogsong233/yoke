@@ -402,7 +402,9 @@ export class Libraries {
           ? request.type === "plugin_web_app" &&
             reply.widgetId === request.widgetId &&
             reply.hash === request.hash
-          : request.type === "widget_action" && reply.actionId === request.actionId;
+          : reply.type === "plugin_fetch_reply" || reply.type === "plugin_fetch_error"
+            ? request.type === "plugin_fetch" && reply.requestId === request.requestId
+            : request.type === "widget_action" && reply.actionId === request.actionId;
     if (!expected) throw Error("Invalid library plugin response");
     send(reply);
   }

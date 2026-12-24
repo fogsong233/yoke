@@ -47,7 +47,15 @@ import {
   type Snapshot,
   writeAtomic,
 } from "./snapshot";
-import { materialize, runScript, serverSpec, testProbe } from "./runner";
+import {
+  materialize,
+  proxySecrets,
+  resolvePluginProxy,
+  runScript,
+  serverSpec,
+  testProbe,
+} from "./runner";
+import { webAppFetch } from "./fetch";
 import { webAssets } from "./web-app";
 import { TriggerEngine } from "./triggers";
 import { runReadonly } from "./readonly";
@@ -63,14 +71,14 @@ type Stored = {
 type Probe = NonNullable<NonNullable<PluginSummary["plugin"]>["probes"]>[number];
 const empty = () => ({ draft: {} });
 
-function errorMessage(error: unknown) {
+function errorMessage(error: unknown, extraSecrets?: readonly (string | undefined)[]) {
   const message =
     error instanceof z.ZodError
       ? error.issues.map((i) => i.path.join(".") + " " + i.message).join("\n")
       : error instanceof Error
         ? error.message
         : "Plugin operation failed";
-  return containsSecrets(message)
+  return containsSecrets(message, extraSecrets)
     ? "Plugin content contains an environment secret"
     : message.slice(0, 3000);
 }
@@ -83,6 +91,7 @@ export class ProjectPlugin {
   private timer?: ReturnType<typeof setInterval>;
   private closed = false;
   private order: Promise<unknown> = Promise.resolve();
+  private activeFetches = 0;
   private readonly stateFile;
   private readonly triggers: TriggerEngine;
 
@@ -90,6 +99,7 @@ export class ProjectPlugin {
     readonly scope: PluginScope,
     private readonly dir: string,
     publish: (event: PluginEvent) => Promise<boolean>,
+    private readonly proxy?: () => string | undefined,
   ) {
     this.stateFile = path.join(dir, "approved.json");
     this.triggers = new TriggerEngine(dir, publish);
@@ -134,6 +144,14 @@ export class ProjectPlugin {
     this.triggers.close();
   }
 
+  private currentProxy() {
+    try {
+      return resolvePluginProxy(this.proxy?.());
+    } catch {
+      return undefined;
+    }
+  }
+
   private probe(force: boolean) {
     if (this.probeWork) return this.probeWork;
     const snapshot = this.stored.active;
@@ -144,10 +162,11 @@ export class ProjectPlugin {
         force ||
         (this.health.get(p.id)?.checkedAt ?? 0) + (p.interval_sec ?? 30) * 1000 <= Date.now(),
     );
+    const proxy = this.currentProxy();
     const running = Promise.all(
       work.map(async (p) => {
         const checkedAt = Date.now();
-        const up = await testProbe(p, pkg, () => materialize(this.dir, snapshot)).catch(
+        const up = await testProbe(p, pkg, () => materialize(this.dir, snapshot), proxy).catch(
           () => false,
         );
         if (!this.closed && this.stored.active === snapshot) {
@@ -234,6 +253,34 @@ export class ProjectPlugin {
       if (request.probe) await this.probe(true);
       return this.runtime();
     }
+    if (request.op === "web_app_fetch") {
+      if (this.activeFetches >= 16) throw Error("Too many concurrent network requests");
+      const snapshot = this.stored.active;
+      const pkg = snapshot?.plugin;
+      const view = pkg?.manifest.views?.find(({ id }) => id === request.viewId);
+      if (!pkg || snapshot?.hash !== request.hash || view?.kind !== "web_app") {
+        throw Error("Approved web app is out of date");
+      }
+      const proxy = this.currentProxy();
+      const extraSecrets = proxySecrets(proxy);
+      this.activeFetches++;
+      try {
+        return await webAppFetch(
+          view,
+          {
+            url: request.url,
+            method: request.method,
+            headers: request.headers,
+            body: request.body,
+          },
+          { proxy },
+        );
+      } catch (error) {
+        throw Error(errorMessage(error, extraSecrets));
+      } finally {
+        this.activeFetches--;
+      }
+    }
     const work = this.order.then(async () => {
       try {
         switch (request.op) {
@@ -266,7 +313,7 @@ export class ProjectPlugin {
           }
         }
       } catch (error) {
-        throw Error(errorMessage(error));
+        throw Error(errorMessage(error, proxySecrets(this.currentProxy())));
       }
     });
     this.order = work.catch(() => {});
@@ -383,12 +430,14 @@ export class ProjectPlugin {
               bridge: {
                 object: "window.yoke",
                 alias: "window.arteam",
-                call: "call(action, payload?) → Promise<JSON>",
+                call: "call(action, payload?) → Promise<JSON> (supports concurrent calls)",
+                fetch:
+                  "fetch(url, {method?, headers?, body?}) → Promise<ResponseLike>. Host-proxied HTTPS requests restricted to approved view allow_origins with SSRF protection and node proxy support.",
                 onPatch: "onPatch(fn) → unsubscribe. fn receives {revision, data, actionId?}.",
                 sendChat:
                   "sendChat(text, {send?: boolean}) → Promise<void>. Draft by default. Unavailable in standalone workspaces.",
                 theme:
-                  "{mode, tokens: {background, surface, text, muted, accent, border, danger}, subscribe(fn)}",
+                  "{mode, tokens: {background, surface, surface2, text, secondary, muted, border, accent, ok, danger, warn}, subscribe(fn)}",
               },
             },
             triggers: {
@@ -498,11 +547,18 @@ export class ProjectPlugin {
         throw Error("Preview can execute only approved scripts");
       if (preview) throw Error("Choose a static command or view to preview");
       result = pluginOutput.parse(
-        await runScript(materialize(this.dir, snapshot), entry.run, pkg, {
-          type: "command",
-          args: match?.[2] ?? "",
-          config: pkg.manifest.config ?? {},
-        }),
+        await runScript(
+          materialize(this.dir, snapshot),
+          entry.run,
+          pkg,
+          {
+            type: "command",
+            args: match?.[2] ?? "",
+            config: pkg.manifest.config ?? {},
+          },
+          false,
+          { proxy: this.currentProxy() },
+        ),
       );
     }
     if (!result) throw Error("Command has no output");
@@ -531,17 +587,31 @@ export class ProjectPlugin {
         id,
         confirm: pkg.manifest.actions?.find((action) => action.id === id)?.confirm,
       }));
-      return { ui: webAppView.parse({ kind: "web_app", viewId: view.id, actions }) };
+      return {
+        ui: webAppView.parse({
+          kind: "web_app",
+          viewId: view.id,
+          actions,
+          ...(view.allow_origins?.length ? { allowOrigins: view.allow_origins } : {}),
+        }),
+      };
     }
     let ui = view.ui;
     if (view.widget) ui = readWidget(pkg, view.widget);
     if (view.run) {
       if (preview) throw Error("Choose a static command or view to preview");
       ui = pluginUi.parse(
-        await runScript(materialize(this.dir, snapshot), view.run, pkg, {
-          type: "view",
-          config: pkg.manifest.config ?? {},
-        }),
+        await runScript(
+          materialize(this.dir, snapshot),
+          view.run,
+          pkg,
+          {
+            type: "view",
+            config: pkg.manifest.config ?? {},
+          },
+          false,
+          { proxy: this.currentProxy() },
+        ),
       );
     }
     if (!ui) throw Error("View has no native UI");
@@ -587,12 +657,16 @@ export class ProjectPlugin {
     }
     const snapshot = this.stored.active;
     const pkg = snapshot?.plugin;
+    const revisionOk =
+      widget.ui.kind === "web_app"
+        ? request.revision <= widget.revision
+        : request.revision === widget.revision;
     if (
       !snapshot ||
       !pkg ||
       widget.preview ||
       widget.hash !== snapshot.hash ||
-      request.revision !== widget.revision ||
+      !revisionOk ||
       request.widgetId !== widget.id
     )
       throw Error("Widget is out of date");
@@ -606,14 +680,21 @@ export class ProjectPlugin {
         throw Error("This widget action requires human confirmation");
       writeAtomic(receipt, JSON.stringify({ fingerprint }));
       const result = webAppActionResult.parse(
-        await runScript(materialize(this.dir, snapshot), action.run, pkg, {
-          type: "action",
-          action: action.id,
-          actionId: request.actionId,
-          value: request.value,
-          widget: widget.ui,
-          config: pkg.manifest.config ?? {},
-        }),
+        await runScript(
+          materialize(this.dir, snapshot),
+          action.run,
+          pkg,
+          {
+            type: "action",
+            action: action.id,
+            actionId: request.actionId,
+            value: request.value,
+            widget: widget.ui,
+            config: pkg.manifest.config ?? {},
+          },
+          false,
+          { proxy: this.currentProxy() },
+        ),
       );
       writeAtomic(receipt, JSON.stringify({ fingerprint, result }));
       return result;
@@ -632,14 +713,21 @@ export class ProjectPlugin {
       throw Error("This widget action requires human confirmation");
     writeAtomic(receipt, JSON.stringify({ fingerprint }));
     const result = pluginActionResult.parse(
-      await runScript(materialize(this.dir, snapshot), action.run, pkg, {
-        type: "action",
-        action: action.id,
-        actionId: request.actionId,
-        value: request.value ?? node.value,
-        widget: widget.ui,
-        config: pkg.manifest.config ?? {},
-      }),
+      await runScript(
+        materialize(this.dir, snapshot),
+        action.run,
+        pkg,
+        {
+          type: "action",
+          action: action.id,
+          actionId: request.actionId,
+          value: request.value ?? node.value,
+          widget: widget.ui,
+          config: pkg.manifest.config ?? {},
+        },
+        false,
+        { proxy: this.currentProxy() },
+      ),
     );
     const secured = result.operations.map((operation) =>
       operation.op === "replace"
@@ -668,10 +756,14 @@ export class ProjectPlugin {
     const pkg = snapshot?.plugin;
     if (!snapshot || !pkg?.manifest.mcp?.length) return { servers: {} };
     const dir = materialize(this.dir, snapshot);
+    const proxy = this.currentProxy();
     return {
       hash: snapshot.hash,
       servers: Object.fromEntries(
-        pkg.manifest.mcp.map(({ name, run }) => ["plugin:" + name, serverSpec(dir, run, pkg)]),
+        pkg.manifest.mcp.map(({ name, run }) => [
+          "plugin:" + name,
+          serverSpec(dir, run, pkg, proxy),
+        ]),
       ),
     };
   }
@@ -684,6 +776,7 @@ export class Plugins {
     private readonly base: string,
     private readonly publish: (scope: PluginScope, event: PluginEvent) => Promise<boolean> = () =>
       Promise.resolve(false),
+    private readonly proxy?: () => string | undefined,
   ) {}
 
   project(scope: PluginScope) {
@@ -694,6 +787,7 @@ export class Plugins {
         scope,
         path.join(this.base, ".agent-team", "plugin-runtime", key),
         (event) => this.publish(scope, event),
+        this.proxy,
       );
       this.projects.set(key, project);
     }

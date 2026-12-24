@@ -205,10 +205,12 @@ export function WebAppView({
         if (!action) return reply(request.id, "Unknown web app action");
         title = action.id;
         body = action.confirm;
-      } else {
+      } else if (request.method === "sendChat") {
         if (!current.gateway?.sendChat) return reply(request.id, "Chat is unavailable");
         title = "Send to chat";
         body = request.args[1]?.send ? request.args[0] : undefined;
+      } else {
+        return reply(request.id, "Network fetch unavailable");
       }
       if (body) {
         confirming.current = true;

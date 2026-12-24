@@ -8,6 +8,7 @@ import {
   pluginCommandResult,
   pluginCommandText,
   pluginControlResult,
+  pluginFetchResult,
   pluginNeedsConfirmation,
   pluginRuntime,
   pluginState,
@@ -422,6 +423,54 @@ export class ProjectPlugins {
       if (request.type === "plugin_state") return;
       throw Error("Workspace has no project plugin");
     }
+    if (request.type === "plugin_fetch") {
+      const live = () => {
+        if (!authorized()) throw Error("Plugin requests require an authenticated human client");
+        this.assertWorkspace(w, project);
+      };
+      try {
+        live();
+        const page = this.store().get("view", w.id, viewRecord);
+        const ui = page?.widget.ui;
+        if (
+          ui?.kind !== "web_app" ||
+          w.view?.viewId !== ui.viewId ||
+          page?.widget.id !== request.widgetId ||
+          page.widget.hash !== request.hash
+        ) {
+          throw Error("Web app view is out of date");
+        }
+        const response = pluginFetchResult.parse(
+          await this.call(project, {
+            op: "web_app_fetch",
+            viewId: ui.viewId,
+            hash: request.hash,
+            url: request.url,
+            method: request.method,
+            headers: request.headers,
+            body: request.body,
+          }),
+        );
+        live();
+        if (w.view?.viewId === ui.viewId) {
+          reply({
+            type: "plugin_fetch_reply",
+            workspaceId: w.id,
+            requestId: request.requestId,
+            response,
+          });
+        }
+      } catch (error) {
+        if (!authorized()) return;
+        reply({
+          type: "plugin_fetch_error",
+          workspaceId: w.id,
+          requestId: request.requestId,
+          message: error instanceof Error ? error.message.slice(0, 500) : "Network request failed",
+        });
+      }
+      return;
+    }
     await this.queue(project.id, async () => {
       const live = () => {
         if (!authorized() || (needsConfirmation && !canConfirm()))
@@ -653,8 +702,11 @@ export class ProjectPlugins {
       this.center.emit(patch);
       return patch;
     }
-    if (!current || current.revision !== request.revision || current.preview)
-      throw Error("Widget is out of date");
+    const revisionOk =
+      current?.ui.kind === "web_app"
+        ? request.revision <= current.revision
+        : current?.revision === request.revision;
+    if (!current || !revisionOk || current.preview) throw Error("Widget is out of date");
     const result = await this.call(p, { op: "action", request, widget: current });
     this.assertWorkspace(w, p);
     const next = {

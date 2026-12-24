@@ -101,5 +101,9 @@ export function validateWebApp(pkg: Package, view: WebApp) {
   ) {
     throw Error("Web app actions must be unique IDs from [[actions]]: " + view.id);
   }
+  const origins = view.allow_origins ?? [];
+  if (new Set(origins).size !== origins.length) {
+    throw Error("Web app allow_origins must not contain duplicates: " + view.id);
+  }
   return entry;
 }

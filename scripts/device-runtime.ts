@@ -58,7 +58,22 @@ export function libraryFiles(base: string) {
 export function openSource(
   base: string,
   publish: ConstructorParameters<typeof Source>[1],
-  host: Host = new LocalHost(restrictDirectory, "local", "Local", undefined, base),
+  host: Host = new LocalHost(
+    restrictDirectory,
+    "local",
+    "Local",
+    undefined,
+    base,
+    undefined,
+    undefined,
+    () => {
+      try {
+        return loadConfig(base).node.proxy;
+      } catch {
+        return undefined;
+      }
+    },
+  ),
   subscribed = true,
   noteQuota?: ConstructorParameters<typeof Source>[5],
 ) {

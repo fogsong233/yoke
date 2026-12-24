@@ -12,6 +12,7 @@ import WebSocket from "ws";
 import { z } from "zod";
 import {
   pluginApproval,
+  pluginFetchReply,
   pluginState,
   webAppResponse,
   widgetActionReply,
@@ -541,11 +542,31 @@ void test("Cloudflare relays portable plugin views, commands, confirmations and 
   assert.equal(patch.widget.revision, view.revision + 1);
   assert.equal(patch.actionId, action.actionId);
   assert.deepEqual((await read(channel.id)).view, patch.widget);
+  const fetchErr = pluginFetchReply.parse(
+    await panel.send(
+      {
+        type: "plugin_fetch",
+        workspaceId: channel.id,
+        widgetId: view.id,
+        hash: view.hash,
+        requestId: crypto.randomUUID(),
+        url: "https://api.example.test/quote",
+      },
+      "plugin_fetch_error",
+    ),
+  );
+  assert.equal(fetchErr.type, "plugin_fetch_error");
+  assert.match(fetchErr.message, /not enabled|allow_origins/i);
   assert.equal(
     shared.frames.some((f) =>
-      ["plugin_state", "plugin_web_app", "widget_action_reply", "widget_action_error"].includes(
-        f.type,
-      ),
+      [
+        "plugin_state",
+        "plugin_web_app",
+        "widget_action_reply",
+        "widget_action_error",
+        "plugin_fetch_reply",
+        "plugin_fetch_error",
+      ].includes(f.type),
     ),
     false,
   );

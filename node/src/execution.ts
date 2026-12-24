@@ -105,6 +105,7 @@ export class ExecutionNode {
         base,
         () => this.modelDiscovery.models,
         () => this.config.harnessProxy,
+        () => this.config.node.proxy,
       );
     this.host.onPluginEvent = (scope, event) =>
       this.channel.call<boolean>("plugin_event", { scope, event }, 10_000);
@@ -132,6 +133,7 @@ export class ExecutionNode {
               base,
               () => this.modelDiscovery.models,
               () => this.config.harnessProxy,
+              () => this.config.node.proxy,
             )
           : this.host;
       this.source = openSource(

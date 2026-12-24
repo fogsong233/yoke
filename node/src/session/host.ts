@@ -59,11 +59,13 @@ export class LocalHost implements Host {
     private readonly base?: string,
     private readonly models?: () => readonly ModelOption[],
     private readonly proxyOptions?: () => ProxyOptions | undefined,
+    private readonly pluginProxy?: () => string | undefined,
   ) {
     this.plugins = base
       ? new Plugins(
           base,
           (scope, event) => this.onPluginEvent?.(scope, event) ?? Promise.resolve(false),
+          pluginProxy,
         )
       : undefined;
     this.id = id;

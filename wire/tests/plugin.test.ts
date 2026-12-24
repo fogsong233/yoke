@@ -3,12 +3,16 @@ import { z } from "zod";
 import {
   patchWidget,
   pluginClientRequest,
+  pluginClientReply,
   pluginCompletions,
+  pluginFetchRequest,
   pluginManifest,
   pluginSummary,
   pluginTools,
   pluginTrigger,
   pluginUi,
+  webAppOrigin,
+  webAppRpc,
   widgetOperations,
   workspaceView,
 } from "../src/protocol/plugin";
@@ -149,5 +153,63 @@ describe("project plugin wire contracts", () => {
       pluginSummary.parse({ plugin: { ...plugin, hideAgentCommands: true } }).plugin
         ?.hideAgentCommands,
     ).toBe(true);
+  });
+
+  it("enforces strict public https allow_origins and validates plugin_fetch contracts", () => {
+    for (const valid of [
+      "https://api.example.com",
+      "https://api.example.com:8443",
+      "https://93.184.216.34",
+    ]) {
+      expect(webAppOrigin.safeParse(valid).success).toBe(true);
+    }
+    for (const invalid of [
+      "http://api.example.com",
+      "https://*.example.com",
+      "https://api.example.com/v1",
+      "https://api.example.com/?a=1",
+      "https://user:pass@api.example.com",
+      "https://localhost",
+      "https://sub.localhost",
+      "https://127.0.0.1",
+      "https://10.0.0.1",
+      "https://172.16.0.1",
+      "https://192.168.1.1",
+      "https://169.254.169.254",
+      "https://[::1]",
+      "https://[::ffff:127.0.0.1]",
+      "https://intranet.local",
+      "https://metadata.google.internal",
+      "https://metadata",
+    ]) {
+      expect(webAppOrigin.safeParse(invalid).success, invalid).toBe(false);
+    }
+    const fetchReq = pluginFetchRequest.parse({
+      type: "plugin_fetch",
+      workspaceId: "w1",
+      widgetId: "view:1",
+      hash: "a".repeat(64),
+      requestId: crypto.randomUUID(),
+      url: "https://api.example.com/quote",
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    expect(pluginClientRequest.parse(fetchReq)).toEqual(fetchReq);
+    expect(
+      webAppRpc.parse({
+        type: "rpc",
+        id: 1,
+        method: "fetch",
+        args: ["https://api.example.com/quote", { method: "POST", body: "{}" }],
+      }).method,
+    ).toBe("fetch");
+    expect(
+      pluginClientReply.parse({
+        type: "plugin_fetch_error",
+        workspaceId: "w1",
+        requestId: fetchReq.requestId,
+        message: "Origin is not in allow_origins",
+      }).type,
+    ).toBe("plugin_fetch_error");
   });
 });
