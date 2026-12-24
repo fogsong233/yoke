@@ -85,8 +85,8 @@ jobs:
 
       - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 22
+          distribution: zulu
+          java-version: 21
 
       - name: Ensure Android SDK 34 & Build-Tools 34.0.0
         run: |
