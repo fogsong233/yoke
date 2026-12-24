@@ -1,99 +1,71 @@
-import { useSyncExternalStore, type ReactNode } from "react";
-import {
-  fonts,
-  getAppearance,
-  sizes,
-  subscribeAppearance,
-  availableThemes,
-  updateAppearance,
-} from "../appearance";
-import { Icon } from "../panels/Icon";
+import { useState } from "react";
+import { readDefaultSide, setDefaultSide } from "../shell/layoutState";
+import { setColorMode, useColorMode } from "../ui/colorMode";
+import { setHideAgentCommands, useHideAgentCommands } from "../ui/commandPreference";
 
-export function Appearance({ quick = false }: { quick?: boolean }) {
-  const { theme, prefs, saved, device } = useSyncExternalStore(subscribeAppearance, getAppearance);
-
-  function field(id: "font" | "size", label: string, options: ReactNode) {
-    const reset = `Reset ${label.toLowerCase()} to theme default`;
-    return (
-      <div className="dialog-field appearance-field">
-        <span>
-          <label htmlFor={id}>{label}</label>
-          <button
-            className="appearance-reset"
-            title={reset}
-            aria-label={reset}
-            disabled={prefs[id] === undefined}
-            onClick={() => {
-              document.getElementById(id)?.focus();
-              updateAppearance({ [id]: undefined });
-            }}
-          >
-            <Icon name="clear" />
+export function Appearance(_props: { quick?: boolean } = {}) {
+  const mode = useColorMode();
+  const hidden = useHideAgentCommands();
+  const [side, setSide] = useState(readDefaultSide);
+  return (
+    <div className="appearance-settings">
+      <div className="appearance-row">
+        <span>Appearance</span>
+        <div className="appearance-segment" role="group" aria-label="Appearance">
+          <button type="button" aria-pressed={mode === "dark"} onClick={() => setColorMode("dark")}>
+            Dark
           </button>
-        </span>
+          <button
+            type="button"
+            aria-pressed={mode === "light"}
+            onClick={() => setColorMode("light")}
+          >
+            Light
+          </button>
+        </div>
+      </div>
+      <div className="appearance-row">
+        <label htmlFor="default-stage-side">Default stage side</label>
         <select
-          id={id}
-          value={prefs[id] ?? ""}
-          onChange={(e) => {
-            const value = e.target.value;
-            if (id === "font")
-              updateAppearance({ font: (value || undefined) as keyof typeof fonts | undefined });
-            else updateAppearance({ size: value ? Number(value) : undefined });
+          id="default-stage-side"
+          value={side}
+          onChange={(event) => {
+            const value = event.target.value === "left" ? "left" : "right";
+            setSide(value);
+            setDefaultSide(value);
           }}
         >
-          {options}
+          <option value="left">Left</option>
+          <option value="right">Right</option>
         </select>
       </div>
-    );
-  }
-
-  return (
-    <>
-      <p className="dialog-body">Changes apply immediately in this browser.</p>
-      {!saved && (
-        <div role="alert">Browser storage unavailable. Changes will last until reload.</div>
-      )}
-      {!quick && (
-        <label className="dialog-field">
-          <span>Theme</span>
-          <select value={theme.id} onChange={(e) => updateAppearance({ theme: e.target.value })}>
-            {availableThemes(device).map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {theme.Options && <theme.Options />}
-      {field(
-        "font",
-        "Font",
-        <>
-          <option value="">
-            {typeof theme.defaults.font !== "string"
-              ? theme.defaults.font.name + " (default)"
-              : `Theme default (${fonts[theme.defaults.font].name})`}
-          </option>
-          {Object.entries(fonts).map(([id, font]) => (
-            <option key={id} value={id}>
-              {font.name}
-            </option>
-          ))}
-        </>,
-      )}
-      {field(
-        "size",
-        "Font size",
-        <>
-          <option value="">Theme default ({theme.defaults.size} px)</option>
-          {sizes.map((size) => (
-            <option key={size} value={size}>
-              {size} px
-            </option>
-          ))}
-        </>,
-      )}
-    </>
+      <label className="appearance-row">
+        Hide built-in agent commands
+        <input
+          type="checkbox"
+          role="switch"
+          checked={hidden}
+          onChange={(event) => setHideAgentCommands(event.target.checked)}
+        />
+      </label>
+      <dl className="appearance-shortcuts">
+        <dt>Quick open</dt>
+        <dd>
+          <kbd>Ctrl+K</kbd>
+        </dd>
+        <dt>Swap panes</dt>
+        <dd>
+          <kbd>Alt+S</kbd>
+        </dd>
+        <dt>Toggle Explorer</dt>
+        <dd>
+          <kbd>Ctrl+B</kbd>
+        </dd>
+        <dt>Search message history</dt>
+        <dd>
+          <kbd>Ctrl+Shift+F</kbd>
+        </dd>
+      </dl>
+    </div>
   );
 }

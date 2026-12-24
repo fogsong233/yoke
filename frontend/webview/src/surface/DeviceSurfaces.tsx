@@ -1,6 +1,7 @@
 import { useContext, type ReactNode } from "react";
 import { LiveViewport } from "./LiveViewport";
 import { SurfaceContext } from "./surface-context";
+import type { SurfaceKind } from "./types";
 
 export function useAndroidDevices() {
   const { surfaces } = useContext(SurfaceContext);
@@ -12,15 +13,21 @@ export function DeviceSurfaces({
   workspaceId,
   outsideHosts = [],
   empty,
+  kind,
 }: {
   hostId?: string;
   workspaceId?: string;
   outsideHosts?: readonly { id: string }[];
   empty?: ReactNode;
+  kind?: SurfaceKind;
 }) {
   const { surfaces, transport } = useContext(SurfaceContext);
-  const visible = surfaces.filter((surface) =>
-    hostId ? surface.hostId === hostId : !outsideHosts.some((host) => host.id === surface.hostId),
+  const visible = surfaces.filter(
+    (surface) =>
+      (!kind || surface.kind === kind) &&
+      (hostId
+        ? surface.hostId === hostId
+        : !outsideHosts.some((host) => host.id === surface.hostId)),
   );
   if (!transport || !visible.length) return empty ?? null;
   return (

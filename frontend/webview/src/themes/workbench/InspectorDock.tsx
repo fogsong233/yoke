@@ -36,6 +36,7 @@ import { CodeView, languageFor, type CodeQuote, type FileView } from "../../pane
 import { DownloadAction, FileTransfer, saveBlob } from "../../panels/FileTransfer";
 import { fileQuery, resolveFileTarget, type FileRoot } from "../../panels/file-target";
 import { FileIcon, Icon } from "../../panels/Icon";
+import { fileUrl, gitUrl, joinPath, useResource } from "../../panels/fileResources";
 import type { PickedLines } from "../../panels/selection";
 import { AgentTasks, hasWork, workCount, type TaskActions } from "../../panels/SessionTasks";
 import { pluginState } from "agent-team-wire/protocol/plugin";
@@ -64,7 +65,6 @@ type InspectorProps = ThemeProps & {
 };
 type Quote = (quote: CodeQuote) => void;
 type Folder = Extract<FileView, { kind: "dir" }>;
-type Failure = { error: string; path?: string };
 
 export function InspectorDock({
   server,
@@ -396,52 +396,6 @@ function boundedWidth(width: number) {
   return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(width)));
 }
 
-function useResource<T>(url: string | undefined, revision = 0) {
-  const [state, setState] = useState<{
-    url: string;
-    revision: number;
-    result: { value: T } | Failure;
-  }>();
-  useEffect(() => {
-    if (!url) return;
-    const controller = new AbortController();
-    void fetch(url, { signal: controller.signal })
-      .then(async (res) => {
-        const body = (await res.json()) as T & Partial<Failure>;
-        if (!controller.signal.aborted)
-          setState({
-            url,
-            revision,
-            result: res.ok
-              ? { value: body }
-              : { error: body.error ?? res.statusText, path: body.path },
-          });
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted)
-          setState({
-            url,
-            revision,
-            result: { error: error instanceof Error ? error.message : String(error) },
-          });
-      });
-    return () => controller.abort();
-  }, [url, revision]);
-  return state?.url === url && state?.revision === revision ? state.result : undefined;
-}
-
-function fileUrl(query: string, path: string, raw = false) {
-  return `api/file${raw ? "/raw" : ""}?${query}&path=${encodeURIComponent(path)}`;
-}
-
-function gitUrl(query: string, dir: string) {
-  return `api/diff?${query}&dir=${encodeURIComponent(dir)}`;
-}
-
-function joinPath(dir: string, name: string) {
-  return dir === "." ? name : `${dir.replace(/\/+$/, "")}/${name}`;
-}
-
 function workspacePath(cwd: string, value: string) {
   const path = folderPath(value);
   if (path.startsWith("/") || DRIVE.test(path) || path === "~" || path.startsWith("~/"))
@@ -529,7 +483,7 @@ function RootPicker({
   );
 }
 
-function FileExplorer({
+export function FileExplorer({
   owner,
   hostId,
   cwd = ".",
@@ -540,6 +494,7 @@ function FileExplorer({
   onOpen,
   onAsk,
   onNotify,
+  previewOnly = false,
 }: {
   owner: string | ShareTarget;
   hostId: string;
@@ -551,6 +506,7 @@ function FileExplorer({
   onOpen: (ref: FileRef, owner?: string) => void;
   onAsk?: Quote;
   onNotify: (message: string) => void;
+  previewOnly?: boolean;
 }) {
   const shared = typeof owner !== "string";
   const query = fileQuery(owner);
@@ -577,7 +533,7 @@ function FileExplorer({
   const canGoUp = path !== parent && (!shared || path !== ".");
   const treePath = relativeTo(base, path) !== undefined ? path : base;
   const changes = useResource<Changes>(
-    git ? gitUrl(query, selection?.dir ?? cwd) : undefined,
+    git && !previewOnly ? gitUrl(query, selection?.dir ?? cwd) : undefined,
     git?.dirty,
   );
   const statuses = useMemo(
@@ -645,18 +601,20 @@ function FileExplorer({
   );
 
   return (
-    <div className="wb-file-explorer" data-preview={!dir}>
+    <div className="wb-file-explorer" data-preview={!dir} data-preview-only={previewOnly}>
       {dir && toolbar(null)}
-      <FileTree
-        key={base}
-        query={query}
-        root={base}
-        selected={treePath}
-        directory={dir ? { ...view, path } : undefined}
-        revision={revision}
-        statuses={statuses}
-        onOpen={open}
-      />
+      {(!previewOnly || dir) && (
+        <FileTree
+          key={base}
+          query={query}
+          root={base}
+          selected={treePath}
+          directory={dir ? { ...view, path } : undefined}
+          revision={revision}
+          statuses={statuses}
+          onOpen={open}
+        />
+      )}
       {!dir && (
         <div className="wb-file-preview">
           {view?.kind === "text" ? (
@@ -958,6 +916,7 @@ function TextPreview({
   const lang = languageFor(path);
   const markdown = lang === "markdown";
   const [source, setSource] = useState(!!target.line);
+  const [wrap, setWrap] = useState(false);
   const selection = useLineSelection();
   const lines = useMemo(() => view.content.replace(/\n$/, "").split("\n"), [view.content]);
   const chooseLine = (index: number, range: boolean) =>
@@ -967,7 +926,12 @@ function TextPreview({
       text: lines.slice(start, end + 1).join("\n"),
     }));
   const clickLine = (event: MouseEvent<HTMLDivElement>) => {
-    if (!onAsk || !(event.target instanceof Element) || !event.target.closest(".code-view-inner"))
+    if (
+      !onAsk ||
+      wrap ||
+      !(event.target instanceof Element) ||
+      !event.target.closest(".code-view-inner")
+    )
       return;
     const gutter = event.currentTarget.querySelector(".code-gutter");
     const native = document.getSelection();
@@ -1005,17 +969,39 @@ function TextPreview({
   return (
     <>
       {toolbar(
-        markdown && (
+        <>
+          {markdown && (
+            <button
+              className="wb-dock-button"
+              onClick={() => {
+                selection.clear();
+                setSource((old) => !old);
+              }}
+            >
+              {source ? "Preview" : "Source"}
+            </button>
+          )}
+          {(!markdown || source) && (
+            <button
+              type="button"
+              className="wb-dock-button"
+              aria-pressed={wrap}
+              onClick={() => {
+                selection.clear();
+                setWrap(!wrap);
+              }}
+            >
+              Wrap
+            </button>
+          )}
           <button
+            type="button"
             className="wb-dock-button"
-            onClick={() => {
-              selection.clear();
-              setSource((old) => !old);
-            }}
+            onClick={() => void copyText(view.content)}
           >
-            {source ? "Preview" : "Source"}
+            Copy
           </button>
-        ),
+        </>,
       )}
       {markdown && !source ? (
         <div className="file-markdown message-content">
@@ -1047,6 +1033,7 @@ function TextPreview({
           onKeyDown={(event) => {
             if (
               !onAsk ||
+              wrap ||
               event.target !== event.currentTarget ||
               !["ArrowUp", "ArrowDown"].includes(event.key)
             )
@@ -1067,6 +1054,7 @@ function TextPreview({
             target={target}
             onPick={onAsk && selection.pick}
             exactSelection={shared}
+            wrap={wrap}
           />
         </div>
       )}
@@ -1248,7 +1236,7 @@ function ChangeBranch({
   );
 }
 
-function ChangedPreview({
+export function ChangedPreview({
   owner,
   dir,
   changes,
@@ -1259,11 +1247,11 @@ function ChangedPreview({
 }: {
   owner: string;
   dir: string;
-  changes: Changes;
+  changes: Pick<Changes, "top" | "against">;
   changed: ChangedFile;
   onOpen: (ws: string, path: string) => void;
   onAsk: Quote;
-  onBack: () => void;
+  onBack?: () => void;
 }) {
   const query = new URLSearchParams({
     ws: owner,
@@ -1276,18 +1264,21 @@ function ChangedPreview({
   const result = useResource<FileDiff>(`api/diff/file?${query.toString()}`);
   const diff = result && "value" in result ? result.value : undefined;
   const path = joinPath(folderPath(changes.top), changed.path);
+  const [split, setSplit] = useState(false);
   return (
     <div className="wb-file-preview">
       <div className="wb-file-bar">
-        <button
-          className="wb-dock-icon"
-          data-wb-file-back=""
-          aria-label="All changes"
-          title="All changes"
-          onClick={onBack}
-        >
-          <Icon name="up" />
-        </button>
+        {onBack && (
+          <button
+            className="wb-dock-icon"
+            data-wb-file-back=""
+            aria-label="All changes"
+            title="All changes"
+            onClick={onBack}
+          >
+            <Icon name="up" />
+          </button>
+        )}
         <bdi className="wb-change-path" title={path}>
           {changed.path}
         </bdi>
@@ -1296,6 +1287,24 @@ function ChangedPreview({
             Open
           </button>
         )}
+        <div className="diff-mode" role="group" aria-label="Diff layout">
+          <button
+            type="button"
+            className="wb-dock-button"
+            aria-pressed={!split}
+            onClick={() => setSplit(false)}
+          >
+            Unified
+          </button>
+          <button
+            type="button"
+            className="wb-dock-button"
+            aria-pressed={split}
+            onClick={() => setSplit(true)}
+          >
+            Split
+          </button>
+        </div>
       </div>
       {!result && (
         <p className="file-note" role="status">
@@ -1307,7 +1316,12 @@ function ChangedPreview({
           {result.error}
         </p>
       )}
-      {diff && <SelectableDiff key={query.toString()} diff={diff} path={path} onAsk={onAsk} />}
+      {diff &&
+        (split ? (
+          <DiffView diff={diff} lang={languageFor(path)} split />
+        ) : (
+          <SelectableDiff key={query.toString()} diff={diff} path={path} onAsk={onAsk} />
+        ))}
     </div>
   );
 }
@@ -1371,7 +1385,7 @@ function SelectableDiff({ diff, path, onAsk }: { diff: FileDiff; path: string; o
   );
 }
 
-function TasksPane({ sessions, actions }: { sessions: Workspace[]; actions: TaskActions }) {
+export function TasksPane({ sessions, actions }: { sessions: Workspace[]; actions: TaskActions }) {
   const sections = sessions.filter(
     (workspace) => workspace.archivedAt == null && workspace.agents.some(hasWork),
   );
@@ -1393,7 +1407,7 @@ function TasksPane({ sessions, actions }: { sessions: Workspace[]; actions: Task
   );
 }
 
-function DevicePane({
+export function DevicePane({
   hosts,
   connected,
   workspace,
@@ -1404,6 +1418,7 @@ function DevicePane({
   onSearch,
   onAsk,
   onNotify,
+  embeddedScreens = true,
 }: {
   hosts: HostInfo[];
   connected: boolean;
@@ -1415,6 +1430,7 @@ function DevicePane({
   onSearch?: () => void;
   onAsk?: Quote;
   onNotify: (message: string) => void;
+  embeddedScreens?: boolean;
 }) {
   const [choice, setChoice] = useState<ShareTarget>();
   const phones = useAndroidDevices();
@@ -1464,10 +1480,12 @@ function DevicePane({
           Search across devices
         </button>
       )}
-      <DeviceSurfaces
-        outsideHosts={hosts}
-        empty={!hosts.length && <p className="file-note">No devices found.</p>}
-      />
+      {embeddedScreens && (
+        <DeviceSurfaces
+          outsideHosts={hosts}
+          empty={!hosts.length && <p className="file-note">No devices found.</p>}
+        />
+      )}
       {hosts.map((host) => {
         const name = deviceLabel(host, hosts);
         const online = connected && host.connected;
@@ -1482,12 +1500,14 @@ function DevicePane({
                 {online ? "Online" : "Offline"}
               </span>
             </div>
-            <DeviceSurfaces
-              hostId={host.id}
-              workspaceId={
-                workspace?.hostId === host.id && !workspace.archivedAt ? workspace.id : undefined
-              }
-            />
+            {embeddedScreens && (
+              <DeviceSurfaces
+                hostId={host.id}
+                workspaceId={
+                  workspace?.hostId === host.id && !workspace.archivedAt ? workspace.id : undefined
+                }
+              />
+            )}
             {online && host.taskChat && (
               <div className="wb-device-actions">
                 <button

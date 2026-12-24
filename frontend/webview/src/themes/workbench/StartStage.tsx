@@ -13,7 +13,7 @@ function StartActions({ controllers: { tree }, server }: ThemeProps) {
     <div className="wb-start-actions">
       <button type="button" disabled={!server.connected} onClick={tree.startConversation}>
         <WbIcon name="chat" />
-        <span>New conversation</span>
+        <span>New chat</span>
       </button>
       <button type="button" disabled={!server.connected} onClick={tree.startProject}>
         <WbIcon name="board" />
@@ -205,6 +205,7 @@ export function WorkspaceDialogs({
   const cancel = useRef<HTMLButtonElement>(null);
   const pendingCreation = useRef<{
     previous: ReadonlySet<string>;
+    previousActiveId: string | null;
     matches: (workspace: Workspace, projects: Project[]) => boolean;
     previousError: string | null;
   } | null>(null);
@@ -214,7 +215,7 @@ export function WorkspaceDialogs({
     if (
       !connected ||
       (lastError && lastError !== pending.previousError) ||
-      activeWsId ||
+      activeWsId !== pending.previousActiveId ||
       boardProjectId
     ) {
       pendingCreation.current = null;
@@ -233,8 +234,13 @@ export function WorkspaceDialogs({
     sent: boolean,
     matches: (workspace: Workspace, projects: Project[]) => boolean,
   ) {
-    if (sent && !activeWsId && !boardProjectId) {
-      pendingCreation.current = { previous: workspaceIds, matches, previousError: lastError };
+    if (sent && !boardProjectId) {
+      pendingCreation.current = {
+        previous: workspaceIds,
+        previousActiveId: activeWsId,
+        matches,
+        previousError: lastError,
+      };
     }
     return sent;
   }

@@ -35,8 +35,10 @@ import { IssueDetail, IssueList, IssueNav } from "../../project/IssuesView";
 import { NotesView, openInEditor, reachable, type BoardFile } from "../../project/NotesView";
 import { DetailSection, FilterChip } from "../../project/parts";
 import type { WorkspaceControllers } from "../../core/controllers/useWorkspaceControllers";
+import { primaryObjectiveId } from "../../panels/scope";
 import type {
   IssueModule,
+  IssueModules,
   Objective,
   ObjectiveStatus,
   Project,
@@ -47,6 +49,8 @@ import { WbIcon } from "./icons";
 
 type Mode = "objectives" | "issues" | "notes";
 type BoardProps = ThemeProps & {
+  projectId?: string;
+  onRevealChat?: () => void;
   onRenameProject?: (project: Project) => void;
   onCloseBoard?: () => void;
 };
@@ -66,6 +70,7 @@ const TASK_MARK: Record<TaskState, string> = {
   dropped: "⊘",
 };
 const statuses = Object.keys(STATUS) as ObjectiveStatus[];
+const noIssues: IssueModules = [];
 
 function boardDialogOpen(route: Route) {
   return !!(
@@ -73,23 +78,41 @@ function boardDialogOpen(route: Route) {
     route.start ||
     route.create ||
     route.agents !== undefined ||
-    document.querySelector(".wb-root :is([role='dialog'], .dialog-overlay)")
+    document.querySelector(":is(.wb-root, .workspace-shell) :is([role='dialog'], .dialog-overlay)")
   );
 }
 
 export function BoardStage(props: BoardProps) {
-  const project = props.controllers.inspector.boardProject;
+  const project = props.projectId
+    ? props.server.projects.find((entry) => entry.id === props.projectId)
+    : props.controllers.inspector.boardProject;
   return project ? <ProjectBoard key={project.id} {...props} project={project} /> : null;
 }
 
 function ProjectBoard({
   controllers: { inspector, session, composer, tree },
+  server,
   nav,
   project,
+  onRevealChat,
   onRenameProject,
   onCloseBoard,
 }: BoardProps & { project: Project }) {
-  const { boardIssues, boardSessions, boardObjective, boardAllowEditor, boardLead } = inspector;
+  const { boardSessions } = inspector;
+  const { activeWs } = session;
+  const boardIssues = server.issues[project.id] ?? noIssues;
+  const boardObjective =
+    activeWs?.projectLink?.projectId === project.id
+      ? primaryObjectiveId(activeWs.id, project.objectives)
+      : null;
+  const boardAllowEditor =
+    !project.taskProject &&
+    (!server.managedCenter ||
+      server.hosts.some((host) => host.id === project.hostId && host.connected));
+  const boardLead =
+    project.leadWorkspaceId && server.workspaces.some((ws) => ws.id === project.leadWorkspaceId)
+      ? project.leadWorkspaceId
+      : undefined;
   const closeBoard = onCloseBoard ?? inspector.closeBoard;
   const objectives = useMemo(
     () => project.objectives.filter((o): o is Objective => !isBroken(o)),
@@ -196,7 +219,7 @@ function ProjectBoard({
 
   useEffect(() => {
     const opener = document.activeElement;
-    const tabs = opener?.closest(".wb-editor-tabs");
+    const tabs = opener?.closest(".stage-tab-track, .wb-editor-tabs");
     const requests = opening.current;
     if (!tabs && !nav.route.devices && !boardDialogOpen(nav.route))
       root.current?.focus({ preventScroll: true });
@@ -205,7 +228,9 @@ function ProjectBoard({
       if (document.activeElement !== document.body || !(opener instanceof HTMLElement)) return;
       const selected = tabs?.querySelector<HTMLButtonElement>("[role=tab][aria-selected=true]");
       const target =
-        selected && !opener.closest(".wb-editor-tab")?.contains(selected) ? selected : opener;
+        selected && !opener.closest(".stage-tab, .wb-editor-tab")?.contains(selected)
+          ? selected
+          : opener;
       target.focus({ preventScroll: true });
     };
   }, [nav]);
@@ -234,7 +259,7 @@ function ProjectBoard({
     const target = event.target instanceof Element ? event.target : document.activeElement;
     if (boardDialogOpen(nav.route)) return;
     if (target?.closest("textarea, [contenteditable='true']")) return;
-    if (!root.current?.contains(target) && document.querySelector(".wb-root .wb-inspector")) return;
+    if (!root.current?.contains(target) && target !== document.body) return;
     event.preventDefault();
     if (mode === "notes" && file) closeFile();
     else if (
@@ -310,14 +335,16 @@ function ProjectBoard({
             <WbIcon name="edit" size={14} />
           </button>
         )}
-        <button
-          className="wb-board-icon"
-          aria-label="Close board"
-          title="Close board"
-          onClick={closeBoard}
-        >
-          <WbIcon name="close" size={14} />
-        </button>
+        {!onRevealChat && (
+          <button
+            className="wb-board-icon"
+            aria-label="Close board"
+            title="Close board"
+            onClick={closeBoard}
+          >
+            <WbIcon name="close" size={14} />
+          </button>
+        )}
       </header>
       <IssueRefContext.Provider
         value={issuePattern ? { pattern: issuePattern, open: openIssue } : null}
@@ -402,10 +429,18 @@ function ProjectBoard({
                       )}
                     </div>
                     <div className="wb-board-actions">
-                      <button onClick={() => tree.archiveBoardProject(!project.archivedAt)}>
+                      <button
+                        onClick={() =>
+                          (project.archivedAt == null
+                            ? tree.onArchiveProject
+                            : tree.onRestoreProject)(project.id)
+                        }
+                      >
                         {project.archivedAt ? "Restore project" : "Archive project"}
                       </button>
-                      <button onClick={tree.deleteBoardProject}>Delete project</button>
+                      <button onClick={() => tree.askDeleteProject(project.id)}>
+                        Delete project
+                      </button>
                     </div>
                   </nav>
                 )}
@@ -496,7 +531,14 @@ function ProjectBoard({
                         onOpenIssue={openIssue}
                         onSelect={openObjective}
                         onClose={() => setSelected(undefined)}
-                        onAskLead={boardLead ? composer.askLead : undefined}
+                        onAskLead={
+                          boardLead
+                            ? (id) => {
+                                onRevealChat?.();
+                                composer.askLead(id, boardLead);
+                              }
+                            : undefined
+                        }
                       />
                     )}
               </div>

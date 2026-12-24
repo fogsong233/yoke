@@ -1,17 +1,19 @@
 import { PluginContext } from "./plugin/PluginView";
-import { useEffect, useCallback, useSyncExternalStore } from "react";
+import { useEffect, useCallback } from "react";
 import { useServer } from "./state/useServer";
 import { NavigationContext, useNavigation } from "./core/navigation";
 import { useWorkspaceControllers } from "./core/controllers/useWorkspaceControllers";
-import { getAppearance, subscribeAppearance } from "./appearance";
 import { SettingsDialog } from "./workspace/SettingsDialog";
-import { readSetting } from "./core/settings";
-import { WidgetsContext } from "./ui/widgets";
-import { WorkspaceUI } from "./WorkspaceUI";
+import { Shell } from "./shell/Shell";
 import { closePeerConnections, focusPeer, syncPeerWorkspaces } from "./panels/browser-peer-pool";
 import { SurfaceProvider } from "./surface/SurfaceProvider";
 import { detectLocalNode } from "./surface/local-node";
 import "./standalone-settings.css";
+import "./themes/workbench/board.css";
+import "./themes/workbench/inspector.css";
+import "./themes/workbench/stream.css";
+import "./themes/workbench/workbench.css";
+import "./ui/neutral.css";
 export { GitBar } from "./workspace/GitBar";
 export { EventItem, SubAgentItem, StepGroup, MessageItem, BannerItem } from "./chat/messages";
 export { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
@@ -20,16 +22,8 @@ export { useDrafts } from "./core/controllers/useDrafts";
 
 export function App() {
   const server = useServer();
-  const { theme } = useSyncExternalStore(subscribeAppearance, getAppearance);
-  const workbench = theme.id === "workbench";
-  const { nav, route } = useNavigation(workbench ? null : readSetting("activeWsId"));
-  const standalone = !!(theme.standalone && theme.Root);
-  const { drafts, controllers } = useWorkspaceControllers(
-    server,
-    nav,
-    standalone || theme.layout === "expressive",
-    !workbench,
-  );
+  const { nav, route } = useNavigation(null);
+  const { drafts, controllers } = useWorkspaceControllers(server, nav, true, false);
   const pluginWs = controllers.session.activeWs;
   const pluginWsId = pluginWs?.id;
   const pluginProjectId = pluginWs?.projectLink?.projectId;
@@ -78,12 +72,11 @@ export function App() {
     };
   }, []);
   useEffect(() => {
-    if (standalone && route.look) nav.patch({ look: undefined, settings: "Appearance" }, "replace");
-  }, [standalone, route.look, nav]);
+    if (route.look) nav.patch({ look: undefined, settings: "Appearance" }, "replace");
+  }, [route.look, nav]);
   const openSettings = useCallback(() => nav.patch({ settings: "General" }), [nav]);
   const closeSettings = useCallback(() => nav.patch({ settings: undefined }, "close"), [nav]);
   const props = { server, openSettings, nav, drafts, controllers };
-  const Root = theme.Root;
   return (
     <NavigationContext.Provider value={nav}>
       <SurfaceProvider center={server.surfaceCenter}>
@@ -106,44 +99,30 @@ export function App() {
                 : undefined,
           }}
         >
-          <WidgetsContext.Provider value={theme.widgets ?? {}}>
-            {Root ? (
-              standalone ? (
-                <Root {...props} />
-              ) : (
-                <Root {...props}>
-                  <WorkspaceUI {...props} />
-                </Root>
-              )
-            ) : (
-              <WorkspaceUI {...props} />
+          <Shell {...props} />
+          {route.settings &&
+            (server.initialized ||
+              route.settings === "Appearance" ||
+              (route.settings === "Devices" && server.managedCenter) ||
+              detectLocalNode()) && (
+              <div data-standalone-settings="">
+                <SettingsDialog
+                  selectedTab={route.settings}
+                  peerWorkspaces={
+                    route.settings === "P2P" ? server.workspaces.filter((w) => !w.task) : undefined
+                  }
+                  activeId={route.file?.owner ?? route.workspace}
+                  connected={server.connected}
+                  onTab={(settings) => nav.patch({ settings }, "replace")}
+                  centerSettings={!server.managedCenter}
+                  hosts={server.hosts}
+                  models={server.models}
+                  onRefreshModels={server.refreshModels}
+                  refreshingModels={server.refreshingModels}
+                  onClose={closeSettings}
+                />
+              </div>
             )}
-            {route.settings &&
-              (server.initialized ||
-                route.settings === "Appearance" ||
-                (route.settings === "Devices" && server.managedCenter) ||
-                detectLocalNode()) && (
-                <div data-standalone-settings={standalone ? "" : undefined}>
-                  <SettingsDialog
-                    selectedTab={route.settings}
-                    peerWorkspaces={
-                      route.settings === "P2P"
-                        ? server.workspaces.filter((w) => !w.task)
-                        : undefined
-                    }
-                    activeId={route.file?.owner ?? route.workspace}
-                    connected={server.connected}
-                    onTab={(settings) => nav.patch({ settings }, "replace")}
-                    centerSettings={!server.managedCenter}
-                    hosts={server.hosts}
-                    models={server.models}
-                    onRefreshModels={server.refreshModels}
-                    refreshingModels={server.refreshingModels}
-                    onClose={closeSettings}
-                  />
-                </div>
-              )}
-          </WidgetsContext.Provider>
         </PluginContext.Provider>
       </SurfaceProvider>
     </NavigationContext.Provider>

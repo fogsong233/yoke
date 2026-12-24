@@ -343,7 +343,8 @@ export function Explorer({
   const { hosts, connected } = server;
   const { surfaces } = useContext(SurfaceContext);
   const scoped = panel === "Files" || panel === "Changes";
-  const workspace = activeWs && !activeWs.task ? activeWs : undefined;
+  const workspace =
+    activeWs && !activeWs.task && activeWs.view?.mode !== "standalone" ? activeWs : undefined;
   const mode = useChangesView();
   const [revision, refresh] = useState(0);
   const version = `${server.connectionGeneration}:${workspace?.git?.branch ?? ""}:${workspace?.git?.dirty ?? ""}:${revision}`;

@@ -12,7 +12,7 @@ function readMode(): ColorMode {
       theme?: string;
       night?: boolean;
     } | null;
-    if (old?.theme === "light" || (old?.theme === "bloom" && old.night === false)) return "light";
+    if (old?.theme === "light" || (old?.theme === "bloom" && old.night !== true)) return "light";
     if (old) return "dark";
   } catch {
     // A damaged preference is equivalent to a fresh install.

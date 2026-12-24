@@ -130,7 +130,7 @@
   border-bottom: 1px solid var(--border);
 }
 
-.wb-root .wb-inspector :is(.wb-file-row, .dir-entry, .wb-device-row) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.wb-file-row, .dir-entry, .wb-device-row) {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -146,23 +146,23 @@
   font-size: 12.5px;
 }
 
-.wb-root .wb-inspector :is(.wb-file-row, .dir-entry, .wb-device-row):hover {
+.wb-root :is(.wb-inspector, .content-stage) :is(.wb-file-row, .dir-entry, .wb-device-row):hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.wb-root .wb-inspector .wb-file-row[aria-current="location"] {
+.wb-root :is(.wb-inspector, .content-stage) .wb-file-row[aria-current="location"] {
   background: var(--bg-selection);
   color: var(--text-strong);
 }
 
-.wb-root .wb-inspector .wb-file-caret {
+.wb-root :is(.wb-inspector, .content-stage) .wb-file-caret {
   display: inline-flex;
   align-items: center;
   flex: 0 0 14px;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .file-icon {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .file-icon {
   flex: none;
   width: 15px;
   height: 15px;
@@ -186,7 +186,7 @@
   white-space: nowrap;
 }
 
-.wb-root .wb-inspector :is(.wb-file-status, .change-count) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.wb-file-status, .change-count) {
   flex: none;
   font: 11px var(--font-mono);
   color: var(--text-muted);
@@ -215,7 +215,7 @@
   color: var(--err);
 }
 
-.wb-root .wb-inspector :is(.wb-file-bar, .fp-bar, .wb-device-path) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.wb-file-bar, .fp-bar, .wb-device-path) {
   position: relative;
   display: flex;
   align-items: center;
@@ -227,7 +227,7 @@
   color: var(--text-secondary);
 }
 
-.wb-root .wb-inspector .wb-file-crumbs {
+.wb-root :is(.wb-inspector, .content-stage) .wb-file-crumbs {
   display: flex;
   align-items: center;
   flex: 1 1 auto;
@@ -239,13 +239,13 @@
   font: 11.5px var(--font-mono);
 }
 
-.wb-root .wb-inspector .wb-file-crumbs > span {
+.wb-root :is(.wb-inspector, .content-stage) .wb-file-crumbs > span {
   display: inline-flex;
   align-items: center;
   gap: 3px;
 }
 
-.wb-root .wb-inspector .wb-file-crumbs button {
+.wb-root :is(.wb-inspector, .content-stage) .wb-file-crumbs button {
   padding: 2px;
   border: 0;
   background: none;
@@ -253,11 +253,13 @@
   font: inherit;
 }
 
-.wb-root .wb-inspector :is(.wb-file-crumbs button:hover, .wb-file-crumbs > bdi) {
+.wb-root
+  :is(.wb-inspector, .content-stage)
+  :is(.wb-file-crumbs button:hover, .wb-file-crumbs > bdi) {
   color: var(--text-strong);
 }
 
-.wb-root .wb-inspector .wb-dock-roots {
+.wb-root :is(.wb-inspector, .content-stage) .wb-dock-roots {
   flex: 0 1 auto;
   max-width: min(35%, 150px);
   min-width: 0;
@@ -268,7 +270,7 @@
 }
 
 .wb-root
-  :is(.wb-inspector, .wb-board)
+  :is(.wb-inspector, .content-stage, .wb-board)
   :is(.wb-dock-icon, .wb-dock-button, .fp-btn, .btn-inline, .tp-stop) {
   flex: none;
   border: 0;
@@ -279,31 +281,33 @@
 }
 
 .wb-root
-  :is(.wb-inspector, .wb-board)
+  :is(.wb-inspector, .content-stage, .wb-board)
   :is(.wb-dock-icon, .wb-dock-button, .fp-btn, .btn-inline, .tp-stop):hover:enabled {
   background: var(--bg-hover);
   color: var(--text-strong);
 }
 
-.wb-root :is(.wb-inspector, .wb-board) :is(.wb-dock-button, .fp-btn, .btn-inline, .tp-stop) {
+.wb-root
+  :is(.wb-inspector, .content-stage, .wb-board)
+  :is(.wb-dock-button, .fp-btn, .btn-inline, .tp-stop) {
   min-height: 23px;
   padding: 2px 6px;
 }
 
-.wb-root .wb-inspector :is(.wb-dock-icon, .fp-download) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.wb-dock-icon, .fp-download) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
 }
 
-.wb-root .wb-inspector .wb-dock-icon {
+.wb-root :is(.wb-inspector, .content-stage) .wb-dock-icon {
   width: 22px;
   height: 22px;
   padding: 0;
 }
 
-.wb-root .wb-inspector :is(.wb-dock-icon, .fp-btn) .icon {
+.wb-root :is(.wb-inspector, .content-stage) :is(.wb-dock-icon, .fp-btn) .icon {
   width: 14px;
   height: 14px;
   fill: none;
@@ -313,7 +317,7 @@
   stroke-linejoin: round;
 }
 
-.wb-root .wb-inspector :is(.fp-transfer, .fp-toast) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.fp-transfer, .fp-toast) {
   position: absolute;
   inset: calc(100% + 1px) 0 auto;
   z-index: 2;
@@ -327,12 +331,12 @@
   overflow-wrap: anywhere;
 }
 
-.wb-root .wb-inspector .fp-transfer progress {
+.wb-root :is(.wb-inspector, .content-stage) .fp-transfer progress {
   width: 7em;
   accent-color: var(--accent-solid);
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .file-note {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .file-note {
   margin: 0;
   padding: 8px 10px;
   color: var(--text-secondary);
@@ -340,18 +344,18 @@
   overflow-wrap: anywhere;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .file-error {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .file-error {
   color: var(--err);
 }
 
-.wb-root :is(.wb-inspector, .wb-board) :is(.code-view, .diff-view) {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) :is(.code-view, .diff-view) {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   background: var(--bg-code);
 }
 
-.wb-root :is(.wb-inspector, .wb-board) :is(.code-view-inner, .diff-inner) {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) :is(.code-view-inner, .diff-inner) {
   position: relative;
   min-width: max-content;
   padding-block: 6px 14px;
@@ -363,11 +367,11 @@
   tab-size: 4;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .code-view-inner {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .code-view-inner {
   display: flex;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) :is(.code-gutter, .diff-gutter) {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) :is(.code-gutter, .diff-gutter) {
   position: sticky;
   left: 0;
   z-index: 1;
@@ -378,17 +382,17 @@
   user-select: none;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .code-gutter {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .code-gutter {
   min-width: 35px;
   padding: 0 10px 0 8px;
   text-align: right;
 }
 
-.wb-root .wb-inspector .wb-source :is(.code-gutter, .diff-gutter) {
+.wb-root :is(.wb-inspector, .content-stage) .wb-source :is(.code-gutter, .diff-gutter) {
   cursor: pointer;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .code-text.hljs {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .code-text.hljs {
   margin: 0;
   padding: 0 14px 0 4px;
   background: none;
@@ -397,13 +401,13 @@
   white-space: pre;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .code-text > code {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .code-text > code {
   padding: 0;
   background: none;
   font: inherit;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .code-mark,
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .code-mark,
 .wb-root .wb-source[data-picked="true"] :is(.code-view-inner, .diff-inner)::after {
   position: absolute;
   z-index: 2;
@@ -412,7 +416,7 @@
   pointer-events: none;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) .code-mark {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) .code-mark {
   margin-top: 6px;
   background: var(--warn-soft);
 }
@@ -424,53 +428,53 @@
   content: "";
 }
 
-.wb-root .wb-inspector .diff-row {
+.wb-root :is(.wb-inspector, .content-stage) .diff-row {
   display: flex;
   white-space: pre;
 }
 
-.wb-root .wb-inspector .diff-gutter {
+.wb-root :is(.wb-inspector, .content-stage) .diff-gutter {
   display: flex;
   width: calc(2 * var(--diff-digits, 4ch) + 16px + 2ch);
 }
 
-.wb-root .wb-inspector .diff-num {
+.wb-root :is(.wb-inspector, .content-stage) .diff-num {
   box-sizing: content-box;
   width: var(--diff-digits, 4ch);
   padding: 0 4px;
   text-align: right;
 }
 
-.wb-root .wb-inspector .diff-sign {
+.wb-root :is(.wb-inspector, .content-stage) .diff-sign {
   width: 2ch;
   text-align: center;
 }
 
-.wb-root .wb-inspector .diff-code {
+.wb-root :is(.wb-inspector, .content-stage) .diff-code {
   padding-right: 14px;
 }
 
-.wb-root .wb-inspector .diff-add {
+.wb-root :is(.wb-inspector, .content-stage) .diff-add {
   background: var(--ok-soft);
 }
 
-.wb-root .wb-inspector .diff-del {
+.wb-root :is(.wb-inspector, .content-stage) .diff-del {
   background: var(--err-soft);
 }
 
-.wb-root .wb-inspector .diff-add .diff-gutter {
+.wb-root :is(.wb-inspector, .content-stage) .diff-add .diff-gutter {
   background: color-mix(in srgb, var(--ok) 12%, var(--bg-code));
 }
 
-.wb-root .wb-inspector .diff-del .diff-gutter {
+.wb-root :is(.wb-inspector, .content-stage) .diff-del .diff-gutter {
   background: color-mix(in srgb, var(--err) 12%, var(--bg-code));
 }
 
-.wb-root .wb-inspector :is(.diff-hunk, .diff-note) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.diff-hunk, .diff-note) {
   color: var(--text-secondary);
 }
 
-.wb-root .wb-inspector .wb-quote-bar {
+.wb-root :is(.wb-inspector, .content-stage) .wb-quote-bar {
   display: flex;
   flex: none;
   align-items: center;
@@ -483,7 +487,7 @@
   font: 11.5px var(--font-mono);
 }
 
-.wb-root .wb-inspector .wb-quote-ask {
+.wb-root :is(.wb-inspector, .content-stage) .wb-quote-ask {
   padding: 3px 8px;
   border: 0;
   border-radius: var(--radius-xs);
@@ -492,29 +496,31 @@
   font: 11.5px var(--font-workbench);
 }
 
-.wb-root :is(.wb-inspector, .wb-board) :is(.file-markdown, .file-image) {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) :is(.file-markdown, .file-image) {
   min-height: 0;
   overflow: auto;
   padding: 12px 14px;
   overflow-wrap: anywhere;
 }
 
-.wb-root :is(.wb-inspector, .wb-board) :is(.file-image, .file-markdown) img {
+.wb-root :is(.wb-inspector, .content-stage, .wb-board) :is(.file-image, .file-markdown) img {
   max-width: 100%;
   height: auto;
 }
 
-.wb-root .wb-inspector .wb-dock-list {
+.wb-root :is(.wb-inspector, .content-stage) .wb-dock-list {
   overflow: auto;
   padding: 4px 0;
 }
 
-.wb-root .wb-inspector :is(.wb-task-session, .wb-device-section) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.wb-task-session, .wb-device-section) {
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
 }
 
-.wb-root .wb-inspector :is(.wb-task-session h3, .wb-task-agent h4, .wb-device-heading strong) {
+.wb-root
+  :is(.wb-inspector, .content-stage)
+  :is(.wb-task-session h3, .wb-task-agent h4, .wb-device-heading strong) {
   margin: 0;
   color: var(--text-strong);
   font-size: 12.5px;
@@ -522,13 +528,13 @@
   overflow-wrap: anywhere;
 }
 
-.wb-root .wb-inspector .wb-task-agent h4 {
+.wb-root :is(.wb-inspector, .content-stage) .wb-task-agent h4 {
   margin-block: 5px 1px;
   color: var(--text-secondary);
   font-size: 11.5px;
 }
 
-.wb-root .wb-inspector .tp-task {
+.wb-root :is(.wb-inspector, .content-stage) .tp-task {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
@@ -536,7 +542,7 @@
   padding: 4px 0;
 }
 
-.wb-root .wb-inspector .tp-desc {
+.wb-root :is(.wb-inspector, .content-stage) .tp-desc {
   grid-column: 1 / -1;
   grid-row: 2;
   color: var(--text-primary);
@@ -551,19 +557,19 @@
   font-size: 11.5px;
 }
 
-.wb-root .wb-inspector .tp-wake .tp-type {
+.wb-root :is(.wb-inspector, .content-stage) .tp-wake .tp-type {
   color: var(--warn);
 }
 
-.wb-root .wb-inspector .tp-when {
+.wb-root :is(.wb-inspector, .content-stage) .tp-when {
   font-family: var(--font-mono);
 }
 
-.wb-root .wb-inspector .tp-stop {
+.wb-root :is(.wb-inspector, .content-stage) .tp-stop {
   color: var(--err);
 }
 
-.wb-root .wb-inspector :is(.wb-device-heading, .wb-device-actions) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.wb-device-heading, .wb-device-actions) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -571,25 +577,25 @@
   margin-bottom: 4px;
 }
 
-.wb-root .wb-inspector .wb-device-status {
+.wb-root :is(.wb-inspector, .content-stage) .wb-device-status {
   margin-left: auto;
 }
 
-.wb-root .wb-inspector .wb-device-status[data-online="true"] {
+.wb-root :is(.wb-inspector, .content-stage) .wb-device-status[data-online="true"] {
   color: var(--ok);
 }
 
-.wb-root .wb-inspector .wb-device-section summary {
+.wb-root :is(.wb-inspector, .content-stage) .wb-device-section summary {
   padding-block: 4px;
   cursor: pointer;
 }
 
-.wb-root .wb-inspector .wb-device-search {
+.wb-root :is(.wb-inspector, .content-stage) .wb-device-search {
   min-height: 28px;
   border-bottom: 1px solid var(--border);
 }
 
-.wb-root .wb-inspector .live-viewport {
+.wb-root :is(.wb-inspector, .content-stage) .live-viewport {
   --live-viewport-action: 26px;
   --live-viewport-radius: var(--radius-xs);
   --live-viewport-inset: 6px;
@@ -597,12 +603,12 @@
   border-block: 1px solid var(--live-viewport-border);
 }
 
-.wb-root .wb-inspector .wb-search-results {
+.wb-root :is(.wb-inspector, .content-stage) .wb-search-results {
   min-height: 0;
   overflow: auto;
 }
 
-.wb-root .wb-inspector .task-access {
+.wb-root :is(.wb-inspector, .content-stage) .task-access {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -610,16 +616,16 @@
   padding: 8px 10px;
 }
 
-.wb-root .wb-inspector .task-access > [role="status"] {
+.wb-root :is(.wb-inspector, .content-stage) .task-access > [role="status"] {
   flex: 1;
   overflow-wrap: anywhere;
 }
 
-.wb-root .wb-inspector .task-results {
+.wb-root :is(.wb-inspector, .content-stage) .task-results {
   max-height: none;
 }
 
-.wb-root .wb-inspector .task-results details {
+.wb-root :is(.wb-inspector, .content-stage) .task-results details {
   padding: 4px 0;
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
@@ -648,19 +654,19 @@
   box-shadow: var(--shadow-modal);
 }
 
-.wb-root .wb-inspector .dialog-device-files {
+.wb-root :is(.wb-inspector, .content-stage) .dialog-device-files {
   width: min(760px, 100%);
   height: min(660px, 94dvh);
   padding: 0;
   overflow: hidden;
 }
 
-.wb-root .wb-inspector .device-files-heading {
+.wb-root :is(.wb-inspector, .content-stage) .device-files-heading {
   margin: 0;
   padding: 5px 8px;
 }
 
-.wb-root .wb-inspector :is(.files-panel, .fp-body) {
+.wb-root :is(.wb-inspector, .content-stage) :is(.files-panel, .fp-body) {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -668,7 +674,7 @@
   overflow: auto;
 }
 
-.wb-root .wb-inspector .fp-path {
+.wb-root :is(.wb-inspector, .content-stage) .fp-path {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -723,7 +729,7 @@
     max-width: 65%;
   }
 
-  .wb-root .wb-inspector .fp-download > span {
+  .wb-root :is(.wb-inspector, .content-stage) .fp-download > span {
     position: absolute;
     clip-path: inset(50%);
   }

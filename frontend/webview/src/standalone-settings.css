@@ -1,31 +1,4 @@
-:root[data-layout="standalone"] {
-  --font-mono: "Sarasa Mono SC", "Cascadia Code", Consolas, ui-monospace, monospace;
-}
-
-:root[data-layout="standalone"] body {
-  margin: 0;
-}
-
 [data-standalone-settings] {
-  --bg-primary: #1e1f20;
-  --bg-secondary: #252628;
-  --bg-tertiary: #161718;
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --border: #2b2c2f;
-  --border-strong: #3c3e42;
-  --text-primary: #d2d5da;
-  --text-strong: #e8eaed;
-  --text-secondary: #9aa0a6;
-  --text-muted: #9aa0a6;
-  --accent: #8ab4f8;
-  --accent-hover: #a8c7fa;
-  --accent-soft: rgba(138, 180, 248, 0.12);
-  --success: #81c995;
-  --warning: #fdd663;
-  --error: #f28b82;
-  --radius-sm: 5px;
-  --fs-meta: calc(var(--font-size) * 11 / 13);
-  color-scheme: dark;
   color: var(--text-primary);
   font: var(--font-size) / 1.5 var(--font-ui);
 
@@ -35,12 +8,12 @@
 
   & .dialog-overlay {
     position: fixed;
-    z-index: 100;
+    z-index: var(--layer-dialog);
     inset: 0;
     display: grid;
     place-items: center;
     padding: 12px;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--backdrop);
   }
 
   & .settings-dialog {
@@ -50,13 +23,13 @@
     overflow: auto;
     border: 1px solid var(--border-strong);
     border-radius: 8px;
-    background: #222326;
+    background: var(--bg-surface);
   }
 
   & .dialog-title {
     margin: 0 0 12px;
     color: var(--text-strong);
-    font-size: 1.14em;
+    font-size: var(--fs-body);
     font-weight: 600;
   }
 
@@ -106,7 +79,7 @@
 
   & .btn-primary {
     border-color: transparent;
-    background: #0078d4;
-    color: white;
+    background: var(--accent-solid);
+    color: var(--text-on-accent);
   }
 }

@@ -7,6 +7,7 @@ import type { CodeQuote } from "../../panels/FilesPanel";
 import { imageCandidate, uploadImage } from "../../state/uploadImage";
 import type { AgentInfo, Message, MessageDelivery } from "../../state/useServer";
 import { agentQueues } from "../../workspace/agents";
+import { useHideAgentCommands } from "../../ui/commandPreference";
 import { addressedTo, mentionToken, resolveMention } from "./mentions";
 import type { Drafts } from "./useDrafts";
 import type { InspectorController } from "./useInspectorController";
@@ -23,6 +24,7 @@ export function useComposerController(
   { member, openWorkspace, agentActions }: SessionController,
   { boardLead, closeBoard, revealDraft }: InspectorController,
 ) {
+  const hideAgentCommands = useHideAgentCommands();
   const {
     activeWsId,
     activeWsIdRef,
@@ -221,19 +223,19 @@ export function useComposerController(
     [currentText, setText, revealDraft],
   );
   const askLead = useCallback(
-    (objectiveId: string) => {
-      if (!boardLead) return;
-      const onLead = activeWsIdRef.current === boardLead;
-      const draft = onLead ? currentText() : inputMapRef.current.get(boardLead);
+    (objectiveId: string, lead = boardLead) => {
+      if (!lead) return;
+      const onLead = activeWsIdRef.current === lead;
+      const draft = onLead ? currentText() : inputMapRef.current.get(lead);
       const value = draft.trim()
         ? `${draft.trimEnd()}\nAbout ${objectiveId}: `
         : `About ${objectiveId}: `;
       closeBoard();
       if (onLead) setText(value);
       else {
-        inputMapRef.current.set(boardLead, value);
-        focusNext.current = boardLead;
-        openWorkspace(boardLead);
+        inputMapRef.current.set(lead, value);
+        focusNext.current = lead;
+        openWorkspace(lead);
       }
     },
     [boardLead, closeBoard, setText, currentText, openWorkspace, activeWsIdRef, inputMapRef],
@@ -244,7 +246,7 @@ export function useComposerController(
       mention ? agent.name.toLowerCase().startsWith(mention.query.toLowerCase()) : false,
     ) ?? [];
   const availableCommands = new Map(
-    (missingDevice || pluginSummary?.plugin?.hideAgentCommands
+    (missingDevice || pluginSummary?.plugin?.hideAgentCommands || hideAgentCommands
       ? []
       : (device?.commands ?? server.commands)
     ).map((cmd) => [cmd.name, cmd]),

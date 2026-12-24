@@ -243,16 +243,42 @@ function highlighted(lang: string, text: string): ReactNode {
   return tree ? (toJsxRuntime(tree, { Fragment, jsx, jsxs }) as ReactNode) : text;
 }
 
+type SplitRow = { full: number } | { left?: number; right?: number };
+
+function splitDiffRows(rows: DiffRow[]): SplitRow[] {
+  const pairs: SplitRow[] = [];
+  let deletions: number[] = [];
+  let additions: number[] = [];
+  function flush() {
+    for (let i = 0; i < Math.max(deletions.length, additions.length); i++)
+      pairs.push({ left: deletions[i], right: additions[i] });
+    deletions = [];
+    additions = [];
+  }
+  rows.forEach((row, i) => {
+    if (row.kind === "del") deletions.push(i);
+    else if (row.kind === "add") additions.push(i);
+    else {
+      flush();
+      pairs.push(row.kind === "context" ? { left: i, right: i } : { full: i });
+    }
+  });
+  flush();
+  return pairs;
+}
+
 // A file's diff, line by line with both line numbers, never wrapped: a line
 // wider than the panel scrolls sideways, the numbers stay in view.
 export function DiffView({
   diff,
   lang,
   onPick,
+  split = false,
 }: {
   diff: FileDiff;
   lang: string | null;
   onPick?: (lines: PickedLines | null) => void;
+  split?: boolean;
 }) {
   const rows = useMemo(() => parseDiff(diff.diff), [diff.diff]);
   const inner = useRef<HTMLDivElement>(null);
@@ -289,6 +315,45 @@ export function DiffView({
   const digits = String(rows.reduce((m, r) => Math.max(m, r.old ?? 0, r.new ?? 0), 0)).length;
   if (diff.binary) return <div className="file-note">Binary file changed</div>;
   if (rows.length === 0) return <div className="file-note">No changes in its text</div>;
+  if (split) {
+    function cell(index: number | undefined, position: "old" | "new") {
+      const row = index === undefined ? undefined : rows[index];
+      return (
+        <div className={`split-diff-cell diff-${row?.kind ?? "empty"}`}>
+          <span className="diff-num" aria-hidden="true">
+            {row?.[position] ?? ""}
+          </span>
+          <span className="diff-code">{index === undefined ? "" : code[index]}</span>
+        </div>
+      );
+    }
+    return (
+      <div className="diff-view split-diff" role="region" aria-label="Split diff">
+        <div
+          className="split-diff-grid hljs"
+          style={{ "--diff-digits": `${digits}ch` } as CSSProperties}
+        >
+          {splitDiffRows(rows).map((pair, i) => (
+            <div className="split-diff-row" key={i}>
+              {"full" in pair ? (
+                <div className={`split-diff-full diff-${rows[pair.full].kind}`}>
+                  {rows[pair.full].text}
+                </div>
+              ) : (
+                <>
+                  {cell(pair.left, "old")}
+                  {cell(pair.right, "new")}
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+        {diff.truncated && (
+          <div className="file-note">Only the first part of the diff is shown.</div>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="diff-view">
       <div

@@ -5,13 +5,11 @@ import "./fonts/sarasa-mono-sc/regular/result.css";
 import "./fonts/sarasa-mono-sc/bold/result.css";
 import "./fonts/sarasa-mono-sc/italic/result.css";
 import "./fonts/sarasa-mono-sc/bold-italic/result.css";
-import { startAppearance, appearanceReady } from "./appearance";
+import { startColorMode } from "./ui/colorMode";
 
-startAppearance();
-void appearanceReady().then(() =>
-  createRoot(document.getElementById("root")!).render(
-    <StrictMode>
-      <App />
-    </StrictMode>,
-  ),
+startColorMode();
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
 );

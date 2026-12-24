@@ -30,6 +30,7 @@ import {
   type FileDiff,
 } from "./ChangesView";
 import { pickLines, textOffset, useSelectedLines, type PickedLines } from "./selection";
+import { useScrollEdges } from "../ui/scrollEdges";
 
 export type { FileRoot } from "./file-target";
 
@@ -179,12 +180,14 @@ export function CodeView({
   target,
   onPick,
   exactSelection = false,
+  wrap = false,
 }: {
   content: string;
   lang: string | null;
   target: FileRef;
   onPick?: (lines: PickedLines | null) => void;
   exactSelection?: boolean;
+  wrap?: boolean;
 }) {
   const lines = useMemo(() => {
     const n = content.split("\n").length;
@@ -197,6 +200,7 @@ export function CodeView({
     return tree ? (toJsxRuntime(tree, { Fragment, jsx, jsxs }) as ReactNode) : content;
   }, [content, lang]);
   const scroller = useRef<HTMLDivElement>(null);
+  useScrollEdges(scroller, body);
   useLayoutEffect(() => {
     if (target.line && scroller.current) {
       scroller.current.scrollTop = Math.max(0, (target.line - 4) * LINE_HEIGHT);
@@ -219,23 +223,25 @@ export function CodeView({
   );
   useSelectedLines(text, read, onPick);
   return (
-    <div className="code-view" ref={scroller}>
-      <div className="code-view-inner">
-        {target.line && (
-          <div
-            className="code-mark"
-            style={{
-              top: (target.line - 1) * LINE_HEIGHT,
-              height: ((target.endLine ?? target.line) - target.line + 1) * LINE_HEIGHT,
-            }}
-          />
-        )}
-        <div className="code-gutter" aria-hidden="true">
-          {gutter}
+    <div className="code-overflow" data-wrap={wrap}>
+      <div className="code-view" ref={scroller}>
+        <div className="code-view-inner">
+          {target.line && (
+            <div
+              className="code-mark"
+              style={{
+                top: (target.line - 1) * LINE_HEIGHT,
+                height: ((target.endLine ?? target.line) - target.line + 1) * LINE_HEIGHT,
+              }}
+            />
+          )}
+          <div className="code-gutter" aria-hidden="true">
+            {gutter}
+          </div>
+          <pre className="code-text hljs" ref={text}>
+            <code>{body}</code>
+          </pre>
         </div>
-        <pre className="code-text hljs" ref={text}>
-          <code>{body}</code>
-        </pre>
       </div>
     </div>
   );
