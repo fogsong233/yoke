@@ -89,9 +89,21 @@ import fogsong.yoke.ui.screens.chat.ChatScreen
 import fogsong.yoke.ui.screens.chat.HighlightTarget
 import fogsong.yoke.ui.screens.drawer.WorkspaceDrawerSheet
 import fogsong.yoke.ui.screens.board.BoardScreen
+import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomLookSheet
 import fogsong.yoke.ui.components.CenterLoginScreen
+import fogsong.yoke.ui.screens.chat.components.PluginWebView
+import fogsong.yoke.ui.screens.chat.components.PluginWidget
 import fogsong.yoke.ui.screens.files.FilesScreen
+import fogsong.yoke.ui.theme.LocalBloomColors
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.key
 import fogsong.yoke.ui.components.NewChatDialog
 import fogsong.yoke.ui.components.NewProjectDialog
 import fogsong.yoke.ui.screens.surface.SurfaceScreen
@@ -354,6 +366,7 @@ internal class MainActivity : ComponentActivity() {
                                                         onOpenDrawer = toggleDrawer,
                                                         onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
                                                         onOpenFiles = { wsId, path, tab -> viewModel.navigate(MainRoute.Files(wsId, path, tab)) },
+                                                        onOpenPluginView = { wsId -> viewModel.navigate(MainRoute.PluginView(wsId)) },
                                                         onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
                                                         onOpenSurfaces = { viewModel.navigate(MainRoute.Surfaces) },
                                                         onNewChat = { viewModel.openNewChat(null) },
@@ -449,6 +462,73 @@ internal class MainActivity : ComponentActivity() {
                                                                 },
                                                                 onBack = { viewModel.navigate(if (current.isProject) MainRoute.Board(current.workspaceId) else MainRoute.Chat) },
                                                             )
+                                                        } else {
+                                                            viewModel.navigate(MainRoute.Chat)
+                                                        }
+                                                    }
+                                                    is MainRoute.PluginView -> {
+                                                        val ws = centerState.workspaceById(current.workspaceId)
+                                                        if (ws != null) {
+                                                            val pluginState = centerState.pluginStates[ws.id]
+                                                            val widget = pluginState?.view
+                                                            val host = centerState.hostById(ws.hostId)
+                                                            val online = centerState.connected && (host?.connected != false) && !ws.isArchived
+                                                            val bloom = LocalBloomColors.current
+                                                            LaunchedEffect(ws.id, centerState.connected, pluginState == null) {
+                                                                if (centerState.connected && pluginState == null) {
+                                                                    centerClient.sendJson(JSONObject().put("type", "plugin_state").put("workspaceId", ws.id))
+                                                                }
+                                                            }
+                                                            Column(Modifier.fillMaxSize().background(bloom.bg)) {
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                ) {
+                                                                    IconButton(onClick = { viewModel.navigate(MainRoute.Chat) }) {
+                                                                        BloomArtIcon("back", size = 22.dp, tint = bloom.ink)
+                                                                    }
+                                                                    Text(
+                                                                        text = ws.view?.viewId ?: ws.name,
+                                                                        fontSize = 18.sp,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        color = bloom.ink,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.weight(1f),
+                                                                    )
+                                                                }
+                                                                Surface(
+                                                                    color = bloom.pane,
+                                                                    modifier = Modifier.fillMaxWidth().weight(1f),
+                                                                ) {
+                                                                    if (widget?.webApp != null) key(ws.id, widget.id, widget.hash) {
+                                                                        PluginWebView(
+                                                                            widget, ws.id, pluginState.webAssets, pluginState.actionReply,
+                                                                            online, centerClient::sendJson,
+                                                                            sendChat = { text, explicit ->
+                                                                                if (explicit) centerClient.sendDraft(ws.id, text, null, null) { emptyList() }
+                                                                                else {
+                                                                                    val next = listOf(draftText.trimEnd(), text).filter { it.isNotEmpty() }.joinToString("\n\n")
+                                                                                    draftText = next
+                                                                                    viewModel.saveDraft(ws.id, next)
+                                                                                    viewModel.navigate(MainRoute.Chat)
+                                                                                    true
+                                                                                }
+                                                                            },
+                                                                            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                                                                        )
+                                                                    } else Column(
+                                                                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(13.dp).navigationBarsPadding(),
+                                                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                                    ) {
+                                                                        if (widget == null) Text(if (pluginState == null) UiText.plugin_loading else UiText.plugin_unavailable)
+                                                                        else key(ws.id, widget.id, widget.hash) {
+                                                                            PluginWidget(widget, ws.id, online, centerClient::sendJson, null)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                         } else {
                                                             viewModel.navigate(MainRoute.Chat)
                                                         }

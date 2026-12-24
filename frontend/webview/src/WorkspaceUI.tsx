@@ -4,6 +4,7 @@ import {
   PluginProbes,
   PluginPageHeader,
   PluginWorkspace,
+  pluginViewTitle,
   usePluginPresentation,
   ViewToggle,
 } from "./plugin/PluginView";
@@ -242,6 +243,16 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
   } = composer;
   const pluginState = activeWsId ? server.pluginStates?.[activeWsId] : undefined;
   const plugin = usePluginPresentation(activeWs);
+  const pluginPanelOpen =
+    !plugin.fullPage &&
+    !!activeWs &&
+    plugin.launcher &&
+    plugin.mode === "launcher" &&
+    !openPanel &&
+    !inspector.devicesOpen;
+  useEffect(() => {
+    if ((openPanel || inspector.devicesOpen) && plugin.mode === "launcher") plugin.toggle(true);
+  }, [openPanel, inspector.devicesOpen, plugin.mode, plugin.toggle]);
   const docked = expressive && viewport === "desktop" && !plugin.fullPage;
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -524,9 +535,16 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
       id: "view",
       label: "Open view",
       icon: "view",
-      page: true,
-      active: false,
-      onClick: () => plugin.toggle(false),
+      active: pluginPanelOpen,
+      onClick: () => {
+        if (pluginPanelOpen) {
+          plugin.toggle(true);
+        } else {
+          if (openPanel) closePanel();
+          if (inspector.devicesOpen) setDevices(false);
+          plugin.toggle(false);
+        }
+      },
     });
   const startupStatus = !server.initialized && (
     <div className="empty-state workspace-loading" role="status">
@@ -1281,7 +1299,7 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
                   />
                 </>
               )}
-              {plugin.mode !== "chat" && (
+              {plugin.mode !== "chat" && !plugin.launcher && (
                 <PluginWorkspace
                   workspaceId={activeWs.id}
                   state={pluginState}
@@ -1729,6 +1747,29 @@ export function WorkspaceUI({ nav, server, openSettings, drafts, controllers }: 
               onAsk={askAbout}
               changesOnly
               openFile={(path) => showFile(activeWs.id, { path })}
+            />
+          </SidePanel>
+        )}
+        {pluginPanelOpen && activeWs && (
+          <SidePanel
+            title={pluginViewTitle(pluginState, activeWs)}
+            subtitle={activeWs.name}
+            kind="wide"
+            pinned={panelPinned}
+            maximized={panelMax}
+            inset={sidebarWidth}
+            width={filesWidth}
+            onPin={togglePin}
+            onMaximize={toggleMax}
+            onClose={() => plugin.toggle(true)}
+            onWidth={setFilesWidth}
+            flush
+          >
+            <PluginWorkspace
+              workspaceId={activeWs.id}
+              state={pluginState}
+              onChat={() => plugin.toggle(true)}
+              messages={activeWs.messages}
             />
           </SidePanel>
         )}

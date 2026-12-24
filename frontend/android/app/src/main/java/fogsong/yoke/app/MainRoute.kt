@@ -13,4 +13,5 @@ internal sealed interface MainRoute {
         val shared: SharedFile? = null,
     ) : MainRoute
     data object Surfaces : MainRoute
+    data class PluginView(val workspaceId: String) : MainRoute
 }

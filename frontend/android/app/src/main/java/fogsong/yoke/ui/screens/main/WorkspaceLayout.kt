@@ -76,7 +76,7 @@ internal fun WorkspaceLayout(
             return@BoxWithConstraints
         }
         LaunchedEffect(Unit) { drawerState.close() }
-        val panel = route.takeIf { it is MainRoute.Files || it is MainRoute.Board }
+        val panel = route.takeIf { it is MainRoute.Files || it is MainRoute.Board || it is MainRoute.PluginView }
         val surfaces = route == MainRoute.Surfaces
         val showLeft = !surfaces && pinned && (panel == null || width >= THREE)
         val sizes = paneWidths(width, left, right, pinned)

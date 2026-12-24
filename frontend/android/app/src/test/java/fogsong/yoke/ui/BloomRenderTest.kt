@@ -197,6 +197,9 @@ class BloomRenderTest {
             }
             settleLayout(view)
             assertTrue("Inspector did not resize: $initialRight -> $right", right > initialRight)
+            route.value = MainRoute.PluginView("w")
+            settleLayout(view)
+            assertTrue(right > 0 && chat < original)
             route.value = MainRoute.Chat
             settleLayout(view)
             assertEquals(original, chat)

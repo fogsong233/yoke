@@ -43,12 +43,18 @@ export function usePluginPresentation(workspace?: Workspace) {
     mode,
     launcher,
     standalone,
-    fullPage: mode === "standalone" || mode === "launcher",
+    fullPage: mode === "standalone",
     switchable: binding?.mode === "fullscreen" || binding?.mode === "split",
     toggle: (showChat: boolean) => {
       if (identity && !standalone) setSelection({ identity, chat: showChat });
     },
   };
+}
+
+export function pluginViewTitle(state?: State, workspace?: Workspace) {
+  const id = workspace?.view?.viewId;
+  if (!id) return "View";
+  return state?.summary.plugin?.views.find((v) => v.id === id)?.title ?? id;
 }
 
 export function PluginPageHeader({

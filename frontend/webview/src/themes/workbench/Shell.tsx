@@ -4,6 +4,7 @@ import {
   PluginProbes,
   PluginPageHeader,
   PluginWorkspace,
+  pluginViewTitle,
   usePluginPresentation,
   ViewToggle,
 } from "../../plugin/PluginView";
@@ -51,23 +52,36 @@ export function Shell(props: ThemeProps) {
   const [operation, setOperation] = useState<WorkspaceOperation | null>(null);
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [taskWorkspace, setTaskWorkspace] = useState<string | null>(null);
+  const [viewWorkspace, setViewWorkspace] = useState<string | null>(null);
   const { activeWs, activeWsId, activeProject } = session;
   const pluginState = activeWsId ? server.pluginStates?.[activeWsId] : undefined;
   const plugin = usePluginPresentation(activeWs);
-  const pluginPage = plugin.fullPage && !inspector.boardProject;
+  const standalone = plugin.standalone && !inspector.boardProject;
+  const viewTitle = pluginViewTitle(pluginState, activeWs);
   const tasksOpen =
     taskWorkspace !== null &&
     taskWorkspace === activeWsId &&
     !inspector.devicesOpen &&
     !inspector.openPanel;
+  const viewOpen =
+    plugin.launcher &&
+    viewWorkspace !== null &&
+    viewWorkspace === activeWsId &&
+    !inspector.devicesOpen &&
+    !inspector.openPanel &&
+    !tasksOpen;
   const secondaryOpen =
-    tasksOpen || inspector.devicesOpen || !!inspector.openPanel || !!inspector.taskSearch;
+    tasksOpen ||
+    viewOpen ||
+    inspector.devicesOpen ||
+    !!inspector.openPanel ||
+    !!inspector.taskSearch;
   const {
     open: primaryOpen,
     setOpen: setPrimaryOpen,
     floating,
     dismiss,
-  } = usePrimarySidebar(secondaryOpen, pluginPage);
+  } = usePrimarySidebar(secondaryOpen, standalone);
   const creating = !!tree.start || !!tree.showCreate;
   const operable = server.connected && server.initialized;
   const modal = !!(
@@ -93,6 +107,9 @@ export function Shell(props: ThemeProps) {
   useEffect(() => {
     if (taskWorkspace !== null && !tasksOpen) setTaskWorkspace(null);
   }, [taskWorkspace, tasksOpen]);
+  useEffect(() => {
+    if (viewWorkspace !== null && !viewOpen) setViewWorkspace(null);
+  }, [viewWorkspace, viewOpen]);
   useEffect(() => {
     const previous = previousNavigation.current;
     const openedDrawer =
@@ -172,20 +189,33 @@ export function Shell(props: ThemeProps) {
   function toggleTasks() {
     if (tasksOpen) setTaskWorkspace(null);
     else if (activeWsId) {
+      setViewWorkspace(null);
       if (inspector.devicesOpen) inspector.setDevices(false);
       if (inspector.openPanel) inspector.closePanel();
       setTaskWorkspace(activeWsId);
     }
   }
 
+  function togglePluginView() {
+    if (viewOpen) setViewWorkspace(null);
+    else if (activeWsId && plugin.launcher) {
+      setTaskWorkspace(null);
+      if (inspector.devicesOpen) inspector.setDevices(false);
+      if (inspector.openPanel) inspector.closePanel();
+      setViewWorkspace(activeWsId);
+    }
+  }
+
   function showPanel(panel: "files" | "changes") {
     setTaskWorkspace(null);
+    setViewWorkspace(null);
     if (inspector.devicesOpen) inspector.setDevices(false);
     inspector.selectPanel(panel);
   }
 
   function toggleSecondary() {
     if (tasksOpen) setTaskWorkspace(null);
+    else if (viewOpen) setViewWorkspace(null);
     else if (inspector.devicesOpen) inspector.setDevices(false);
     else if (inspector.openPanel) inspector.closePanel();
     else if (inspector.taskSearch) inspector.cancelTaskSearch();
@@ -392,6 +422,13 @@ export function Shell(props: ThemeProps) {
       run: toggleTasks,
     },
     {
+      id: "view.plugin",
+      title: viewOpen ? "Close View" : "Open View",
+      icon: "view",
+      disabled: !plugin.launcher,
+      run: togglePluginView,
+    },
+    {
       id: "view.devices",
       title: "Browse device files",
       icon: "hosts",
@@ -483,8 +520,8 @@ export function Shell(props: ThemeProps) {
   }
 
   return (
-    <div className="wb-root" data-plugin-page={pluginPage || undefined}>
-      {!pluginPage && (
+    <div className="wb-root">
+      {!standalone && (
         <Titlebar
           {...props}
           primaryOpen={primaryOpen}
@@ -501,7 +538,7 @@ export function Shell(props: ThemeProps) {
         />
       )}
       <div className="wb-body" data-primary-docked={primaryOpen && !floating}>
-        {!pluginPage && (
+        {!standalone && (
           <ActivityBar
             {...props}
             openSettings={showSettings}
@@ -515,7 +552,7 @@ export function Shell(props: ThemeProps) {
           {...props}
           view={view}
           project={sidebarProject}
-          open={primaryOpen && (!pluginPage || plugin.standalone)}
+          open={primaryOpen}
           floating={floating}
           onDismiss={dismiss}
           onShowProject={(projectId) => setSidebar({ view: "projects", projectId })}
@@ -527,15 +564,17 @@ export function Shell(props: ThemeProps) {
           onDeleteWorkspace={beginDelete}
         />
         <main className="wb-stage" data-plugin-layout={activeWs?.view && plugin.mode}>
-          {!pluginPage && (
+          {!standalone && (
             <StageHeader
               {...props}
               tabs={tabs}
               tasksOpen={tasksOpen}
               onToggleTasks={toggleTasks}
-              onOpenView={
-                plugin.launcher && !inspector.boardProject ? () => plugin.toggle(false) : undefined
+              viewOpen={viewOpen}
+              onToggleView={
+                plugin.launcher && !inspector.boardProject ? togglePluginView : undefined
               }
+              viewTitle={viewTitle}
               pluginTools={
                 !inspector.boardProject && (
                   <>
@@ -554,29 +593,19 @@ export function Shell(props: ThemeProps) {
           )}
           {inspector.boardProject ? (
             <BoardStage {...props} onRenameProject={beginRename} onCloseBoard={tabs.closeBoard} />
-          ) : activeWs && pluginPage ? (
+          ) : activeWs && standalone ? (
             <>
               <PluginPageHeader
                 title={activeWs.name}
-                onBack={plugin.launcher ? () => plugin.toggle(true) : undefined}
-                onOpenDrawer={
-                  plugin.standalone
-                    ? () => {
-                        if (primaryOpen) dismiss();
-                        else {
-                          revealWorkspace(activeWs);
-                          setPrimaryOpen(true);
-                        }
-                      }
-                    : undefined
-                }
+                onOpenDrawer={() => {
+                  if (primaryOpen) dismiss();
+                  else {
+                    revealWorkspace(activeWs);
+                    setPrimaryOpen(true);
+                  }
+                }}
               />
-              <PluginWorkspace
-                workspaceId={activeWs.id}
-                state={pluginState}
-                onChat={plugin.launcher ? () => plugin.toggle(true) : undefined}
-                messages={plugin.launcher ? activeWs.messages : undefined}
-              />
+              <PluginWorkspace workspaceId={activeWs.id} state={pluginState} />
             </>
           ) : activeWs ? (
             <>
@@ -594,7 +623,7 @@ export function Shell(props: ThemeProps) {
                   />
                 </>
               )}
-              {plugin.mode !== "chat" && (
+              {plugin.mode !== "chat" && !plugin.launcher && (
                 <PluginWorkspace
                   workspaceId={activeWs.id}
                   state={pluginState}
@@ -611,11 +640,20 @@ export function Shell(props: ThemeProps) {
             <StartStage {...props} />
           )}
         </main>
-        {!pluginPage && (
-          <InspectorDock {...props} tasksOpen={tasksOpen} onToggleTasks={toggleTasks} />
+        {!standalone && (
+          <InspectorDock
+            {...props}
+            tasksOpen={tasksOpen}
+            onToggleTasks={toggleTasks}
+            viewOpen={viewOpen}
+            onToggleView={togglePluginView}
+            hasPluginView={plugin.launcher}
+            pluginState={pluginState}
+            pluginViewTitle={viewTitle}
+          />
         )}
       </div>
-      {!pluginPage && (
+      {!standalone && (
         <StatusBar
           {...props}
           tasksOpen={tasksOpen}

@@ -158,6 +158,7 @@ internal fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onOpenBoard: (String) -> Unit,
     onOpenFiles: (String, String?, Int) -> Unit,
+    onOpenPluginView: (String) -> Unit = {},
     onOpenWorkspace: (String) -> Unit = {},
     onOpenSurfaces: () -> Unit = {},
     onNewChat: () -> Unit,
@@ -207,11 +208,9 @@ internal fun ChatScreen(
     val bindingMode = workspace?.view?.mode
     var showPluginChat by remember(workspace?.id, workspace?.view) { mutableStateOf(bindingMode == "launcher") }
     val standalone = bindingMode == "standalone"
-    val viewMode = bindingMode.takeUnless { !standalone && (showPluginChat || highlightTarget != null) }
-    val launcherOpen = viewMode == "launcher"
-    val fullPage = standalone || launcherOpen
+    val viewMode = bindingMode.takeUnless { bindingMode == "launcher" || (!standalone && (showPluginChat || highlightTarget != null)) }
+    val fullPage = standalone
     val showConversation = !fullPage && viewMode != "fullscreen"
-    BackHandler(enabled = launcherOpen) { showPluginChat = true }
     LaunchedEffect(workspace?.id, workspace?.view, state.projectPlugins, state.connected, state.initCount) {
         val w = workspace ?: return@LaunchedEffect
         if (!state.projectPlugins || !state.connected || w.projectLink == null || w.task) return@LaunchedEffect
@@ -273,7 +272,7 @@ internal fun ChatScreen(
         }
     }
 
-    val drawerGesturesBlocked = launcherOpen || showSentView || showAgentsSheet || actionTarget != null ||
+    val drawerGesturesBlocked = showSentView || showAgentsSheet || actionTarget != null ||
         showUpgradeSheet || (showSearchSheet && workspace?.task == true)
     val notifyDrawer by androidx.compose.runtime.rememberUpdatedState(onDrawerGesturesBlocked)
     DisposableEffect(drawerGesturesBlocked) {
@@ -437,6 +436,7 @@ internal fun ChatScreen(
                     onOpenBoard = { pid -> onOpenBoard(pid) },
                     onOpenFiles = { wsId -> onOpenFiles(wsId, null, 0) },
                     onOpenChanges = { wsId -> onOpenFiles(wsId, null, 1) },
+                    onOpenPluginView = { wsId -> onOpenPluginView(wsId) },
                     onOpenDevices = onOpenSurfaces,
                     onTaskSearch = { showSearchSheet = true },
                     onUpgrade = { showUpgradeSheet = true },
@@ -1017,6 +1017,7 @@ private fun BloomChatHeader(
     onOpenBoard: (String) -> Unit,
     onOpenFiles: (String) -> Unit,
     onOpenChanges: (String) -> Unit,
+    onOpenPluginView: (String) -> Unit,
     onOpenDevices: () -> Unit,
     onTaskSearch: () -> Unit,
     onUpgrade: () -> Unit,
@@ -1025,8 +1026,7 @@ private fun BloomChatHeader(
     onViewMode: (Boolean) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    val launcherOpen = viewMode == "launcher"
-    val fullPage = launcherOpen || viewMode == "standalone"
+    val fullPage = viewMode == "standalone"
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1042,15 +1042,15 @@ private fun BloomChatHeader(
         ) {
             val menuInteraction = remember { MutableInteractionSource() }
             Surface(
-                onClick = if (launcherOpen) ({ onViewMode(true) }) else onOpenDrawer,
+                onClick = onOpenDrawer,
                 interactionSource = menuInteraction,
                 shape = CircleShape,
                 color = bloom.bg,
                 modifier = Modifier.size(40.dp).bloomPressScale(menuInteraction, 0.90f)
-                    .semantics { contentDescription = if (launcherOpen) UiText.plugin_back_to_chat else UiText.plugin_open_workspaces },
+                    .semantics { contentDescription = UiText.plugin_open_workspaces },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    BloomArtIcon(if (launcherOpen) "back" else "menu", size = 25.dp, tint = bloom.ink)
+                    BloomArtIcon("menu", size = 25.dp, tint = bloom.ink)
                 }
             }
 
@@ -1122,7 +1122,7 @@ private fun BloomChatHeader(
                             }
                             if (workspace.view?.mode == "launcher") {
                                 IconButton(
-                                    onClick = { onViewMode(false) },
+                                    onClick = { onOpenPluginView(workspace.id) },
                                     modifier = Modifier.size(34.dp).semantics { contentDescription = UiText.plugin_open_view },
                                 ) {
                                     BloomArtIcon("view_quilt", size = 20.dp, tint = bloom.strong)

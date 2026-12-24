@@ -154,15 +154,6 @@
   min-height: 0;
 }
 
-.wb-root[data-plugin-page] {
-  --activity-w: 0px;
-}
-
-.wb-view-tools {
-  display: flex;
-  align-items: center;
-}
-
 .wb-root .wb-body[data-primary-docked="true"] {
   --wb-primary-reserved: 190px;
 }

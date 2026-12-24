@@ -38,6 +38,9 @@ import { fileQuery, resolveFileTarget, type FileRoot } from "../../panels/file-t
 import { FileIcon, Icon } from "../../panels/Icon";
 import type { PickedLines } from "../../panels/selection";
 import { AgentTasks, hasWork, workCount, type TaskActions } from "../../panels/SessionTasks";
+import { pluginState } from "agent-team-wire/protocol/plugin";
+import type { z } from "zod";
+import { PluginWorkspace } from "../../plugin/PluginView";
 import type { HostInfo, Workspace } from "../../state/useServer";
 import { DeviceSurfaces, useAndroidDevices } from "../../surface/DeviceSurfaces";
 import { TaskSearchDialog } from "../../workspace/TaskSearchDialog";
@@ -49,8 +52,16 @@ const MIN_WIDTH = 300;
 const MAX_WIDTH = 760;
 const SOURCE_LINE_HEIGHT = 18;
 const NO_ROOTS: FileRoot[] = [];
-type View = "files" | "changes" | "tasks" | "devices" | "search";
-type InspectorProps = ThemeProps & { tasksOpen: boolean; onToggleTasks: () => void };
+type View = "files" | "changes" | "tasks" | "view" | "devices" | "search";
+type InspectorProps = ThemeProps & {
+  tasksOpen: boolean;
+  onToggleTasks: () => void;
+  viewOpen?: boolean;
+  onToggleView?: () => void;
+  hasPluginView?: boolean;
+  pluginState?: z.infer<typeof pluginState>;
+  pluginViewTitle?: string;
+};
 type Quote = (quote: CodeQuote) => void;
 type Folder = Extract<FileView, { kind: "dir" }>;
 type Failure = { error: string; path?: string };
@@ -61,6 +72,11 @@ export function InspectorDock({
   controllers: { inspector, session, composer, tree, notify },
   tasksOpen,
   onToggleTasks,
+  viewOpen = false,
+  onToggleView = () => {},
+  hasPluginView = false,
+  pluginState,
+  pluginViewTitle,
 }: InspectorProps) {
   const { activeWs, activeProject } = session;
   const { files, fileOwner, openPanel, taskSearch, searchable } = inspector;
@@ -70,7 +86,9 @@ export function InspectorDock({
     ? "devices"
     : tasksOpen && canTask
       ? "tasks"
-      : ((canBrowse ? openPanel : undefined) ?? (taskSearch ? "search" : undefined));
+      : viewOpen && hasPluginView
+        ? "view"
+        : ((canBrowse ? openPanel : undefined) ?? (taskSearch ? "search" : undefined));
   const isRouted = view === "files" || view === "changes";
   const [localMax, setLocalMax] = useState<View>();
   const maximized = isRouted ? inspector.panelMax : view !== undefined && localMax === view;
@@ -106,6 +124,7 @@ export function InspectorDock({
   function close() {
     if (view === "devices") inspector.setDevices(false);
     else if (view === "tasks") onToggleTasks();
+    else if (view === "view") onToggleView();
     else if (view === "search") inspector.cancelTaskSearch();
     else inspector.closePanel();
   }
@@ -118,8 +137,10 @@ export function InspectorDock({
       return;
     }
     if (view === "tasks") onToggleTasks();
+    if (view === "view") onToggleView();
     if (view === "devices") inspector.setDevices(false);
     if (next === "tasks") onToggleTasks();
+    else if (next === "view") onToggleView();
     else if (next === "devices") inspector.setDevices(true);
     else if (next === "files" || next === "changes") inspector.selectPanel(next);
   }
@@ -174,6 +195,7 @@ export function InspectorDock({
         ] as const)
       : []),
     ...(canTask ? ([{ id: "tasks", label: "Tasks", count: tasks }] as const) : []),
+    ...(hasPluginView ? ([{ id: "view", label: pluginViewTitle || "View" }] as const) : []),
     { id: "devices", label: "Devices" },
     ...(searchable || taskSearch ? ([{ id: "search", label: "Search" }] as const) : []),
   ];
@@ -320,6 +342,14 @@ export function InspectorDock({
           )}
           {view === "tasks" && (
             <TasksPane sessions={inspector.tasks.sessions} actions={inspector.tasks.actions} />
+          )}
+          {view === "view" && activeWs && (
+            <PluginWorkspace
+              workspaceId={activeWs.id}
+              state={pluginState}
+              onChat={close}
+              messages={activeWs.messages}
+            />
           )}
           {view === "devices" && (
             <DevicePane

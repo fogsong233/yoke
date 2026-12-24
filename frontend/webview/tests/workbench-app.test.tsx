@@ -221,22 +221,52 @@ it.each(["bloom", "workbench"] as const)(
     expect(screen.getByText("Triggers (1)")).toBeTruthy();
     expect(screen.queryByRole("group", { name: "Workspace presentation" })).toBeNull();
     const openView = () => {
-      const toolbar = container.querySelector(
-        theme === "bloom" ? ".header-rail" : ".wb-view-tools",
-      );
-      expect(toolbar?.querySelectorAll("button")).toHaveLength(4);
-      const entry = toolbar?.querySelector('[aria-label="Open view"]');
-      expect(entry).toBeTruthy();
-      fireEvent.click(entry!);
+      if (theme === "bloom") {
+        const toolbar = container.querySelector(".header-rail");
+        expect(toolbar?.querySelectorAll("button")).toHaveLength(4);
+        const entry = toolbar?.querySelector('[aria-label="Open view"]');
+        expect(entry).toBeTruthy();
+        fireEvent.click(entry!);
+      } else {
+        const entry = screen.getByRole("button", { name: "Open view" });
+        expect(entry.closest(".wb-editor-actions")).toBeTruthy();
+        fireEvent.click(entry);
+      }
     };
     openView();
     const firstFrame = screen.getByTitle("launcher-app");
+    if (theme === "workbench") {
+      const inspector = screen.getByRole("complementary", { name: "Inspector" });
+      expect(inspector.contains(firstFrame)).toBe(true);
+      expect(within(inspector).getByRole("tab", { name: "Files" })).toBeTruthy();
+      expect(within(inspector).getByRole("tab", { name: "Changes" })).toBeTruthy();
+      expect(within(inspector).getByRole("tab", { name: /Tasks/ })).toBeTruthy();
+      expect(
+        within(inspector).getByRole("tab", { name: "launcher-app", selected: true }),
+      ).toBeTruthy();
+      expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
+    } else {
+      const side = container.querySelector(".side-panel");
+      expect(side?.contains(firstFrame)).toBe(true);
+      expect(container.querySelector(".input-area")).toBeTruthy();
+    }
     receive(bundle("dashboard"));
     expect(screen.getByTitle("launcher-app")).toBe(firstFrame);
     expect(screen.queryByTitle("pure-app")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
-    expect(screen.queryByTitle("launcher-app")).toBeNull();
+    if (theme === "workbench") {
+      fireEvent.click(screen.getByRole("button", { name: "Close inspector" }));
+      expect(screen.queryByTitle("launcher-app")).toBeNull();
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "Close launcher-app" }));
+      expect(screen.queryByTitle("launcher-app")).toBeNull();
+    }
     openView();
+    if (theme === "workbench") {
+      const inspector = screen.getByRole("complementary", { name: "Inspector" });
+      fireEvent.click(within(inspector).getByRole("tab", { name: "Files" }));
+      expect(screen.queryByTitle("launcher-app")).toBeNull();
+      openView();
+    }
     const goTo = (id: string) =>
       act(() => {
         history.pushState(null, "", "#/workspace/" + id);
