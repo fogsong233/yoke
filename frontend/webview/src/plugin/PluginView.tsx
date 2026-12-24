@@ -5,6 +5,7 @@ import type {
   pluginClientRequest,
   pluginState,
   widgetActionReply,
+  PluginFetchReply,
   UiNode,
   WebAppResponse,
   Widget,
@@ -20,11 +21,16 @@ type State = z.infer<typeof pluginState>;
 type Json = z.infer<ReturnType<typeof import("zod").z.json>>;
 type Send = (request: Request) => boolean;
 
+export type PluginReplyEvent = z.infer<typeof widgetActionReply> | PluginFetchReply;
+
 export const PluginContext = createContext<{
   workspaceId?: string;
   send: Send;
   webApp?: WebAppResponse;
   actionReply?: z.infer<typeof widgetActionReply>;
+  fetchReply?: PluginFetchReply;
+  subscribeReply?: (listener: (reply: PluginReplyEvent) => void) => () => void;
+  refresh?: () => void;
   sendChat?: (text: string, send: boolean) => Promise<boolean>;
 } | null>(null);
 
@@ -252,7 +258,26 @@ export function PluginWorkspace({
           <PluginWidget key={key} widget={widget} chat={transcript} />
         )
       ) : (
-        <p role="status">{page ? "View unavailable" : "Loading view…"}</p>
+        <div className="plugin-state-shell">
+          <div className="plugin-state-card" role="status">
+            {!page && <span className="plugin-spinner" aria-hidden="true" />}
+            <span className="plugin-state-title">
+              {page ? "View unavailable" : "Loading view…"}
+            </span>
+            {page && (
+              <button
+                type="button"
+                className="plugin-btn"
+                onClick={() => {
+                  if (gateway?.refresh) gateway.refresh();
+                  else gateway?.send({ type: "plugin_state", workspaceId });
+                }}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </section>
   );

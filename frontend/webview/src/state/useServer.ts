@@ -1,8 +1,10 @@
 import {
+  pluginFetchReply,
   pluginState,
   webAppResponse,
   widgetActionReply,
   widgetPatch,
+  type PluginFetchReply,
   type WebAppResponse,
   type Widget,
   type WorkspaceView,
@@ -498,6 +500,18 @@ export function useServer() {
   const [pluginActionReplies, setPluginActionReplies] = useState<
     Record<string, z.infer<typeof widgetActionReply>>
   >({});
+  const pluginReplyListeners = useRef(
+    new Set<(reply: z.infer<typeof widgetActionReply> | PluginFetchReply) => void>(),
+  );
+  const subscribePluginReply = useCallback(
+    (listener: (reply: z.infer<typeof widgetActionReply> | PluginFetchReply) => void) => {
+      pluginReplyListeners.current.add(listener);
+      return () => {
+        pluginReplyListeners.current.delete(listener);
+      };
+    },
+    [],
+  );
   const [accounts, setAccounts] = useState<string[]>([]);
   const [defaultAccount, setDefaultAccountState] = useState<string | null>(null);
   const [hosts, setHosts] = useState<HostInfo[]>([]);
@@ -723,8 +737,18 @@ export function useServer() {
         case "widget_action_reply":
         case "widget_action_error": {
           const response = widgetActionReply.safeParse(msg).data;
-          if (response)
+          if (response) {
             setPluginActionReplies((prev) => ({ ...prev, [response.workspaceId]: response }));
+            for (const listener of pluginReplyListeners.current) listener(response);
+          }
+          break;
+        }
+        case "plugin_fetch_reply":
+        case "plugin_fetch_error": {
+          const response = pluginFetchReply.safeParse(msg).data;
+          if (response) {
+            for (const listener of pluginReplyListeners.current) listener(response);
+          }
           break;
         }
         case "widget_patch": {
@@ -1503,6 +1527,7 @@ export function useServer() {
     pluginStates,
     pluginWebApps,
     pluginActionReplies,
+    subscribePluginReply,
     pluginChange,
     pluginsEnabled,
     sendPlugin: send,

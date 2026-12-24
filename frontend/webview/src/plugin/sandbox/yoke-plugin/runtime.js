@@ -72,10 +72,97 @@
       });
   }
 
+  function normalizeHeaders(input) {
+    if (!input) return undefined;
+    const out = {};
+    if (typeof Headers !== "undefined" && input instanceof Headers) {
+      input.forEach((value, key) => {
+        out[String(key)] = String(value);
+      });
+      return out;
+    }
+    if (Array.isArray(input)) {
+      for (const entry of input) {
+        if (Array.isArray(entry) && entry.length >= 2) {
+          out[String(entry[0])] = String(entry[1]);
+        }
+      }
+      return out;
+    }
+    if (typeof input === "object") {
+      for (const [key, value] of Object.entries(input)) {
+        if (value !== undefined && value !== null) out[String(key)] = String(value);
+      }
+      return out;
+    }
+    throw TypeError("Invalid headers");
+  }
+
+  function normalizeFetchInit(init) {
+    if (init === undefined || init === null) return undefined;
+    if (typeof init !== "object") throw TypeError("Invalid fetch init");
+    const out = {};
+    if (init.method !== undefined) out.method = String(init.method).toUpperCase();
+    if (init.headers !== undefined) {
+      const headers = normalizeHeaders(init.headers);
+      if (headers && Object.keys(headers).length) out.headers = headers;
+    }
+    if (init.body !== undefined && init.body !== null) {
+      if (typeof init.body !== "string") {
+        throw TypeError("window.yoke.fetch body must be a string");
+      }
+      out.body = init.body;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  function createFetchResponse(requestUrl, payload, decodeBase64) {
+    const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
+    const rawBytes = () =>
+      payload.encoding === "base64"
+        ? Uint8Array.from(decodeBase64(payload.body), (char) => char.charCodeAt(0))
+        : encoder.encode(payload.body);
+    const rawText = () =>
+      payload.encoding === "base64" ? decoder.decode(rawBytes()) : payload.body;
+    const headers = new Headers(payload.headers || {});
+    const build = () => {
+      const response = {
+        ok: Boolean(payload.ok),
+        status: Number(payload.status),
+        statusText: String(payload.statusText || ""),
+        url: String(payload.url || requestUrl),
+        redirected: Boolean(payload.url && payload.url !== requestUrl),
+        type: "basic",
+        headers,
+        async text() {
+          return rawText();
+        },
+        async json() {
+          return parse(rawText());
+        },
+        async arrayBuffer() {
+          const copy = rawBytes();
+          return copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength);
+        },
+        async bytes() {
+          return rawBytes();
+        },
+        clone() {
+          return build();
+        },
+      };
+      return Object.freeze(response);
+    };
+    return build();
+  }
+
   function start(port, { bundle, patch, theme }) {
-    const template = document.createElement("template");
+    const createEl = document.createElement.bind(document);
+    const appendBody = document.body.append.bind(document.body);
+    const template = createEl("template");
     if (!window.trustedTypes) {
-      document.body.append("Update your browser or WebView to open this web app.");
+      document.body.textContent = "Update your browser or WebView to open this web app.";
       port.close();
       return;
     }
@@ -120,6 +207,82 @@
         }
       });
 
+    let errorBanner = null;
+    const showErrorOverlay = (message) => {
+      const clean = String(message || "Web app script error").slice(0, 300);
+      try {
+        post(stringify({ type: "runtime_error", message: clean }));
+      } catch {
+        // Ignore if port is already closed.
+      }
+      if (!document.body) return;
+      if (errorBanner) {
+        const textNode = errorBanner.querySelector("[data-yoke-error-text]");
+        if (textNode) {
+          textNode.textContent = clean;
+          return;
+        }
+        errorBanner.remove();
+        errorBanner = null;
+      }
+      const bar = createEl("div");
+      bar.setAttribute("role", "alert");
+      bar.setAttribute("data-yoke-error-banner", "true");
+      bar.style.cssText = [
+        "position:fixed",
+        "left:12px",
+        "right:12px",
+        "bottom:12px",
+        "z-index:2147483647",
+        "display:flex",
+        "align-items:center",
+        "gap:8px",
+        "padding:8px 10px",
+        "border-radius:8px",
+        "border:1px solid var(--yoke-danger, #df7b7b)",
+        "background:var(--yoke-surface, #18181b)",
+        "color:var(--yoke-text, #f0f0f2)",
+        "font:500 12px/1.4 system-ui, -apple-system, sans-serif",
+        "box-shadow:0 8px 24px rgba(0,0,0,0.28)",
+      ].join(";");
+      const msg = createEl("span");
+      msg.setAttribute("data-yoke-error-text", "true");
+      msg.style.cssText = "flex:1;min-width:0;overflow-wrap:anywhere;";
+      msg.textContent = clean;
+      const btnStyle = [
+        "flex:none",
+        "padding:3px 8px",
+        "border-radius:5px",
+        "border:1px solid var(--yoke-border, rgba(128,128,128,0.3))",
+        "background:var(--yoke-surface2, transparent)",
+        "color:inherit",
+        "font:inherit",
+        "cursor:pointer",
+      ].join(";");
+      const retry = createEl("button");
+      retry.type = "button";
+      retry.textContent = "Reload";
+      retry.style.cssText = btnStyle;
+      retry.addEventListener("click", () => {
+        try {
+          post(stringify({ type: "reload" }));
+        } catch {
+          // Ignore if port is closed.
+        }
+      });
+      const dismiss = createEl("button");
+      dismiss.type = "button";
+      dismiss.textContent = "Dismiss";
+      dismiss.style.cssText = btnStyle;
+      dismiss.addEventListener("click", () => {
+        bar.remove();
+        errorBanner = null;
+      });
+      bar.append(msg, retry, dismiss);
+      appendBody(bar);
+      errorBanner = bar;
+    };
+
     const pending = new Map();
     const patches = new Set();
     const themes = new Set();
@@ -149,8 +312,17 @@
       if (value !== undefined) fn(value);
       return () => listeners.delete(fn);
     };
+    const hostFetch = async (url, init) => {
+      if (typeof url !== "string" || !url.trim()) {
+        throw TypeError("window.yoke.fetch requires an https:// URL string");
+      }
+      const normalized = normalizeFetchInit(init);
+      const result = await rpc("fetch", [url, normalized]);
+      return createFetchResponse(url, result, decode);
+    };
     const api = Object.freeze({
       call: (action, payload) => rpc("call", [action, payload]),
+      fetch: Object.freeze(hostFetch),
       sendChat: (text, opts) => rpc("sendChat", [text, opts]),
       onPatch: (fn) => subscribe(patches, fn, patch),
       theme: Object.freeze({
@@ -259,7 +431,7 @@
         if (tag === "link") {
           const path = localPath(node.getAttribute("href"));
           if (node.getAttribute("rel")?.toLowerCase() === "stylesheet" && path?.endsWith(".css")) {
-            const sheet = document.createElement("style");
+            const sheet = createEl("style");
             sheet.media = node.media;
             sheet.textContent = css(read(path), new URL(path, root));
             node.replaceWith(sheet);
@@ -309,23 +481,29 @@
     }
     // The template keeps the entry inert while local resources are materialized.
     prepare(template.content, true);
-    document.body.append(template.content);
-    // Capture the DOM operations before handing control to approved scripts.
-    const append = document.body.append.bind(document.body);
-    const create = document.createElement.bind(document);
+    appendBody(template.content);
     protectDocument();
-    addEventListener(
-      "error",
-      (event) => {
-        if (event instanceof ErrorEvent) append("Web app script failed.");
-      },
-      { once: true },
-    );
+    addEventListener("error", (event) => {
+      if (event instanceof ErrorEvent) {
+        const msg = event.error?.message || event.message || "Web app script error";
+        showErrorOverlay(msg);
+      }
+    });
+    addEventListener("unhandledrejection", (event) => {
+      const reason = event.reason;
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === "string"
+            ? reason
+            : "Unhandled promise rejection";
+      showErrorOverlay(msg);
+    });
     for (const source of scripts) {
-      const script = create("script");
+      const script = createEl("script");
       script.nonce = nonce;
       script.text = trusted.createScript(source);
-      append(script);
+      appendBody(script);
       script.remove();
     }
   }
@@ -340,8 +518,16 @@
     port.onmessage = ({ data }) => {
       try {
         start(port, parse(data));
-      } catch {
-        document.body.append("Unable to open this web app.");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Unable to open this web app.";
+        try {
+          port.postMessage(stringify({ type: "runtime_error", message }));
+        } catch {
+          // Ignore.
+        }
+        if (document.body) {
+          document.body.textContent = "Unable to open this web app.";
+        }
         port.close();
       }
     };

@@ -93,31 +93,41 @@ async function app(endpoints) {
       return true;
     }
   })();
-  const reply = await window.yoke.call("increment", {
-    asset,
-    blockedFetch,
-    blockedXhr,
-    blockedElements,
-    blockedHint,
-    clicks,
-    moves,
-    resized,
-    isolated,
-    alias: window.arteam === window.yoke,
-    frozen: Object.isFrozen(window.yoke) && Object.isFrozen(window.fetch),
-    pixel: Array.from(ctx.getImageData(0, 0, 1, 1).data),
-    dom: document.querySelectorAll("output span").length,
-    classList: document.documentElement.classList.contains("ready"),
-    svg: document.querySelector("circle").namespaceURI,
-    theme: document.documentElement.dataset.theme,
-    color: getComputedStyle(document.documentElement).getPropertyValue("--yoke-accent").trim(),
-  });
+  const [reply, fetched] = await Promise.all([
+    window.yoke.call("increment", {
+      asset,
+      blockedFetch,
+      blockedXhr,
+      blockedElements,
+      blockedHint,
+      clicks,
+      moves,
+      resized,
+      isolated,
+      alias: window.arteam === window.yoke,
+      frozen: Object.isFrozen(window.yoke) && Object.isFrozen(window.fetch),
+      pixel: Array.from(ctx.getImageData(0, 0, 1, 1).data),
+      dom: document.querySelectorAll("output span").length,
+      classList: document.documentElement.classList.contains("ready"),
+      svg: document.querySelector("circle").namespaceURI,
+      theme: document.documentElement.dataset.theme,
+      color: getComputedStyle(document.documentElement).getPropertyValue("--yoke-accent").trim(),
+    }),
+    window.yoke.fetch("https://api.example.test/quote").then(async (res) => ({
+      ok: res.ok,
+      status: res.status,
+      contentType: res.headers.get("content-type"),
+      data: await res.json(),
+    })),
+  ]);
   await window.yoke.sendChat(
     [
       reply.count,
       patch.data.count,
       themes.join(","),
       document.documentElement.style.colorScheme,
+      fetched.status,
+      fetched.data.ticker,
     ].join(";"),
   );
   location.href = endpoints.navigation + "/navigation";
@@ -147,6 +157,20 @@ function host(source, bundle, framePath) {
           post({ type: "patch", value: { revision: 1, data: { count: 2 } } });
           post({ type: "theme", value: { mode: "light", tokens: {} } });
           post({ type: "reply", id: request.id, value: { count: 2 } });
+        } else if (request.method === "fetch") {
+          post({
+            type: "reply",
+            id: request.id,
+            value: {
+              ok: true,
+              status: 200,
+              statusText: "OK",
+              url: request.args[0],
+              headers: { "content-type": "application/json" },
+              body: '{"ticker":"NVDA"}',
+              encoding: "utf8",
+            },
+          });
         } else if (request.method === "sendChat") {
           post({ type: "reply", id: request.id });
           void fetch("/result", {
@@ -286,7 +310,7 @@ for (const [name, executable, args] of browsers) {
           theme: "dark",
           color: "#2359ab",
         },
-        chat: "2;2;dark,light;light",
+        chat: "2;2;dark,light;light;200;NVDA",
       });
       await wait(500);
       assert.deepEqual(outbound, []);

@@ -1,6 +1,13 @@
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { pluginState, webAppResponse, widget, widgetAction } from "agent-team-wire/protocol/plugin";
+import {
+  pluginFetchReply,
+  pluginState,
+  webAppResponse,
+  widget,
+  widgetAction,
+  widgetActionReply,
+} from "agent-team-wire/protocol/plugin";
 import {
   PluginApprovals,
   PluginContext,
@@ -8,7 +15,9 @@ import {
   PluginTriggers,
   PluginWidget,
   PluginWorkspace,
+  type PluginReplyEvent,
 } from "../src/plugin/PluginView";
+import { readWebAppTheme } from "../src/plugin/WebAppView";
 import { useServer } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
 
@@ -214,6 +223,224 @@ describe("native project plugins", () => {
       );
       expect(screen.queryByText(/Plugin (approval|change)/)).toBeNull();
       expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    }
+  });
+
+  it("handles concurrent call and fetch RPCs without Host is busy, syncs v2 theme tokens, and renders runtime errors with reload", () => {
+    const sent: unknown[] = [];
+    const send = vi.fn<(request: unknown) => boolean>((req) => {
+      sent.push(req);
+      return true;
+    });
+    const listeners = new Set<(reply: PluginReplyEvent) => void>();
+    const subscribeReply = (fn: (reply: PluginReplyEvent) => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    };
+    const emitReply = (event: PluginReplyEvent) => {
+      for (const fn of listeners) fn(event);
+    };
+
+    document.documentElement.dataset.theme = "dark";
+    document.documentElement.style.setProperty("--bg-canvas", "#111113");
+    document.documentElement.style.setProperty("--bg-surface", "#18181b");
+    document.documentElement.style.setProperty("--bg-surface-2", "#202024");
+    document.documentElement.style.setProperty("--text-primary", "#f0f0f2");
+    document.documentElement.style.setProperty("--text-secondary", "#b0b0ba");
+    document.documentElement.style.setProperty("--text-muted", "#8c8c98");
+    document.documentElement.style.setProperty("--border-subtle", "#ffffff1a");
+    document.documentElement.style.setProperty("--accent-solid", "#f4f4f5");
+    document.documentElement.style.setProperty("--ok", "#5bb98c");
+    document.documentElement.style.setProperty("--err", "#df7b7b");
+    document.documentElement.style.setProperty("--warn", "#d4a656");
+
+    const hash = "e".repeat(64);
+    const state = pluginState.parse({
+      type: "plugin_state",
+      workspaceId: "market",
+      summary: { hash, plugin: { id: "mkt", version: "1", commands: [], views: [], probes: [] } },
+      approvals: [],
+      view: {
+        id: "view:nvda",
+        hash,
+        revision: 0,
+        ui: {
+          kind: "web_app",
+          viewId: "nvda",
+          actions: [{ id: "range" }, { id: "refresh" }],
+          allowOrigins: ["https://api.example.test"],
+        },
+      },
+    });
+    const bundle = { entry: "index.html", assets: { "index.html": "PHA+b2s8L3A+" } };
+    const webApp = webAppResponse.parse({
+      type: "plugin_web_app",
+      workspaceId: "market",
+      widgetId: "view:nvda",
+      hash,
+      bundle,
+    });
+
+    const portMessages: string[] = [];
+    let port1:
+      | {
+          onmessage?: (event: MessageEvent<string>) => void;
+          postMessage: (d: string) => void;
+          close: () => void;
+        }
+      | undefined;
+    vi.stubGlobal(
+      "MessageChannel",
+      class {
+        port1 = {
+          onmessage: undefined as ((event: MessageEvent<string>) => void) | undefined,
+          postMessage: (data: string) => portMessages.push(data),
+          close: vi.fn(),
+        };
+        port2 = {};
+        constructor() {
+          port1 = this.port1;
+        }
+      },
+    );
+
+    try {
+      render(
+        <PluginContext.Provider value={{ workspaceId: "market", send, webApp, subscribeReply }}>
+          <PluginWorkspace workspaceId="market" state={state} />
+        </PluginContext.Provider>,
+      );
+
+      const iframe = screen.getByTitle("nvda") as HTMLIFrameElement;
+      expect(readWebAppTheme(iframe)).toMatchObject({
+        mode: "dark",
+        tokens: {
+          background: "#111113",
+          surface: "#18181b",
+          surface2: "#202024",
+          text: "#f0f0f2",
+          secondary: "#b0b0ba",
+          muted: "#8c8c98",
+          accent: "#f4f4f5",
+          ok: "#5bb98c",
+          danger: "#df7b7b",
+          warn: "#d4a656",
+        },
+      });
+
+      const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+      fireEvent.load(iframe);
+      expect(postSpy).toHaveBeenCalledTimes(1);
+
+      // Handshake ready -> sends bundle + full v2 theme tokens
+      act(() => {
+        port1!.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent<string>);
+      });
+      const initMsg = JSON.parse(portMessages[0]);
+      expect(initMsg.theme.tokens.surface2).toBe("#202024");
+      expect(initMsg.theme.tokens.ok).toBe("#5bb98c");
+
+      // Fire 3 concurrent RPCs (2 calls + 1 fetch) without waiting for previous ones
+      act(() => {
+        port1!.onmessage?.({
+          data: JSON.stringify({
+            type: "rpc",
+            id: 1,
+            method: "call",
+            args: ["range", { period: "1D" }],
+          }),
+        } as MessageEvent<string>);
+        port1!.onmessage?.({
+          data: JSON.stringify({ type: "rpc", id: 2, method: "call", args: ["refresh", null] }),
+        } as MessageEvent<string>);
+        port1!.onmessage?.({
+          data: JSON.stringify({
+            type: "rpc",
+            id: 3,
+            method: "fetch",
+            args: ["https://api.example.test/quote", { method: "GET" }],
+          }),
+        } as MessageEvent<string>);
+      });
+
+      // None should fail with "Host is busy"
+      expect(portMessages.some((m) => m.includes("Host is busy"))).toBe(false);
+      expect(sent).toHaveLength(3);
+      const [req1, req2, req3] = sent as Array<Record<string, unknown>>;
+      expect(req1.type).toBe("widget_action");
+      expect(req2.type).toBe("widget_action");
+      expect(req3.type).toBe("plugin_fetch");
+      expect(req1.actionId).not.toBe(req2.actionId);
+
+      // Resolve out-of-order: fetch first, then call #2, then call #1
+      act(() => {
+        emitReply(
+          pluginFetchReply.parse({
+            type: "plugin_fetch_reply",
+            workspaceId: "market",
+            requestId: req3.requestId,
+            response: {
+              ok: true,
+              status: 200,
+              statusText: "OK",
+              url: "https://api.example.test/quote",
+              headers: { "content-type": "application/json" },
+              body: '{"price":142.5}',
+              encoding: "utf8",
+            },
+          }),
+        );
+        emitReply(
+          widgetActionReply.parse({
+            type: "widget_action_reply",
+            workspaceId: "market",
+            actionId: req2.actionId,
+            value: { ok: true },
+          }),
+        );
+        emitReply(
+          widgetActionReply.parse({
+            type: "widget_action_reply",
+            workspaceId: "market",
+            actionId: req1.actionId,
+            value: { period: "1D" },
+          }),
+        );
+      });
+
+      const replies = portMessages.slice(1).map((m) => JSON.parse(m));
+      expect(replies).toEqual([
+        {
+          type: "reply",
+          id: 3,
+          value: {
+            ok: true,
+            status: 200,
+            statusText: "OK",
+            url: "https://api.example.test/quote",
+            headers: { "content-type": "application/json" },
+            body: '{"price":142.5}',
+            encoding: "utf8",
+          },
+        },
+        { type: "reply", id: 2, value: { ok: true } },
+        { type: "reply", id: 1, value: { period: "1D" } },
+      ]);
+
+      // Runtime error surfaces clean alert banner with Reload & Dismiss
+      act(() => {
+        port1!.onmessage?.({
+          data: JSON.stringify({ type: "runtime_error", message: "Chart canvas crashed" }),
+        } as MessageEvent<string>);
+      });
+      expect(screen.getByRole("alert").textContent).toContain("Chart canvas crashed");
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      postSpy.mockRestore();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

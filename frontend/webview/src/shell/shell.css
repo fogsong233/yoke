@@ -93,6 +93,7 @@ body {
   flex: none;
   max-height: 30%;
   overflow: auto;
+  border-bottom: 1px solid var(--border-hairline);
 }
 
 .chat-plugin-controls:not(:has(.plugin-card)) {

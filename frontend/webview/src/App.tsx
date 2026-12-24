@@ -80,6 +80,8 @@ export function App() {
             send: sendPlugin,
             webApp: pluginWsId ? server.pluginWebApps?.[pluginWsId] : undefined,
             actionReply: pluginWsId ? server.pluginActionReplies?.[pluginWsId] : undefined,
+            subscribeReply: server.subscribePluginReply,
+            refresh: refreshPlugin,
             sendChat:
               pluginWsId && pluginWs?.view?.mode !== "standalone"
                 ? async (text, send) => {
