@@ -1,0 +1,129 @@
+.workspace-shell {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: var(--shell-height, 100dvh);
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.shell-navigation {
+  display: flex;
+  flex: none;
+  height: 100%;
+}
+
+.shell-drawer-backdrop {
+  display: none;
+}
+
+.shell-panes {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.chat-pane,
+.content-stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+}
+
+.chat-pane {
+  order: 1;
+  overflow: hidden;
+}
+
+.shell-panes > .shell-resize {
+  order: 2;
+}
+
+.content-stage {
+  order: 3;
+  overflow: hidden;
+}
+
+.shell-panes[data-side="left"] > .chat-pane {
+  order: 3;
+}
+
+.shell-panes[data-side="left"] > .content-stage {
+  order: 1;
+}
+
+.shell-panes[data-split="true"] > .chat-pane {
+  flex: 0 0 clamp(0px, var(--chat-ratio), calc(100% - 1px));
+}
+
+.shell-panes[data-maximized="true"] > .chat-pane {
+  display: none;
+}
+
+.shell-resize {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 1px;
+  background: var(--border-hairline);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.shell-resize::before {
+  position: absolute;
+  inset: 0 -3px;
+  content: "";
+}
+
+.shell-resize:is(:hover, :focus-visible, :active) {
+  background: var(--text-muted);
+}
+
+.shell-mobile {
+  display: none;
+}
+
+@media (width < 900px) {
+  .shell-navigation {
+    position: absolute;
+    z-index: calc(var(--layer-drawer) + 1);
+    inset: 0 auto 0 0;
+    display: none;
+    max-width: calc(100% - 36px);
+    box-shadow: var(--shadow-modal);
+  }
+
+  .workspace-shell[data-drawer="true"] .shell-navigation {
+    display: flex;
+  }
+
+  .workspace-shell[data-drawer="true"] .shell-drawer-backdrop {
+    position: absolute;
+    z-index: var(--layer-drawer);
+    inset: 0;
+    display: block;
+    border: 0;
+    background: var(--backdrop);
+  }
+
+  .shell-resize,
+  .shell-desktop,
+  .shell-panes[data-mobile-pane="chat"] > .content-stage,
+  .shell-panes[data-mobile-pane="stage"] > .chat-pane {
+    display: none;
+  }
+
+  .shell-mobile {
+    display: inline-flex;
+  }
+
+  .shell-panes[data-mobile-pane] > :is(.chat-pane, .content-stage) {
+    flex: 1 1 100%;
+  }
+}

@@ -1,0 +1,316 @@
+:root {
+  --font-ui:
+    "Segoe UI Variable", "Segoe UI", -apple-system, system-ui, "PingFang SC", "Microsoft YaHei UI",
+    sans-serif;
+  --font-mono:
+    "Cascadia Code", "Cascadia Mono", Consolas, "Sarasa Mono SC", "Microsoft YaHei UI", monospace;
+  --fs-micro: 11px;
+  --fs-meta: 12px;
+  --fs-ui: 13px;
+  --fs-body: 14px;
+  --font-size: var(--fs-ui);
+  --rail-width: 48px;
+  --shell-head: 42px;
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur: 140ms;
+  --layer-toast: 18;
+  --layer-drawer: 40;
+  --layer-popover: 60;
+  --layer-dialog: 100;
+}
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-rail: #09090b;
+  --bg-sidebar: #0d0d0f;
+  --bg-canvas: #111113;
+  --bg-surface: #18181b;
+  --bg-surface-2: #202024;
+  --bg-hover: #ffffff0c;
+  --bg-active: #ffffff14;
+  --border-hairline: #ffffff12;
+  --border-subtle: #ffffff1a;
+  --border-strong: #ffffff30;
+  --text-primary: #f0f0f2;
+  --text-secondary: #b0b0ba;
+  --text-muted: #8c8c98;
+  --text-faint: #757581;
+  --icon-muted: #93939f;
+  --accent-solid: #f4f4f5;
+  --accent-solid-hover: #e4e4e7;
+  --text-on-accent: #0c0c0e;
+  --ok: #5bb98c;
+  --ok-soft: #5bb98c1c;
+  --err: #df7b7b;
+  --err-soft: #df7b7b1c;
+  --warn: #d4a656;
+  --info: #90bbd8;
+  --syn-keyword: #c9b2e8;
+  --syn-string: #96c7a8;
+  --syn-title: #d8c89e;
+  --syn-number: #d9a784;
+  --syn-comment: #8c8c98;
+  --backdrop: #0009;
+  --shadow-popover: 0 8px 26px #0006;
+  --shadow-modal: 0 16px 48px #0008;
+  --shadow-composer: 0 6px 22px #0004;
+  --scrollbar-thumb: #ffffff24;
+  --scrollbar-hover: #ffffff40;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-rail: #f3f3f4;
+  --bg-sidebar: #f7f7f8;
+  --bg-canvas: #fff;
+  --bg-surface: #fff;
+  --bg-surface-2: #f0f0f2;
+  --bg-hover: #0000000a;
+  --bg-active: #00000012;
+  --border-hairline: #00000012;
+  --border-subtle: #0000001c;
+  --border-strong: #00000033;
+  --text-primary: #111113;
+  --text-secondary: #3f3f48;
+  --text-muted: #5c5c67;
+  --text-faint: #70707b;
+  --icon-muted: #4c4c56;
+  --accent-solid: #141416;
+  --accent-solid-hover: #2c2c30;
+  --text-on-accent: #fff;
+  --ok: #237a50;
+  --ok-soft: #237a5017;
+  --err: #b54545;
+  --err-soft: #b5454517;
+  --warn: #86600f;
+  --info: #2f6596;
+  --syn-keyword: #6d479e;
+  --syn-string: #286e48;
+  --syn-title: #7c5c19;
+  --syn-number: #985024;
+  --syn-comment: #656570;
+  --backdrop: #0004;
+  --shadow-popover: 0 8px 26px #0002;
+  --shadow-modal: 0 16px 48px #0003;
+  --shadow-composer: 0 4px 18px #0001;
+  --scrollbar-thumb: #00000024;
+  --scrollbar-hover: #00000042;
+}
+
+:root {
+  --bg-primary: var(--bg-canvas);
+  --bg-secondary: var(--bg-surface);
+  --bg-tertiary: var(--bg-sidebar);
+  --bg-code: var(--bg-sidebar);
+  --bg-popover: var(--bg-surface);
+  --bg-chrome: var(--bg-rail);
+  --bg-selection: var(--bg-active);
+  --border: var(--border-subtle);
+  --border-focus: var(--text-muted);
+  --text-strong: var(--text-primary);
+  --accent: var(--text-primary);
+  --accent-hover: var(--text-secondary);
+  --accent-soft: var(--bg-active);
+  --success: var(--ok);
+  --warning: var(--warn);
+  --error: var(--err);
+  --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
+:where(.workspace-shell, .shell-dialog, .shell-popover, .shell-toasts) {
+  font: 400 var(--fs-ui)/1.5 var(--font-ui);
+  color: var(--text-primary);
+}
+
+:where(.workspace-shell, .shell-dialog, .shell-popover, .shell-toasts) *,
+:where(.workspace-shell, .shell-dialog, .shell-popover, .shell-toasts) *::before,
+:where(.workspace-shell, .shell-dialog, .shell-popover, .shell-toasts) *::after {
+  box-sizing: border-box;
+}
+
+:where(.workspace-shell, .shell-dialog, .shell-popover) :where(button, input, textarea, select) {
+  font: inherit;
+  color: inherit;
+}
+
+:where(.workspace-shell, .shell-dialog, .shell-popover) :where(button) {
+  cursor: pointer;
+}
+
+:where(.workspace-shell, .shell-dialog, .shell-popover) :where(button:disabled) {
+  cursor: default;
+  opacity: 0.45;
+}
+
+:where(.workspace-shell, .shell-dialog, .shell-popover) :focus-visible {
+  outline: 1px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+:where(.workspace-shell, .shell-dialog, .shell-popover) :where(strong, b) {
+  font-weight: 600;
+}
+
+/* Firefox uses its platform's thin scrollbar. Chromium draws a 4px thumb. */
+:where(.workspace-shell, .shell-dialog, .shell-popover),
+:where(.workspace-shell, .shell-dialog, .shell-popover) * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  :where(.workspace-shell, .shell-dialog, .shell-popover),
+  :where(.workspace-shell, .shell-dialog, .shell-popover) * {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border-radius: 4px;
+    background: var(--scrollbar-thumb);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-hover);
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+.shell-icon,
+.shell-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.shell-icon {
+  width: 26px;
+  padding: 0;
+  color: var(--icon-muted);
+}
+
+:is(.shell-icon, .shell-action):is(:hover, [aria-pressed="true"]) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.shell-popover,
+.shell-dialog,
+.shell-toast {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.shell-popover {
+  position: fixed;
+  z-index: var(--layer-popover);
+  padding: 5px;
+  border-radius: var(--radius-md);
+  overflow: auto;
+}
+
+.shell-context-menu {
+  width: 198px;
+}
+
+.shell-context-menu button {
+  display: block;
+  width: 100%;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+}
+
+.shell-context-menu button:enabled:is(:hover, :focus-visible) {
+  background: var(--bg-active);
+}
+
+.menu-rule {
+  height: 1px;
+  margin: 4px 5px;
+  background: var(--border-hairline);
+}
+
+.shell-modal-backdrop {
+  position: fixed;
+  z-index: var(--layer-dialog);
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: min(12vh, 100px) 16px 16px;
+  background: var(--backdrop);
+}
+
+.shell-dialog {
+  width: min(480px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+}
+
+.shell-toasts {
+  position: absolute;
+  z-index: var(--layer-toast);
+  right: 16px;
+  left: 16px;
+  bottom: 6px;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.shell-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px 5px 12px;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+
+.shell-toast[role="alert"] {
+  border-color: var(--err);
+}
+
+.shell-toast button {
+  padding: 0 5px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
