@@ -257,7 +257,7 @@ private fun ForwardQuoteBar(ref: ForwardRef, onSelSurface: Boolean) {
 }
 
 /**
- * Exact Bloom User Bubble & Handoff Card (`styles.css` + `messages.tsx` + `sent.css`):
+ * User bubble and handoff card.
  * - Regular user message: right-aligned `25/25/25/bottomEndRadius` (`7dp -> 24dp` on left-swipe),
  *   renders `@mention` pill + Markdown, reports root coordinates for shared message transitions.
  * - Handoff (`from != null`): full-width left-aligned `8/23/23/23dp` card with clickable `originLabel`
@@ -513,7 +513,7 @@ internal fun SystemMessageBanner(
 }
 
 /**
- * Exact Bloom Agent Reply (`messages.tsx` + `events.ts` + `styles.css`):
+ * Agent reply card.
  * - Cardless on `--pane`, interleaved text & `TimelineBlock` segments by `contentOffset`
  * - `38dp` live `BloomSprite` (clickable to inspect agent) + bold author + `effort` + `⚡` + `BloomModelMeter` + time + `reply`
  * - `compact` consecutive header omits duplicate sprite/author
@@ -920,7 +920,7 @@ private fun TimelineBlockList(
 }
 
 /**
- * Exact Web Bloom `.step-group` (`messages.tsx:872` + `styles.css:895-975`):
+ * Collapsible agent steps.
  * - Collapsed: `24dp` `--soft` pill, NO chevron arrow, shows live `Thinking · Xs` + `stepSummary` + `·`-joined tool names (`+N`)
  * - Expanded: `22dp` `10% accent + pane` surface; auto-opens while live thinking and auto-folds when done unless manually toggled
  * - DOUBLE-TAP anywhere inside expanded tool list collapses it immediately (`useToolCollapse`)!
@@ -1085,7 +1085,7 @@ internal fun BloomStepBox(
 }
 
 /**
- * Exact Web Bloom `.event` (`messages.tsx:440-575` + `styles.css:1100-1155`):
+ * Tool event details in Android Bloom.
  * - Bold `--strong` tool chip (with `alarm` icon for `ScheduleWakeup`), elapsed / live timer
  * - Inline `--soft` capsule buttons: `Details`/`Hide`, `Result · Xk chars`/`Hide result`
  * - Summary line (hold-copy + clickable file/ViewImage)
@@ -1488,7 +1488,7 @@ private fun LiveThinkingRow(
 }
 
 /**
- * Exact Web Bloom `.subagent-item` (`messages.tsx:582-730` + `styles.css:976-1015`):
+ * Subagent details in the transcript.
  * - `18dp` -> `24dp` `--soft` card, `24dp` circular status badge on `--pane`, counts, duration, Cancel pill
  * - Expanded: prompt + recursive `TimelineBlockList` (nested subagents & events!) + summary + usage
  */
@@ -1701,7 +1701,7 @@ private fun SubAgentItem(
 }
 
 /**
- * Exact Web Bloom `.banner` (`messages.tsx:86-148` + `styles.css:1016-1099`):
+ * Transcript banners.
  * - Spliced corners when consecutive (`20/20/6/6dp` -> `6/6/20/20dp`)
  * - Folding long `wakeup`/`schedule`/`skill` prompts with `More`/`Less` pill on `--pane`
  * - Markdown body when expanded!
@@ -1809,7 +1809,7 @@ internal fun BannerItem(
 }
 
 /**
- * Exact Web Bloom `.banner-action` (`messages.tsx:180-255`):
+ * Transcript banner actions.
  * Panel calls with cross-session effects (`start_session`, `message_session`, `finish_task`, etc.)
  * rendered standalone with clickable target session jump + expandable quote/result.
  */

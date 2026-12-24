@@ -8,15 +8,11 @@ import {
   PluginWorkspace,
   pluginViewTitle,
 } from "../plugin/PluginView";
-import { AgentPopover } from "../themes/workbench/AgentPopover";
-import { Composer } from "../themes/workbench/Composer";
-import { WbIcon } from "../themes/workbench/icons";
-import {
-  StartStage,
-  WorkspaceDialogs,
-  type WorkspaceOperation,
-} from "../themes/workbench/StartStage";
-import { StreamView } from "../themes/workbench/StreamView";
+import { AgentPopover } from "./AgentPopover";
+import { Composer } from "./Composer";
+import { ShellIcon } from "./icons";
+import { StartStage, WorkspaceDialogs, type WorkspaceOperation } from "./WorkspaceDialogs";
+import { StreamView } from "./StreamView";
 import { UsagePopover } from "./UsagePopover";
 import { Toasts } from "../ui/overlays";
 import { setColorMode, useColorMode } from "../ui/colorMode";
@@ -24,13 +20,14 @@ import { TaskSearchDialog } from "../workspace/TaskSearchDialog";
 import { ChatHeader } from "./ChatHeader";
 import { Explorer, Rail, type ExplorerPanel } from "./Explorer";
 import { Layout } from "./Layout";
-import { narrowScreen, useStageSide } from "./layoutState";
+import { useNarrowScreen, useStageSide } from "./layoutState";
 import { isTemporary, useOpenConversations } from "./openConversations";
 import { QuickOpen, type QuickCommand } from "./QuickOpen";
 import { Stage } from "./Stage";
 import { StageBody, tabTitle } from "./StageBody";
 import { closeStageTabs, useStageTabs, type CloseAction, type StageContent } from "./stageTabs";
 import type { ShellProps } from "./types";
+import { TraceOpenContext } from "./traceContext";
 import "./layout.css";
 import "./quick-open.css";
 import "./shell.css";
@@ -73,7 +70,7 @@ export function Shell(props: ShellProps) {
   const [operation, setOperation] = useState<WorkspaceOperation | null>(null);
   const openDrawer = useFlag(nav, "drawer");
   const drawer = !!nav.route.drawer;
-  const narrow = () => window.matchMedia?.(narrowScreen).matches ?? false;
+  const narrow = useNarrowScreen();
   const explorerOpen = drawer || (expanded && (!standalone || viewExplorer === scope));
   const dialogOpen = !!(
     nav.route.settings ||
@@ -100,14 +97,13 @@ export function Shell(props: ShellProps) {
 
   function hideNavigation() {
     openDrawer(false);
-    drawerButton.current?.focus({ preventScroll: true });
   }
 
   function showPanel(next: ExplorerPanel) {
     setPanel(next);
     setExpanded(true);
     if (standalone) setViewExplorer(scope);
-    if (narrow() && !drawer) showNavigation();
+    if (narrow && !drawer) showNavigation();
   }
 
   function collapseExplorer() {
@@ -506,10 +502,11 @@ export function Shell(props: ShellProps) {
   ];
 
   return (
-    <div className="wb-root">
+    <div className="yoke-root">
       <Layout
         stageSide={side}
-        drawer={drawer}
+        drawer={drawer && narrow}
+        drawerButton={drawerButton}
         onCloseDrawer={hideNavigation}
         mobilePane={selection && mobileStage === scope ? "stage" : "chat"}
         maximized={!standalone && !!tabs.maximized && !!selection}
@@ -585,14 +582,21 @@ export function Shell(props: ShellProps) {
                       />
                     </div>
                   )}
-                  <StreamView {...props} />
+                  <TraceOpenContext.Provider value={(trace) => openStage({ kind: "trace", trace })}>
+                    <StreamView {...props} />
+                  </TraceOpenContext.Provider>
                   <div className="chat-toast-anchor">
                     <Toasts items={toastItems} />
                   </div>
                   <Composer {...props} />
                 </>
               ) : (
-                <StartStage {...props} />
+                <>
+                  <StartStage {...props} />
+                  <div className="chat-toast-anchor">
+                    <Toasts items={toastItems} />
+                  </div>
+                </>
               )}
             </>
           )
@@ -607,7 +611,7 @@ export function Shell(props: ShellProps) {
                   aria-label="Open navigation"
                   onClick={showNavigation}
                 >
-                  <WbIcon name="menu" />
+                  <ShellIcon name="menu" />
                 </button>
                 <button
                   className="shell-action"
@@ -617,11 +621,14 @@ export function Shell(props: ShellProps) {
                     revealChat();
                   }}
                 >
-                  <WbIcon name="back" size={14} /> Back
+                  <ShellIcon name="back" size={14} /> Back
                 </button>
                 <strong className="explorer-label">{pluginTitle}</strong>
               </header>
               <PluginWorkspace workspaceId={ws.id} state={pluginState} />
+              <div className="stage-toast-anchor">
+                <Toasts items={toastItems} />
+              </div>
             </section>
           ) : (
             selection && (
@@ -643,9 +650,7 @@ export function Shell(props: ShellProps) {
                   onOperation={setOperation}
                 />
                 <div className="stage-toast-anchor">
-                  <Toasts
-                    items={drawer || mobileStage === scope || tabs.maximized ? toastItems : []}
-                  />
+                  <Toasts items={mobileStage === scope || tabs.maximized ? toastItems : []} />
                 </div>
               </Stage>
             )

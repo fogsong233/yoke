@@ -1,12 +1,7 @@
 import { deviceLabel } from "../core/device-label";
 import { useTransient } from "../core/navigation";
-import { ThemeSprite } from "../ui/widgets";
-import { SheetHandle, useSheetDismiss } from "../ui/Sheet";
 import { useState, useRef, useEffect, type RefObject } from "react";
-import { EffortSelect, effortOf } from "./EffortSelect";
-import { ModelPicker, defaultModelId } from "./ModelPicker";
-import type { AgentPreset, ModelOption, HostInfo } from "../state/useServer";
-import { Avatar } from "./avatar";
+import type { HostInfo } from "../state/useServer";
 import { FolderActivity, type FolderSession } from "./FolderActivity";
 
 // Only dismiss on clicks that started on the backdrop itself (never after a
@@ -83,10 +78,11 @@ export function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () 
     focus.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       // A nested native dialog (e.g. the enlarged device screen) owns Tab and Escape.
-      if (e.target instanceof Element && e.target.closest("dialog[open]")) return;
+      if (e.defaultPrevented || (e.target instanceof Element && e.target.closest("dialog[open]")))
+        return;
       if (e.key === "Tab") {
-        const sheet = focus.current;
-        if (!sheet?.matches(".ui-sheet") || !sheet.contains(document.activeElement)) return;
+        const sheet = focus.current?.closest<HTMLElement>('[role="dialog"], .dialog');
+        if (!sheet?.contains(document.activeElement)) return;
         const controls = Array.from(
           sheet.querySelectorAll<HTMLElement>("a[href],button,input,select,textarea,[tabindex]"),
         ).filter(
@@ -115,179 +111,6 @@ export function useDialogKeys(focus: RefObject<HTMLElement | null>, onClose: () 
   }, [focus]);
 }
 
-export function AddAgentDialog({
-  expressive,
-  presets,
-  models,
-  accounts,
-  onRefreshModels,
-  refreshingModels = false,
-  onClose: close,
-  onAdd,
-}: {
-  expressive?: boolean;
-  presets: AgentPreset[];
-  models: ModelOption[];
-  accounts: string[];
-  onRefreshModels?: () => void;
-  refreshingModels?: boolean;
-  onClose: () => void;
-  onAdd: (
-    name: string,
-    model: string,
-    avatar: string,
-    color: string,
-    account?: string,
-    effort?: string,
-  ) => void;
-}) {
-  const [selectedPreset, setSelectedPreset] = useState(0);
-  const [model, setModel] = useState(() => defaultModelId(models));
-  const [modelOpen, setModelOpen] = useState(false);
-  // "" for the model's default; kept across models that have the level.
-  const [effort, setEffort] = useState("");
-  const chooseModel = (next: string) => {
-    setModel(next);
-    if (!effortOf(models, next).levels.includes(effort)) setEffort("");
-  };
-  const [customName, setCustomName] = useState("");
-  const [account, setAccount] = useState("");
-
-  const preset = presets[selectedPreset];
-  // Accounts are Claude logins; another backend's agent runs on its own.
-  const onAccount = models.find((m) => m.id === model)?.backend === "claude";
-  const finalName = customName || preset?.name || "Agent";
-  const nameRef = useRef<HTMLInputElement>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const onClose = useSheetDismiss(sheetRef, close, expressive ?? false);
-  useTransient(() => setModelOpen(false), modelOpen);
-  useDialogKeys(expressive ? sheetRef : nameRef, () =>
-    modelOpen ? setModelOpen(false) : onClose(),
-  );
-  const overlay = useOverlayDismiss(onClose, modelOpen);
-
-  const Preset = expressive ? "button" : "div";
-  const fields = (
-    <>
-      <div className="preset-grid">
-        {presets.map((p, i) => (
-          <Preset
-            aria-label={expressive ? p.name : undefined}
-            aria-pressed={expressive ? i === selectedPreset : undefined}
-            key={p.name}
-            className={`preset-item ${i === selectedPreset ? "selected" : ""}`}
-            onClick={() => {
-              setSelectedPreset(i);
-              setCustomName("");
-            }}
-          >
-            {expressive ? <ThemeSprite agent={p} size={36} /> : <Avatar {...p} size={36} />}
-            <span>{p.name}</span>
-          </Preset>
-        ))}
-      </div>
-      <label className="dialog-field">
-        <span>Name (or use preset)</span>
-        <input
-          ref={nameRef}
-          value={customName}
-          onChange={(e) => setCustomName(e.target.value)}
-          placeholder={preset?.name}
-        />
-      </label>
-      <div className="dialog-field">
-        <span>Model</span>
-        <ModelPicker
-          models={models}
-          value={model}
-          open={modelOpen}
-          onOpenChange={setModelOpen}
-          onChange={chooseModel}
-          onRefresh={onRefreshModels}
-          refreshing={refreshingModels}
-        />
-      </div>
-      {effortOf(models, model).levels.length > 0 && (
-        <label className="dialog-field">
-          <span>Effort</span>
-          <EffortSelect
-            {...effortOf(models, model)}
-            value={effort}
-            onChange={setEffort}
-            label="Reasoning effort"
-            fresh
-          />
-        </label>
-      )}
-      {accounts.length > 0 && onAccount && (
-        <label className="dialog-field">
-          <span>Account</span>
-          <select value={account} onChange={(e) => setAccount(e.target.value)}>
-            <option value="">local (default)</option>
-            {accounts.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-    </>
-  );
-  return (
-    <div className="dialog-overlay" {...overlay}>
-      <div
-        ref={sheetRef}
-        role={expressive ? "dialog" : undefined}
-        aria-modal={expressive || undefined}
-        aria-label={expressive ? "Add Agent" : undefined}
-        tabIndex={expressive ? -1 : undefined}
-        className={expressive ? "dialog ui-sheet ui-add-agent" : "dialog"}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {expressive ? (
-          <>
-            <SheetHandle title="Add Agent" close={onClose} />
-            <div className="ui-scroll">{fields}</div>
-          </>
-        ) : (
-          <>
-            <div className="dialog-title">Add Agent</div>
-            {fields}
-          </>
-        )}
-        <div className="dialog-actions">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => {
-              if (sheetRef.current?.inert) return;
-              onAdd(
-                finalName,
-                model,
-                preset?.avatar ?? "🤖",
-                preset?.color ?? "#888",
-                (onAccount && account) || undefined,
-                effort || undefined,
-              );
-              onClose();
-            }}
-          >
-            Add
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// A workspace is just a name plus a directory, a session of that folder's
-// project (the server brings the project and its lead the first time). The
-// path field completes directories live against the server (shell-style
-// tab completion).
 export function CreateWorkspaceDialog({
   hosts,
   onClose,

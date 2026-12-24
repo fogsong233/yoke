@@ -9,7 +9,7 @@ import {
   type Changes,
 } from "../panels/ChangesView";
 import { FileIcon } from "../panels/Icon";
-import { WbIcon } from "../themes/workbench/icons";
+import { ShellIcon } from "./icons";
 
 const key = "agent-team.explorer.changesView";
 
@@ -19,7 +19,7 @@ export function useChangesView() {
   );
   return {
     mode,
-    toggle() {
+    toggle: () => {
       const next = mode === "tree" ? "list" : "tree";
       writeSetting(key, next);
       setMode(next);
@@ -91,7 +91,7 @@ export function ChangesTree({
                 onClick={() => toggle(child.path)}
                 title={child.path}
               >
-                <WbIcon name={expanded ? "chevronDown" : "chevron"} size={12} />
+                <ShellIcon name={expanded ? "chevronDown" : "chevron"} size={12} />
                 <FileIcon name={child.name.split("/").at(-1)!} dir />
                 <span className="explorer-label">{child.name}</span>
               </button>
@@ -107,7 +107,7 @@ export function ChangesTree({
   return (
     <div role="group" aria-label={mode === "tree" ? "Changes tree" : "Changes list"}>
       <div className="explorer-git-summary">
-        <WbIcon name="branch" size={14} />
+        <ShellIcon name="branch" size={14} />
         <span
           className="explorer-label"
           title={changes.base ? `Against ${changes.base}` : undefined}

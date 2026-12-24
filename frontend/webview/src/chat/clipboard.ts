@@ -52,7 +52,8 @@ export function codeText(code: Element): string {
 }
 
 // Drawn with user-select: none; Chrome still puts them in a selection's range.
-const UNSELECTABLE = ".copy-btn, .step-header, .subagent-header";
+const UNSELECTABLE =
+  ".copy-btn, .code-block-head, .trajectory-head, .trajectory-row, .trajectory-node, .yoke-turn-actions";
 
 function codeAround(node: Node): Element | null {
   return (node instanceof Element ? node : node.parentElement)?.closest("pre, code") ?? null;

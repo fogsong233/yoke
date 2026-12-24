@@ -8,16 +8,16 @@ import "./live-viewport.css";
 
 const tiers: Record<SurfaceRouteTier, string> = {
   direct: "Direct",
-  relay: "TURN 省流",
+  relay: "TURN relay",
   server: "Snapshot",
 };
 
 const navigationLabels = {
-  back: "返回",
-  forward: "前进",
-  home: "主页",
-  recents: "最近应用",
-  reload: "刷新",
+  back: "Back",
+  forward: "Forward",
+  home: "Home",
+  recents: "Recent apps",
+  reload: "Reload",
 };
 
 type Navigation = Extract<SurfaceHumanInput, { type: "nav" }>["action"];
@@ -53,7 +53,11 @@ function Icon({ name }: { name: keyof typeof icons }) {
   );
 }
 
-const captureLabels = { idle: "按需共享", requesting: "等待手机授权", active: "共享中" };
+const captureLabels = {
+  idle: "On-demand sharing",
+  requesting: "Waiting for phone approval",
+  active: "Sharing",
+};
 
 export interface LiveViewportProps {
   surface: SurfaceInfo;
@@ -100,46 +104,48 @@ export function LiveViewport({
   const mode =
     live.mode === "human"
       ? leaseId
-        ? "人工接管中"
-        : "他人接管中"
+        ? "Manual control"
+        : "Controlled by another user"
       : live.mode === "ai"
-        ? "AI 控制中"
-        : "只读观看";
-  const network = live.tier ? tiers[live.tier] : live.offline ? "连接已断开" : "连接中";
+        ? "AI control"
+        : "View only";
+  const network = live.tier ? tiers[live.tier] : live.offline ? "Disconnected" : "Connecting";
   const controlAvailable = ready && canControl && !!live.tier && info.available;
   const placeholder = !info.available
-    ? "设备画面不可用"
+    ? "Screen unavailable"
     : live.offline
-      ? "等待设备重连"
+      ? "Waiting for the device to reconnect"
       : !live.tier
-        ? "正在连接设备…"
+        ? "Connecting to the device…"
         : info.projection === "requesting"
-          ? "请在手机上确认投屏。未看到弹窗时，请打开共享通知。"
+          ? "Approve screen sharing on the phone. You can also open the sharing notification."
           : info.projection === "idle"
-            ? "共享尚未开启。收起后重新查看可再次请求。"
+            ? "Close and reopen the preview to request sharing again."
             : android && !info.projection && live.tier === "server"
-              ? "请在手机上确认投屏。若未显示画面，请刷新快照。"
-              : "等待画面";
+              ? "Approve screen sharing on the phone. Refresh the snapshot to check for a frame."
+              : "Waiting for a frame";
   const status = live.pending
     ? {
-        takeover: android ? "等待手机确认接管" : "等待设备确认接管",
-        release: "正在结束接管",
+        takeover: android
+          ? "Waiting for phone approval to take control"
+          : "Waiting for device approval to take control",
+        release: "Releasing manual control",
         handoff:
           live.local && android
-            ? "等待手机确认本机 AI 控制"
+            ? "Waiting for approval for local AI control"
             : android
-              ? "等待手机确认 AI 控制"
-              : "正在交回控制权",
-        stop: "正在撤销控制权",
+              ? "Waiting for approval for AI control"
+              : "Returning control",
+        stop: "Revoking control",
       }[live.pending]
     : live.waitingForControlState
-      ? "正在确认控制状态"
+      ? "Checking control status"
       : leaseId &&
           ((live.media?.hasVideo && !live.media.ready) ||
             (!live.media?.hasVideo && live.frame?.coordinatesReady === false))
-        ? "等待当前布局确认"
+        ? "Waiting for layout confirmation"
         : leaseId && live.local && android
-          ? "交回 AI 仅授权本机任务。"
+          ? "Giving control to AI authorizes the local task only."
           : undefined;
   const navigation: Navigation[] =
     info.kind === "android" ? ["back", "home", "recents"] : ["back", "forward", "reload"];
@@ -178,8 +184,8 @@ export function LiveViewport({
               : mode}
           </span>
           {live.secondsLeft !== undefined && (
-            <span role="timer" aria-label="剩余租约">
-              {live.secondsLeft} 秒
+            <span role="timer" aria-label="Time remaining">
+              {live.secondsLeft}s
             </span>
           )}
           {info.available && (
@@ -188,7 +194,7 @@ export function LiveViewport({
             </span>
           )}
         </div>
-        <div className="live-viewport-tools" role="group" aria-label="视口操作">
+        <div className="live-viewport-tools" role="group" aria-label="Screen controls">
           {canControl &&
             (leaseId ? (
               <button
@@ -197,7 +203,9 @@ export function LiveViewport({
                 onClick={live.handBack}
                 disabled={!!live.pending}
               >
-                {canHandBackToAI(info, workspaceId, live.local) ? "交回 AI" : "结束接管"}
+                {canHandBackToAI(info, workspaceId, live.local)
+                  ? "Return to AI"
+                  : "Release control"}
               </button>
             ) : (
               <button
@@ -206,16 +214,16 @@ export function LiveViewport({
                 onClick={live.takeOver}
                 disabled={!controlAvailable || !live.takeoverAllowed}
               >
-                接管
+                Take control
               </button>
             ))}
           {hasAudio && (
             <button
               className="live-viewport-audio"
               type="button"
-              aria-label={muted ? "开启声音" : "静音"}
+              aria-label={muted ? "Unmute" : "Mute"}
               aria-pressed={!muted}
-              title={muted ? "开启声音" : "静音"}
+              title={muted ? "Unmute" : "Mute"}
               onClick={() => setMuted((current) => !current)}
             >
               <Icon name={muted ? "volumeOff" : "volumeOn"} />
@@ -225,21 +233,21 @@ export function LiveViewport({
             <button
               className="live-viewport-refresh"
               type="button"
-              aria-label="获取快照"
-              title="刷新快照"
+              aria-label="Get snapshot"
+              title="Refresh snapshot"
               disabled={!ready}
               onClick={live.requestSnapshot}
             >
               <Icon name="refresh" />
-              <span>刷新</span>
+              <span>Refresh</span>
             </button>
           )}
           {enlarged ? (
             <button
               className="live-viewport-zoom"
               type="button"
-              aria-label="退出放大"
-              title="退出放大"
+              aria-label="Exit zoom"
+              title="Exit zoom"
               onClick={restore}
             >
               <Icon name="restore" />
@@ -247,9 +255,9 @@ export function LiveViewport({
           ) : (
             <button
               type="button"
-              aria-label="放大"
+              aria-label="Zoom"
               className="live-viewport-zoom"
-              title="放大"
+              title="Zoom"
               aria-haspopup="dialog"
               ref={zoomButton}
               onClick={() => setZoom(true)}
@@ -261,13 +269,13 @@ export function LiveViewport({
             <button
               type="button"
               className="live-viewport-stop"
-              aria-label="急停撤权"
-              title="立即撤销控制权"
+              aria-label="Revoke control now"
+              title="Revoke control now"
               onClick={live.stop}
               disabled={!live.connected || !info.available}
             >
               <Icon name="stop" />
-              急停
+              Stop
             </button>
           )}
         </div>
@@ -302,7 +310,7 @@ export function LiveViewport({
       )}
       {leaseId && (
         <div className="live-viewport-inputs">
-          <div className="live-viewport-tools" role="group" aria-label="远程导航">
+          <div className="live-viewport-tools" role="group" aria-label="Remote navigation">
             {navigation.map((action) => (
               <button
                 type="button"
@@ -322,14 +330,14 @@ export function LiveViewport({
           >
             <input
               type="text"
-              aria-label="远程文字"
-              placeholder="输入远程文字"
+              aria-label="Remote text"
+              placeholder="Type on the device"
               maxLength={16_384}
               value={text}
               onChange={(event) => setDraft({ leaseId, text: event.target.value })}
             />
             <button type="submit" disabled={!text}>
-              发送
+              Send
             </button>
           </form>
         </div>
@@ -350,7 +358,7 @@ export function LiveViewport({
           aria-controls={id}
           onClick={() => setOpen(!open)}
         >
-          {open ? "收起预览" : android ? "查看屏幕" : "打开预览"}
+          {open ? "Close preview" : android ? "View screen" : "Open preview"}
           <Icon name={open ? "up" : "down"} />
         </button>
       </header>

@@ -355,7 +355,7 @@ private fun AnnotatedString.Builder.appendInlines(
 }
 
 /**
- * Exact Web Bloom `.code-block` (`styles.css:727-761`):
+ * Code blocks in Android Markdown.
  * - `20dp` radius (`14dp` inside tool calls), `--soft` background, zero border
  * - Exact Bloom light (`#873b92/#194da8/#00695b/#9e3f17/#626679` + `--ink`) & `github-dark` palettes
  * - Floating top-right `--pane` `Copy`/`Copied` pill (`16dp` radius) + long-press hold-copy with 0.98f bounce
@@ -588,7 +588,7 @@ private fun BlockQuoteCard(
 }
 
 /**
- * Exact Bloom Circular Task Checkbox (`styles.css:1061-1081`):
+ * Circular Markdown task checkbox.
  * Unchecked = 2dp `--mute` ring; Checked = solid `--accent` circle with `--on` checkmark.
  */
 @Composable

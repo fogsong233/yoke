@@ -4,7 +4,6 @@ import { AGENT_PRESETS } from "agent-team-wire/presets";
 import { resolveAgentIdentity } from "../src/core/agent-identity";
 import type { AgentInfo } from "../src/state/useServer";
 import { AgentAvatar, AgentGlyph, Avatar } from "../src/workspace/avatar";
-import { render as renderExpressive } from "./renderExpressive";
 
 const legacyAgent: AgentInfo = {
   id: "agent",
@@ -57,7 +56,7 @@ it.each(["avatars/Kisara.jpg", "./avatars/Isla.jpg", "/avatars/Alice.jpg?v=1"])(
   },
 );
 
-it("keeps custom images in Avatar and lets Workbench render the same agent as a badge", () => {
+it("keeps custom images in Avatar and renders the same agent as a badge", () => {
   const agent = { ...legacyAgent, avatar: "https://example.test/avatars/Alice.jpg" };
   const { container, getByRole, getByTitle, rerender } = render(<Avatar {...agent} />);
   expect(getByRole("img", { name: agent.name }).getAttribute("src")).toBe(agent.avatar);
@@ -65,13 +64,4 @@ it("keeps custom images in Avatar and lets Workbench render the same agent as a 
   rerender(<AgentGlyph agent={agent} size={14} />);
   expect(getByTitle(agent.name).querySelector("svg")?.getAttribute("height")).toBe("14");
   expect(container.querySelector("img")).toBeNull();
-});
-
-it("passes legacy agents through to Bloom's animated sprite in expressive mode", () => {
-  const { getByRole, rerender } = renderExpressive(<AgentAvatar agent={legacyAgent} expressive />);
-  expect(getByRole("img", { name: "Alice · Idle" }).getAttribute("data-form")).toBe("Alice");
-  rerender(<AgentAvatar agent={{ ...legacyAgent, busy: true, activity: "Read" }} expressive />);
-  expect(
-    getByRole("img", { name: "Alice · Reading" }).querySelector("svg.sprite-loop"),
-  ).not.toBeNull();
 });

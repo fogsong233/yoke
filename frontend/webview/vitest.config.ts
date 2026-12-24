@@ -12,8 +12,7 @@ export default defineConfig({
     // Otherwise every stylesheet reads as empty, even with ?raw.
     css: {
       include: [
-        /styles\.css/,
-        /(?:bloom|ui|workbench)\/(?:[\w-]+\/)*[\w-]+\.css/,
+        /(?:shell|ui|workspace|plugin|panels|surface)\/(?:[\w-]+\/)*[\w-]+\.css/,
         /sarasa-mono-sc\/[\w-]+\/result\.css/,
       ],
     },

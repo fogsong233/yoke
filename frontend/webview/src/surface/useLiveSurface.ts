@@ -143,7 +143,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     markInFlight();
     if (!watch.snapshot()) {
       clearInFlight();
-      if (manual) update({ snapshotError: "快照请求发送失败。" });
+      if (manual) update({ snapshotError: "Could not request a snapshot." });
       if (canPoll()) schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
     }
   }
@@ -175,7 +175,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
       case "error":
         if (event.operation === "surface_snapshot") {
           clearInFlight();
-          update({ snapshotError: "未能获取快照，请刷新后重试。" });
+          update({ snapshotError: "Could not get a snapshot. Refresh and try again." });
           schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
         }
         break;
@@ -339,7 +339,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         }
       }
       if (input.type === "text" && input.text.length > 16_384) {
-        update({ error: "远程文字最多可发送 16384 个字符。" });
+        update({ error: "Remote text is limited to 16,384 characters." });
         return false;
       }
       const epoch = positional

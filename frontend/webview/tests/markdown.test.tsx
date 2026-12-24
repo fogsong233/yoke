@@ -20,12 +20,6 @@ import {
   markdownBlocks,
   loadMath,
 } from "../src/chat/markdown";
-import { MessageItem } from "../src/chat/messages";
-import type { AgentInfo, Message } from "../src/state/useServer";
-
-const agents: AgentInfo[] = [
-  { id: "a1", name: "Alice", model: "m", avatar: "🤖", color: "#888", isDefault: true },
-];
 
 describe("links in agent markdown", () => {
   it("opens web links in a new tab and never navigates the app itself", () => {
@@ -120,18 +114,10 @@ describe("streaming markdown blocks", () => {
   });
 
   it("re-parses only the last block of a growing reply", () => {
-    const msg = (content: string): Message => ({
-      id: "m1",
-      kind: "agent",
-      agentId: "a1",
-      content,
-      timestamp: 0,
-      status: "streaming",
-    });
     const head = "First paragraph.\n\n```ts\nconst a = 1;\n```\n\nSecond ";
-    const { rerender } = render(<MessageItem msg={msg(head)} agents={agents} />);
+    const { rerender } = render(<StreamingMdBlock>{head}</StreamingMdBlock>);
     parsed.texts.length = 0;
-    rerender(<MessageItem msg={msg(head + "paragraph")} agents={agents} />);
+    rerender(<StreamingMdBlock>{head + "paragraph"}</StreamingMdBlock>);
     expect(parsed.texts).toEqual(["Second paragraph"]);
   });
 });
@@ -377,9 +363,9 @@ describe("html in agent markdown", () => {
     expect(container.querySelector("details ul li")!.textContent).toBe("x");
   });
 
-  it("puts no stray attribute on a table or a code block", () => {
+  it("makes code keyboard-scrollable and leaves plain tables without attributes", () => {
     const { container } = render(<MdBlock>{"| a |\n|---|\n| b |\n\n```\nx\n```"}</MdBlock>);
     expect(container.querySelector("table")!.getAttributeNames()).toEqual([]);
-    expect(container.querySelector("pre")!.getAttributeNames()).toEqual([]);
+    expect(container.querySelector("pre")!.getAttributeNames()).toEqual(["tabindex"]);
   });
 });

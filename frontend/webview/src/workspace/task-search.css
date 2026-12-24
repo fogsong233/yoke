@@ -1,5 +1,5 @@
 .task-search-note {
-  font-size: calc(var(--font-size) * 12 / 13);
+  font-size: var(--fs-meta);
   color: var(--text-muted);
   line-height: 1.5;
   margin: 4px 0;

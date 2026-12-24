@@ -422,7 +422,7 @@ internal fun ChatScreen(
                 .onSizeChanged { stageWidthPx = it.width.toFloat().coerceAtLeast(1f) },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Exact Web Bloom Two-Row Header:
+                // Android Bloom two-row header.
                 // Row 1: `menu` + title + `.header-rail` (`view_kanban` Board, `folder_open` Files, `changes` Changes)
                 // Row 2: `.agents-chip` + (`conversation-device` OR `GitBar`) + `Upgrade` + `Archive`
                 BloomChatHeader(
@@ -499,7 +499,7 @@ internal fun ChatScreen(
                     }
                 }
 
-                // Archived workspace banner (`WorkspaceUI.tsx:1196`)
+                // Archived workspace banner.
                 if (!fullPage && workspace?.isArchived == true) {
                     Surface(
                         shape = BloomShape(16.dp),
@@ -1001,7 +1001,7 @@ internal fun ChatScreen(
 }
 
 /**
- * Exact Web Bloom Header (`WorkspaceUI.tsx:1094-1174`):
+ * Android Bloom conversation header.
  * Row 1 (`.panel-header-top`): `menu` + title (`name · project`) + `.header-rail` (`view_kanban`, `folder_open`, `changes`)
  * Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` OR `GitBar`) + `Upgrade` + `Archive`
  */

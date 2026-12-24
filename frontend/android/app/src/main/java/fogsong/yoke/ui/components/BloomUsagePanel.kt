@@ -129,7 +129,7 @@ internal fun quotaColor(pct: Int, bloom: BloomColors): Color = when {
 }
 
 /**
- * Exact Web Bloom ring-unrolling-into-bar animation from `SystemStatusPanel.tsx#usagePath`:
+ * The usage ring straightens into a bar.
  * At `unroll = 0f`, renders a compact circular progress ring; as `unroll -> 1f`,
  * unrolls BOTH halves of the circle smoothly outwards into a full-width horizontal bar!
  */
@@ -198,7 +198,7 @@ internal fun BloomUnrollingUsageGauge(
 }
 
 /**
- * Exact Web Bloom Drawer `SystemStatusPanel` (`drawer-usage`):
+ * Usage in the Android drawer.
  * - Collapsed: compact horizontal row of live rings (CPU, Mem, Peak Quota) + expand chevron
  * - Expanded: rings smoothly UNROLL outwards into full-width bars (`BloomUnrollingUsageGauge`),
  *   showing Mem GB/GB, Peak Quota + reset time, ALL remaining Quota bars, and Account switcher!

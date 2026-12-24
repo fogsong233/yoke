@@ -56,7 +56,7 @@ private val RUN_PATTERN = Regex("^(run|exec|bash|shell)", RegexOption.IGNORE_CAS
 private val MCP_PREFIX = Regex("^mcp__.+?__")
 
 /**
- * Exact classifier matching `frontend/webview/src/themes/bloom/Activity.tsx#activity`.
+ * Classifies the agent activity shown by Android Bloom.
  */
 internal fun classifyActivityPhase(agent: AgentInfo?, message: ChatMessage? = null): BloomPhase {
     if (agent?.state == RunState.WAITING) return BloomPhase.WAITING
@@ -230,7 +230,7 @@ internal fun BloomActivityGlyph(
 private fun absSin(t: Float): Float = kotlin.math.abs(sin(t * PI).toFloat())
 
 /**
- * Exact Bloom ModelMeter from `frontend/webview/src/themes/bloom/ModelMeter.tsx`:
+ * Model meter inputs and states.
  * model label + inline percentage pill whose background fills horizontally with context window ratio.
  */
 @Composable

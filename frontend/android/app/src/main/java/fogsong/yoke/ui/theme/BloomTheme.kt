@@ -42,14 +42,14 @@ import fogsong.yoke.data.auth.AppearancePrefs
 import fogsong.yoke.data.auth.BloomTone
 import fogsong.yoke.data.auth.ThemeMode
 
-// Exact Bloom motion curves from frontend/webview/src/themes/bloom/styles.css & drawer.css
+// Android Bloom motion curves.
 internal val BloomUnrollEase = CubicBezierEasing(.22f, .72f, .18f, 1f)
 internal val BloomEase = CubicBezierEasing(0.19f, 0.86f, 0.24f, 1.18f)
 internal val BloomDrawerEase = CubicBezierEasing(0.23f, 0.58f, 0.24f, 1.065f)
 internal val BloomSnappyEase = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
 
 /**
- * Exact 16-token Bloom semantic palette from frontend/webview/src/themes/bloom/palettes.css.
+ * The Android Bloom semantic palette uses 16 tokens.
  */
 @Immutable
 internal data class BloomColors(

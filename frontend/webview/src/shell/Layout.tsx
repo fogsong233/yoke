@@ -1,4 +1,5 @@
-import { useRef, type CSSProperties, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { keepTabWithin } from "../ui/overlays";
 import { ratioLimits, sidebarLimits, usePaneSizes, type StageSide } from "./layoutState";
 
 function ResizeHandle({
@@ -74,6 +75,7 @@ export function Layout({
   stage,
   stageSide,
   drawer,
+  drawerButton,
   onCloseDrawer,
   mobilePane,
   maximized,
@@ -84,12 +86,37 @@ export function Layout({
   stage?: ReactNode;
   stageSide: StageSide;
   drawer: boolean;
+  drawerButton: RefObject<HTMLElement | null>;
   onCloseDrawer: () => void;
   mobilePane: "chat" | "stage";
   maximized: boolean;
 }) {
   const { sidebar, ratio } = usePaneSizes();
   const panes = useRef<HTMLElement>(null);
+  const navigation = useRef<HTMLDivElement>(null);
+  const wasOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (drawer) {
+      const nav = navigation.current;
+      (nav?.querySelector<HTMLElement>('[aria-pressed="true"]') ?? nav)?.focus({
+        preventScroll: true,
+      });
+    } else if (wasOpen.current) {
+      const opener = drawerButton.current;
+      drawerButton.current = null;
+      if (opener?.isConnected && opener.getClientRects().length)
+        opener.focus({ preventScroll: true });
+      else
+        Array.from(
+          panes.current?.querySelectorAll<HTMLElement>(
+            '[aria-label="Open navigation"], .stage-back',
+          ) ?? [],
+        )
+          .find((element) => element.getClientRects().length)
+          ?.focus({ preventScroll: true });
+    }
+    wasOpen.current = drawer;
+  }, [drawer, drawerButton]);
   const split = !!chat && !!stage && !maximized;
   const style = {
     "--explorer-width": sidebar.value + "px",
@@ -104,7 +131,15 @@ export function Layout({
         aria-label="Close navigation"
         tabIndex={-1}
       />
-      <div className="shell-navigation">
+      <div
+        className="shell-navigation"
+        ref={navigation}
+        role={drawer ? "dialog" : undefined}
+        aria-label={drawer ? "Navigation" : undefined}
+        aria-modal={drawer || undefined}
+        tabIndex={drawer ? -1 : undefined}
+        onKeyDown={drawer ? keepTabWithin : undefined}
+      >
         {rail}
         {explorer}
       </div>
@@ -121,6 +156,7 @@ export function Layout({
       <main
         className="shell-panes"
         ref={panes}
+        inert={drawer}
         data-side={stageSide}
         data-mobile-pane={chat ? mobilePane : "stage"}
         data-split={split}

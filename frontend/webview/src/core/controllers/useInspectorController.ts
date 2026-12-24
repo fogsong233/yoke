@@ -1,18 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileTarget, type FileRef } from "../../chat/fileRef";
-import { fileRoots, primaryObjectiveId, scopeSessions } from "../../panels/scope";
-import type { SessionInfo } from "../../project/BoardPage";
-import type { IssueModules } from "../../state/useServer";
+import { fileRoots, scopeSessions } from "../../panels/scope";
+import type { SessionInfo } from "../../shell/BoardStage";
 import { isAgentActive } from "../../workspace/agents";
-import { useFlag, type Route } from "../navigation";
-import { readSetting, writeSetting } from "../settings";
+import { useFlag } from "../navigation";
 import type { WorkspaceContext } from "./useWorkspaceControllers";
 
 export type InspectorController = ReturnType<typeof useInspectorController>;
-type Panel = NonNullable<Route["panel"]>;
-const WORKSPACE_ROOT: FileRef = { path: "." };
-const NO_ISSUES: IssueModules = [];
-
 export function useInspectorController({
   server,
   nav,
@@ -22,12 +16,9 @@ export function useInspectorController({
   notify,
 }: WorkspaceContext) {
   const { workspaces, projects, taskSearch, cancelTaskSearch, grantTaskSearch } = server;
-  const fileTargets = useRef(new Map<string, Route["file"]>());
   const workspacesRef = useRef(workspaces);
   workspacesRef.current = workspaces;
-  const fileForWorkspace = useCallback((id: string) => fileTargets.current.get(id), []);
   const openPanel = nav.route.panel;
-  const panelMax = !!nav.route.maximized;
   const closePanel = useCallback(
     () => nav.patch({ panel: undefined, file: undefined, maximized: undefined }, "close"),
     [nav],
@@ -35,46 +26,6 @@ export function useInspectorController({
   useEffect(() => {
     if (activeWs?.task && openPanel) closePanel();
   }, [activeWs?.task, openPanel, closePanel]);
-  const selectPanel = useCallback(
-    (panel: Panel) => {
-      if (nav.route.panel === panel) {
-        if (nav.route.devices) nav.patch({ devices: undefined }, "close");
-        return;
-      }
-      nav.patch({
-        devices: undefined,
-        panel,
-        file: panel === "files" ? fileForWorkspace(nav.route.workspace ?? "") : undefined,
-        maximized: undefined,
-      });
-    },
-    [nav, fileForWorkspace],
-  );
-  const togglePanel = useCallback(
-    (panel: Panel) =>
-      nav.route.panel === panel && !nav.route.devices ? closePanel() : selectPanel(panel),
-    [nav, closePanel, selectPanel],
-  );
-  const toggleMax = useCallback(
-    () =>
-      nav.patch(
-        { maximized: nav.route.maximized ? undefined : true },
-        nav.route.maximized ? "close" : "push",
-      ),
-    [nav],
-  );
-  const [panelPinned, setPanelPinned] = useState(() => readSetting("panelDock") !== "0");
-  const togglePin = useCallback(() => {
-    writeSetting("panelDock", panelPinned ? "0" : "1");
-    setPanelPinned(!panelPinned);
-  }, [panelPinned]);
-  const [filesWidth, setWidth] = useState(() => Number(readSetting("filesPanelWidth")) || null);
-  const setFilesWidth = useCallback((width: number | null) => {
-    setWidth(width);
-    writeSetting("filesPanelWidth", width === null ? null : String(width));
-  }, []);
-
-  const fileSeq = useRef(0);
   const showFile = useCallback(
     (wsId: string, ref: FileRef, session = nav.route.workspace) => {
       if (!session || nav.route.workspace !== session) return;
@@ -82,29 +33,12 @@ export function useInspectorController({
         notify("The file browser needs a directory workspace.");
         return;
       }
-      fileSeq.current++;
       const file = { ...ref, owner: wsId };
-      fileTargets.current.set(session, file);
       nav.patch({ devices: undefined, panel: "files", file });
     },
     [nav, notify],
   );
   const fileScope = nav.route.workspace ?? "";
-  const targetFile = nav.route.file;
-  const files = activeWs && {
-    wsId: targetFile?.owner ?? activeWs.id,
-    ref: targetFile ?? WORKSPACE_ROOT,
-    seq: fileSeq.current + ":" + nav.revision,
-  };
-  const keepFile = useCallback(
-    (ref: FileRef, wsId: string) => {
-      const file = { ...ref, owner: wsId };
-      fileTargets.current.set(fileScope, file);
-      nav.patch({ file });
-    },
-    [fileScope, nav],
-  );
-  const fileOwner = workspaces.find((w) => w.id === files?.wsId);
   const scope = useMemo(
     () => scopeSessions(activeWs, workspaces, activeProject),
     [activeWs, workspaces, activeProject],
@@ -140,12 +74,6 @@ export function useInspectorController({
     if (server.initialized && boardProjectId && !boardProject && nav.route.board === boardProjectId)
       nav.patch({ board: undefined }, "replace");
   }, [server.initialized, boardProjectId, boardProject, nav]);
-  const openBoard = useCallback(
-    (id = activeProject?.id) => {
-      if (id) nav.patch({ agents: undefined, board: id });
-    },
-    [nav, activeProject?.id],
-  );
   const closeBoard = useCallback(() => nav.patch({ board: undefined }, "close"), [nav]);
   const sessionsKey = workspaces
     .map((w) => {
@@ -167,21 +95,10 @@ export function useInspectorController({
       ),
     [sessionsKey],
   );
-  const boardIssues = (boardProjectId && server.issues[boardProjectId]) || NO_ISSUES;
-  const boardObjective =
-    activeWs && boardProject && activeWs.projectLink?.projectId === boardProject.id
-      ? primaryObjectiveId(activeWs.id, boardProject.objectives)
-      : null;
   const boardLead =
     boardProject?.leadWorkspaceId && workspaces.some((w) => w.id === boardProject.leadWorkspaceId)
       ? boardProject.leadWorkspaceId
       : undefined;
-  const boardAllowEditor =
-    !!boardProject &&
-    !boardProject.taskProject &&
-    (!server.managedCenter ||
-      server.hosts.some((host) => host.id === boardProject.hostId && host.connected));
-
   const setDevices = useFlag(nav, "devices");
   const openDeviceConversation = useCallback(
     (startHost: string, worker: boolean) =>
@@ -245,24 +162,8 @@ export function useInspectorController({
   );
 
   return {
-    openPanel,
-    selectPanel,
-    togglePanel,
-    closePanel,
-    panelMax,
-    toggleMax,
-    panelPinned,
-    togglePin,
-    filesWidth,
-    setFilesWidth,
-    files,
-    fileOwner,
-    showFile,
     fileOpener,
-    fileForWorkspace,
-    keepFile,
     roots,
-    scope,
     tasks: {
       open: nav.route.agents !== undefined,
       agentId: nav.route.agents || null,
@@ -272,16 +173,10 @@ export function useInspectorController({
       close: closeTasks,
       actions: taskActions,
     },
-    boardProjectId,
     boardProject,
     boardSessions,
-    boardIssues,
-    boardObjective,
     boardLead,
-    boardAllowEditor,
-    openBoard,
     closeBoard,
-    devicesOpen: !!nav.route.devices,
     setDevices,
     openDeviceConversation,
     searchable,

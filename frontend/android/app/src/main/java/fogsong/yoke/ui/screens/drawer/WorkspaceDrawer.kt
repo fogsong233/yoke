@@ -97,7 +97,7 @@ import fogsong.yoke.ui.theme.bloomSplicedShape
 import kotlinx.coroutines.delay
 
 /**
- * Exact Web Bloom Drawer (`Sidebar.tsx` + `DrawerGroup.tsx` + `drawer.css`):
+ * Workspaces in the Android drawer.
  * - Yoke mark and name, quick appearance, devices, settings and close
  * - Live inline Search bar (`BasicTextField`) + `46dp` `17dp`-radius `--accent` `+` Start button
  * - Live search results right inside the drawer (tap jumps straight to workspace + messageId!)

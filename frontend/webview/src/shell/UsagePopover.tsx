@@ -1,5 +1,5 @@
 import { formatBytes, formatResetTime } from "../format";
-import { WbIcon } from "../themes/workbench/icons";
+import { ShellIcon } from "./icons";
 import { Popover } from "../ui/overlays";
 import type { ShellProps } from "./types";
 
@@ -26,7 +26,7 @@ export function UsagePopover({
           {session.deviceName}
         </span>
         <button type="button" className="shell-icon" aria-label="Close usage" onClick={onClose}>
-          <WbIcon name="close" size={14} />
+          <ShellIcon name="close" size={14} />
         </button>
       </header>
       {metrics && (

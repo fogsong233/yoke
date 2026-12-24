@@ -1,19 +1,8 @@
 import { NavigationContext, useTransient } from "../../core/navigation";
 import { Surface } from "../Surface";
-import {
-  memo,
-  useContext,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { memo, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Message, Workspace } from "../../state/useServer";
-import type { SentPull } from "./pull";
-import { ThemeIcon } from "../widgets";
-import { FloatingButton } from "../FloatingButton";
-import { reduced } from "./landing";
+import { ShellIcon } from "../../shell/icons";
 
 const clock = new Intl.DateTimeFormat("en", {
   month: "short",
@@ -84,122 +73,10 @@ const SentCard = memo(function SentCard({
   );
 });
 
-function visibleCards(list: HTMLElement) {
-  const box = list.getBoundingClientRect();
-  const positions = new Map<string, DOMRect>();
-  for (const row of list.querySelectorAll<HTMLElement>(".sent-card")) {
-    const rect = row.getBoundingClientRect();
-    if (rect.top >= box.bottom) break;
-    if (rect.bottom > box.top) positions.set(row.dataset.sentId!, rect);
-  }
-  return positions;
-}
-
-function drawCards(
-  list: HTMLElement,
-  transcript: HTMLElement,
-  previous?: Map<string, DOMRect>,
-  scrollTop = 0,
-  pull?: SentPull,
-) {
-  const box = list.getBoundingClientRect();
-  const view = transcript.getBoundingClientRect();
-  const cards = Array.from(list.querySelectorAll<HTMLElement>(".sent-card"));
-  const origin = (card: HTMLElement) => {
-    const message = document.getElementById(`msg-${card.dataset.sentId!}`);
-    return (message?.querySelector(".message-body") ?? message)?.getBoundingClientRect();
-  };
-  if (previous) {
-    for (const card of cards) for (const effect of card.getAnimations?.() ?? []) effect.cancel();
-    list.scrollTop = scrollTop;
-  } else {
-    list.style.removeProperty("--sent-before");
-    list.style.removeProperty("--sent-after");
-    const y = pull?.y ?? (view.top + view.bottom) / 2;
-    let best = Infinity;
-    let anchor: { start: DOMRect; target: DOMRect } | undefined;
-    for (const card of cards) {
-      if (pull?.anchor && card.dataset.sentId !== pull.anchor) continue;
-      const start = origin(card);
-      if (!start) continue;
-      const distance = Math.max(0, start.top - y, y - start.bottom);
-      if (distance > best) break;
-      best = distance;
-      anchor = { start, target: card.getBoundingClientRect() };
-    }
-    if (anchor) {
-      const { start, target } = anchor;
-      const pinned = start.bottom > view.top && start.top < view.bottom;
-      const position = Math.max(box.top + 4, Math.min(start.top, box.bottom - target.height - 8));
-      const offset = list.scrollTop + target.top - position;
-      if (pull && pinned) {
-        // Let even the first or last card land beside the finger without clipping it.
-        if (offset < 0) list.style.setProperty("--sent-before", -offset + "px");
-        if (offset > 0) {
-          const extra = offset - (list.scrollHeight - list.clientHeight);
-          if (extra > 0) list.style.setProperty("--sent-after", extra + "px");
-        }
-      }
-      list.scrollTop = Math.max(0, offset);
-    }
-  }
-  if (reduced()) return;
-  let stagger = 0;
-  for (const card of cards) {
-    const rect = card.getBoundingClientRect();
-    const start = previous ? previous.get(card.dataset.sentId!) : origin(card);
-    const pinned =
-      start !== undefined &&
-      (previous !== undefined || (start.bottom > view.top && start.top < view.bottom));
-    if (!pinned && (rect.bottom < box.top || rect.top > box.bottom)) continue;
-    const x = pinned
-      ? start.left - rect.left
-      : previous
-        ? -18
-        : pull?.anchor
-          ? 0
-          : -box.width * 0.62;
-    const y = pinned
-      ? start.top - rect.top
-      : previous
-        ? 15
-        : start && start.bottom <= view.top
-          ? box.top - rect.bottom - 18
-          : box.bottom - rect.top + 18;
-    const sx = pinned && rect.width ? start.width / rect.width : 0.86;
-    const sy = pinned && rect.height ? Math.min(1.6, start.height / rect.height) : 0.88;
-    const opening = !previous && pinned && pull;
-    if (opening && opening.phase < 1)
-      card.querySelector(".sent-you")?.animate?.([{ opacity: 1 - opening.phase }, { opacity: 0 }], {
-        duration: 190,
-        easing: "ease-out",
-      });
-    card.animate?.(
-      [
-        {
-          transform: `translate(${x}px,${y}px) scale(${sx},${sy})`,
-          opacity: pinned ? 1 : 0,
-          borderBottomRightRadius: opening ? 7 + 17 * opening.phase + "px" : "24px",
-        },
-        { transform: "translate(2px,-1px) scale(1.008,1.015)", opacity: 1, offset: 0.76 },
-        { transform: "none", opacity: 1 },
-      ],
-      {
-        duration: previous ? 280 : 480,
-        delay: pinned ? 0 : Math.min(stagger++ * 22, 100),
-        easing: "cubic-bezier(.18,.74,.25,1)",
-        fill: "backwards",
-      },
-    );
-  }
-}
-
 export function SentMessages({
   workspace,
   messages = workspace.messages,
   memberName,
-  transcript,
-  pull,
   connected,
   onEarlier,
   onClose,
@@ -209,8 +86,6 @@ export function SentMessages({
   workspace: Workspace;
   messages?: Message[];
   memberName?: string;
-  transcript: RefObject<HTMLElement | null>;
-  pull?: SentPull;
   connected: boolean;
   onEarlier: () => void;
   onClose: () => void;
@@ -227,7 +102,6 @@ export function SentMessages({
   const back = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const beforeSearch = useRef(0);
-  const positions = useRef<Map<string, DOMRect> | undefined>(undefined);
   const first = workspace.messages[0];
   const cursor = first?.timestamp;
   const previousTop = useRef(0);
@@ -263,7 +137,6 @@ export function SentMessages({
   const change = (value: string) => {
     if (list.current && value.trim().toLowerCase() !== query) {
       if (!query) beforeSearch.current = list.current.scrollTop;
-      positions.current = visibleCards(list.current);
     }
     if (key) nav?.filters.set(key, value);
     setFilter(value);
@@ -281,17 +154,9 @@ export function SentMessages({
     if (searching) input.current?.focus({ preventScroll: true });
   }, [searching]);
   useLayoutEffect(() => {
-    if (list.current && transcript.current)
-      drawCards(
-        list.current,
-        transcript.current,
-        positions.current,
-        query ? 0 : beforeSearch.current,
-        pull,
-      );
+    if (list.current) list.current.scrollTop = query ? 0 : beforeSearch.current;
     previousTop.current = list.current?.scrollTop ?? 0;
-    positions.current = undefined;
-  }, [transcript, query, pull]);
+  }, [query]);
   const fill = useRef(true);
   useLayoutEffect(() => {
     const box = list.current;
@@ -309,11 +174,6 @@ export function SentMessages({
       if (saved.query !== query) return;
       if (count > saved.count) {
         if (saved.anchor?.isConnected) {
-          if (!query) {
-            const gap = parseFloat(box.style.getPropertyValue("--sent-before")) || 0;
-            const remaining = Math.max(0, gap - (saved.anchor.offsetTop - saved.top));
-            box.style.setProperty("--sent-before", remaining + "px");
-          }
           box.scrollTop += saved.anchor.offsetTop - saved.top;
         }
         previousTop.current = box.scrollTop;
@@ -348,7 +208,7 @@ export function SentMessages({
           aria-label="Back to conversation"
           onClick={onClose}
         >
-          <ThemeIcon name="expand_more" />
+          <ShellIcon name="chevronDown" />
         </button>
         <div>
           <h2>My messages</h2>
@@ -414,9 +274,9 @@ export function SentMessages({
       </div>
       <div className="sent-search" data-open={searching}>
         {stopActions && <div className="ui-interrupts">{stopActions}</div>}
-        <FloatingButton
-          icon="search"
-          className="sent-find"
+        <button
+          type="button"
+          className="sent-find shell-icon"
           data-filtered={!!query}
           title={query ? "Filtered by “" + filter.trim() + "”" : undefined}
           aria-label="Search my messages"
@@ -424,7 +284,9 @@ export function SentMessages({
           disabled={searching}
           aria-hidden={searching}
           onClick={() => setSearching(true)}
-        />
+        >
+          <ShellIcon name="search" />
+        </button>
         <Surface
           className="sent-field"
           inert={!searching}
@@ -432,7 +294,7 @@ export function SentMessages({
             if (!e.currentTarget.contains(e.relatedTarget)) setSearching(false);
           }}
         >
-          <ThemeIcon name="search" />
+          <ShellIcon name="search" />
           <input
             ref={input}
             type="text"
@@ -448,7 +310,7 @@ export function SentMessages({
             onPointerDown={(e) => e.preventDefault()}
             onClick={dismissSearch}
           >
-            <ThemeIcon name="close" />
+            <ShellIcon name="close" />
           </button>
         </Surface>
       </div>

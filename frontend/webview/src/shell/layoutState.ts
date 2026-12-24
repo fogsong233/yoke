@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { readSetting, writeSetting } from "../core/settings";
 
 export type StageSide = "left" | "right";
@@ -7,6 +7,19 @@ const sideKey = "agent-team.stage.side";
 const defaultSideKey = "agent-team.stage.defaultSide";
 const sidebarKey = "agent-team.explorer.width";
 const ratioKey = "agent-team.stage.chatRatio";
+
+function subscribeToNarrowScreen(listener: () => void) {
+  const query = window.matchMedia?.(narrowScreen);
+  query?.addEventListener?.("change", listener);
+  return () => query?.removeEventListener?.("change", listener);
+}
+
+export function useNarrowScreen() {
+  return useSyncExternalStore(
+    subscribeToNarrowScreen,
+    () => window.matchMedia?.(narrowScreen).matches ?? false,
+  );
+}
 
 export function readDefaultSide(): StageSide {
   return readSetting(defaultSideKey) === "left" ? "left" : "right";
@@ -74,7 +87,7 @@ function useSize(key: string, limits: Limits) {
   const [preview, setPreview] = useState<number>();
   return {
     value: preview ?? value,
-    change(next: number | undefined, commit = false) {
+    change: (next: number | undefined, commit = false) => {
       if (commit && next !== undefined) {
         const size = limitSize(next, limits);
         setValue(size);

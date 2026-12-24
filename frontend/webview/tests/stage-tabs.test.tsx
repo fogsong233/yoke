@@ -17,7 +17,7 @@ function Harness({ scope = "a" }: { scope?: string }) {
           tabs={tabs}
           scope={scope}
           onBack={() => {}}
-          onClose={tabs.close}
+          onClose={(action, id) => tabs.close(action, id)}
           label={(tab) => tab.kind}
         >
           {tabs.selection.kind}

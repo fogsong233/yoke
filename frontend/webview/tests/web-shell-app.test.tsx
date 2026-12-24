@@ -1,0 +1,294 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { App } from "../src/App";
+import { setHideAgentCommands } from "../src/ui/commandPreference";
+import type { HostInfo, Message, Project, Workspace } from "../src/state/useServer";
+import { FakeSocket } from "./fakeSocket";
+import { mockOutbox } from "./ack-store";
+
+const agent = {
+  id: "a",
+  name: "Architect",
+  avatar: "glyph:diamond",
+  color: "#999",
+  model: "codex",
+  isDefault: true,
+};
+const project: Project = {
+  id: "p",
+  name: "Yoke project",
+  root: "/repo",
+  createdAt: 1,
+  leadWorkspaceId: "lead",
+  objectives: [],
+};
+const hosts: HostInfo[] = [
+  { id: "local", label: "Windows", type: "local", connected: true, taskChat: true },
+  { id: "remote", label: "Build host", type: "remote", connected: false, taskChat: true },
+];
+const workspace = (id: string, extra: Partial<Workspace> = {}): Workspace => ({
+  id,
+  name: id,
+  project: project.name,
+  cwd: "/repo",
+  hostId: "local",
+  agents: [agent],
+  messages: [],
+  messagesLoaded: true,
+  createdAt: Date.now(),
+  ...extra,
+});
+const workspaces = [
+  workspace("lead", {
+    name: "实现会话",
+    git: { branch: "feature/very-long-workspace-branch", behind: 0, ahead: 1, dirty: 2 },
+    projectLink: { projectId: "p", role: "lead" },
+  }),
+  workspace("worker", {
+    name: "Remote workspace",
+    hostId: "remote",
+    projectLink: { projectId: "p", role: "worker" },
+  }),
+  workspace("chat", { name: "临时讨论", cwd: "", project: "", task: true }),
+  workspace("view", {
+    name: "Only view",
+    agents: [],
+    view: { mode: "standalone", viewId: "dashboard" },
+    projectLink: { projectId: "p", role: "worker" },
+  }),
+  workspace("launcher", {
+    name: "Launcher workspace",
+    view: { mode: "launcher", viewId: "dashboard" },
+    projectLink: { projectId: "p", role: "worker" },
+  }),
+];
+
+function boot(entries = workspaces, hash = "#/workspace/lead") {
+  history.replaceState(null, "", hash);
+  const view = render(<App />);
+  const socket = FakeSocket.instances.at(-1)!;
+  const receive = (frame: unknown) => act(() => socket.receive(frame));
+  act(() => socket.open());
+  receive({
+    type: "init",
+    workspaces: entries,
+    projects: [project],
+    hosts,
+    config: {
+      capabilities: { projectPlugins: true },
+      presets: [],
+      models: [],
+      commands: [{ name: "compact", argumentHint: "", description: "Compact" }],
+    },
+  });
+  return { ...view, socket, receive };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  FakeSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string) => {
+      const { pathname, searchParams: query } = new URL(String(url), "http://localhost/");
+      const file = query.get("path");
+      const body =
+        pathname === "/api/diff"
+          ? { files: [] }
+          : file === "."
+            ? {
+                kind: "dir",
+                path: "/repo",
+                entries: [{ name: "test.ts", dir: false, size: 12 }],
+                truncated: false,
+              }
+            : {
+                kind: "text",
+                path: "/repo/" + file,
+                content: "const x = 2;\n",
+                size: 13,
+                truncated: false,
+              };
+      return Promise.resolve(Response.json(body));
+    }),
+  );
+  mockOutbox();
+});
+
+afterEach(() => {
+  setHideAgentCommands(false);
+  vi.unstubAllGlobals();
+});
+
+const rail = () => within(screen.getByRole("navigation", { name: "Primary navigation" }));
+const explorer = () => within(screen.getByRole("complementary", { name: "Explorer" }));
+const chat = () => within(screen.getByRole("region", { name: "Chat" }));
+
+it("uses one list for Open rows, the rail badge and project dots, with scoped temporary-chat fallbacks", () => {
+  boot();
+  const open = rail().getByRole("button", { name: "Open" });
+  expect(open.textContent).toBe("1");
+  expect(explorer().getByRole("button", { name: "Close 实现会话" })).toBeTruthy();
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(explorer().getAllByLabelText("Open")).toHaveLength(1);
+  expect(explorer().getAllByText("feature/very-long-workspace-branch").length).toBeGreaterThan(0);
+  fireEvent.click(explorer().getByRole("button", { name: /Remote workspace/ }));
+  expect(explorer().getAllByLabelText("Open")).toHaveLength(2);
+  expect(open.textContent).toBe("2");
+  fireEvent.click(rail().getByRole("button", { name: "Chats" }));
+  fireEvent.click(explorer().getByRole("button", { name: "临时讨论" }));
+  expect(chat().getByRole("button", { name: "Move to project" })).toBeTruthy();
+  expect(chat().queryByRole("button", { name: "Board" })).toBeNull();
+  fireEvent.click(rail().getByRole("button", { name: "Files" }));
+  expect(rail().getByRole("button", { name: "Files", pressed: true }).dataset.unavailable).toBe(
+    "true",
+  );
+  expect(explorer().getByText("No workspace")).toBeTruthy();
+  fireEvent.click(explorer().getByRole("button", { name: "Browse projects" }));
+  expect(explorer().getByText("Build host")).toBeTruthy();
+  fireEvent.click(rail().getByRole("button", { name: "Open" }));
+  fireEvent.click(explorer().getByRole("button", { name: "Close Remote workspace" }));
+  expect(open.textContent).toBe("2");
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(explorer().getAllByLabelText("Open")).toHaveLength(1);
+});
+
+it("opens real file previews from Quick open and keeps a conversation's direction across tab switches", async () => {
+  const { unmount } = boot();
+  fireEvent.keyDown(document.body, { ctrlKey: true, key: "k" });
+  const palette = within(screen.getByRole("dialog", { name: "Quick open" }));
+  expect(palette.getByRole("option", { name: /Swap panes.*Alt\+S/ })).toBeTruthy();
+  expect(palette.getByRole("option", { name: /Remote workspace.*Offline/ }).dataset.offline).toBe(
+    "true",
+  );
+  const input = palette.getByRole("combobox");
+  fireEvent.change(input, { target: { value: "test.ts" } });
+  fireEvent.click(await palette.findByRole("option", { name: /^test.ts/ }));
+  const stage = within(screen.getByRole("region", { name: "Content Stage" }));
+  expect(stage.getByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
+  expect(await stage.findByRole("group", { name: "File source" })).toBeTruthy();
+  expect(stage.getByRole("button", { name: "Wrap" })).toBeTruthy();
+  fireEvent.click(stage.getByRole("button", { name: "Swap panes" }));
+  expect(document.querySelector(".shell-panes")?.getAttribute("data-side")).toBe("left");
+  fireEvent.click(chat().getByRole("button", { name: "Board" }));
+  fireEvent.click(stage.getByRole("tab", { name: "test.ts" }));
+  expect(document.querySelector(".shell-panes")?.getAttribute("data-side")).toBe("left");
+  unmount();
+  boot();
+  expect(document.querySelector(".shell-panes")?.getAttribute("data-side")).toBe("left");
+});
+
+function pluginState(workspaceId: string) {
+  const hash = "a".repeat(64);
+  const now = Date.now();
+  return {
+    type: "plugin_state",
+    workspaceId,
+    summary: {
+      hash,
+      plugin: {
+        id: "ops",
+        version: "1",
+        commands: [{ id: "status", silentToAgent: true }],
+        probes: [],
+        views: [{ id: "dashboard", title: "Operations", kind: "ui" }],
+        triggerStates: [{ id: "nightly", type: "cron", enabled: true, running: 0 }],
+      },
+    },
+    approvals: [
+      {
+        kind: "plugin_approval",
+        id: "a16fee69-4bab-4aca-8a56-848d8d766a76",
+        hash,
+        state: "pending",
+        createdAt: now,
+        reasons: ["Review proposed change"],
+        files: [],
+      },
+      {
+        kind: "plugin_approval",
+        id: "90b805b7-0cc4-443b-ac86-abe38ed06c05",
+        hash,
+        state: "approved",
+        createdAt: now,
+        reasons: ["Already approved"],
+        files: [],
+      },
+    ],
+    view: {
+      id: "dashboard",
+      hash,
+      revision: 1,
+      ui: { kind: "ui", tree: { id: "text", type: "markdown", text: "Live operations" } },
+    },
+  };
+}
+
+it("keeps launcher views in the stage and isolates pure views and Lead approvals", async () => {
+  const { receive } = boot(workspaces, "#/workspace/launcher");
+  receive(pluginState("launcher"));
+  expect(screen.queryByText("Plugin approval")).toBeNull();
+  expect(screen.queryByText("Triggers (1)")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Content Stage" })).toBeNull();
+  fireEvent.click(chat().getByRole("button", { name: "Open Operations in stage" }));
+  expect(await screen.findByText("Live operations")).toBeTruthy();
+  expect(chat().getByRole("textbox", { name: "Message" })).toBeTruthy();
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  fireEvent.click(explorer().getByRole("button", { name: "Only view" }));
+  receive(pluginState("view"));
+  expect(screen.getByText("Live operations")).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+  expect(screen.queryByRole("tablist", { name: "Stage tabs" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(explorer().getByRole("button", { name: /实现会话/ }));
+  receive(pluginState("lead"));
+  expect(screen.getByText("Review proposed change")).toBeTruthy();
+  expect(screen.getByText("Triggers (1)")).toBeTruthy();
+  expect(screen.queryByText("Already approved")).toBeNull();
+  const input = chat().getByRole("textbox", { name: "Message" });
+  fireEvent.change(input, { target: { value: "/" } });
+  expect(screen.getByRole("option", { name: /^\/compact/ })).toBeTruthy();
+  act(() => setHideAgentCommands(true));
+  expect(screen.getByRole("option", { name: /^\/status/ })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: /^\/compact/ })).toBeNull();
+});
+
+it("shows ten command lines in a drawer and opens the complete result with its exit code", async () => {
+  const lines = Array.from({ length: 16 }, (_, i) => `line ${i + 1}`).join("\n");
+  const message: Message = {
+    id: "reply",
+    kind: "agent",
+    agentId: "a",
+    content: "已检查。",
+    timestamp: Date.now(),
+    status: "done",
+    events: [
+      { kind: "thinking", content: "先确认目录作用域。", durationMs: 800 },
+      {
+        kind: "tool_use",
+        toolName: "Bash",
+        content: "**Bash** `npm test`",
+        durationMs: 3400,
+        toolResult: lines + "\n(exit code 0)",
+      },
+    ],
+  };
+  boot([{ ...workspaces[0], messages: [message] }]);
+  fireEvent.click(screen.getByRole("button", { name: /Worked for 4.2s/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Ran\s*npm test/ }));
+  expect(screen.getByText("Showing 10 of 17 lines")).toBeTruthy();
+  expect(screen.queryByText("line 16")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "View all" }));
+  const stage = within(screen.getByRole("region", { name: "Content Stage" }));
+  expect(stage.getByRole("tab", { name: "Trace · npm" })).toBeTruthy();
+  expect(stage.getByText("exit 0")).toBeTruthy();
+  expect(await stage.findByText("line 16")).toBeTruthy();
+  const summary = screen.getByRole("button", { name: /Worked for 4.2s/ });
+  fireEvent.click(summary);
+  fireEvent.click(summary);
+  fireEvent.click(screen.getByRole("button", { name: "View all" }));
+  expect(stage.getAllByRole("tab")).toHaveLength(1);
+  fireEvent.click(stage.getByRole("button", { name: "Close stage" }));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Content Stage" })).toBeNull());
+});

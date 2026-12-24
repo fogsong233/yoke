@@ -70,7 +70,7 @@ internal data class SpriteFrame(
 )
 
 /**
- * Pure-Kotlin 1:1 port of `frontend/webview/src/themes/bloom/spritePoses.ts`.
+ * Android Bloom sprite poses.
  * Precomputes 24-frame cubic-bezier contour strips for Kisara (clover), Isla (flower), and Alice (star),
  * interpolates with periodic Catmull-Rom, and renders smooth gather/bloom transitions.
  */

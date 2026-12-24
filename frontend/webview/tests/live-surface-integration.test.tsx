@@ -93,16 +93,18 @@ it("waits for Android projection, requests the first server frame, refreshes and
     });
   });
   expect(screen.queryByText(/Update this device/)).toBeNull();
-  expect(await screen.findByText("按需共享")).toBeTruthy();
+  expect(await screen.findByText("On-demand sharing")).toBeTruthy();
   expect(sent("surface_watch")).toHaveLength(0);
-  expect(screen.queryByRole("button", { name: "接管" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "查看屏幕" }));
+  expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "View screen" }));
   await screen.findByText("Snapshot");
   expect(sent("surface_watch")).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);
   state("requesting");
-  expect(screen.getByText("等待手机授权")).toBeTruthy();
-  expect(screen.getByText(/共享通知/)).toBeTruthy();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "接管" }).disabled).toBe(true);
+  expect(screen.getByText("Waiting for phone approval")).toBeTruthy();
+  expect(screen.getByText(/sharing notification/)).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take control" }).disabled).toBe(
+    true,
+  );
   expect(sent("surface_snapshot")).toHaveLength(0);
   state("active");
   state("active");
@@ -129,22 +131,22 @@ it("waits for Android projection, requests the first server frame, refreshes and
     }),
   );
   expect(screen.getByRole("img").getAttribute("src")).toBe("blob:android");
-  expect(screen.queryByText(/共享通知/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "获取快照" }));
+  expect(screen.queryByText(/sharing notification/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Get snapshot" }));
   expect(sent("surface_snapshot")).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
   expect(sent("surface_lease_grant")).toEqual([
     expect.objectContaining({ ...target, holder: "human", workspaceId: "active" }),
   ]);
   act(() => socket.receive({ type: "surface_error", ...target, operation: "surface_lease_grant" }));
-  expect(screen.getByRole("alert").textContent).toContain("手机未授权");
-  fireEvent.click(screen.getByRole("button", { name: "收起预览" }));
+  expect(screen.getByRole("alert").textContent).toContain("The phone denied control");
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
   expect(screen.queryByRole("img")).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(revoke).toHaveBeenCalledWith("blob:android");
   expect(sent("surface_unwatch")).toEqual([{ type: "surface_unwatch", ...target }]);
   state("idle");
-  expect(screen.getByText("按需共享")).toBeTruthy();
+  expect(screen.getByText("On-demand sharing")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "New chat on Android" }));
   expect(start).toHaveBeenCalledWith("phone", false);
 });
@@ -199,7 +201,7 @@ it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, 
     });
   });
 
-  const preview = await screen.findByRole("button", { name: "打开预览" });
+  const preview = await screen.findByRole("button", { name: "Open preview" });
   expect(socket.frames().some((frame) => frame.type === "surface_watch")).toBe(false);
 
   fireEvent.click(preview);
@@ -241,7 +243,7 @@ it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, 
     expect(panel.container.querySelector("img")?.src).toBe("blob:surface-integration"),
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
   await waitFor(() =>
     expect(socket.frames()).toContainEqual(
       expect.objectContaining({
@@ -269,9 +271,9 @@ it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, 
       },
     });
   });
-  await screen.findByText("人工接管中");
+  await screen.findByText("Manual control");
 
-  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  fireEvent.click(screen.getByRole("button", { name: "Reload" }));
   await waitFor(() =>
     expect(socket.frames()).toContainEqual({
       type: "surface_human_input",
@@ -282,7 +284,7 @@ it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, 
     }),
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "交回 AI" }));
+  fireEvent.click(screen.getByRole("button", { name: "Return to AI" }));
   await waitFor(() =>
     expect(socket.frames()).toContainEqual({
       type: "surface_lease_revoke",
@@ -328,12 +330,12 @@ it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, 
       },
     });
   });
-  await screen.findByText("AI 控制中");
+  await screen.findByText("AI control");
 
   const listCountBeforeStop = socket
     .frames()
     .filter((frame) => frame.type === "surface_list").length;
-  fireEvent.click(screen.getByRole("button", { name: "急停撤权" }));
+  fireEvent.click(screen.getByRole("button", { name: "Revoke control now" }));
   await waitFor(() =>
     expect(socket.frames()).toContainEqual({
       type: "surface_lease_revoke",
@@ -358,10 +360,10 @@ it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, 
       surfaces: [{ ...surface, controlMode: "idle" }],
     });
   });
-  await screen.findByText("只读观看");
-  await waitFor(() => expect(screen.queryByText("正在确认控制状态")).toBeNull());
+  await screen.findByText("View only");
+  await waitFor(() => expect(screen.queryByText("Checking control status")).toBeNull());
 
-  fireEvent.click(screen.getByRole("button", { name: "收起预览" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
   await waitFor(() =>
     expect(socket.frames()).toContainEqual({
       type: "surface_unwatch",

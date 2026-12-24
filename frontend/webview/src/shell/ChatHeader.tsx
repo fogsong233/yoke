@@ -2,8 +2,8 @@ import { PluginProbes } from "../plugin/PluginView";
 import { copyText } from "../chat/clipboard";
 import { formatRelative } from "../format";
 import { workCount } from "../panels/SessionTasks";
-import { WbIcon } from "../themes/workbench/icons";
-import { toggleAgentPopover } from "../themes/workbench/AgentPopover";
+import { ShellIcon } from "./icons";
+import { toggleAgentPopover } from "./AgentPopover";
 import { AgentGlyph } from "../workspace/avatar";
 import { isTemporary } from "./openConversations";
 import type { ShellProps } from "./types";
@@ -58,7 +58,7 @@ export function ChatHeader({
           title="Open navigation"
           onClick={onNavigation}
         >
-          <WbIcon name="menu" />
+          <ShellIcon name="menu" />
         </button>
         <div className="chat-breadcrumbs">
           {scope && (
@@ -114,7 +114,7 @@ export function ChatHeader({
                   title="Open board in stage"
                   onClick={onBoard}
                 >
-                  <WbIcon name="board" size={14} /> <span>Board</span>
+                  <ShellIcon name="board" size={14} /> <span>Board</span>
                 </button>
               )}
               {onPlugin && (
@@ -125,7 +125,7 @@ export function ChatHeader({
                   aria-label={`Open ${pluginTitle} in stage`}
                   onClick={onPlugin}
                 >
-                  <WbIcon name="view" size={14} /> <span>{pluginTitle}</span>
+                  <ShellIcon name="view" size={14} /> <span>{pluginTitle}</span>
                 </button>
               )}
               {onTasks && (
@@ -136,7 +136,7 @@ export function ChatHeader({
                   title={count ? `Tasks (${count})` : "Tasks"}
                   onClick={onTasks}
                 >
-                  <WbIcon name="tasks" size={14} />
+                  <ShellIcon name="tasks" size={14} />
                 </button>
               )}
             </>
@@ -150,7 +150,7 @@ export function ChatHeader({
               aria-label={`Pull request #${ws.pr.number}`}
               title={`${ws.pr.title} · ${ws.pr.state}`}
             >
-              <WbIcon name="pr" size={14} />
+              <ShellIcon name="pr" size={14} />
               <span>#{ws.pr.number}</span>
             </a>
           )}
@@ -173,12 +173,16 @@ export function ChatHeader({
               className="shell-icon"
               aria-label="Session agents"
               title="Session agents"
-              data-wb-agents-trigger=""
+              data-yoke-agents-trigger=""
               aria-haspopup="dialog"
               aria-expanded={agentsOpen}
               onClick={() => toggleAgentPopover(nav)}
             >
-              {agent ? <AgentGlyph agent={agent} size={15} /> : <WbIcon name="layers" size={14} />}
+              {agent ? (
+                <AgentGlyph agent={agent} size={15} />
+              ) : (
+                <ShellIcon name="layers" size={14} />
+              )}
             </button>
           )}
           {ws && (
@@ -190,7 +194,7 @@ export function ChatHeader({
               aria-pressed={session.showingSent}
               onClick={() => session.setShowingSent(!session.showingSent)}
             >
-              <WbIcon name="chat" size={14} />
+              <ShellIcon name="chat" size={14} />
             </button>
           )}
           {ws?.task && (inspector.searchable || inspector.taskSearch) && (
@@ -202,18 +206,18 @@ export function ChatHeader({
               aria-pressed={!!inspector.taskSearch || inspector.searchPromptOpen}
               onClick={inspector.toggleSearch}
             >
-              <WbIcon name="search" size={14} />
+              <ShellIcon name="search" size={14} />
             </button>
           )}
           {onShowStage && (
             <button type="button" className="shell-action shell-mobile" onClick={onShowStage}>
-              <WbIcon name="external" size={14} /> Stage
+              <ShellIcon name="external" size={14} /> Stage
             </button>
           )}
         </div>
       </header>
       {ws?.archivedAt != null && (
-        <div className="wb-archived-notice">
+        <div className="yoke-archived-notice">
           <span>Archived {formatRelative(ws.archivedAt)}. Sending a message restores it.</span>
           <button
             type="button"

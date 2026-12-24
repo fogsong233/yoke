@@ -131,7 +131,7 @@ export class SurfaceControl {
     this.pending = pending;
     if (pending)
       this.confirmation = setTimeout(() => {
-        this.error = "设备尚未确认控制权变更。";
+        this.error = "The device has yet to confirm the control change.";
         if (pending.kind !== "takeover") this.setPending();
         this.synchronize();
         this.changed();
@@ -180,7 +180,8 @@ export class SurfaceControl {
     this.waitingForState = false;
     if (this.pending?.kind === "stop") {
       this.setPending();
-      if (surface.controlMode !== "idle") this.error = "设备仍报告有控制者。";
+      if (surface.controlMode !== "idle")
+        this.error = "The device still reports an active controller.";
     }
     const request = this.pending;
     this.stateChanged(surface);
@@ -264,7 +265,7 @@ export class SurfaceControl {
       this.pending === pending
     ) {
       this.setPending();
-      this.error = "控制请求发送失败。";
+      this.error = "Could not request control.";
       this.changed();
     }
   }
@@ -280,8 +281,8 @@ export class SurfaceControl {
     this.setPending();
     this.error =
       this.surface?.kind === "android"
-        ? "手机未授权控制。请检查无障碍权限后重试。"
-        : "设备未授权控制。";
+        ? "The phone denied control. Check accessibility permissions and try again."
+        : "The device denied control.";
     this.changed();
   }
 
@@ -300,7 +301,7 @@ export class SurfaceControl {
     if (this.pending !== pending) return;
     if (!this.send({ type: "surface_lease_revoke", leaseId: lease.leaseId, reason: "hand-back" })) {
       this.setPending();
-      this.error = "交回请求发送失败。";
+      this.error = "Could not return control.";
       this.changed();
     }
   }
@@ -318,7 +319,7 @@ export class SurfaceControl {
       queueMicrotask(() => this.requestState());
     } else {
       this.setPending();
-      this.error = "急停指令发送失败。";
+      this.error = "Could not revoke control.";
       this.changed();
     }
   }

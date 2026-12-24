@@ -469,7 +469,7 @@ internal fun SentMessagesView(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            // Exact Web Bloom `.sent-heading`: 44dp `--pane` back circle (expand_more rotated 90deg!) + title/subtitle + `--sel` count pill
+            // Android sent-messages header: 44dp `--pane` back circle (expand_more rotated 90deg!) + title/subtitle + `--sel` count pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

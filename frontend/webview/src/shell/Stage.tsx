@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { FileIcon } from "../panels/Icon";
-import { WbIcon } from "../themes/workbench/icons";
+import { ShellIcon } from "./icons";
 import { ContextMenu } from "../ui/overlays";
 import { useScrollEdges } from "../ui/scrollEdges";
 import { unpinnedTargets, type CloseAction, type StageTab, type StageTabs } from "./stageTabs";
@@ -105,7 +105,7 @@ export function Stage({
     <section className="content-stage" aria-label="Content Stage" ref={root}>
       <header className="stage-tabbar" ref={bar}>
         <button className="shell-action shell-mobile stage-back" type="button" onClick={onBack}>
-          <WbIcon name="back" size={14} /> Chat
+          <ShellIcon name="back" size={14} /> Chat
         </button>
         <div className="stage-tab-edges">
           <div className="stage-tab-track" role="tablist" aria-label="Stage tabs" ref={strip}>
@@ -182,13 +182,13 @@ export function Stage({
                     {tab.kind === "file" ? (
                       <FileIcon name={title} />
                     ) : (
-                      <WbIcon name={icons[tab.kind]} size={14} />
+                      <ShellIcon name={icons[tab.kind]} size={14} />
                     )}
                     <span>{title}</span>
                   </button>
                   {tab.pinned ? (
                     <span className="stage-tab-pin" title="Pinned" aria-label="Pinned">
-                      <WbIcon name="pin" size={12} />
+                      <ShellIcon name="pin" size={12} />
                     </span>
                   ) : (
                     <button
@@ -199,7 +199,7 @@ export function Stage({
                       tabIndex={active ? 0 : -1}
                       onClick={() => close("tab", tab.id)}
                     >
-                      <WbIcon name="close" size={12} />
+                      <ShellIcon name="close" size={12} />
                     </button>
                   )}
                 </div>
@@ -217,7 +217,7 @@ export function Stage({
               aria-keyshortcuts="Alt+S"
               onClick={onSwap}
             >
-              <WbIcon name="swap" size={14} />
+              <ShellIcon name="swap" size={14} />
             </button>
           )}
           {onSwap && (
@@ -228,7 +228,7 @@ export function Stage({
               title={tabs.maximized ? "Restore stage" : "Maximize stage"}
               onClick={() => tabs.maximize()}
             >
-              <WbIcon name={tabs.maximized ? "restore" : "maximize"} size={14} />
+              <ShellIcon name={tabs.maximized ? "restore" : "maximize"} size={14} />
             </button>
           )}
           <button
@@ -238,7 +238,7 @@ export function Stage({
             title="Close all unpinned tabs"
             onClick={() => close("all")}
           >
-            <WbIcon name="close" size={14} />
+            <ShellIcon name="close" size={14} />
           </button>
         </div>
       </header>

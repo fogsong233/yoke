@@ -8,17 +8,11 @@ import { Shell } from "./shell/Shell";
 import { closePeerConnections, focusPeer, syncPeerWorkspaces } from "./panels/browser-peer-pool";
 import { SurfaceProvider } from "./surface/SurfaceProvider";
 import { detectLocalNode } from "./surface/local-node";
-import "./standalone-settings.css";
-import "./themes/workbench/board.css";
-import "./themes/workbench/inspector.css";
-import "./themes/workbench/stream.css";
-import "./themes/workbench/workbench.css";
+import "./shell/board.css";
+import "./shell/previews.css";
+import "./shell/stream.css";
+import "./shell/controls.css";
 import "./ui/neutral.css";
-export { GitBar } from "./workspace/GitBar";
-export { EventItem, SubAgentItem, StepGroup, MessageItem, BannerItem } from "./chat/messages";
-export { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
-export { Sidebar } from "./sidebar/Sidebar";
-export { useDrafts } from "./core/controllers/useDrafts";
 
 export function App() {
   const server = useServer();
@@ -105,7 +99,7 @@ export function App() {
               route.settings === "Appearance" ||
               (route.settings === "Devices" && server.managedCenter) ||
               detectLocalNode()) && (
-              <div data-standalone-settings="">
+              <div className="settings-layer">
                 <SettingsDialog
                   selectedTab={route.settings}
                   peerWorkspaces={

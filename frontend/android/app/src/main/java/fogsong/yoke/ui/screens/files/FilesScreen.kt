@@ -80,7 +80,7 @@ import fogsong.yoke.ui.theme.LocalSemanticColors
 import fogsong.yoke.ui.theme.bloomPressScale
 import fogsong.yoke.ui.theme.bloomSplicedShape
 
-// --- Exact Web Bloom `ChangesView.tsx` ChangeTree + Unified Diff Parser ---
+// Android change tree and unified diff parser.
 
 internal data class ChangeDirNode(
     val name: String,
@@ -793,7 +793,7 @@ private fun BloomCodeView(content: String, extension: String, isDark: Boolean) {
     }
 }
 
-/** Exact Web Bloom line-by-line unified diff viewer (`ChangesView.tsx#DiffView`) with dual line numbers & colored bands! */
+/** Unified diff viewer with dual line numbers and change colors. */
 @Composable
 private fun BloomUnifiedDiffView(diffText: String, extension: String, isDark: Boolean) {
     val bloom = LocalBloomColors.current

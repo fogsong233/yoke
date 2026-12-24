@@ -3,7 +3,7 @@ import { readDefaultSide, setDefaultSide } from "../shell/layoutState";
 import { setColorMode, useColorMode } from "../ui/colorMode";
 import { setHideAgentCommands, useHideAgentCommands } from "../ui/commandPreference";
 
-export function Appearance(_props: { quick?: boolean } = {}) {
+export function Appearance() {
   const mode = useColorMode();
   const hidden = useHideAgentCommands();
   const [side, setSide] = useState(readDefaultSide);
@@ -11,7 +11,7 @@ export function Appearance(_props: { quick?: boolean } = {}) {
     <div className="appearance-settings">
       <div className="appearance-row">
         <span>Appearance</span>
-        <div className="appearance-segment" role="group" aria-label="Appearance">
+        <div className="appearance-segment" role="group" aria-label="Theme">
           <button type="button" aria-pressed={mode === "dark"} onClick={() => setColorMode("dark")}>
             Dark
           </button>

@@ -1,4 +1,3 @@
-import { CommandBody, useHoldCopy } from "../ui/PressCopy";
 import {
   Fragment,
   createContext,
@@ -25,7 +24,7 @@ import {
   parseFileRef,
 } from "./fileRef";
 import { codeText, copyText } from "./clipboard";
-import "highlight.js/styles/github-dark.css";
+import { useScrollEdges } from "../ui/scrollEdges";
 
 export function CopyButton({ text }: { text: () => string }) {
   const [copied, setCopied] = useState(false);
@@ -45,22 +44,40 @@ export function CopyButton({ text }: { text: () => string }) {
   );
 }
 
-export function CodeBlock({ children, node: _node, ...rest }: ComponentProps<"pre"> & ExtraProps) {
+export function CodeBlock({ children, node, ...rest }: ComponentProps<"pre"> & ExtraProps) {
   const preRef = useRef<HTMLPreElement>(null);
+  const [wrap, setWrap] = useState(false);
+  const element = node?.children[0];
+  const classes = element?.type === "element" ? element.properties.className : undefined;
+  const language = Array.isArray(classes)
+    ? classes.find((name) => typeof name === "string" && name.startsWith("language-"))
+    : undefined;
+  useScrollEdges(preRef, wrap);
   const text = () => {
     const code = preRef.current?.querySelector("code");
     return code ? codeText(code) : "";
   };
-  const hold = useHoldCopy(text, useContext(CommandBody));
   // The button sits outside the <pre>: inside, it scrolled away with a wide
   // block's lines.
   return (
-    <div className="code-block" {...hold.bind}>
-      {hold.notice}
-      <CopyButton text={text} />
-      <pre {...rest} ref={preRef}>
-        {children}
-      </pre>
+    <div className="code-block" data-wrap={wrap}>
+      <div className="code-block-head">
+        <span>{typeof language === "string" ? language.slice(9) : "Code"}</span>
+        <button
+          type="button"
+          className="shell-action"
+          aria-pressed={wrap}
+          onClick={() => setWrap(!wrap)}
+        >
+          Wrap
+        </button>
+        <CopyButton text={text} />
+      </div>
+      <div className="code-overflow">
+        <pre {...rest} ref={preRef} tabIndex={0}>
+          {children}
+        </pre>
+      </div>
     </div>
   );
 }
@@ -230,13 +247,11 @@ function IssueLink({ id, children }: { id: string; children: ReactNode }) {
 }
 
 export function FileRefCode({
-  hold,
   target,
   title,
   className,
   children,
 }: {
-  hold?: ReturnType<typeof useHoldCopy>["bind"];
   target: string;
   title?: string;
   className?: string;
@@ -248,7 +263,6 @@ export function FileRefCode({
   const pressedAt = useRef<{ x: number; y: number } | null>(null);
   return (
     <code
-      {...hold}
       className={className ? `${className} file-ref` : "file-ref"}
       title={title}
       role="button"

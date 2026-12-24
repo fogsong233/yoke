@@ -16,7 +16,7 @@ export function LocalAndroidSettings() {
     try {
       if ((await node?.openSettings?.()) === false) throw Error();
     } catch {
-      if (request.current === id) setError("暂时无法打开本机设置。");
+      if (request.current === id) setError("Could not open local settings.");
     }
   }
 
@@ -44,14 +44,15 @@ export function LocalAndroidSettings() {
         "projection" in permissions &&
         typeof permissions.projection === "boolean"
           ? permissions.projection
-            ? "共享中"
-            : "按需共享"
+            ? "Sharing"
+            : "On-demand sharing"
           : "";
       setStatus(
-        [label, projection, busy && "任务运行中"].filter(Boolean).join(" · ") || "本机节点可用",
+        [label, projection, busy && "Task running"].filter(Boolean).join(" · ") ||
+          "Local node available",
       );
     } catch {
-      if (request.current === id) setError("暂时无法读取本机状态。");
+      if (request.current === id) setError("Could not read local status.");
     }
   }
 
@@ -62,11 +63,13 @@ export function LocalAndroidSettings() {
     try {
       if ((await node?.startLogin?.(mode)) === false) throw Error();
       if (request.current !== id) return;
-      setStatus(mode === "chatgpt" ? "已打开 ChatGPT 订阅登录。" : "已启动设备码登录。");
+      setStatus(mode === "chatgpt" ? "Opened ChatGPT sign-in." : "Started device code sign-in.");
     } catch {
       if (request.current === id)
         setError(
-          mode === "chatgpt" ? "暂时无法启动 ChatGPT 订阅登录。" : "暂时无法启动设备码登录。",
+          mode === "chatgpt"
+            ? "Could not start ChatGPT sign-in."
+            : "Could not start device code sign-in.",
         );
     }
   }
@@ -75,31 +78,31 @@ export function LocalAndroidSettings() {
     <Surface
       className="settings-group settings-local-node"
       role="region"
-      aria-label="本机 Android 节点"
+      aria-label="Local Android node"
     >
       <div className="settings-local-node-header">
         <div>
-          <strong>本机 Android 节点</strong>
+          <strong>Local Android node</strong>
           <bdi title={node.hostId}>{node.hostId}</bdi>
         </div>
         {node.openSettings && (
           <button type="button" className="btn-secondary" onClick={() => void open()}>
-            打开原生设置
+            Open native settings
           </button>
         )}
       </div>
       {node.getStatus && (
         <button type="button" onClick={() => void refresh()}>
-          查看状态
+          Check status
         </button>
       )}
       {node.startLogin && (
         <>
           <button type="button" onClick={() => void login("chatgpt")}>
-            ChatGPT 订阅登录
+            Sign in with ChatGPT
           </button>
           <button type="button" onClick={() => void login("device")}>
-            设备码登录
+            Sign in with a device code
           </button>
         </>
       )}

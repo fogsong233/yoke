@@ -6,7 +6,7 @@
 }
 
 [data-yoke-logo="light"],
-:root[data-night="0"] [data-yoke-logo="auto"] {
+:root[data-theme="light"] [data-yoke-logo="auto"] {
   background-image: url("/yoke-mark-light.svg");
 }
 

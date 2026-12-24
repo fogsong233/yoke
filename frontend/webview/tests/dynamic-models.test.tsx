@@ -1,18 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
-import { AddAgentDialog } from "../src/workspace/dialogs";
-import { AgentPopover, type AgentPopoverActions } from "../src/workspace/AgentPopover";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import { AddAgentForm } from "../src/shell/AgentPopover";
 import { ModelPicker, modelsForHost } from "../src/workspace/ModelPicker";
 import { TaskDialog } from "../src/workspace/TaskDialog";
-import {
-  useServer,
-  type AgentPreset,
-  type HostInfo,
-  type ModelOption,
-  type Workspace,
-} from "../src/state/useServer";
-import { FakeSocket } from "./fakeSocket";
+import type { AgentPreset, HostInfo, ModelOption } from "../src/state/useServer";
 
 afterEach(cleanup);
 
@@ -73,7 +65,7 @@ describe("modelsForHost", () => {
   });
 });
 
-describe("ModelPicker and AddAgentDialog dynamic models", () => {
+describe("ModelPicker and AddAgentForm dynamic models", () => {
   it("renders dynamic agy Opus model and triggers refresh button", () => {
     const onRefresh = vi.fn();
     const onChange = vi.fn();
@@ -114,17 +106,17 @@ describe("ModelPicker and AddAgentDialog dynamic models", () => {
     ).toBe(true);
   });
 
-  it("lets AddAgentDialog pick agy/claude-opus-5-5 with agy effort levels and without Claude account field", () => {
+  it("lets AddAgentForm pick agy/claude-opus-5-5 with agy effort levels and without Claude account field", () => {
     const onAdd = vi.fn();
     const onRefreshModels = vi.fn();
     const view = render(
-      <AddAgentDialog
+      <AddAgentForm
         presets={PRESETS}
         models={DEVICE_A_MODELS}
         accounts={["work"]}
         onRefreshModels={onRefreshModels}
-        onClose={() => {}}
-        onAdd={onAdd}
+        close={() => {}}
+        add={onAdd}
       />,
     );
 
@@ -153,8 +145,7 @@ describe("ModelPicker and AddAgentDialog dynamic models", () => {
     expect(onAdd).toHaveBeenCalledWith(
       "Architect",
       "agy/claude-opus-5-5",
-      "✦",
-      "#8ab4f8",
+      PRESETS[0],
       undefined,
       "medium",
     );
@@ -218,129 +209,5 @@ describe("TaskDialog multi-device dynamic models", () => {
     // Refresh now targets Device B.
     fireEvent.click(view.getByRole("button", { name: "Refresh models" }));
     expect(onRefreshModels).toHaveBeenCalledWith("dev-b");
-  });
-});
-
-describe("AgentPopover dynamic model switching and refresh", () => {
-  it("lists dynamic agy/claude-opus-5-5 for an agy agent and triggers model refresh", () => {
-    const onSetModel = vi.fn();
-    const onRefreshModels = vi.fn();
-    const actions: AgentPopoverActions = {
-      onStop: () => {},
-      onStopAll: () => {},
-      onStopTask: () => {},
-      onCancelWake: () => {},
-      onAddAgent: () => {},
-      onClearContext: () => {},
-      onRemoveAgent: () => {},
-      onSetModel,
-      onSetEffort: () => {},
-    };
-    const ws: Workspace = {
-      id: "ws-1",
-      name: "Work",
-      project: "proj",
-      hostId: "dev-a",
-      cwd: "/tmp/proj",
-      createdAt: 1,
-      agents: [
-        {
-          id: "a1",
-          name: "Agy",
-          model: "agy/gemini-4-carbon",
-          avatar: "✦",
-          color: "#8ab4f8",
-          isDefault: true,
-          effort: "high",
-          effortLevels: ["low", "medium", "high"],
-        },
-      ],
-      messages: [],
-    };
-
-    const view = render(
-      <AgentPopover
-        session={ws}
-        connected={true}
-        models={DEVICE_A_MODELS}
-        onRefreshModels={onRefreshModels}
-        actions={actions}
-        anchor={null}
-        align="right"
-        onClose={() => {}}
-      />,
-    );
-
-    const modelSelect = view.getByLabelText("Agy's model") as HTMLSelectElement;
-    expect(Array.from(modelSelect.options).map((o) => o.value)).toContain("agy/claude-opus-5-5");
-    fireEvent.change(modelSelect, { target: { value: "agy/claude-opus-5-5" } });
-    expect(onSetModel).toHaveBeenCalledWith("ws-1", "a1", "agy/claude-opus-5-5");
-
-    fireEvent.click(view.getByRole("button", { name: "Refresh models" }));
-    expect(onRefreshModels).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("useServer.refreshModels disconnect guard", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("does not stick in refreshing state when WebSocket is disconnected, and clears on models_refreshed or disconnect", () => {
-    FakeSocket.instances = [];
-    vi.stubGlobal("WebSocket", FakeSocket);
-
-    const { result, unmount } = renderHook(() => useServer());
-    const ws = FakeSocket.instances.at(-1)!;
-
-    // Socket is still CONNECTING (not OPEN) -> must not mark refreshing or send.
-    act(() => {
-      result.current.refreshModels("dev-a");
-    });
-    expect(result.current.refreshingModels["dev-a"]).toBeUndefined();
-    expect(ws.sent).toEqual([]);
-
-    // Once OPEN -> sends refresh_models and marks dev-a refreshing.
-    act(() => {
-      ws.open();
-      ws.receive({
-        type: "init",
-        workspaces: [],
-        config: { presets: [], models: STATIC_MODELS, commands: [], hosts: {} },
-        hosts: [{ id: "dev-a", label: "Dev A", type: "remote", connected: true }],
-      });
-    });
-    act(() => {
-      result.current.refreshModels("dev-a");
-    });
-    expect(result.current.refreshingModels["dev-a"]).toBe(true);
-    expect(ws.frames()).toContainEqual({
-      type: "refresh_models",
-      hostId: "dev-a",
-    });
-
-    // models_refreshed clears the refreshing state.
-    act(() => {
-      ws.receive({ type: "models_refreshed", hostId: "dev-a", ok: true });
-    });
-    expect(result.current.refreshingModels["dev-a"]).toBeUndefined();
-
-    // Disconnecting while a refresh is in flight clears refreshingModels.
-    act(() => {
-      result.current.refreshModels("dev-a");
-    });
-    expect(result.current.refreshingModels["dev-a"]).toBe(true);
-    act(() => {
-      ws.drop();
-    });
-    expect(result.current.refreshingModels).toEqual({});
-
-    // Calling refreshModels while disconnected must remain idle.
-    act(() => {
-      result.current.refreshModels("dev-a");
-    });
-    expect(result.current.refreshingModels["dev-a"]).toBeUndefined();
-
-    unmount();
   });
 });

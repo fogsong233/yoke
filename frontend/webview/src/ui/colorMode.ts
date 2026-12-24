@@ -6,14 +6,20 @@ export type ColorMode = "dark" | "light";
 const key = "agent-team.appearance";
 const listeners = new Set<() => void>();
 
-function readMode(): ColorMode {
+function readMode(migrate = false): ColorMode {
   try {
-    const old = JSON.parse(readSetting(key) ?? "null") as {
+    const stored = JSON.parse(readSetting(key) ?? "null") as {
       theme?: string;
       night?: boolean;
     } | null;
-    if (old?.theme === "light" || (old?.theme === "bloom" && old.night !== true)) return "light";
-    if (old) return "dark";
+    if (stored && typeof stored === "object") {
+      const next =
+        stored.theme === "light" || (stored.theme === "bloom" && stored.night !== true)
+          ? "light"
+          : "dark";
+      if (migrate && stored.theme !== next) writeSetting(key, JSON.stringify({ theme: next }));
+      return next;
+    }
   } catch {
     // A damaged preference is equivalent to a fresh install.
   }
@@ -38,7 +44,7 @@ export function startColorMode() {
   const sync = (event: StorageEvent) => {
     if (event.key === key || event.key === null) refresh();
   };
-  refresh();
+  apply(readMode(true));
   window.addEventListener("storage", sync);
   media?.addEventListener("change", refresh);
   return () => {

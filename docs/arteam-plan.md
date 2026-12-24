@@ -183,7 +183,7 @@ M5 桌面预览和控制尚未接入，文件权限不会授予桌面访问。�
 
 | 环节     | 现有实现                                                                                                                                          | M1 要保留或分开的职责                                                                       |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 选择入口 | `frontend/webview/src/WorkspaceUI.tsx` 从预览工作区取设备，`frontend/webview/src/panels/scope.ts` 按设备与目录去重，排除归档会话                  | 设备列表能在没有会话时打开。旧链接继续指向原工作区，设备缺席时不选列表第一台                |
+| 选择入口 | `frontend/webview/src/shell/Explorer.tsx` 提供 Devices，`frontend/webview/src/panels/scope.ts` 按设备与目录去重，排除归档会话                     | 设备列表能在没有会话时打开。旧链接继续指向原工作区，设备缺席时不选列表第一台                |
 | 选择文件 | `frontend/webview/src/panels/FilesPanel.tsx` 以预览工作区请求文件与变更。传输时只在同设备中选最深的匹配目录                                       | 新入口显式区分工作区目标和设备目标。旧入口的项目笔记与 Git 仍用原有上下文                   |
 | 下载     | `frontend/webview/src/panels/FileTransfer.tsx` 和 `frontend/webview/src/panels/browser-peer-pool.ts` 先由工作区定位设备，再按设备复用连接         | 连接可复用，每次打开文件单独授权。未连接时小于 10 MiB 走 Raw，较大文件无法建连时报告失败    |
 | 中心     | `server/local/http.ts`、`server/local/center.ts` 与 `server/cloudflare/worker.ts` 接线，`server/core/browser-peers.ts` 核验会话、页面、目标和句柄 | 在共用层解析目标并校验设备访问范围。单独提交设备 ID、缺失目标或换页复用句柄都不能取得访问权 |

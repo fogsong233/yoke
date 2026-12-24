@@ -55,7 +55,7 @@ internal object BloomScallopedBadgeShape : Shape {
 }
 
 /**
- * Verbatim SVG path registry ported 1:1 from `frontend/webview/src/themes/bloom/Art.tsx`
+ * Path registry used by the Android Bloom icon set.
  * and `frontend/webview/src/sidebar/Sidebar.tsx`.
  */
 internal object BloomArtPaths {
@@ -134,7 +134,7 @@ internal object BloomArtPaths {
 }
 
 /**
- * Renders ANY icon from `frontend/webview/src/themes/bloom/Art.tsx` pixel-for-pixel via Compose Canvas.
+ * Draws a registered Android Bloom icon on a Compose canvas.
  */
 @Composable
 internal fun BloomArtIcon(

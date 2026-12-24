@@ -35,28 +35,16 @@ export const SNAPSHOT_SELECTORS = [
   "html",
   "body",
   "#root",
-  ".app",
-  ".sidebar",
-  ".main-panel",
-  ".panel-header",
-  ".messages",
-  ".input-area",
-  ".input-row",
-  ".chat-input",
-  ".empty-state",
-  ".wb-root",
-  ".wb-titlebar",
-  ".wb-sidebar",
-  ".wb-stage",
-  ".wb-stage-header",
-  ".wb-stream-scroll",
-  ".wb-composer",
-  ".wb-composer textarea",
-  ".wb-inspector",
-  ".wb-statusbar",
-  // First and last transcript entries: where the content actually sits.
-  ".messages .message",
-  ".messages > :last-child",
+  ".workspace-shell",
+  ".navigation-rail",
+  ".explorer-sidebar",
+  ".shell-panes",
+  ".chat-pane-header",
+  ".yoke-stream-scroll",
+  ".yoke-composer",
+  ".yoke-composer textarea",
+  ".content-stage",
+  ".stage-tabbar",
   "[data-transcript-list] > :first-child",
   "[data-transcript-list] > :last-child",
 ];
@@ -94,11 +82,9 @@ function geometry(selector: string): ElementGeometry | null {
 // The DOM with message bodies cut down: layout matters, transcripts don't.
 export function trimmedHtml(maxMessages = 3): string {
   const clone = document.documentElement.cloneNode(true) as HTMLElement;
-  for (const element of clone.querySelectorAll(
-    ".settings-dialog, script, style[data-theme-styles], .wb-turn-rail",
-  ))
+  for (const element of clone.querySelectorAll(".settings-dialog, script, .yoke-turn-rail"))
     element.remove();
-  for (const list of clone.querySelectorAll(".messages, [data-transcript-list]")) {
+  for (const list of clone.querySelectorAll("[data-transcript-list]")) {
     const items = [...list.children].filter((c) => !c.classList.contains("history-hint"));
     for (const extra of items.slice(maxMessages)) extra.remove();
   }
@@ -106,9 +92,11 @@ export function trimmedHtml(maxMessages = 3): string {
 }
 
 export function collectSnapshot(): DebugSnapshot {
-  const rootStyle = document.documentElement.style;
+  const rootStyle = getComputedStyle(
+    document.querySelector(".workspace-shell") ?? document.documentElement,
+  );
   const cssVars: Record<string, string> = {};
-  for (const name of ["--app-height", "--app-offset"]) {
+  for (const name of ["--shell-height", "--explorer-width", "--chat-ratio"]) {
     cssVars[name] = rootStyle.getPropertyValue(name) || "(unset)";
   }
   return {

@@ -8,7 +8,7 @@ import type { HostInfo, Project, Workspace } from "../state/useServer";
 import { SurfaceContext } from "../surface/surface-context";
 import { useColorMode, setColorMode } from "../ui/colorMode";
 import { YokeLogo } from "../ui/YokeLogo";
-import { WbIcon } from "../themes/workbench/icons";
+import { ShellIcon } from "./icons";
 import { ChangesTree, useChangesView } from "./ChangesTree";
 import { FileTree } from "./FileTree";
 import { isTemporary, type OpenConversations } from "./openConversations";
@@ -53,7 +53,7 @@ export function Rail({
         data-unavailable={unavailable}
         onClick={() => onPanel(label)}
       >
-        <WbIcon name={icon} />
+        <ShellIcon name={icon} />
         {label === "Open" && count > 0 && (
           <span className="rail-count" aria-hidden="true">
             {count}
@@ -85,7 +85,7 @@ export function Rail({
           title="Quick open · Ctrl+K"
           onClick={onQuickOpen}
         >
-          <WbIcon name="search" />
+          <ShellIcon name="search" />
         </button>
         <button
           type="button"
@@ -96,7 +96,7 @@ export function Rail({
           title="Usage"
           onClick={onUsage}
         >
-          <WbIcon name="usage" />
+          <ShellIcon name="usage" />
         </button>
         <button
           type="button"
@@ -105,7 +105,7 @@ export function Rail({
           title={mode === "dark" ? "Switch to Light" : "Switch to Dark"}
           onClick={() => setColorMode(mode === "dark" ? "light" : "dark")}
         >
-          <WbIcon name={mode === "dark" ? "sun" : "moon"} />
+          <ShellIcon name={mode === "dark" ? "sun" : "moon"} />
         </button>
         <button
           type="button"
@@ -114,7 +114,7 @@ export function Rail({
           title="Settings"
           onClick={onSettings}
         >
-          <WbIcon name="settings" />
+          <ShellIcon name="settings" />
         </button>
       </div>
     </nav>
@@ -137,8 +137,8 @@ function Group({
   return (
     <details className="explorer-group" open={!folded}>
       <summary>
-        <WbIcon name="chevron" size={12} />
-        {icon && <WbIcon name={icon} size={14} />}
+        <ShellIcon name="chevron" size={12} />
+        {icon && <ShellIcon name={icon} size={14} />}
         <span className="explorer-label">{title}</span>
         {size !== undefined && <span className="explorer-count">{size}</span>}
       </summary>
@@ -181,7 +181,7 @@ function WorkspaceRow({
         aria-current={current ? "page" : undefined}
         onClick={onOpen}
       >
-        <WbIcon name={icon} size={14} />
+        <ShellIcon name={icon} size={14} />
         <span className="explorer-label">
           <span>{name}</span>
           {sub && <small>{sub}</small>}
@@ -203,7 +203,7 @@ function WorkspaceRow({
           title="Close"
           onClick={onClose}
         >
-          <WbIcon name="close" size={12} />
+          <ShellIcon name="close" size={12} />
         </button>
       )}
     </div>
@@ -380,7 +380,7 @@ export function Explorer({
       return (
         <div className="explorer-empty">
           <span>
-            <WbIcon name={scopedPanels[panel]} />
+            <ShellIcon name={scopedPanels[panel]} />
           </span>
           <strong>No workspace</strong>
           <p>
@@ -478,7 +478,7 @@ export function Explorer({
                     className="shell-action"
                     onClick={() => onOpenScreen(id, title)}
                   >
-                    <WbIcon name="screen" size={14} /> Open live screen
+                    <ShellIcon name="screen" size={14} /> Open live screen
                   </button>
                 )}
               </div>
@@ -545,7 +545,7 @@ export function Explorer({
               disabled={!connected || !tree.canCreateConversation}
               onClick={tree.startConversation}
             >
-              <WbIcon name="plus" size={14} />
+              <ShellIcon name="plus" size={14} />
             </button>
           )}
           {panel === "Changes" && workspace && (
@@ -556,7 +556,7 @@ export function Explorer({
               title={mode.mode === "tree" ? "View as list" : "View as tree"}
               onClick={mode.toggle}
             >
-              <WbIcon name={mode.mode === "tree" ? "list" : "tree"} size={14} />
+              <ShellIcon name={mode.mode === "tree" ? "list" : "tree"} size={14} />
             </button>
           )}
           {scoped && workspace && (
@@ -567,7 +567,7 @@ export function Explorer({
               title="Refresh"
               onClick={() => refresh((value) => value + 1)}
             >
-              <WbIcon name="refresh" size={14} />
+              <ShellIcon name="refresh" size={14} />
             </button>
           )}
           <button
@@ -577,7 +577,7 @@ export function Explorer({
             title="Hide Explorer"
             onClick={onCollapse}
           >
-            <WbIcon name="sidebar" size={14} />
+            <ShellIcon name="sidebar" size={14} />
           </button>
         </div>
       </header>
@@ -586,7 +586,7 @@ export function Explorer({
       </div>
       {activeWs && (
         <footer className="explorer-foot" title={activeWs.cwd || deviceName}>
-          <WbIcon name={activeWs.task ? "chat" : "branch"} size={14} />
+          <ShellIcon name={activeWs.task ? "chat" : "branch"} size={14} />
           <span className="explorer-label">
             {isTemporary(activeWs)
               ? "Temporary chat"

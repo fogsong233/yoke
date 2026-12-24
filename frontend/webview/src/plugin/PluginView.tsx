@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { z } from "zod";
 import type {
@@ -10,7 +10,6 @@ import type {
   Widget,
 } from "agent-team-wire/protocol/plugin";
 import { MdBlock } from "../chat/markdown";
-import { Icon } from "../panels/Icon";
 import type { Message, Workspace } from "../state/useServer";
 import { ConfirmDialog } from "../workspace/dialogs";
 import { WebAppView } from "./WebAppView";
@@ -29,73 +28,10 @@ export const PluginContext = createContext<{
   sendChat?: (text: string, send: boolean) => Promise<boolean>;
 } | null>(null);
 
-export function usePluginPresentation(workspace?: Workspace) {
-  const binding = workspace?.view;
-  const identity = binding && JSON.stringify([workspace.id, binding.viewId, binding.mode]);
-  const [selection, setSelection] = useState<{ identity: string; chat: boolean }>();
-  useEffect(() => setSelection(undefined), [identity]);
-  const launcher = binding?.mode === "launcher";
-  const standalone = binding?.mode === "standalone";
-  const chat = selection?.identity === identity ? selection?.chat : undefined;
-  const mode =
-    !binding || (launcher ? chat !== false : !standalone && chat) ? "chat" : binding.mode;
-  return {
-    mode,
-    launcher,
-    standalone,
-    fullPage: mode === "standalone",
-    switchable: binding?.mode === "fullscreen" || binding?.mode === "split",
-    toggle: (showChat: boolean) => {
-      if (identity && !standalone) setSelection({ identity, chat: showChat });
-    },
-  };
-}
-
 export function pluginViewTitle(state?: State, workspace?: Workspace) {
   const id = workspace?.view?.viewId;
   if (!id) return "View";
   return state?.summary.plugin?.views.find((v) => v.id === id)?.title ?? id;
-}
-
-export function PluginPageHeader({
-  title,
-  onBack,
-  onOpenDrawer,
-}: {
-  title: string;
-  onBack?: () => void;
-  onOpenDrawer?: () => void;
-}) {
-  return (
-    <header className="plugin-page-header">
-      {onBack && (
-        <button type="button" onClick={onBack}>
-          <Icon name="back" /> Back to chat
-        </button>
-      )}
-      {onOpenDrawer && (
-        <button type="button" onClick={onOpenDrawer} aria-label="Open workspaces">
-          <Icon name="menu" />
-        </button>
-      )}
-      <span className="plugin-page-title" title={title}>
-        {title}
-      </span>
-    </header>
-  );
-}
-
-export function ViewToggle({ chat, toggle }: { chat: boolean; toggle: (chat: boolean) => void }) {
-  return (
-    <div className="plugin-switch" role="group" aria-label="Workspace presentation">
-      <button type="button" aria-pressed={!chat} onClick={() => toggle(false)}>
-        View
-      </button>
-      <button type="button" aria-pressed={chat} onClick={() => toggle(true)}>
-        Chat
-      </button>
-    </div>
-  );
 }
 
 export function PluginProbes({
@@ -585,7 +521,7 @@ function Tabs({ labels, body }: { labels: string[]; body: (index: number) => Rea
   const index = selected < labels.length ? selected : 0;
   return (
     <div className="plugin-tabs">
-      <div className="plugin-switch" role="group" aria-label="View sections">
+      <div className="plugin-view-tabs" role="group" aria-label="View sections">
         {labels.map((label, i) => (
           <button type="button" key={i} aria-pressed={index === i} onClick={() => choose(i)}>
             {label}

@@ -1,10 +1,10 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { fileTarget, type FileRef } from "../chat/fileRef";
 import { fileQuery } from "../panels/file-target";
 import { fileUrl, gitUrl, joinPath, useResource } from "../panels/fileResources";
 import type { FileView } from "../panels/FilesPanel";
 import type { Changes } from "../panels/ChangesView";
-import { WbIcon } from "../themes/workbench/icons";
+import { ShellIcon } from "./icons";
 import { Dialog } from "../ui/overlays";
 import { isTemporary } from "./openConversations";
 import type { ShellProps } from "./types";
@@ -100,18 +100,14 @@ export function QuickOpen({
     scope && fileScope?.git && query ? gitUrl(scope, fileScope.cwd) : undefined,
     fileScope?.git?.dirty,
   );
-  const files = useMemo(() => {
-    const view = directory && "value" in directory ? directory.value : undefined;
-    return [
-      ...new Set([
-        ...siblingFiles,
-        ...(changes && "value" in changes ? changes.value.files.map((file) => file.path) : []),
-        ...(view?.kind === "dir"
-          ? view.entries.filter((entry) => !entry.dir).map((entry) => joinPath(folder, entry.name))
-          : []),
-      ]),
-    ];
-  }, [siblingFiles, directory, changes, folder]);
+  const view = directory && "value" in directory ? directory.value : undefined;
+  const files = new Set([
+    ...siblingFiles,
+    ...(changes && "value" in changes ? changes.value.files.map((file) => file.path) : []),
+    ...(view?.kind === "dir"
+      ? view.entries.filter((entry) => !entry.dir).map((entry) => joinPath(folder, entry.name))
+      : []),
+  ]);
 
   const openSet = new Set(openIds);
   const byHost = new Map(server.hosts.map((host) => [host.id, host]));
@@ -142,7 +138,7 @@ export function QuickOpen({
     },
   };
   const fileEntries = fileScope
-    ? files.map((path): Entry => ({
+    ? Array.from(files, (path): Entry => ({
         id: "file:" + path,
         group: "Files",
         title: path.split("/").at(-1) || path,
@@ -161,7 +157,7 @@ export function QuickOpen({
     query.trim() &&
     /[/.:]/.test(query) &&
     !/\s/.test(query.trim()) &&
-    !files.includes(target.path)
+    !files.has(target.path)
       ? [
           {
             id: "file-path",
@@ -194,7 +190,9 @@ export function QuickOpen({
         target.line ? target.path : query,
       );
   const active = Math.min(index, entries.length - 1);
-  useLayoutEffect(() => option.current?.scrollIntoView?.({ block: "nearest" }), [active]);
+  useLayoutEffect(() => {
+    option.current?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
 
   function activate(entry: Entry) {
     if (entry !== startHistory) onClose();
@@ -229,10 +227,10 @@ export function QuickOpen({
               input.current?.focus();
             }}
           >
-            <WbIcon name="back" size={14} />
+            <ShellIcon name="back" size={14} />
           </button>
         ) : (
-          <WbIcon name="search" />
+          <ShellIcon name="search" />
         )}
         <input
           ref={input}
@@ -285,7 +283,7 @@ export function QuickOpen({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => activate(entry)}
             >
-              <WbIcon name={entry.icon} size={14} />
+              <ShellIcon name={entry.icon} size={14} />
               <span className="explorer-label">{entry.title}</span>
               {entry.open && <span className="explorer-open-dot" title="Open" />}
               {entry.hint && (

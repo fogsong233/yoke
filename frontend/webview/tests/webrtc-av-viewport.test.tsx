@@ -336,15 +336,15 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
     },
   });
 
-  const audioBtn = screen.getByRole("button", { name: "开启声音" });
+  const audioBtn = screen.getByRole("button", { name: "Unmute" });
   expect(audioBtn.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(audioBtn);
   expect(video.muted).toBe(false);
-  expect(screen.getByRole("button", { name: "静音" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("button", { name: "Mute" }).getAttribute("aria-pressed")).toBe("true");
   expect(srcObjectWrites).toEqual([]);
 
   // Grant human lease via authoritative Center WS.
-  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
   expect(wsSent.some((p) => p.type === "surface_lease_grant")).toBe(true);
   act(() => {
     receiveCenter?.({
@@ -354,7 +354,7 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
     });
   });
 
-  const stage = screen.getByRole("group", { name: "Android画面" });
+  const stage = screen.getByRole("group", { name: "Android screen" });
   vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
     x: 0,
     y: 0,
@@ -417,8 +417,8 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   expect(peerInputs[1]).toMatchObject({ geometryEpoch: 2 });
 
   // Collapse resets audio mute state to true.
-  fireEvent.click(screen.getByRole("button", { name: "收起预览" }));
-  fireEvent.click(screen.getByRole("button", { name: "查看屏幕" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  fireEvent.click(screen.getByRole("button", { name: "View screen" }));
   await act(async () => {
     await Promise.resolve();
   });
@@ -492,7 +492,7 @@ it("re-validates already-playing video dimensions when WS surface_state arrives 
   Object.defineProperty(video, "videoHeight", { configurable: true, value: 960 });
   fireEvent.loadedData(video);
 
-  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
   act(() => {
     receiveCenter?.({
       type: "surface_state",
@@ -501,7 +501,7 @@ it("re-validates already-playing video dimensions when WS surface_state arrives 
     });
   });
 
-  const stage = screen.getByRole("group", { name: "Android画面" });
+  const stage = screen.getByRole("group", { name: "Android screen" });
   vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
     x: 0,
     y: 0,
@@ -641,7 +641,7 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
   deliverFrame();
 
   // Grant lease and send a nav input -> fast poll at 600ms!
-  fireEvent.click(screen.getByRole("button", { name: "接管" }));
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
   act(() => {
     receiveCenter?.({
       type: "surface_state",
@@ -649,7 +649,7 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
       surface: { ...activePhone, controlMode: "human", lease: makeLease() },
     });
   });
-  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
   act(() => {
     vi.advanceTimersByTime(600);
   });

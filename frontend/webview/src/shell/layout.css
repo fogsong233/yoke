@@ -85,7 +85,7 @@
   background: var(--text-muted);
 }
 
-.shell-mobile {
+.workspace-shell .shell-mobile {
   display: none;
 }
 
@@ -119,11 +119,15 @@
     display: none;
   }
 
-  .shell-mobile {
+  .workspace-shell .shell-mobile {
     display: inline-flex;
   }
 
   .shell-panes[data-mobile-pane] > :is(.chat-pane, .content-stage) {
     flex: 1 1 100%;
+  }
+
+  .shell-panes[data-mobile-pane="chat"][data-maximized="true"] > .chat-pane {
+    display: flex;
   }
 }

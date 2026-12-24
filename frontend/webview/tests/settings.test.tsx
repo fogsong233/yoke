@@ -32,7 +32,7 @@ afterEach(() => {
 it("only shows native Android settings inside the injected app and invokes the bridge", async () => {
   open();
   await screen.findByLabelText("Model");
-  expect(screen.queryByRole("region", { name: "本机 Android 节点" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Local Android node" })).toBeNull();
   cleanup();
   const openSettings = vi.fn(() => Promise.resolve(true));
   const getStatus = vi.fn(() => Promise.resolve({ center: { label: "已在线" }, busy: true }));
@@ -44,11 +44,11 @@ it("only shows native Android settings inside the injected app and invokes the b
     getStatus,
   });
   open();
-  expect(screen.getByRole("region", { name: "本机 Android 节点" })).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "打开原生设置" }));
+  expect(screen.getByRole("region", { name: "Local Android node" })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Open native settings" }));
   expect(openSettings).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "查看状态" }));
-  await screen.findByText("已在线 · 任务运行中");
+  fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+  await screen.findByText("已在线 · Task running");
   expect(getStatus).toHaveBeenCalledOnce();
 });
 it("renders startLogin actions even when only startLogin is injected and handles errors", async () => {
@@ -63,25 +63,27 @@ it("renders startLogin actions even when only startLogin is injected and handles
     startLogin,
   });
   open();
-  expect(screen.getByRole("region", { name: "本机 Android 节点" })).toBeDefined();
-  expect(screen.queryByRole("button", { name: "打开原生设置" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "查看状态" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Local Android node" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Open native settings" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Check status" })).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "ChatGPT 订阅登录" }));
-  expect((await screen.findByRole("status")).textContent).toBe("已打开 ChatGPT 订阅登录。");
+  fireEvent.click(screen.getByRole("button", { name: "Sign in with ChatGPT" }));
+  expect((await screen.findByRole("status")).textContent).toBe("Opened ChatGPT sign-in.");
   expect(startLogin).toHaveBeenNthCalledWith(1, "chatgpt");
 
-  fireEvent.click(screen.getByRole("button", { name: "设备码登录" }));
-  expect((await screen.findByRole("status")).textContent).toBe("已启动设备码登录。");
+  fireEvent.click(screen.getByRole("button", { name: "Sign in with a device code" }));
+  expect((await screen.findByRole("status")).textContent).toBe("Started device code sign-in.");
   expect(startLogin).toHaveBeenNthCalledWith(2, "device");
 
-  fireEvent.click(screen.getByRole("button", { name: "ChatGPT 订阅登录" }));
-  expect((await screen.findByRole("alert")).textContent).toBe("暂时无法启动 ChatGPT 订阅登录。");
+  fireEvent.click(screen.getByRole("button", { name: "Sign in with ChatGPT" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Could not start ChatGPT sign-in.");
   expect(screen.queryByRole("status")).toBeNull();
   expect(startLogin).toHaveBeenNthCalledWith(3, "chatgpt");
 
-  fireEvent.click(screen.getByRole("button", { name: "设备码登录" }));
-  expect((await screen.findByRole("alert")).textContent).toBe("暂时无法启动设备码登录。");
+  fireEvent.click(screen.getByRole("button", { name: "Sign in with a device code" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Could not start device code sign-in.",
+  );
   expect(startLogin).toHaveBeenNthCalledWith(4, "device");
 });
 
@@ -111,8 +113,8 @@ it("keeps Android status and only offers supported settings for a Codex-only dev
   expect(screen.queryByRole("option", { name: "Two" })).toBeNull();
   for (const name of ["Providers", "Accounts", "Browser"])
     expect(screen.queryByRole("button", { name })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "查看状态" }));
-  await screen.findByText("已连接 · 共享中");
+  fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+  await screen.findByText("已连接 · Sharing");
   expect(screen.queryByText(/never-display/)).toBeNull();
   fireEvent.change(screen.getByLabelText("Reasoning effort"), { target: { value: "low" } });
   fetch.mockResolvedValueOnce(Response.json(data));

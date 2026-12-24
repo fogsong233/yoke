@@ -8,7 +8,6 @@ import {
   PluginTriggers,
   PluginWidget,
   PluginWorkspace,
-  ViewToggle,
 } from "../src/plugin/PluginView";
 import { useServer } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
@@ -162,9 +161,8 @@ describe("native project plugins", () => {
     });
   });
 
-  it("renders a SHA-256 diff, health status and workspace mode controls", () => {
+  it("renders plugin approval diffs and health status", () => {
     const send = vi.fn<(request: unknown) => boolean>(() => true);
-    const toggle = vi.fn();
     const hash = "f".repeat(64);
     const state = pluginState.parse({
       type: "plugin_state",
@@ -192,7 +190,6 @@ describe("native project plugins", () => {
     });
     const { rerender } = render(
       <>
-        <ViewToggle chat={false} toggle={toggle} />
         <PluginProbes state={state} online send={send} />
         <PluginApprovals state={state} online send={send} />
       </>,
@@ -207,8 +204,6 @@ describe("native project plugins", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ hash, decision: "approve" }));
-    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
-    expect(toggle).toHaveBeenCalledWith(true);
     for (const decision of ["approved", "rejected"] as const) {
       rerender(
         <PluginApprovals

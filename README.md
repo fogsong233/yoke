@@ -52,28 +52,20 @@ them.
 
 ## The panel
 
-- **Themes** — desktop opens Workbench with an Explorer, a command palette,
-  a session and Board tab strip, and a Files, Changes and Tasks inspector.
-  Phones open Bloom. Choose a theme under **Settings → Appearance**. A saved
-  choice applies on compatible devices. Available themes include One Dark,
-  Lagoon, and Ember on phones.
+- **Web interface** — the rail opens the Explorer panels and Quick open. Chat
+  and the tabbed Content Stage can trade sides for each conversation. Choose
+  Dark or Light and the default stage side under **Settings → Appearance**.
 - **Workspaces** — a folder plus the agents working in it, project or not.
   Each agent keeps a separate session, so two agents in the same repo do not
   share context.
-- **A transcript that shows the work**, not just the answer: thinking blocks,
-  tool calls with their run times, subagent and background-task cards, and a
-  per-message row with effort level and context usage. Long histories page
-  in lazily.
-- **Side panels**, floating or pinned beside the chat:
-  - _Agents_ — from a lead, every session of the project in a two-line card
-    to unfold; from any other session, that session alone: its agents'
-    models and context, background tasks and wake-ups, and the buttons to
-    stop them.
-  - _Files_ — the workspace's tree and its uncommitted changes as diffs; a
-    file a reply names opens here. Uploads, downloads and cross-device
-    Agent deliveries prefer WebRTC. See [direct connections and TURN](docs/distributed-hosts.md#直连与-turn-配置)
-    to configure a relay.
-  - _Objectives_ — the project's board.
+- **Execution trajectory** — expand individual steps to inspect reasoning,
+  tool results and subagents. Open a full command log in a Trace tab. Long
+  conversation histories load in pages.
+- **Explorer and Content Stage** — browse the current workspace's files and
+  Git changes in the Explorer. Preview files, diffs, the project board, tasks,
+  plugin views and live screens in the Stage. Uploads, downloads and cross-device
+  agent deliveries prefer WebRTC. See [direct connections and TURN](docs/distributed-hosts.md#直连与-turn-配置)
+  to configure a relay.
 - **Run state per agent** — idle, working, waiting on background work, or
   sleeping until a scheduled wake-up. The context figure is the size of the
   turn's last request against the model's window (Cursor reports none), not
@@ -87,12 +79,12 @@ them.
 - **Scheduled wake-ups** — an agent can put itself to sleep and come back
   later; the banner says what it is waiting for and when it returns.
 - **Git awareness** — branch, dirty count and open PRs per folder.
-- **Search** across every workspace's messages from the sidebar.
+- **Search** across workspace messages from **Quick open → Search message history**.
 - **Mobile UI** — installable PWA, safe-area aware, composer pinned above
   the keyboard. Coming back from the background re-syncs the open transcript
   and replaces a socket the phone silently dropped, so a turn that finished
-  while the screen was off shows as finished. Workbench and Bloom share the
-  bundled Google Sans Flex UI font and Sarasa Mono SC for monospaced text.
+  while the screen was off shows as finished. Web UI uses system fonts and ships
+  Sarasa Mono SC as a monospace fallback.
 - **Housekeeping** — workspaces idle past `archive_after_days` are archived:
   history leaves memory (still on disk) and idle CLI processes shut down.
   Sending a message restores them.

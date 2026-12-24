@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { webAppRpc, type webAppView, type Widget } from "agent-team-wire/protocol/plugin";
 import { webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
 import type { z } from "zod";
-import { subscribeAppearance } from "../appearance";
+import { subscribeColorMode } from "../ui/colorMode";
 import { ConfirmDialog } from "../workspace/dialogs";
 import type { PluginContext } from "./PluginView";
 import html from "./sandbox/yoke-plugin/index.html?raw";
@@ -104,7 +104,7 @@ export function WebAppView({
     };
     const scheme = window.matchMedia?.("(prefers-color-scheme: dark)");
     scheme?.addEventListener("change", update);
-    const unsubscribe = subscribeAppearance(update);
+    const unsubscribe = subscribeColorMode(update);
     return () => {
       scheme?.removeEventListener("change", update);
       unsubscribe();

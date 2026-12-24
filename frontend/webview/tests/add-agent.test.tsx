@@ -1,9 +1,8 @@
 // A new agent: its model (ordered by backend, Claude and Cursor folded by
 // default), and the reasoning effort the model takes.
 import { describe, it, expect, vi } from "vitest";
-import { render, fireEvent, within } from "@testing-library/react";
-import { AGENT_PRESETS } from "agent-team-wire/presets";
-import { AddAgentDialog } from "../src/workspace/dialogs";
+import { render, fireEvent } from "@testing-library/react";
+import { AddAgentForm } from "../src/shell/AgentPopover";
 import type { ModelOption } from "../src/state/useServer";
 
 const models: ModelOption[] = [
@@ -49,12 +48,12 @@ const dialog = (list = models) => {
   const onAdd = vi.fn();
   const onClose = vi.fn();
   const utils = render(
-    <AddAgentDialog
+    <AddAgentForm
       presets={[{ name: "Kisara", avatar: "k.jpg", color: "#D8A0D8" }]}
       models={list}
       accounts={[]}
-      onClose={onClose}
-      onAdd={onAdd}
+      close={onClose}
+      add={onAdd}
     />,
   );
   const trigger = () => utils.getByRole("button", { name: "Model" });
@@ -84,44 +83,6 @@ const dialog = (list = models) => {
 };
 
 describe("adding an agent", () => {
-  it("uses geometric badges in the classic preset grid and still supports custom images", () => {
-    const presets = [
-      ...AGENT_PRESETS,
-      { name: "Alice", avatar: "avatars/Alice.jpg", color: "#888" },
-      { name: "Custom", avatar: "avatars/custom.png", color: "#888" },
-    ];
-    const onAdd = vi.fn();
-    const { getByText, getByRole } = render(
-      <AddAgentDialog
-        presets={presets}
-        models={models}
-        accounts={[]}
-        onClose={vi.fn()}
-        onAdd={onAdd}
-      />,
-    );
-    for (const preset of presets.slice(0, -1)) {
-      const item = getByText(preset.name).closest(".preset-item")!;
-      expect(item.querySelector("[data-glyph] svg")).not.toBeNull();
-      expect(item.querySelector("img")).toBeNull();
-      expect(item.textContent).toBe(preset.name);
-    }
-    const custom = getByText("Custom").closest<HTMLElement>(".preset-item")!;
-    expect(within(custom).getByRole("img", { name: "Custom" }).getAttribute("src")).toBe(
-      "avatars/custom.png",
-    );
-    fireEvent.click(custom);
-    fireEvent.click(getByRole("button", { name: "Add" }));
-    expect(onAdd).toHaveBeenCalledWith(
-      "Custom",
-      "agy/gemini-4-carbon",
-      "avatars/custom.png",
-      "#888",
-      undefined,
-      undefined,
-    );
-  });
-
   it("offers Qoder CN without Claude effort controls", () => {
     const d = dialog([
       ...models,
@@ -228,8 +189,7 @@ describe("adding an agent", () => {
     expect(d.onAdd).toHaveBeenCalledWith(
       "Kisara",
       "cursor/gemini-4-argon",
-      "k.jpg",
-      "#D8A0D8",
+      { name: "Kisara", avatar: "k.jpg", color: "#D8A0D8" },
       undefined,
       "low",
     );
@@ -249,7 +209,7 @@ describe("adding an agent", () => {
   it("closes only the model menu when clicking another field or the backdrop while open", () => {
     const d = dialog();
     d.openMenu();
-    const preset = d.container.querySelector(".preset-item")!;
+    const preset = d.container.querySelector(".yoke-agent-presets button")!;
     fireEvent.mouseDown(preset);
     expect(d.container.querySelector(".model-picker-menu")).toBeNull();
     // Even if a click bubbles to the overlay after a mousedown inside the dialog,

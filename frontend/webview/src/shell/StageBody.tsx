@@ -5,14 +5,9 @@ import { formatDuration } from "../format";
 import type { CodeQuote } from "../panels/FilesPanel";
 import { PluginWorkspace } from "../plugin/PluginView";
 import { DeviceSurfaces } from "../surface/DeviceSurfaces";
-import { BoardStage } from "../themes/workbench/BoardStage";
-import {
-  ChangedPreview,
-  DevicePane,
-  FileExplorer,
-  TasksPane,
-} from "../themes/workbench/InspectorDock";
-import type { WorkspaceOperation } from "../themes/workbench/StartStage";
+import { BoardStage } from "./BoardStage";
+import { ChangedPreview, DevicePane, FileExplorer, TasksPane } from "./PreviewPanes";
+import type { WorkspaceOperation } from "./WorkspaceDialogs";
 import { useScrollEdges } from "../ui/scrollEdges";
 import { TaskSearchPanel } from "../workspace/TaskSearchPanel";
 import type { StageTab, Trace } from "./stageTabs";
@@ -100,7 +95,12 @@ export function StageBody({
       );
     case "plugin":
       return ws?.view?.viewId === tab.viewId ? (
-        <PluginWorkspace workspaceId={ws.id} state={server.pluginStates?.[ws.id]} />
+        <PluginWorkspace
+          workspaceId={ws.id}
+          state={server.pluginStates?.[ws.id]}
+          messages={ws.messages}
+          onChat={revealChat}
+        />
       ) : (
         <p className="file-note">View unavailable.</p>
       );
@@ -150,7 +150,7 @@ export function StageBody({
     case "search": {
       const search = inspector.taskSearch;
       return ws && search?.requestId === tab.requestId ? (
-        <div className="wb-search-results">
+        <div className="yoke-search-results">
           <TaskSearchPanel
             search={search}
             hosts={server.hosts}
@@ -182,9 +182,9 @@ export function TraceView({ trace, notify }: { trace: Trace; notify: (message: s
     <>
       <header className="trace-toolbar">
         <strong className="explorer-label">{trace.title}</strong>
-        {trace.exitCode !== undefined && (
-          <span className="trace-exit" data-error={trace.exitCode !== 0}>
-            exit {trace.exitCode}
+        {(trace.exitCode !== undefined || trace.error) && (
+          <span className="trace-exit" data-error={trace.error}>
+            {trace.exitCode === undefined ? "Failed" : `exit ${trace.exitCode}`}
           </span>
         )}
         {trace.durationMs !== undefined && (

@@ -18,16 +18,16 @@ it.each(["dark", "light"] as const)("can pin a %s surface or supply a frame", (v
   expect(logo.getAttribute("data-yoke-logo")).toBe("icon");
 });
 
-it("tracks Bloom surface changes without remounting", () => {
+it("tracks light and dark changes without remounting", () => {
   const root = document.documentElement;
   const { container } = render(<YokeLogo />);
   const logo = container.firstElementChild!;
   try {
-    root.dataset.night = "0";
+    root.dataset.theme = "light";
     expect(getComputedStyle(logo).backgroundImage).toContain("yoke-mark-light.svg");
-    root.dataset.night = "1";
+    root.dataset.theme = "dark";
     expect(getComputedStyle(logo).backgroundImage).toContain("yoke-mark-dark.svg");
   } finally {
-    delete root.dataset.night;
+    delete root.dataset.theme;
   }
 });

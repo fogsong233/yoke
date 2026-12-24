@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { fileUrl, getResource, joinPath, type Resource } from "../panels/fileResources";
 import { FileIcon } from "../panels/Icon";
 import type { FileView } from "../panels/FilesPanel";
-import { WbIcon } from "../themes/workbench/icons";
+import { ShellIcon } from "./icons";
 
 type Folder = Extract<FileView, { kind: "dir" }>;
 type FolderResult = Resource<{ label: string; path: string; directory: Folder }>;
@@ -77,7 +77,7 @@ function Branch({ name, path, ...props }: TreeProps & { name: string; path: stri
           title={entry?.path ?? path}
           onClick={() => setExpanded(!expanded)}
         >
-          <WbIcon name={expanded ? "chevronDown" : "chevron"} size={12} />
+          <ShellIcon name={expanded ? "chevronDown" : "chevron"} size={12} />
           <FileIcon name={entry?.path.split("/").at(-1) ?? name} dir />
           <span className="explorer-label">{entry?.label || name}</span>
         </button>

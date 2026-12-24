@@ -175,7 +175,7 @@
   overflow: hidden;
 }
 
-.stage-body > :is(.plugin-workspace-view, .wb-dock-list) {
+.stage-body > :is(.plugin-workspace-view, .yoke-dock-list) {
   overflow: auto;
 }
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AUTO_RELOAD, type AgentInfo, type Message, type Workspace } from "../../state/useServer";
-import type { AgentPopoverActions } from "../../workspace/AgentPopover";
+import type { AgentPopoverActions } from "../../shell/AgentPopover";
 import { isAgentActive } from "../../workspace/agents";
 import { modelsForDevice } from "../conversation";
 import { deviceLabel } from "../device-label";
@@ -28,7 +28,7 @@ export function useSessionController(
     notify,
   }: WorkspaceContext,
   drafts: Drafts,
-  { fileForWorkspace, tasks }: InspectorController,
+  { tasks }: InspectorController,
   filterMembers: boolean,
   autoSelectWorkspace: boolean,
 ) {
@@ -102,12 +102,12 @@ export function useSessionController(
           agents: undefined,
           sent: undefined,
           message: undefined,
-          file: nav.route.panel === "files" ? fileForWorkspace(id) : undefined,
+          file: undefined,
           maximized: undefined,
         },
         nav.route.drawer || nav.route.devices ? "replace" : "push",
       ),
-    [nav, fileForWorkspace],
+    [nav],
   );
   const openWorkspace = useCallback(
     (id: string) => {

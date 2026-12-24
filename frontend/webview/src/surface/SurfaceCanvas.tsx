@@ -264,7 +264,7 @@ export function SurfaceCanvas({
     <div
       ref={ref}
       role="group"
-      aria-label={`${title}画面`}
+      aria-label={`${title} screen`}
       tabIndex={leaseId ? 0 : undefined}
       className="live-viewport-canvas"
       data-empty={(empty && !overlay) || undefined}
@@ -376,7 +376,7 @@ export function SurfaceCanvas({
             autoPlay
             playsInline
             muted={muted}
-            aria-label={`${title}的远程画面`}
+            aria-label={`${title} remote screen`}
             onLoadedData={({ currentTarget }) => reportVideo(currentTarget)}
             onPlaying={({ currentTarget }) => reportVideo(currentTarget)}
             onResize={({ currentTarget }) => reportVideo(currentTarget)}
@@ -387,7 +387,7 @@ export function SurfaceCanvas({
         <img
           key={frame.url}
           src={frame.url}
-          alt={`${title}的远程画面`}
+          alt={`${title} remote screen`}
           draggable={false}
           onLoad={({ currentTarget: image }) => {
             const loaded = () => imageLoaded(frame.url, image.naturalWidth, image.naturalHeight);

@@ -1,6 +1,4 @@
-import { liveMessage } from "./agents";
-import { ThemeSprite } from "../ui/widgets";
-import type { AgentInfo, Message, Workspace } from "../state/useServer";
+import type { AgentInfo } from "../state/useServer";
 import {
   resolveAgentIdentity,
   usesGeometricAvatar,
@@ -92,23 +90,7 @@ export function Avatar({
   );
 }
 
-export function AgentAvatar({
-  agent,
-  size = 28,
-  expressive,
-  message,
-  workspace,
-}: {
-  agent: AgentInfo;
-  size?: number;
-  expressive?: boolean;
-  message?: Message;
-  workspace?: Workspace;
-}) {
-  if (expressive) {
-    const source = message ?? (workspace && liveMessage(workspace, agent));
-    return <ThemeSprite agent={agent} message={source} size={size} />;
-  }
+export function AgentAvatar({ agent, size = 28 }: { agent: AgentInfo; size?: number }) {
   return (
     <Avatar
       avatar={agent.avatar}

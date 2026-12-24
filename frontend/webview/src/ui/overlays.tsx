@@ -1,6 +1,36 @@
-import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useTransient } from "../core/navigation";
 import { useOverlayDismiss } from "../workspace/dialogs";
+
+export function keepTabWithin(event: KeyboardEvent<HTMLElement>) {
+  if (event.key !== "Tab" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+  const container = event.currentTarget;
+  const controls = Array.from(
+    container.querySelectorAll<HTMLElement>(
+      "button, input, select, textarea, a[href], summary, [tabindex]",
+    ),
+  ).filter(
+    (node) =>
+      node.tabIndex >= 0 &&
+      !node.matches(":disabled,input[type=hidden]") &&
+      !node.closest("[hidden],[inert]") &&
+      node.checkVisibility?.() !== false,
+  );
+  const first = controls[0] ?? container;
+  const last = controls.at(-1) ?? first;
+  const edge = event.shiftKey ? first : last;
+  if (document.activeElement === edge || document.activeElement === container) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
 
 export function Dialog({
   label,
@@ -43,24 +73,7 @@ export function Dialog({
             event.preventDefault();
             onClose();
           }
-          if (event.key !== "Tab") return;
-          const controls = Array.from(
-            event.currentTarget.querySelectorAll<HTMLElement>(
-              "button, input, select, textarea, a[href], [tabindex]",
-            ),
-          ).filter(
-            (node) =>
-              node.tabIndex >= 0 &&
-              !node.matches(":disabled,input[type=hidden]") &&
-              !node.closest("[hidden],[inert]"),
-          );
-          const first = controls[0] ?? event.currentTarget;
-          const last = controls.at(-1) ?? first;
-          const edge = event.shiftKey ? first : last;
-          if (document.activeElement === edge || document.activeElement === event.currentTarget) {
-            event.preventDefault();
-            (event.shiftKey ? last : first).focus();
-          }
+          keepTabWithin(event);
         }}
       >
         {children}

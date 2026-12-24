@@ -155,7 +155,7 @@
 }
 .device-note {
   margin-top: 4px;
-  font-size: calc(var(--font-size) * 12 / 13);
+  font-size: var(--fs-meta);
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
@@ -198,7 +198,7 @@
 }
 .device-share-note {
   flex: none;
-  font-size: calc(var(--font-size) * 11 / 13);
+  font-size: var(--fs-meta);
   color: var(--text-muted);
 }
 .dialog.dialog-device-files {

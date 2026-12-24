@@ -8,8 +8,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 
 /**
- * Single-pass, zero-dependency syntax highlighter matching Web Bloom's exact palettes:
- * - Light mode: `frontend/webview/src/themes/bloom/styles.css` (`data-night="0"` `.hljs-*` rules)
+ * Single-pass syntax highlighter with Android Bloom palettes.
+ * - Light mode: the Android syntax palette below.
  * - Dark mode: `highlight.js/styles/github-dark.css`
  * Comments and strings are matched in a single priority pass so inner tokens never clobber them.
  */
@@ -45,7 +45,7 @@ internal object SyntaxHighlighter {
         diffHunk = Color(0xFF79C0FF),
     )
 
-    // Exact `frontend/webview/src/themes/bloom/styles.css` (`&[data-night="0"] .hljs-*`)
+    // Light syntax colors.
     internal val LightPalette = Palette(
         plain = Color(0xFF1A1B2E),
         keyword = Color(0xFF873B92),
