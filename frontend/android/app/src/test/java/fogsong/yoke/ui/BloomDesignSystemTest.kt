@@ -201,7 +201,7 @@ class BloomDesignSystemTest {
         for (d in customPaths) {
             assertTrue("custom path should parse to non-empty nodes", BloomArtPaths.parseNodes(d).isNotEmpty())
         }
-        assertEquals(18, BloomArtPaths.symbols.size)
+        assertEquals(20, BloomArtPaths.symbols.size)
         for ((name, d) in BloomArtPaths.symbols) {
             assertTrue("symbol $name should parse to non-empty nodes", BloomArtPaths.parseNodes(d).isNotEmpty())
         }

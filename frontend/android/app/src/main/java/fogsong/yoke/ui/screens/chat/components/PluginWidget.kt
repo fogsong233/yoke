@@ -1,6 +1,7 @@
 
 package fogsong.yoke.ui.screens.chat.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,8 +24,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -79,16 +83,61 @@ private fun JSONObject.cell(key: String): String = if (isNull(key)) "—" else o
 private typealias WidgetAction = (JSONObject, Any?) -> Unit
 
 @Composable
+internal fun PluginStatePlaceholder(
+    loading: Boolean,
+    message: String,
+    modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
+) {
+    val bloom = LocalBloomColors.current
+    Box(
+        modifier = modifier.fillMaxSize().padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = BloomShape(14.dp),
+            color = bloom.soft,
+            border = BorderStroke(1.dp, bloom.rule),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = bloom.accent,
+                    )
+                }
+                Text(
+                    text = message,
+                    color = bloom.dim,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (onRetry != null) {
+                    PluginButton(UiText.plugin_retry, selected = true, click = onRetry)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PluginButton(label: String, enabled: Boolean = true, selected: Boolean = false, click: () -> Unit) {
     val bloom = LocalBloomColors.current
     Surface(
-        onClick = click, enabled = enabled, shape = BloomShape(14.dp),
+        onClick = click, enabled = enabled, shape = BloomShape(12.dp),
         color = if (selected) bloom.sel else bloom.soft,
+        border = BorderStroke(1.dp, if (selected) bloom.accent.copy(alpha = 0.35f) else bloom.rule),
     ) {
         Text(
             label, color = if (!enabled) bloom.mute else if (selected) bloom.selink else bloom.ink,
             style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
         )
     }
 }
@@ -108,6 +157,7 @@ internal fun PluginProbes(state: PluginWorkspaceState, online: Boolean, send: (J
             Surface(
                 onClick = { send(JSONObject().put("type", "plugin_state").put("probe", true).put("workspaceId", state.workspaceId)) },
                 enabled = online, shape = BloomShape(12.dp), color = bloom.soft,
+                border = BorderStroke(1.dp, bloom.rule),
                 modifier = Modifier.semantics { contentDescription = probe.label + " · " + status },
             ) {
                 Row(
@@ -185,7 +235,8 @@ internal fun PluginApprovals(state: PluginWorkspaceState, online: Boolean, send:
         key(approval.optString("id")) {
             var open by remember { mutableStateOf(true) }
             Surface(
-                shape = BloomShape(15.dp), color = bloom.soft,
+                shape = BloomShape(14.dp), color = bloom.soft,
+                border = BorderStroke(1.dp, bloom.rule),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -239,9 +290,12 @@ internal fun PluginMessage(
 ) {
     val bloom = LocalBloomColors.current
     Surface(
-        modifier = Modifier.fillMaxWidth(), shape = BloomShape(15.dp), color = bloom.soft,
+        modifier = Modifier.fillMaxWidth(),
+        shape = BloomShape(14.dp),
+        color = bloom.soft,
+        border = BorderStroke(1.dp, bloom.rule),
     ) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (message.content.isNotEmpty()) MarkdownView(message.content)
             message.widget?.let { PluginWidget(it, workspaceId, online, send) }
             if (message.widget?.preview != true) PluginButton(UiText.plugin_quote, click = quote)
@@ -308,9 +362,14 @@ private fun PluginNode(
         }
     }
     when (type) {
-        "page", "column" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { title(); children() }
-        "card" -> Surface(shape = BloomShape(15.dp), color = bloom.soft, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { title(); children() }
+        "page", "column" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { title(); children() }
+        "card" -> Surface(
+            shape = BloomShape(14.dp),
+            color = bloom.soft,
+            border = BorderStroke(1.dp, bloom.rule),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { title(); children() }
         }
         "row" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             title()
@@ -343,10 +402,19 @@ private fun PluginNode(
             }
         }
         "chat_embed" -> chat?.invoke()
-        "kv" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (item in node.optJSONArray("items").objects()) Column(Modifier.widthIn(min = 80.dp, max = 260.dp)) {
-                Text(item.optString("label"), color = bloom.dim, style = MaterialTheme.typography.labelSmall)
-                Text(item.cell("value"), fontWeight = FontWeight.SemiBold)
+        "kv" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (item in node.optJSONArray("items").objects()) {
+                Surface(
+                    shape = BloomShape(10.dp),
+                    color = bloom.pane,
+                    border = BorderStroke(1.dp, bloom.rule),
+                    modifier = Modifier.widthIn(min = 96.dp, max = 260.dp),
+                ) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Text(item.optString("label"), color = bloom.dim, style = MaterialTheme.typography.labelSmall)
+                        Text(item.cell("value"), color = bloom.ink, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
         "table" -> Table(node)
@@ -427,22 +495,49 @@ private fun Table(node: JSONObject) {
     val headers = node.optJSONArray("columns").strings()
     val rows = node.optJSONArray("rows").arrays().map { it.strings() }
     val columns = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
-    Column(Modifier.fillMaxWidth()) {
-        if (columns > 3 && rows.isNotEmpty()) {
-            rows.forEachIndexed { index, row ->
-                Column(Modifier.fillMaxWidth().background(if (index % 2 == 0) bloom.soft else Color.Transparent).padding(8.dp)) {
-                    repeat(columns) { c ->
-                        headers.getOrNull(c)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = bloom.dim) }
-                        Text(row.getOrNull(c).orEmpty(), style = MaterialTheme.typography.bodySmall)
+    Surface(
+        shape = BloomShape(12.dp),
+        color = bloom.pane,
+        border = BorderStroke(1.dp, bloom.rule),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            if (columns > 3 && rows.isNotEmpty()) {
+                rows.forEachIndexed { index, row ->
+                    if (index > 0) HorizontalDivider(thickness = 1.dp, color = bloom.rule)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(if (index % 2 == 0) bloom.soft else Color.Transparent)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        repeat(columns) { c ->
+                            headers.getOrNull(c)?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = bloom.dim)
+                            }
+                            Text(row.getOrNull(c).orEmpty(), style = MaterialTheme.typography.bodySmall, color = bloom.ink)
+                        }
                     }
                 }
-            }
-        } else (listOf(headers) + rows).forEachIndexed { index, row ->
-            Row(Modifier.fillMaxWidth().background(if (index % 2 == 0) bloom.soft else Color.Transparent)) {
-                repeat(columns) { c ->
-                    Text(row.getOrNull(c).orEmpty(), modifier = Modifier.weight(1f).padding(5.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal)
+            } else {
+                (listOf(headers) + rows).forEachIndexed { index, row ->
+                    if (index > 0) HorizontalDivider(thickness = 1.dp, color = bloom.rule)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(if (index == 0) bloom.pale else Color.Transparent),
+                    ) {
+                        repeat(columns) { c ->
+                            Text(
+                                row.getOrNull(c).orEmpty(),
+                                modifier = Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 7.dp),
+                                style = if (index == 0) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+                                color = if (index == 0) bloom.dim else bloom.ink,
+                                fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -452,17 +547,29 @@ private fun Table(node: JSONObject) {
 @Composable
 private fun Diff(text: String, log: Boolean = false) {
     val bloom = LocalBloomColors.current
-    SelectionContainer {
-        Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).background(bloom.soft, BloomShape(10.dp))
-            .verticalScroll(rememberScrollState()).padding(8.dp)) {
-            for (line in text.lines()) Text(
-                line, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
-                color = when {
-                    !log && line.startsWith("-") -> bloom.error
-                    !log && line.startsWith("+") -> Color(0xff4b9869)
-                    else -> bloom.ink
-                },
-            )
+    Surface(
+        shape = BloomShape(10.dp),
+        color = bloom.pane,
+        border = BorderStroke(1.dp, bloom.rule),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SelectionContainer {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                for (line in text.lines()) Text(
+                    line, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        !log && line.startsWith("-") -> bloom.error
+                        !log && line.startsWith("+") -> bloom.ok
+                        else -> bloom.ink
+                    },
+                )
+            }
         }
     }
 }

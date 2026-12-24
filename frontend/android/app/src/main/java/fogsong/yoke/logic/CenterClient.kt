@@ -20,8 +20,11 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
@@ -93,6 +96,12 @@ internal class CenterClient(
 
     private val mutableState = MutableStateFlow(CenterUiState())
     val state: StateFlow<CenterUiState> = mutableState.asStateFlow()
+
+    private val pluginRepliesFlow = MutableSharedFlow<JSONObject>(extraBufferCapacity = 64)
+    val pluginReplies: SharedFlow<JSONObject> = pluginRepliesFlow.asSharedFlow()
+
+    fun refreshPluginState(workspaceId: String): Boolean =
+        sendJson(JSONObject().put("type", "plugin_state").put("workspaceId", workspaceId))
 
     @Volatile
     private var address: CenterAddress? = null
@@ -530,11 +539,15 @@ internal class CenterClient(
             }
             "plugin_web_app" -> mutableState.update { fogsong.yoke.data.model.applyPluginAssets(it, msg) }
             "widget_action_reply", "widget_action_error" -> {
+                pluginRepliesFlow.tryEmit(msg)
                 val id = msg.optString("workspaceId")
                 mutableState.update { cur ->
                     val page = cur.pluginStates[id] ?: return@update cur
                     cur.copy(pluginStates = cur.pluginStates + (id to page.copy(actionReply = msg)))
                 }
+            }
+            "plugin_fetch_reply", "plugin_fetch_error" -> {
+                pluginRepliesFlow.tryEmit(msg)
             }
             "plugin_changed" -> {
                 val changedWorkspace = msg.optStringOrNull("workspaceId")

@@ -1,6 +1,7 @@
 
 package fogsong.yoke.runtime
 
+import fogsong.yoke.data.auth.BloomTone
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.CommandInfo
 import fogsong.yoke.data.model.WorkspaceInfo
@@ -8,9 +9,17 @@ import fogsong.yoke.data.model.PluginWorkspaceState
 import fogsong.yoke.data.model.applyPluginAssets
 import fogsong.yoke.data.model.applyPluginPatch
 import fogsong.yoke.data.model.composerCommands
+import fogsong.yoke.data.model.resolveViewTitle
+import fogsong.yoke.ui.components.BloomArtPaths
+import fogsong.yoke.ui.screens.chat.components.buildPluginFetchFrame
+import fogsong.yoke.ui.screens.chat.components.buildWebAppThemeJson
+import fogsong.yoke.ui.theme.bloomPalette
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PluginProtocolTest {
@@ -94,5 +103,65 @@ class PluginProtocolTest {
         """))
         assertEquals(2L, split.pluginStates.getValue("cockpit").view?.revision)
         assertEquals("changed", split.pluginStates.getValue("cockpit").view?.tree?.getString("title"))
+    }
+
+    @Test fun resolvesDeclaredViewTitleAndFallsBackCleanly() {
+        val parsed = requireNotNull(PluginWorkspaceState.parse(JSONObject("""
+            {"workspaceId":"w1","summary":{"plugin":{
+              "views":[
+                {"id":"nvda","title":"NVIDIA (NVDA) Live","kind":"web_app","mode":"launcher"},
+                {"id":"ops","title":"Operations","kind":"ui"}
+              ]
+            }}}
+        """)))
+        assertEquals("NVIDIA (NVDA) Live", parsed.resolveViewTitle("nvda", "Fallback Name"))
+        assertEquals("Operations", parsed.resolveViewTitle("ops", "Fallback Name"))
+        assertEquals("Fallback Name", parsed.resolveViewTitle("missing", "Fallback Name"))
+        assertEquals("Fallback Name", (null as PluginWorkspaceState?).resolveViewTitle("nvda", "Fallback Name"))
+    }
+
+    @Test fun viewQuiltAndBackUseRounded960SymbolPaths() {
+        for (icon in listOf("view_quilt", "back")) {
+            val d = BloomArtPaths.symbols[icon]
+            assertNotNull("$icon must be in 960x960 symbols", d)
+            assertTrue("$icon should contain rounded quadratic curves", d!!.contains('Q'))
+            val nodes = BloomArtPaths.parseNodes(d)
+            assertTrue("$icon should parse to multiple vector nodes", nodes.size >= 10)
+        }
+        assertFalse(BloomArtPaths.symbols.getValue("view_quilt").contains("M3 4H21"))
+        assertFalse(BloomArtPaths.symbols.getValue("back").contains("M20 12H4"))
+    }
+
+    @Test fun buildsFullWebAppThemeTokensAndFetchRequestFrame() {
+        val hex = Regex("^#[0-9a-f]{6}$")
+        for (dark in listOf(false, true)) {
+            val theme = buildWebAppThemeJson(bloomPalette(BloomTone.MONO, dark))
+            assertEquals(if (dark) "dark" else "light", theme.getString("mode"))
+            val tokens = theme.getJSONObject("tokens")
+            for (key in listOf(
+                "background", "surface", "surface2", "text", "secondary",
+                "muted", "border", "accent", "ok", "danger", "warn",
+            )) {
+                assertTrue("token $key should be #rrggbb", hex.matches(tokens.getString(key)))
+            }
+        }
+
+        val frame = buildPluginFetchFrame(
+            workspaceId = "w1",
+            widgetId = "view:nvda",
+            hash = "a".repeat(64),
+            requestId = "11111111-1111-4111-8111-111111111111",
+            url = "https://api.example.test/quote",
+            init = JSONObject()
+                .put("method", "POST")
+                .put("headers", JSONObject().put("Accept", "application/json"))
+                .put("body", """{"symbol":"NVDA"}"""),
+        )
+        assertEquals("plugin_fetch", frame.getString("type"))
+        assertEquals("w1", frame.getString("workspaceId"))
+        assertEquals("view:nvda", frame.getString("widgetId"))
+        assertEquals("POST", frame.getString("method"))
+        assertEquals("application/json", frame.getJSONObject("headers").getString("Accept"))
+        assertEquals("""{"symbol":"NVDA"}""", frame.getString("body"))
     }
 }

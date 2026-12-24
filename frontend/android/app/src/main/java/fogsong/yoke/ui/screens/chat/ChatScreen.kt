@@ -40,8 +40,14 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import fogsong.yoke.ui.screens.chat.components.PluginStatePlaceholder
 import fogsong.yoke.ui.screens.chat.components.PluginWidget
 import fogsong.yoke.ui.screens.chat.components.PluginWebView
+import fogsong.yoke.data.model.resolveViewTitle
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import fogsong.yoke.ui.screens.chat.components.PluginMessage
 import fogsong.yoke.ui.screens.chat.components.PluginApprovals
 import fogsong.yoke.ui.screens.chat.components.PluginProbes
@@ -170,6 +176,7 @@ internal fun ChatScreen(
     onCancelSubagent: (String, String, String) -> Unit,
     onSendMessage: suspend (WorkspaceInfo, String, List<PendingAttachment>, JSONObject?, String?) -> Boolean,
     onPluginRequest: (JSONObject) -> Boolean = { false },
+    pluginReplies: Flow<JSONObject> = emptyFlow(),
     onForwardMessage: (String, String, String) -> Unit,
     onAddAgent: (wsId: String, name: String, model: String, avatar: String, color: String, effort: String?) -> Unit,
     onRemoveAgent: (wsId: String, agentId: String) -> Unit,
@@ -207,10 +214,12 @@ internal fun ChatScreen(
     val pluginState = state.pluginStates[workspace?.id]
     val bindingMode = workspace?.view?.mode
     var showPluginChat by remember(workspace?.id, workspace?.view) { mutableStateOf(bindingMode == "launcher") }
+    var pluginReloadTick by remember(workspace?.id) { mutableIntStateOf(0) }
     val standalone = bindingMode == "standalone"
     val viewMode = bindingMode.takeUnless { bindingMode == "launcher" || (!standalone && (showPluginChat || highlightTarget != null)) }
     val fullPage = standalone
     val showConversation = !fullPage && viewMode != "fullscreen"
+    val resolvedPluginTitle = workspace?.let { pluginState.resolveViewTitle(it.view?.viewId, it.name) }
     LaunchedEffect(workspace?.id, workspace?.view, state.projectPlugins, state.connected, state.initCount) {
         val w = workspace ?: return@LaunchedEffect
         if (!state.projectPlugins || !state.connected || w.projectLink == null || w.task) return@LaunchedEffect
@@ -443,7 +452,18 @@ internal fun ChatScreen(
                     onArchive = { workspace?.let(onToggleArchive) },
                     viewMode = viewMode,
                     onViewMode = { showPluginChat = it },
+                    pluginTitle = if (fullPage) resolvedPluginTitle else null,
+                    onRefreshPlugin = if (workspace != null && viewMode != null) {
+                        {
+                            pluginReloadTick += 1
+                            onPluginRequest(JSONObject().put("type", "plugin_state").put("workspaceId", workspace.id))
+                        }
+                    } else null,
                 )
+
+                if (fullPage) {
+                    HorizontalDivider(thickness = 1.dp, color = bloom.rule)
+                }
 
                 if (pluginState != null && !fullPage) {
                     val online = state.connected && (host?.connected != false)
@@ -464,8 +484,12 @@ internal fun ChatScreen(
                     ) {
                         if (widget?.webApp != null) key(workspace.id, widget.id, widget.hash) {
                             PluginWebView(
-                                widget, workspace.id, pluginState.webAssets, pluginState.actionReply,
-                                pluginOnline, onPluginRequest,
+                                widget = widget,
+                                workspaceId = workspace.id,
+                                assets = pluginState.webAssets,
+                                actionReply = pluginState.actionReply,
+                                online = pluginOnline,
+                                send = onPluginRequest,
                                 sendChat = if (standalone) null else { text, explicit ->
                                     if (explicit) onSendMessage(workspace, text, emptyList(), null, null)
                                     else {
@@ -475,14 +499,27 @@ internal fun ChatScreen(
                                         true
                                     }
                                 },
+                                pluginReplies = pluginReplies,
+                                reloadSignal = pluginReloadTick,
+                                onRetryState = {
+                                    onPluginRequest(JSONObject().put("type", "plugin_state").put("workspaceId", workspace.id))
+                                },
+                                modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                            )
+                        } else if (widget == null) {
+                            PluginStatePlaceholder(
+                                loading = pluginState == null && pluginOnline,
+                                message = if (pluginState == null && pluginOnline) UiText.plugin_loading else UiText.plugin_unavailable,
+                                onRetry = if (pluginState != null || !pluginOnline) {
+                                    { onPluginRequest(JSONObject().put("type", "plugin_state").put("workspaceId", workspace.id)) }
+                                } else null,
                                 modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                             )
                         } else Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(13.dp).navigationBarsPadding(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp).navigationBarsPadding(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (widget == null) Text(if (pluginState == null) UiText.plugin_loading else UiText.plugin_unavailable)
-                            else key(workspace.id, widget.id, widget.hash) {
+                            key(workspace.id, widget.id, widget.hash) {
                                 val chat: @Composable () -> Unit = {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         for (entry in allMessages.filter { it.kind != "system" && it.content.isNotBlank() }.takeLast(5)) {
@@ -1024,6 +1061,8 @@ private fun BloomChatHeader(
     onArchive: () -> Unit,
     viewMode: String?,
     onViewMode: (Boolean) -> Unit,
+    pluginTitle: String? = null,
+    onRefreshPlugin: (() -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
     val fullPage = viewMode == "standalone"
@@ -1059,7 +1098,7 @@ private fun BloomChatHeader(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = workspace?.name ?: "Yoke",
+                    text = pluginTitle ?: workspace?.name ?: "Yoke",
                     fontSize = 19.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.35).sp,
@@ -1068,6 +1107,26 @@ private fun BloomChatHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+            }
+
+            if (fullPage && onRefreshPlugin != null) {
+                Surface(
+                    onClick = onRefreshPlugin,
+                    enabled = hostConnected && workspace?.isArchived != true,
+                    shape = CircleShape,
+                    color = bloom.soft,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .semantics { contentDescription = UiText.plugin_reload },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        BloomArtIcon(
+                            "refresh",
+                            size = 18.dp,
+                            tint = if (hostConnected && workspace?.isArchived != true) bloom.ink else bloom.mute,
+                        )
+                    }
+                }
             }
 
             if (workspace?.view?.mode == "fullscreen" || workspace?.view?.mode == "split") {

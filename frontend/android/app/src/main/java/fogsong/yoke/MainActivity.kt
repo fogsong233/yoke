@@ -29,6 +29,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -55,7 +56,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import fogsong.yoke.ui.screens.drawer.BloomDrawerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,6 +87,7 @@ import fogsong.yoke.app.MainRoute
 import fogsong.yoke.app.NativeAppContainer
 import fogsong.yoke.app.singleViewModelFactory
 import fogsong.yoke.data.model.MessageImage
+import fogsong.yoke.data.model.resolveViewTitle
 import fogsong.yoke.ui.screens.main.MainViewModel
 import fogsong.yoke.ui.screens.main.CreationTarget
 import fogsong.yoke.ui.screens.chat.ChatScreen
@@ -92,8 +97,11 @@ import fogsong.yoke.ui.screens.board.BoardScreen
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomLookSheet
 import fogsong.yoke.ui.components.CenterLoginScreen
+import fogsong.yoke.ui.screens.chat.components.PluginStatePlaceholder
 import fogsong.yoke.ui.screens.chat.components.PluginWebView
 import fogsong.yoke.ui.screens.chat.components.PluginWidget
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import fogsong.yoke.ui.screens.files.FilesScreen
 import fogsong.yoke.ui.theme.LocalBloomColors
 import androidx.compose.foundation.background
@@ -394,6 +402,7 @@ internal class MainActivity : ComponentActivity() {
                                                             }
                                                         },
                                                         onPluginRequest = centerClient::sendJson,
+                                                        pluginReplies = centerClient.pluginReplies,
                                                         onForwardMessage = centerClient::forwardMessage,
                                                         onAddAgent = centerClient::addAgent,
                                                         onRemoveAgent = centerClient::removeAgent,
@@ -474,38 +483,78 @@ internal class MainActivity : ComponentActivity() {
                                                             val host = centerState.hostById(ws.hostId)
                                                             val online = centerState.connected && (host?.connected != false) && !ws.isArchived
                                                             val bloom = LocalBloomColors.current
+                                                            var reloadTick by remember(ws.id) { mutableIntStateOf(0) }
+                                                            val viewTitle = pluginState.resolveViewTitle(ws.view?.viewId, ws.name)
+                                                            BackHandler { viewModel.navigate(MainRoute.Chat) }
                                                             LaunchedEffect(ws.id, centerState.connected, pluginState == null) {
                                                                 if (centerState.connected && pluginState == null) {
-                                                                    centerClient.sendJson(JSONObject().put("type", "plugin_state").put("workspaceId", ws.id))
+                                                                    centerClient.refreshPluginState(ws.id)
                                                                 }
                                                             }
-                                                            Column(Modifier.fillMaxSize().background(bloom.bg)) {
+                                                            Column(Modifier.fillMaxSize().background(bloom.bg).statusBarsPadding()) {
                                                                 Row(
-                                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                                                     verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                                 ) {
-                                                                    IconButton(onClick = { viewModel.navigate(MainRoute.Chat) }) {
-                                                                        BloomArtIcon("back", size = 22.dp, tint = bloom.ink)
+                                                                    Surface(
+                                                                        onClick = { viewModel.navigate(MainRoute.Chat) },
+                                                                        shape = CircleShape,
+                                                                        color = bloom.soft,
+                                                                        modifier = Modifier
+                                                                            .size(40.dp)
+                                                                            .semantics { contentDescription = UiText.plugin_back_to_chat },
+                                                                    ) {
+                                                                        Box(contentAlignment = Alignment.Center) {
+                                                                            BloomArtIcon("back", size = 21.dp, tint = bloom.ink)
+                                                                        }
                                                                     }
                                                                     Text(
-                                                                        text = ws.view?.viewId ?: ws.name,
+                                                                        text = viewTitle,
                                                                         fontSize = 18.sp,
                                                                         fontWeight = FontWeight.SemiBold,
+                                                                        letterSpacing = (-0.3).sp,
                                                                         color = bloom.ink,
                                                                         maxLines = 1,
                                                                         overflow = TextOverflow.Ellipsis,
                                                                         modifier = Modifier.weight(1f),
                                                                     )
+                                                                    Surface(
+                                                                        onClick = {
+                                                                            reloadTick += 1
+                                                                            centerClient.refreshPluginState(ws.id)
+                                                                        },
+                                                                        enabled = online,
+                                                                        shape = CircleShape,
+                                                                        color = bloom.soft,
+                                                                        modifier = Modifier
+                                                                            .size(38.dp)
+                                                                            .semantics { contentDescription = UiText.plugin_reload },
+                                                                    ) {
+                                                                        Box(contentAlignment = Alignment.Center) {
+                                                                            BloomArtIcon(
+                                                                                "refresh",
+                                                                                size = 19.dp,
+                                                                                tint = if (online) bloom.ink else bloom.mute,
+                                                                            )
+                                                                        }
+                                                                    }
                                                                 }
+                                                                HorizontalDivider(thickness = 1.dp, color = bloom.rule)
                                                                 Surface(
                                                                     color = bloom.pane,
                                                                     modifier = Modifier.fillMaxWidth().weight(1f),
                                                                 ) {
                                                                     if (widget?.webApp != null) key(ws.id, widget.id, widget.hash) {
                                                                         PluginWebView(
-                                                                            widget, ws.id, pluginState.webAssets, pluginState.actionReply,
-                                                                            online, centerClient::sendJson,
+                                                                            widget = widget,
+                                                                            workspaceId = ws.id,
+                                                                            assets = pluginState.webAssets,
+                                                                            actionReply = pluginState.actionReply,
+                                                                            online = online,
+                                                                            send = centerClient::sendJson,
                                                                             sendChat = { text, explicit ->
                                                                                 if (explicit) centerClient.sendDraft(ws.id, text, null, null) { emptyList() }
                                                                                 else {
@@ -516,14 +565,25 @@ internal class MainActivity : ComponentActivity() {
                                                                                     true
                                                                                 }
                                                                             },
+                                                                            pluginReplies = centerClient.pluginReplies,
+                                                                            reloadSignal = reloadTick,
+                                                                            onRetryState = { centerClient.refreshPluginState(ws.id) },
+                                                                            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                                                                        )
+                                                                    } else if (widget == null) {
+                                                                        PluginStatePlaceholder(
+                                                                            loading = pluginState == null && online,
+                                                                            message = if (pluginState == null && online) UiText.plugin_loading else UiText.plugin_unavailable,
+                                                                            onRetry = if (pluginState != null || !online) {
+                                                                                { centerClient.refreshPluginState(ws.id) }
+                                                                            } else null,
                                                                             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                                                                         )
                                                                     } else Column(
-                                                                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(13.dp).navigationBarsPadding(),
-                                                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp).navigationBarsPadding(),
+                                                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                                                     ) {
-                                                                        if (widget == null) Text(if (pluginState == null) UiText.plugin_loading else UiText.plugin_unavailable)
-                                                                        else key(ws.id, widget.id, widget.hash) {
+                                                                        key(ws.id, widget.id, widget.hash) {
                                                                             PluginWidget(widget, ws.id, online, centerClient::sendJson, null)
                                                                         }
                                                                     }

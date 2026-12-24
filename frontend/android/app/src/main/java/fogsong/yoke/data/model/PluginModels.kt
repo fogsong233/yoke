@@ -48,18 +48,39 @@ internal data class PluginProbe(val id: String, val label: String, val status: S
     }
 }
 
+internal data class PluginViewSummary(
+    val id: String,
+    val title: String,
+    val kind: String? = null,
+    val mode: String? = null,
+) {
+    companion object {
+        fun parse(obj: JSONObject?): PluginViewSummary? {
+            val id = obj?.optStringOrNull("id") ?: return null
+            val title = obj.optStringOrNull("title") ?: id
+            return PluginViewSummary(id, title, obj.optStringOrNull("kind"), obj.optStringOrNull("mode"))
+        }
+    }
+}
+
 internal data class PluginWorkspaceState(
     val workspaceId: String,
     val commands: List<CommandInfo>,
     val probes: List<PluginProbe>,
     val approvals: List<JSONObject>,
     val view: PluginWidgetState?,
+    val views: List<PluginViewSummary> = emptyList(),
     val hash: String? = null,
     val triggers: List<JSONObject> = emptyList(),
     val webAssets: JSONObject? = null,
     val actionReply: JSONObject? = null,
     val hideAgentCommands: Boolean = false,
 ) {
+    fun viewTitle(viewId: String?, fallback: String): String {
+        if (viewId.isNullOrBlank()) return fallback
+        return views.firstOrNull { it.id == viewId }?.title?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
     companion object {
         fun parse(obj: JSONObject): PluginWorkspaceState? {
             val id = obj.optStringOrNull("workspaceId") ?: return null
@@ -74,6 +95,7 @@ internal data class PluginWorkspaceState(
                 probes = plugin?.optJSONArray("probes")?.toObjects(PluginProbe::parse).orEmpty(),
                 approvals = obj.optJSONArray("approvals")?.toObjects { it }.orEmpty(),
                 view = PluginWidgetState.parse(obj.optJSONObject("view")),
+                views = plugin?.optJSONArray("views")?.toObjects(PluginViewSummary::parse).orEmpty(),
                 hash = summary?.optStringOrNull("hash"),
                 triggers = plugin?.optJSONArray("triggerStates")?.toObjects { it }.orEmpty(),
                 hideAgentCommands = plugin?.opt("hideAgentCommands") == true,
@@ -81,6 +103,9 @@ internal data class PluginWorkspaceState(
         }
     }
 }
+
+internal fun PluginWorkspaceState?.resolveViewTitle(viewId: String?, fallback: String): String =
+    this?.viewTitle(viewId, fallback) ?: fallback
 
 internal fun CenterUiState.composerCommands(workspace: WorkspaceInfo): List<CommandInfo> {
     if (workspace.view?.mode == "standalone") return emptyList()
