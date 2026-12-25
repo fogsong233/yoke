@@ -396,8 +396,13 @@
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--accent-solid);
-  color: white;
+  color: var(--text-on-accent);
   font-size: 12px;
+  font-weight: 500;
+}
+
+.yoke-root .yoke-board .yoke-board-ask:hover {
+  background: var(--accent-solid-hover);
 }
 
 .yoke-root .yoke-board .yoke-board-graph {

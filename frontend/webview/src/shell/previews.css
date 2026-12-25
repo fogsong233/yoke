@@ -1,6 +1,32 @@
-.yoke-root .yoke-file-explorer[data-preview="true"] {
+.yoke-root .yoke-file-explorer {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.yoke-root .yoke-file-explorer[data-preview="true"]:not([data-preview-only="true"]) {
   display: grid;
   grid-template-rows: 35% minmax(0, 1fr);
+}
+
+.yoke-root .yoke-file-tree {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.yoke-root :is(.content-stage, .yoke-board) .yoke-file-preview,
+.yoke-root :is(.content-stage, .yoke-board) .yoke-source {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .yoke-root .yoke-file-explorer[data-preview="true"] > .yoke-file-tree {
@@ -222,7 +248,8 @@
 }
 
 .yoke-root :is(.content-stage, .yoke-board) :is(.code-view, .diff-view) {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   background: var(--bg-code);
@@ -365,11 +392,17 @@
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--accent-solid);
-  color: white;
-  font: 12px var(--font-ui);
+  color: var(--text-on-accent);
+  font: 500 12px var(--font-ui);
+}
+
+.yoke-root .content-stage .yoke-quote-ask:hover {
+  background: var(--accent-solid-hover);
 }
 
 .yoke-root :is(.content-stage, .yoke-board) :is(.file-markdown, .file-image) {
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   padding: 12px 14px;
@@ -382,6 +415,9 @@
 }
 
 .yoke-root .content-stage .yoke-dock-list {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
   padding: 4px 0;
 }
@@ -483,6 +519,8 @@
 }
 
 .yoke-root .content-stage .yoke-search-results {
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
 }
@@ -534,6 +572,8 @@
 }
 
 .yoke-root .content-stage .dialog-device-files {
+  display: flex;
+  flex-direction: column;
   width: min(760px, 100%);
   height: min(660px, 94dvh);
   padding: 0;
@@ -547,10 +587,32 @@
 
 .yoke-root .content-stage :is(.files-panel, .fp-body) {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+}
+
+.yoke-root .content-stage .files-panel {
+  overflow: hidden;
+}
+
+.yoke-root .content-stage .fp-body {
   overflow: auto;
+}
+
+.yoke-root .content-stage .fp-ask {
+  align-self: flex-end;
+  margin: 6px 10px;
+  padding: 4px 10px;
+  background: var(--accent-solid);
+  color: var(--text-on-accent);
+  font-weight: 500;
+}
+
+.yoke-root .content-stage .fp-ask:hover:enabled {
+  background: var(--accent-solid-hover);
+  color: var(--text-on-accent);
 }
 
 .yoke-root .content-stage .fp-path {
@@ -594,7 +656,8 @@
 .yoke-root :is(.content-stage, .yoke-search-authorization) .btn-primary:enabled {
   border-color: transparent;
   background: var(--accent-solid);
-  color: white;
+  color: var(--text-on-accent);
+  font-weight: 500;
 }
 
 @container yoke-inspector-tabs (max-width: 330px) {

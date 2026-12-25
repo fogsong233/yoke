@@ -130,12 +130,20 @@ body {
 
 .yoke-root .content-stage .yoke-file-explorer[data-preview-only="true"][data-preview="true"] {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .yoke-root .content-stage .yoke-file-preview {
-  flex: 1;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .yoke-root .content-stage .code-overflow {

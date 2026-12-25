@@ -20,7 +20,7 @@
   height: 32px;
   cursor: pointer;
   font: inherit;
-  font-size: var(--fs-tag);
+  font-size: var(--fs-meta);
 }
 .workspace-info-bar .ws-upgrade-btn {
   flex: none;
@@ -87,7 +87,7 @@
 .device-current,
 .device-online,
 .device-chat-project {
-  font-size: var(--fs-tag);
+  font-size: var(--fs-meta);
   color: var(--text-muted);
 }
 .device-current {

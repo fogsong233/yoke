@@ -216,7 +216,14 @@ async function fixture(t) {
             path: "/repo/" + path,
             size: longLine.length,
             truncated: false,
-            content: longLine + "\nexport { item };\n",
+            content:
+              [
+                longLine,
+                ...Array.from(
+                  { length: 119 },
+                  (_, index) => `export const line${index + 2} = ${index + 2};`,
+                ),
+              ].join("\n") + "\n",
           });
     }
     if (pathname === "/api/diff")
@@ -530,8 +537,46 @@ for (const name of ["Edge", "Firefox"]) {
     await click(browser, '[aria-label="Close stage"]');
     await until(browser, shown, ".stage-tab-pin");
     await until(browser, () => !!document.querySelector(".code-overflow[data-scroll-end='true']"));
+    assert.equal(
+      await evaluate(browser, () => {
+        const view = document.querySelector(".content-stage .code-view");
+        if (!view || view.clientHeight < 120 || view.scrollHeight <= view.clientHeight + 100)
+          return false;
+        view.scrollTop = 240;
+        return view.scrollTop >= 100;
+      }),
+      true,
+      "Opened file preview must scroll vertically inside Content Stage",
+    );
+    const quoteContrast = () => {
+      const btn = document.querySelector(".yoke-quote-ask");
+      if (!btn) return 0;
+      const values = (color) =>
+        color
+          .match(/[\d.]+/g)
+          .map(Number)
+          .slice(0, 3);
+      const luminance = (color) =>
+        values(color).reduce((sum, channel, i) => {
+          const v = channel / 255;
+          return (
+            sum +
+            [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+          );
+        }, 0);
+      const [a, b] = [
+        luminance(getComputedStyle(btn).color),
+        luminance(getComputedStyle(btn).backgroundColor),
+      ].sort((a, b) => b - a);
+      return (a + 0.05) / (b + 0.05);
+    };
+    await click(browser, ".content-stage .code-gutter");
+    await until(browser, shown, ".yoke-quote-ask", "Ask in chat");
+    assert.ok((await evaluate(browser, quoteContrast)) >= 7, "Quote button readable in Dark mode");
     await click(browser, '[aria-label="Theme"]');
     await until(browser, () => document.documentElement.dataset.theme === "light");
+    assert.ok((await evaluate(browser, quoteContrast)) >= 7, "Quote button readable in Light mode");
+    await click(browser, '[aria-label="Clear line selection"]');
     await click(browser, '[aria-label="Projects"]');
     await checkText(browser);
     await shot(browser, label + "-light-desktop");
