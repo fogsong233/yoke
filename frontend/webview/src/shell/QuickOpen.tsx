@@ -115,7 +115,7 @@ export function QuickOpen({
     id: "workspace:" + entry.id,
     title: entry.name,
     group: isTemporary(entry) ? "Chats" : "Workspaces",
-    icon: isTemporary(entry) ? "chat" : "folder",
+    icon: entry.view?.mode === "standalone" ? "view" : "chat",
     open: openSet.has(entry.id),
     offline:
       !server.connected ||

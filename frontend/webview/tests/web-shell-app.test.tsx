@@ -138,7 +138,7 @@ it("uses one list for Open rows, the rail badge and project dots, with scoped te
   expect(open.textContent).toBe("2");
   fireEvent.click(rail().getByRole("button", { name: "Chats" }));
   fireEvent.click(explorer().getByRole("button", { name: "临时讨论" }));
-  expect(chat().getByRole("button", { name: "Move to project" })).toBeTruthy();
+  expect(chat().getByRole("button", { name: "Move to project" }).textContent).toBe("");
   expect(chat().queryByRole("button", { name: "Board" })).toBeNull();
   fireEvent.click(rail().getByRole("button", { name: "Files" }));
   expect(rail().getByRole("button", { name: "Files", pressed: true }).dataset.unavailable).toBe(
@@ -231,16 +231,21 @@ it("keeps launcher views in the stage and isolates pure views and Lead approvals
   expect(screen.queryByText("Plugin approval")).toBeNull();
   expect(screen.queryByText("Triggers (1)")).toBeNull();
   expect(screen.queryByRole("region", { name: "Content Stage" })).toBeNull();
-  fireEvent.click(chat().getByRole("button", { name: "Open Operations in stage" }));
+  const pluginButton = chat().getByRole("button", { name: "Open Operations in stage" });
+  expect(pluginButton.textContent).toBe("");
+  expect(chat().getByRole("button", { name: "Board" }).textContent).toBe("");
+  fireEvent.click(pluginButton);
   expect(await screen.findByText("Live operations")).toBeTruthy();
   expect(chat().getByRole("textbox", { name: "Message" })).toBeTruthy();
   fireEvent.click(rail().getByRole("button", { name: "Projects" }));
   fireEvent.click(explorer().getByRole("button", { name: "Only view" }));
   receive(pluginState("view"));
   expect(screen.getByText("Live operations")).toBeTruthy();
+  expect(screen.getByRole("complementary", { name: "Explorer" })).toBeTruthy();
   expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
   expect(screen.queryByRole("tablist", { name: "Stage tabs" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByRole("complementary", { name: "Explorer" })).toBeTruthy();
   fireEvent.click(explorer().getByRole("button", { name: /实现会话/ }));
   receive(pluginState("lead"));
   expect(screen.getByText("Review proposed change")).toBeTruthy();

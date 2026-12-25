@@ -1,7 +1,17 @@
+.yoke-step-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .trajectory {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
   font-size: var(--fs-ui);
 }
 
@@ -9,10 +19,23 @@
   display: flex;
   align-items: center;
   min-width: 0;
+  max-width: 100%;
   min-height: 30px;
   gap: 3px;
   padding: 0 2px;
+  overflow: hidden;
   border-radius: 6px;
+}
+
+.trajectory-head > .shell-action {
+  flex: none;
+}
+
+.trajectory-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .trajectory-head:hover,
@@ -23,11 +46,13 @@
 .trajectory-summary,
 .trajectory-toggle {
   display: flex;
-  flex: 1;
+  flex: 1 1 0;
   align-items: center;
   gap: 7px;
   min-width: 0;
+  max-width: 100%;
   min-height: 27px;
+  overflow: hidden;
   text-align: left;
 }
 
@@ -68,15 +93,21 @@
 }
 
 .trajectory-label {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   color: var(--text-primary);
   font-size: var(--fs-meta);
+}
+
+.trajectory-toggle :is(.diff-plus, .diff-minus, .trace-exit) {
+  flex: none;
 }
 
 .trajectory-step {
   display: flex;
   gap: 7px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .trajectory-node {
@@ -111,19 +142,25 @@
 }
 
 .trajectory-step-body {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  max-width: 100%;
 }
 
 .trajectory-row {
   display: flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   min-height: 29px;
   padding: 0 4px 0 2px;
+  overflow: hidden;
   border-radius: 5px;
 }
 
 .trajectory-drawer {
+  min-width: 0;
+  max-width: 100%;
   margin: 2px 0 7px;
   overflow: hidden;
   border: 1px solid var(--border-subtle);
@@ -131,10 +168,34 @@
   background: var(--bg-surface);
 }
 
+.trajectory-drawer > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .trajectory-prose {
+  min-width: 0;
+  max-width: 100%;
   padding: 8px 11px;
   font-size: var(--fs-ui);
   overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.trajectory-prose :is(pre, .code-block, .table-scroll-wrapper, .katex-display) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.trajectory-prose :not(pre) > code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.trajectory-drawer :is(.code-view, .code-overflow) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .trajectory-prose > :first-child {
@@ -154,6 +215,9 @@
 .trajectory-drawer-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   min-height: 31px;
   gap: 3px;
   padding: 2px 6px 2px 10px;
@@ -181,6 +245,7 @@
 
 .trajectory-command,
 .trajectory-output {
+  max-width: 100%;
   margin: 0;
   padding: 7px 10px;
   overflow-x: auto;
@@ -203,6 +268,8 @@
 }
 
 .trajectory-hits {
+  min-width: 0;
+  max-width: 100%;
   font: var(--fs-meta)/1.5 var(--font-mono);
 }
 
@@ -211,7 +278,10 @@
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 4px 8px;
+  overflow: hidden;
   overflow-wrap: anywhere;
   text-align: left;
 }
@@ -225,7 +295,11 @@
 }
 
 .trajectory-hit > span:first-of-type {
+  min-width: 0;
   max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @container chat (width < 480px) {

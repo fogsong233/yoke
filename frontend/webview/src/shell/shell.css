@@ -83,12 +83,6 @@ body {
   font-size: var(--fs-meta);
 }
 
-.chat-header-actions .chat-stage-chip span {
-  max-width: 100px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .chat-plugin-controls:not(:empty) {
   flex: none;
   max-height: 30%;
@@ -341,8 +335,6 @@ body {
 
 @container chat (width <= 520px) {
   .chat-crumb-meta,
-  .chat-pr span,
-  .chat-stage-chip span,
   .chat-header-actions .plugin-probes {
     display: none;
   }

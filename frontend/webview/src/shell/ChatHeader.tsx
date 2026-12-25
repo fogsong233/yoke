@@ -97,12 +97,14 @@ export function ChatHeader({
         <div className="chat-header-actions">
           {tree.canUpgrade && (
             <button
-              className="shell-action"
+              className="shell-icon"
               type="button"
+              aria-label="Move to project"
+              title="Move to project"
               disabled={!tree.upgradeEnabled}
               onClick={tree.openUpgrade}
             >
-              Move to project
+              <ShellIcon name="projectTree" size={15} />
             </button>
           )}
           {!temporary && (
@@ -110,22 +112,23 @@ export function ChatHeader({
               {onBoard && (
                 <button
                   type="button"
-                  className="shell-action chat-stage-chip"
-                  title="Open board in stage"
+                  className="shell-icon chat-stage-chip"
+                  aria-label="Board"
+                  title="Board"
                   onClick={onBoard}
                 >
-                  <ShellIcon name="board" size={14} /> <span>Board</span>
+                  <ShellIcon name="board" size={15} />
                 </button>
               )}
               {onPlugin && (
                 <button
                   type="button"
-                  className="shell-action chat-stage-chip"
+                  className="shell-icon chat-stage-chip"
                   title={`Open ${pluginTitle} in stage`}
                   aria-label={`Open ${pluginTitle} in stage`}
                   onClick={onPlugin}
                 >
-                  <ShellIcon name="view" size={14} /> <span>{pluginTitle}</span>
+                  <ShellIcon name="view" size={15} />
                 </button>
               )}
               {onTasks && (
@@ -136,35 +139,34 @@ export function ChatHeader({
                   title={count ? `Tasks (${count})` : "Tasks"}
                   onClick={onTasks}
                 >
-                  <ShellIcon name="tasks" size={14} />
+                  <ShellIcon name="tasks" size={15} />
                 </button>
               )}
             </>
           )}
           {ws?.pr && (
             <a
-              className="shell-action chat-pr"
+              className="shell-icon chat-pr"
               href={ws.pr.url}
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Pull request #${ws.pr.number}`}
-              title={`${ws.pr.title} · ${ws.pr.state}`}
+              title={`PR #${ws.pr.number} · ${ws.pr.title} · ${ws.pr.state}`}
             >
-              <ShellIcon name="pr" size={14} />
-              <span>#{ws.pr.number}</span>
+              <ShellIcon name="pr" size={15} />
             </a>
           )}
           <PluginProbes state={state} send={server.sendPlugin} online={server.connected} />
           {ws?.projectLink?.role === "worker" && (
             <button
-              className="shell-action"
+              className="shell-icon"
               type="button"
               aria-pressed={reports}
               aria-label="Report to lead"
-              title="Report to lead"
+              title={reports ? "Reporting to lead" : "Report to lead"}
               onClick={() => session.setReporting(ws.id, !reports)}
             >
-              Report
+              <ShellIcon name="send" size={15} />
             </button>
           )}
           {ws && (
@@ -181,7 +183,7 @@ export function ChatHeader({
               {agent ? (
                 <AgentGlyph agent={agent} size={15} />
               ) : (
-                <ShellIcon name="layers" size={14} />
+                <ShellIcon name="layers" size={15} />
               )}
             </button>
           )}
@@ -194,7 +196,7 @@ export function ChatHeader({
               aria-pressed={session.showingSent}
               onClick={() => session.setShowingSent(!session.showingSent)}
             >
-              <ShellIcon name="chat" size={14} />
+              <ShellIcon name="chat" size={15} />
             </button>
           )}
           {ws?.task && (inspector.searchable || inspector.taskSearch) && (
@@ -206,12 +208,18 @@ export function ChatHeader({
               aria-pressed={!!inspector.taskSearch || inspector.searchPromptOpen}
               onClick={inspector.toggleSearch}
             >
-              <ShellIcon name="search" size={14} />
+              <ShellIcon name="search" size={15} />
             </button>
           )}
           {onShowStage && (
-            <button type="button" className="shell-action shell-mobile" onClick={onShowStage}>
-              <ShellIcon name="external" size={14} /> Stage
+            <button
+              type="button"
+              className="shell-icon shell-mobile"
+              aria-label="Open stage"
+              title="Open stage"
+              onClick={onShowStage}
+            >
+              <ShellIcon name="external" size={15} />
             </button>
           )}
         </div>

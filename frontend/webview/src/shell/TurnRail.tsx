@@ -9,7 +9,7 @@ export function TurnRail({
   current: string | null;
   onJump: (id: string) => void;
 }) {
-  if (!turns.length) return null;
+  if (turns.length < 2) return null;
   return (
     <nav className="yoke-turn-rail" aria-label="Turns">
       {turns.map((turn, index) => {

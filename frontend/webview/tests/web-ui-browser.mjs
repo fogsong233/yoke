@@ -434,8 +434,21 @@ for (const name of ["Edge", "Firefox"]) {
     await until(browser, shown, ".trajectory-summary", "Worked for");
     await until(browser, shown, ".katex");
     await click(browser, ".trajectory-summary");
+    await click(browser, ".trajectory-toggle", "Thought");
     await click(browser, ".trajectory-toggle", "Ran");
     await until(browser, shown, ".trajectory-drawer", "Showing 10 of");
+    assert.equal(
+      await evaluate(browser, () => {
+        const scroll = document.querySelector(".yoke-stream-scroll");
+        if (!scroll || scroll.scrollWidth > scroll.clientWidth + 1) return false;
+        const limit = scroll.getBoundingClientRect().right + 1;
+        return [
+          ...document.querySelectorAll(".trajectory, .trajectory-step, .trajectory-drawer"),
+        ].every((node) => node.getBoundingClientRect().right <= limit);
+      }),
+      true,
+      "Expanded thought and toolcall steps must not overflow the chat stream horizontally",
+    );
     await click(browser, ".trajectory-drawer button", "View all");
     await until(browser, shown, ".trace-scroll", "Test line 16");
     await checkText(browser);

@@ -171,7 +171,7 @@ function WorkspaceRow({
   const { name, git, archivedAt, unread, agents, view } = workspace;
   const busy = agents.some(isAgentActive);
   const sub = [git?.branch, device, archivedAt != null && "Archived"].filter(Boolean).join(" · ");
-  const icon = view?.mode === "standalone" ? "view" : isTemporary(workspace) ? "chat" : "branch";
+  const icon = view?.mode === "standalone" ? "view" : "chat";
   return (
     <div className="explorer-workspace" data-current={current}>
       <button

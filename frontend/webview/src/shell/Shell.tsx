@@ -63,7 +63,6 @@ export function Shell(props: ShellProps) {
           : "Open",
   );
   const [expanded, setExpanded] = useState(true);
-  const [viewExplorer, setViewExplorer] = useState<string>();
   const [mobileStage, setMobileStage] = useState<string>();
   const [palette, setPalette] = useState<"quick" | "history">();
   const [usage, setUsage] = useState<HTMLButtonElement>();
@@ -71,7 +70,7 @@ export function Shell(props: ShellProps) {
   const openDrawer = useFlag(nav, "drawer");
   const drawer = !!nav.route.drawer;
   const narrow = useNarrowScreen();
-  const explorerOpen = drawer || (expanded && (!standalone || viewExplorer === scope));
+  const explorerOpen = drawer || expanded;
   const dialogOpen = !!(
     nav.route.settings ||
     nav.route.start ||
@@ -102,7 +101,6 @@ export function Shell(props: ShellProps) {
   function showPanel(next: ExplorerPanel) {
     setPanel(next);
     setExpanded(true);
-    if (standalone) setViewExplorer(scope);
     if (narrow && !drawer) showNavigation();
   }
 
@@ -614,14 +612,16 @@ export function Shell(props: ShellProps) {
                   <ShellIcon name="menu" />
                 </button>
                 <button
-                  className="shell-action"
+                  className="shell-icon"
                   type="button"
+                  aria-label="Back"
+                  title="Back"
                   onClick={() => {
                     conversations.close(ws.id);
                     revealChat();
                   }}
                 >
-                  <ShellIcon name="back" size={14} /> Back
+                  <ShellIcon name="back" size={15} />
                 </button>
                 <strong className="explorer-label">{pluginTitle}</strong>
               </header>
