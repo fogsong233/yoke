@@ -738,17 +738,42 @@ internal fun FilesScreen(
     }
 }
 
-/** Code viewer with fixed line-number gutter + horizontal syntax-highlighted code (`FilesPanel.tsx#CodeView`). */
+/** Code viewer with fixed line-number gutter + horizontal syntax-highlighted code (`FilesPanel.tsx#CodeView`) + optional line-range quoting. */
 @Composable
-private fun BloomCodeView(content: String, extension: String, isDark: Boolean) {
+internal fun BloomCodeView(
+    content: String,
+    extension: String,
+    isDark: Boolean,
+    filePath: String = "",
+    onQuoteLines: ((String) -> Unit)? = null,
+    verticalScrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
+) {
     val bloom = LocalBloomColors.current
     val lines = remember(content) {
         val raw = content.split('\n')
         if (raw.size > 1 && raw.last().isEmpty()) raw.dropLast(1) else raw
     }
+    var selStart by remember(content) { mutableStateOf<Int?>(null) }
+    var selEnd by remember(content) { mutableStateOf<Int?>(null) }
+    val activeRange = remember(selStart, selEnd) {
+        val a = selStart ?: return@remember null
+        val b = selEnd ?: a
+        minOf(a, b)..maxOf(a, b)
+    }
+    val highlightedLines = remember(lines, extension, isDark, bloom.ink) {
+        if (onQuoteLines != null && lines.size <= 2500) {
+            lines.map { line ->
+                if (line.length <= 400 && extension.isNotBlank()) {
+                    SyntaxHighlighter.highlight(line, extension, isDark, plainColor = if (isDark) null else bloom.ink)
+                } else null
+            }
+        } else null
+    }
     val gutterText = remember(lines.size) { (1..lines.size).joinToString("\n") }
-    val highlighted = remember(content, extension, isDark, bloom.ink) {
-        SyntaxHighlighter.highlight(content, extension, isDark, plainColor = if (isDark) null else bloom.ink)
+    val highlightedFull = remember(content, extension, isDark, bloom.ink, highlightedLines) {
+        if (highlightedLines == null) {
+            SyntaxHighlighter.highlight(content, extension, isDark, plainColor = if (isDark) null else bloom.ink)
+        } else null
     }
 
     Surface(
@@ -756,49 +781,190 @@ private fun BloomCodeView(content: String, extension: String, isDark: Boolean) {
         shape = BloomShape(topStart = 22.dp, topEnd = 22.dp),
         modifier = Modifier.fillMaxSize().padding(top = 6.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = 12.dp),
-        ) {
-            Text(
-                text = gutterText,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                color = bloom.mute,
-                textAlign = TextAlign.End,
-                modifier = Modifier
-                    .widthIn(min = 38.dp)
-                    .padding(start = 10.dp, end = 10.dp),
-            )
-            SelectionContainer {
-                Box(
+        Box(Modifier.fillMaxSize()) {
+            if (highlightedLines != null) {
+                val hScroll = rememberScrollState()
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = if (activeRange != null) 64.dp else 18.dp),
+                ) {
+                    itemsIndexed(lines) { idx, rawLine ->
+                        val lineNo = idx + 1
+                        val selected = activeRange != null && lineNo in activeRange
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (selected) bloom.sel.copy(alpha = 0.55f) else Color.Transparent)
+                                .clickable {
+                                    when {
+                                        selStart == null -> {
+                                            selStart = lineNo
+                                            selEnd = lineNo
+                                        }
+                                        selStart == lineNo && selEnd == lineNo -> {
+                                            selStart = null
+                                            selEnd = null
+                                        }
+                                        selStart != null && selEnd == selStart -> {
+                                            selEnd = lineNo
+                                        }
+                                        else -> {
+                                            selStart = lineNo
+                                            selEnd = lineNo
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = lineNo.toString(),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                lineHeight = 18.sp,
+                                color = if (selected) bloom.selink else bloom.mute,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier
+                                    .widthIn(min = 38.dp)
+                                    .padding(start = 10.dp, end = 10.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(hScroll)
+                                    .padding(end = 14.dp),
+                            ) {
+                                val styled = highlightedLines[idx]
+                                if (styled != null) {
+                                    Text(
+                                        text = styled,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        softWrap = false,
+                                    )
+                                } else {
+                                    Text(
+                                        text = rawLine,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        color = bloom.ink,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(end = 14.dp),
+                        .fillMaxSize()
+                        .verticalScroll(verticalScrollState)
+                        .padding(vertical = 12.dp),
                 ) {
                     Text(
-                        text = highlighted,
+                        text = gutterText,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
-                        softWrap = false,
+                        color = bloom.mute,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .widthIn(min = 38.dp)
+                            .padding(start = 10.dp, end = 10.dp),
                     )
+                    SelectionContainer {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(end = 14.dp),
+                        ) {
+                            Text(
+                                text = highlightedFull!!,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeRange != null && onQuoteLines != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = bloom.accent,
+                    contentColor = bloom.on,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${UiText.quote_selected_lines} · ${UiText.lines_selected(activeRange.first, activeRange.last)}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = bloom.on,
+                            modifier = Modifier.clickable {
+                                val snippet = lines
+                                    .subList((activeRange.first - 1).coerceAtLeast(0), activeRange.last.coerceAtMost(lines.size))
+                                    .joinToString("\n")
+                                val loc = if (activeRange.first == activeRange.last) {
+                                    "$filePath:${activeRange.first}"
+                                } else {
+                                    "$filePath:${activeRange.first}-${activeRange.last}"
+                                }
+                                val formatted = "`$loc`\n```$extension\n$snippet\n```"
+                                selStart = null
+                                selEnd = null
+                                onQuoteLines(formatted)
+                            },
+                        )
+                        Surface(
+                            onClick = { selStart = null; selEnd = null },
+                            shape = CircleShape,
+                            color = bloom.on.copy(alpha = 0.18f),
+                            modifier = Modifier.size(22.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                BloomArtIcon("close", size = 13.dp, tint = bloom.on)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/** Unified diff viewer with dual line numbers and change colors. */
+/** Unified diff viewer with dual line numbers, change colors, and optional line-range quoting. */
 @Composable
-private fun BloomUnifiedDiffView(diffText: String, extension: String, isDark: Boolean) {
+internal fun BloomUnifiedDiffView(
+    diffText: String,
+    extension: String,
+    isDark: Boolean,
+    filePath: String = "",
+    onQuoteLines: ((String) -> Unit)? = null,
+) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     val rows = remember(diffText) { ChangesTreeEngine.parseUnifiedDiff(diffText) }
+    var selStart by remember(diffText) { mutableStateOf<Int?>(null) }
+    var selEnd by remember(diffText) { mutableStateOf<Int?>(null) }
+    val activeRange = remember(selStart, selEnd) {
+        val a = selStart ?: return@remember null
+        val b = selEnd ?: a
+        minOf(a, b)..maxOf(a, b)
+    }
 
     if (rows.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -812,99 +978,186 @@ private fun BloomUnifiedDiffView(diffText: String, extension: String, isDark: Bo
         shape = BloomShape(topStart = 22.dp, topEnd = 22.dp),
         modifier = Modifier.fillMaxSize().padding(top = 6.dp),
     ) {
-        val hScroll = rememberScrollState()
-        SelectionContainer {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 10.dp),
-            ) {
-                itemsIndexed(rows) { _, r ->
-                    val rowBg = when (r.kind) {
-                        DiffRowKind.ADD -> semantic.diffAddBg
-                        DiffRowKind.DEL -> semantic.diffRemoveBg
-                        DiffRowKind.HUNK -> semantic.diffHunkBg
-                        else -> Color.Transparent
-                    }
-                    val signColor = when (r.kind) {
-                        DiffRowKind.ADD -> semantic.diffAddText
-                        DiffRowKind.DEL -> semantic.diffRemoveText
-                        DiffRowKind.HUNK -> semantic.diffHunkText
-                        else -> bloom.mute
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(rowBg)
-                            .padding(horizontal = 8.dp, vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (r.kind == DiffRowKind.HUNK || r.kind == DiffRowKind.NOTE) {
-                            Spacer(Modifier.width(64.dp))
-                            Text(
-                                text = r.text,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                                lineHeight = 18.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = signColor,
-                                modifier = Modifier.horizontalScroll(hScroll),
-                                softWrap = false,
-                            )
-                        } else {
-                            Text(
-                                text = r.oldLine?.toString() ?: "",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.5.sp,
-                                color = bloom.mute,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.width(26.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = r.newLine?.toString() ?: "",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.5.sp,
-                                color = bloom.mute,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.width(26.dp),
-                            )
-                            Text(
-                                text = when (r.kind) {
-                                    DiffRowKind.ADD -> "+"
-                                    DiffRowKind.DEL -> "−"
-                                    else -> " "
-                                },
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = signColor,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.width(14.dp),
-                            )
-                            val lineHighlighted = remember(r.text, extension, isDark, bloom.ink) {
-                                if (r.text.length <= 400 && extension.isNotBlank()) {
-                                    SyntaxHighlighter.highlight(r.text, extension, isDark, plainColor = if (isDark) null else bloom.ink)
-                                } else null
-                            }
-                            Box(modifier = Modifier.weight(1f).horizontalScroll(hScroll)) {
-                                if (lineHighlighted != null) {
-                                    Text(
-                                        text = lineHighlighted,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        lineHeight = 18.sp,
-                                        softWrap = false,
-                                    )
-                                } else {
-                                    Text(
-                                        text = r.text,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        lineHeight = 18.sp,
-                                        color = bloom.ink,
-                                        softWrap = false,
-                                    )
+        Box(Modifier.fillMaxSize()) {
+            val hScroll = rememberScrollState()
+            SelectionContainer {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = if (activeRange != null) 64.dp else 14.dp),
+                ) {
+                    itemsIndexed(rows) { rowIdx, r ->
+                        val isSelected = activeRange != null && rowIdx in activeRange
+                        val rowBg = when {
+                            isSelected -> bloom.sel.copy(alpha = 0.55f)
+                            r.kind == DiffRowKind.ADD -> semantic.diffAddBg
+                            r.kind == DiffRowKind.DEL -> semantic.diffRemoveBg
+                            r.kind == DiffRowKind.HUNK -> semantic.diffHunkBg
+                            else -> Color.Transparent
+                        }
+                        val signColor = when (r.kind) {
+                            DiffRowKind.ADD -> semantic.diffAddText
+                            DiffRowKind.DEL -> semantic.diffRemoveText
+                            DiffRowKind.HUNK -> semantic.diffHunkText
+                            else -> bloom.mute
+                        }
+                        val selectable = onQuoteLines != null && r.kind != DiffRowKind.HUNK && r.kind != DiffRowKind.NOTE
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(rowBg)
+                                .then(
+                                    if (selectable) {
+                                        Modifier.clickable {
+                                            when {
+                                                selStart == null -> {
+                                                    selStart = rowIdx
+                                                    selEnd = rowIdx
+                                                }
+                                                selStart == rowIdx && selEnd == rowIdx -> {
+                                                    selStart = null
+                                                    selEnd = null
+                                                }
+                                                selStart != null && selEnd == selStart -> {
+                                                    selEnd = rowIdx
+                                                }
+                                                else -> {
+                                                    selStart = rowIdx
+                                                    selEnd = rowIdx
+                                                }
+                                            }
+                                        }
+                                    } else Modifier,
+                                )
+                                .padding(horizontal = 8.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (r.kind == DiffRowKind.HUNK || r.kind == DiffRowKind.NOTE) {
+                                Spacer(Modifier.width(64.dp))
+                                Text(
+                                    text = r.text,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = signColor,
+                                    modifier = Modifier.horizontalScroll(hScroll),
+                                    softWrap = false,
+                                )
+                            } else {
+                                Text(
+                                    text = r.oldLine?.toString() ?: "",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    color = bloom.mute,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(26.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = r.newLine?.toString() ?: "",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    color = bloom.mute,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(26.dp),
+                                )
+                                Text(
+                                    text = when (r.kind) {
+                                        DiffRowKind.ADD -> "+"
+                                        DiffRowKind.DEL -> "−"
+                                        else -> " "
+                                    },
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = signColor,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.width(14.dp),
+                                )
+                                val lineHighlighted = remember(r.text, extension, isDark, bloom.ink) {
+                                    if (r.text.length <= 400 && extension.isNotBlank()) {
+                                        SyntaxHighlighter.highlight(r.text, extension, isDark, plainColor = if (isDark) null else bloom.ink)
+                                    } else null
                                 }
+                                Box(modifier = Modifier.weight(1f).horizontalScroll(hScroll)) {
+                                    if (lineHighlighted != null) {
+                                        Text(
+                                            text = lineHighlighted,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            lineHeight = 18.sp,
+                                            softWrap = false,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = r.text,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            lineHeight = 18.sp,
+                                            color = bloom.ink,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeRange != null && onQuoteLines != null) {
+                val chosen = rows.subList(activeRange.first, (activeRange.last + 1).coerceAtMost(rows.size))
+                val lineNums = chosen.mapNotNull { it.newLine ?: it.oldLine }
+                val label = if (lineNums.isNotEmpty()) {
+                    UiText.lines_selected(lineNums.first(), lineNums.last())
+                } else {
+                    UiText.lines_selected(activeRange.first + 1, activeRange.last + 1)
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = bloom.accent,
+                    contentColor = bloom.on,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${UiText.quote_selected_lines} · $label",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = bloom.on,
+                            modifier = Modifier.clickable {
+                                val body = chosen.joinToString("\n") { row ->
+                                    val prefix = when (row.kind) {
+                                        DiffRowKind.ADD -> "+"
+                                        DiffRowKind.DEL -> "-"
+                                        else -> " "
+                                    }
+                                    prefix + row.text
+                                }
+                                val loc = if (lineNums.isNotEmpty()) {
+                                    if (lineNums.first() == lineNums.last()) "$filePath:${lineNums.first()}"
+                                    else "$filePath:${lineNums.first()}-${lineNums.last()}"
+                                } else filePath
+                                selStart = null
+                                selEnd = null
+                                onQuoteLines("`$loc`\n```diff\n$body\n```")
+                            },
+                        )
+                        Surface(
+                            onClick = { selStart = null; selEnd = null },
+                            shape = CircleShape,
+                            color = bloom.on.copy(alpha = 0.18f),
+                            modifier = Modifier.size(22.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                BloomArtIcon("close", size = 13.dp, tint = bloom.on)
                             }
                         }
                     }
@@ -915,7 +1168,7 @@ private fun BloomUnifiedDiffView(diffText: String, extension: String, isDark: Bo
 }
 
 @Composable
-private fun FileReadFailure(reason: String, retry: () -> Unit) {
+internal fun FileReadFailure(reason: String, retry: () -> Unit) {
     val bloom = LocalBloomColors.current
     Column(
         Modifier.fillMaxSize().padding(24.dp),

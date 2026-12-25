@@ -413,7 +413,7 @@ private fun SurfaceDeviceList(
 }
 
 @Composable
-private fun LiveViewportPane(
+internal fun LiveViewportPane(
     surface: RemoteSurfaceInfo,
     state: CenterUiState,
     client: CenterClient,

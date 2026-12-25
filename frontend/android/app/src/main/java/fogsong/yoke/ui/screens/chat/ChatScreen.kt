@@ -165,6 +165,9 @@ internal fun ChatScreen(
     onOpenBoard: (String) -> Unit,
     onOpenFiles: (String, String?, Int) -> Unit,
     onOpenPluginView: (String) -> Unit = {},
+    onOpenStage: () -> Unit = {},
+    stageTabCount: Int = 0,
+    managePluginViewInStage: Boolean = false,
     onOpenWorkspace: (String) -> Unit = {},
     onOpenSurfaces: () -> Unit = {},
     onNewChat: () -> Unit,
@@ -215,8 +218,10 @@ internal fun ChatScreen(
     val bindingMode = workspace?.view?.mode
     var showPluginChat by remember(workspace?.id, workspace?.view) { mutableStateOf(bindingMode == "launcher") }
     var pluginReloadTick by remember(workspace?.id) { mutableIntStateOf(0) }
-    val standalone = bindingMode == "standalone"
-    val viewMode = bindingMode.takeUnless { bindingMode == "launcher" || (!standalone && (showPluginChat || highlightTarget != null)) }
+    val standalone = !managePluginViewInStage && bindingMode == "standalone"
+    val viewMode = if (managePluginViewInStage) null else bindingMode.takeUnless {
+        bindingMode == "launcher" || (!standalone && (showPluginChat || highlightTarget != null))
+    }
     val fullPage = standalone
     val showConversation = !fullPage && viewMode != "fullscreen"
     val resolvedPluginTitle = workspace?.let { pluginState.resolveViewTitle(it.view?.viewId, it.name) }
@@ -443,9 +448,16 @@ internal fun ChatScreen(
                     member = filteredAgent?.name,
                     onOpenAgents = { chatViewModel.setShowAgentsSheet(true) },
                     onOpenBoard = { pid -> onOpenBoard(pid) },
-                    onOpenFiles = { wsId -> onOpenFiles(wsId, null, 0) },
-                    onOpenChanges = { wsId -> onOpenFiles(wsId, null, 1) },
-                    onOpenPluginView = { wsId -> onOpenPluginView(wsId) },
+                    onOpenSentMessages = {
+                        portalSnapshot = null
+                        sharedId = null
+                        chatViewModel.setShowSentOverlay(true)
+                    },
+                    onOpenStage = {
+                        if (stageTabCount > 0) onOpenStage()
+                        else workspace?.let { onOpenPluginView(it.id) }
+                    },
+                    stageTabCount = stageTabCount,
                     onOpenDevices = onOpenSurfaces,
                     onTaskSearch = { showSearchSheet = true },
                     onUpgrade = { showUpgradeSheet = true },
@@ -588,74 +600,7 @@ internal fun ChatScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth().imePadding()
-                            .onGloballyPositioned { chatBounds = it.boundsInRoot() }
-                            .pointerInput(workspace.id, sentMessages.size) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    if (sentMessages.isEmpty()) return@awaitEachGesture
-                                    val slop = viewConfiguration.touchSlop
-                                    var totalDx = 0f
-                                    var totalDy = 0f
-                                    var lockedLeft = false
-                                    var lastX = down.position.x
-                                    var lastTime = down.uptimeMillis
-                                    var speed = 0f
-                                    var tipY = chatBounds.top + down.position.y
-                                    try {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                            if (!change.pressed) {
-                                                if (lockedLeft) {
-                                                    val dist = swipeLeftDistancePx
-                                                    if (SentPortalMath.committed(dist, stageWidthPx, SentPortalMath.releaseSpeed(speed, lastTime, change.uptimeMillis), minFlickPx)) {
-                                                        val visibleRects = visibleUserRects.filterValues { r ->
-                                                            r.height > 0f && (chatBounds.height <= 0f || r.overlaps(chatBounds))
-                                                        }
-                                                        sharedId = SentPortalMath.findAnchorMessageId(
-                                                            sentMessages.map { it.id }, visibleRects, tipY)
-                                                        portalSnapshot = SentPortalSnapshot(
-                                                            fingerY = tipY,
-                                                            startPhase = SentPortalMath.pullPhase(dist, stageWidthPx),
-                                                            originRects = visibleRects,
-                                                            chatBounds = chatBounds,
-                                                        )
-                                                        chatViewModel.setShowSentOverlay(true)
-                                                    }
-                                                    swipeLeftDistancePx = 0f
-                                                }
-                                                break
-                                            }
-                                            val delta = change.positionChange()
-                                            if (!lockedLeft) {
-                                                if (change.isConsumed) break
-                                                totalDx += delta.x
-                                                totalDy += delta.y
-                                                if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
-                                                if (totalDx > slop) break // Leave rightward gestures to the drawer.
-                                                if (totalDx < -slop && abs(totalDx) > abs(totalDy) * 1.45f) {
-                                                    lockedLeft = true
-                                                    change.consume()
-                                                    swipeLeftDistancePx = (-totalDx - slop).coerceAtLeast(0f)
-                                                    lastX = change.position.x
-                                                    lastTime = change.uptimeMillis
-                                                    tipY = chatBounds.top + change.position.y
-                                                }
-                                            } else {
-                                                change.consume()
-                                                val dt = max(1L, change.uptimeMillis - lastTime).toFloat()
-                                                speed = (lastX - change.position.x) / dt / density.density
-                                                lastX = change.position.x
-                                                lastTime = change.uptimeMillis
-                                                tipY = chatBounds.top + change.position.y
-                                                swipeLeftDistancePx = (swipeLeftDistancePx - delta.x).coerceAtLeast(0f)
-                                            }
-                                        }
-                                    } finally {
-                                        swipeLeftDistancePx = 0f
-                                    }
-                                }
-                            },
+                            .onGloballyPositioned { chatBounds = it.boundsInRoot() },
                     ) {
                         Box(
                             modifier = Modifier
@@ -1052,9 +997,9 @@ private fun BloomChatHeader(
     member: String?,
     onOpenAgents: () -> Unit,
     onOpenBoard: (String) -> Unit,
-    onOpenFiles: (String) -> Unit,
-    onOpenChanges: (String) -> Unit,
-    onOpenPluginView: (String) -> Unit,
+    onOpenSentMessages: () -> Unit,
+    onOpenStage: () -> Unit,
+    stageTabCount: Int,
     onOpenDevices: () -> Unit,
     onTaskSearch: () -> Unit,
     onUpgrade: () -> Unit,
@@ -1135,56 +1080,69 @@ private fun BloomChatHeader(
                     PluginButton(UiText.plugin_chat, selected = viewMode == null) { onViewMode(true) }
                 }
             }
-            // Exact '.header-rail' `--pane` pill RIGHT ON ROW 1!
+            // Slimmed top-right header rail: SentMessages/search, TaskSearch, Board, and Stage quick-switch indicator.
             if (workspace != null && viewMode == null) {
                 val hasBoard = workspace.projectLink?.projectId != null
-                val hasRepoPanels = !workspace.task
+                val hasStageEntry = stageTabCount > 0 || workspace.view != null
                 val searchable = workspace.task && !workspace.isArchived && workspace.agents.isNotEmpty() &&
                     (hostConnected || state.taskSearch != null)
-                if (hasBoard || hasRepoPanels || searchable) {
-                    Surface(
-                        shape = BloomShape(16.dp),
-                        color = bloom.pane,
-                        modifier = Modifier.height(34.dp),
+                Surface(
+                    shape = BloomShape(16.dp),
+                    color = bloom.pane,
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 3.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 3.dp),
+                        IconButton(
+                            onClick = onOpenSentMessages,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .semantics { contentDescription = UiText.my_messages },
                         ) {
-                            if (searchable) {
-                                IconButton(onClick = onTaskSearch, modifier = Modifier.size(34.dp)) {
-                                    BloomArtIcon("search", size = 19.dp,
-                                        tint = if (state.taskSearch != null) bloom.accent else bloom.dim)
-                                }
+                            BloomArtIcon("history", size = 19.dp, tint = bloom.dim)
+                        }
+                        if (searchable) {
+                            IconButton(onClick = onTaskSearch, modifier = Modifier.size(34.dp)) {
+                                BloomArtIcon(
+                                    "search",
+                                    size = 19.dp,
+                                    tint = if (state.taskSearch != null) bloom.accent else bloom.dim,
+                                )
                             }
+                        }
+                        if (hasBoard) {
                             workspace.projectLink?.projectId?.let { pid ->
                                 IconButton(
                                     onClick = { onOpenBoard(pid) },
-                                    modifier = Modifier.size(34.dp),
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .semantics { contentDescription = UiText.project_board },
                                 ) {
-                                    BloomArtIcon("view_kanban", size = 20.dp, tint = bloom.strong)
+                                    BloomArtIcon("view_kanban", size = 19.dp, tint = bloom.strong)
                                 }
                             }
-                            if (hasRepoPanels) {
+                        }
+                        if (hasStageEntry) {
+                            Box(contentAlignment = Alignment.Center) {
                                 IconButton(
-                                    onClick = { onOpenFiles(workspace.id) },
-                                    modifier = Modifier.size(34.dp),
+                                    onClick = onOpenStage,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .semantics { contentDescription = UiText.switch_to_stage },
                                 ) {
-                                    BloomArtIcon("folder_open", size = 20.dp, tint = bloom.strong)
+                                    BloomArtIcon("view_quilt", size = 19.dp, tint = bloom.accent)
                                 }
-                                IconButton(
-                                    onClick = { onOpenChanges(workspace.id) },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    BloomArtIcon("changes", size = 20.dp, tint = bloom.strong)
-                                }
-                            }
-                            if (workspace.view?.mode == "launcher") {
-                                IconButton(
-                                    onClick = { onOpenPluginView(workspace.id) },
-                                    modifier = Modifier.size(34.dp).semantics { contentDescription = UiText.plugin_open_view },
-                                ) {
-                                    BloomArtIcon("view_quilt", size = 20.dp, tint = bloom.strong)
+                                if (stageTabCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 5.dp, end = 4.dp)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(bloom.accent),
+                                    )
                                 }
                             }
                         }

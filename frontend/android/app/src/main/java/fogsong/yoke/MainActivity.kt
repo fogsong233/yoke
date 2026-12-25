@@ -29,15 +29,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -48,7 +40,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import fogsong.yoke.ui.components.YokeLogo
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -56,24 +47,28 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import fogsong.yoke.ui.screens.drawer.BloomDrawerState
+import fogsong.yoke.ui.screens.drawer.DrawerMode
+import fogsong.yoke.ui.screens.drawer.rememberRotaryDrawerController
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import fogsong.yoke.ui.screens.main.WorkspaceLayout
+import fogsong.yoke.ui.screens.main.DualStageWorkspaceLayout
+import fogsong.yoke.ui.screens.stage.DualStageFace
+import fogsong.yoke.ui.screens.stage.SharedPrefsStageSideStore
+import fogsong.yoke.ui.screens.stage.StagePane
+import fogsong.yoke.ui.screens.stage.StageSide
+import fogsong.yoke.ui.screens.stage.StageStateController
+import fogsong.yoke.ui.screens.stage.StageTab
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import fogsong.yoke.ui.theme.BloomEase
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,7 +78,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
-import fogsong.yoke.app.MainRoute
 import fogsong.yoke.app.NativeAppContainer
 import fogsong.yoke.app.singleViewModelFactory
 import fogsong.yoke.data.model.MessageImage
@@ -93,28 +87,10 @@ import fogsong.yoke.ui.screens.main.CreationTarget
 import fogsong.yoke.ui.screens.chat.ChatScreen
 import fogsong.yoke.ui.screens.chat.HighlightTarget
 import fogsong.yoke.ui.screens.drawer.WorkspaceDrawerSheet
-import fogsong.yoke.ui.screens.board.BoardScreen
-import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomLookSheet
 import fogsong.yoke.ui.components.CenterLoginScreen
-import fogsong.yoke.ui.screens.chat.components.PluginStatePlaceholder
-import fogsong.yoke.ui.screens.chat.components.PluginWebView
-import fogsong.yoke.ui.screens.chat.components.PluginWidget
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import fogsong.yoke.ui.screens.files.FilesScreen
-import fogsong.yoke.ui.theme.LocalBloomColors
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.key
 import fogsong.yoke.ui.components.NewChatDialog
 import fogsong.yoke.ui.components.NewProjectDialog
-import fogsong.yoke.ui.screens.surface.SurfaceScreen
 import fogsong.yoke.ui.theme.BloomExpressiveTheme
 import java.util.UUID
 import kotlinx.coroutines.launch
@@ -284,37 +260,76 @@ internal class MainActivity : ComponentActivity() {
                                 if (highlight?.messageFor(activeWorkspaceId) == null) highlight = null
                             }
                             var drawerGesturesBlocked by remember { mutableStateOf(false) }
-                            WorkspaceLayout(
-                                route = route,
-                                closePanel = { viewModel.navigate(MainRoute.Chat) },
+                            val rotaryController = rememberRotaryDrawerController()
+                            val stageController = remember {
+                                StageStateController(SharedPrefsStageSideStore.create(applicationContext))
+                            }
+                            val stageSnapshot by stageController.snapshot.collectAsState()
+                            val activeStageState = remember(stageSnapshot, activeWorkspaceId) {
+                                stageController.stateFor(activeWorkspaceId)
+                            }
+                            val activePluginState = currentWs?.let { centerState.pluginStates[it.id] }
+                            val activePluginTitle = currentWs?.let {
+                                activePluginState.resolveViewTitle(it.view?.viewId, it.name)
+                            }
+                            val isStandaloneWs = currentWs?.view?.mode == "standalone"
+
+                            // Automatically register plugin views on the conversation's Stage.
+                            LaunchedEffect(currentWs?.id, currentWs?.view, activePluginTitle) {
+                                if (currentWs != null && currentWs.view != null) {
+                                    stageController.syncPluginView(currentWs, activePluginTitle ?: currentWs.name)
+                                }
+                            }
+
+                            fun openStageTabAndCloseDrawer(tab: StageTab, isTablet: Boolean) {
+                                stageController.openTab(activeWorkspaceId, tab, focusStageOnMobile = true)
+                                if (!isTablet) {
+                                    scope.launch { drawerState.close() }
+                                }
+                            }
+
+                            DualStageWorkspaceLayout(
+                                hasStage = activeStageState.hasTabs,
+                                standalone = isStandaloneWs,
+                                stageSide = activeStageState.stageSide,
+                                stageMaximized = activeStageState.maximized,
+                                mobileFace = activeStageState.mobileFace,
+                                onMobileFaceChange = { face ->
+                                    stageController.setMobileFace(activeWorkspaceId, face)
+                                },
                                 drawerState = drawerState,
-                                gesturesEnabled = route == MainRoute.Chat && !drawerGesturesBlocked &&
+                                rotaryController = rotaryController,
+                                gesturesEnabled = !drawerGesturesBlocked &&
                                     !showLookSheet && !uiState.showNewChat && !uiState.showNewProject,
-                                drawerContent = { closeDrawer ->
+                                drawerContent = { closeDrawer, isTablet ->
                                     WorkspaceDrawerSheet(
                                         state = centerState,
                                         activeWorkspaceId = activeWorkspaceId,
                                         downloads = downloads,
+                                        rotaryController = rotaryController,
+                                        centerClient = centerClient,
+                                        downloadStore = downloadStore,
                                         onSelectWorkspace = { id ->
                                             viewModel.selectWorkspace(id)
-                                            scope.launch { drawerState.close() }
+                                            if (!isTablet) scope.launch { drawerState.close() }
                                         },
                                         onJumpToMessage = { wsId, msgId ->
                                             viewModel.selectWorkspace(wsId)
                                             highlight = HighlightTarget(wsId, msgId)
-                                            scope.launch { drawerState.close() }
+                                            stageController.setMobileFace(wsId, DualStageFace.CHAT)
+                                            if (!isTablet) scope.launch { drawerState.close() }
                                         },
                                         onNewChat = { projectId ->
                                             viewModel.openNewChat(projectId)
-                                            scope.launch { drawerState.close() }
+                                            if (!isTablet) scope.launch { drawerState.close() }
                                         },
                                         onNewFolder = { start ->
                                             viewModel.openFolder(start)
-                                            scope.launch { drawerState.close() }
+                                            if (!isTablet) scope.launch { drawerState.close() }
                                         },
                                         onNewProject = {
                                             viewModel.openNewProject()
-                                            scope.launch { drawerState.close() }
+                                            if (!isTablet) scope.launch { drawerState.close() }
                                         },
                                         onSearchServer = centerClient::searchServer,
                                         onOpenAppearance = {
@@ -322,16 +337,37 @@ internal class MainActivity : ComponentActivity() {
                                         },
                                         onCloseDrawer = closeDrawer,
                                         onOpenSurfaces = {
-                                            viewModel.navigate(MainRoute.Surfaces)
-                                            scope.launch { drawerState.close() }
+                                            rotaryController.selectMode(DrawerMode.DEVICES)
                                         },
                                         onOpenSettings = {
-                                            scope.launch { drawerState.close() }
+                                            if (!isTablet) scope.launch { drawerState.close() }
                                             openSettings()
                                         },
                                         onOpenBoard = { pid ->
-                                            viewModel.navigate(MainRoute.Board(pid))
-                                            scope.launch { drawerState.close() }
+                                            val projName = centerState.projectById(pid)?.name ?: UiText.project_board
+                                            openStageTabAndCloseDrawer(StageTab.Board(pid, projName), isTablet)
+                                        },
+                                        onOpenStageFile = { wsId, wsName, path ->
+                                            openStageTabAndCloseDrawer(StageTab.File(wsId, wsName, path), isTablet)
+                                        },
+                                        onOpenStageDiff = { wsId, file, against ->
+                                            openStageTabAndCloseDrawer(StageTab.Diff(wsId, file, against), isTablet)
+                                        },
+                                        onOpenStageScreen = { surface ->
+                                            openStageTabAndCloseDrawer(StageTab.Screen.fromSurface(surface), isTablet)
+                                        },
+                                        onOpenStageDeviceRoot = { root ->
+                                            openStageTabAndCloseDrawer(
+                                                StageTab.File(
+                                                    rootId = root.id,
+                                                    rootName = root.name,
+                                                    path = root.path,
+                                                    isProject = root.project,
+                                                    deviceBrowser = root.device,
+                                                    title = root.name,
+                                                ),
+                                                isTablet,
+                                            )
                                         },
                                         onPurgeArchived = { centerClient.purgeArchived(it) },
                                         onRenameProject = centerClient::renameProject,
@@ -344,273 +380,196 @@ internal class MainActivity : ComponentActivity() {
                                         onSetDefaultAccount = { acc -> centerClient.setDefaultAccount(acc) },
                                     )
                                 },
-                            ) { paneRoute, toggleDrawer, primary ->
-                                Surface(modifier = Modifier.fillMaxSize(), color = fogsong.yoke.ui.theme.LocalBloomColors.current.bg) {
-                                    Box(Modifier.fillMaxSize()) {
-                                        AnimatedContent(
-                                            targetState = paneRoute,
-                                            transitionSpec = {
-                                                val forward = targetState != MainRoute.Chat
-                                                (fadeIn(tween(180)) + slideInHorizontally(tween(380, easing = BloomEase)) { if (forward) it / 8 else -it / 8 }) togetherWith
-                                                    (fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { if (forward) -it / 8 else it / 8 })
-                                            },
-                                            label = "main_route",
-                                        ) { current ->
-                                            val insets = if (current == MainRoute.Chat) Modifier else Modifier.statusBarsPadding()
-                                            Box(Modifier.fillMaxSize().then(insets)) {
-                                                when (current) {
-                                                    MainRoute.Chat -> ChatScreen(
-                                                        state = centerState,
-                                                        workspace = currentWs,
-                                                        prefs = prefs,
-                                                        imageLoader = imageLoader,
-                                                        draftText = draftText,
-                                                        highlightTarget = highlight,
-                                                        onClearHighlight = { highlight = null },
-                                                        onDraftChange = { next ->
-                                                            draftText = next
-                                                            viewModel.saveDraft(activeWorkspaceId, next)
-                                                        },
-                                                        onOpenDrawer = toggleDrawer,
-                                                        onOpenBoard = { pid -> viewModel.navigate(MainRoute.Board(pid)) },
-                                                        onOpenFiles = { wsId, path, tab -> viewModel.navigate(MainRoute.Files(wsId, path, tab)) },
-                                                        onOpenPluginView = { wsId -> viewModel.navigate(MainRoute.PluginView(wsId)) },
-                                                        onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
-                                                        onOpenSurfaces = { viewModel.navigate(MainRoute.Surfaces) },
-                                                        onNewChat = { viewModel.openNewChat(null) },
-                                                        onNewProject = viewModel::openNewProject,
-                                                        onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
-                                                        onRefreshMessages = { wsId ->
-                                                            if (!centerState.connected) centerClient.retryConnect()
-                                                            centerClient.loadMessages(wsId)
-                                                        },
-                                                        onLoadMessageDetails = centerClient::loadMessageDetails,
-                                                        onLoadSubagentEvents = centerClient::loadSubagentEvents,
-                                                        onCancelSubagent = centerClient::cancelSubagent,
-                                                        onSendMessage = { ws, text, atts, quote, mode ->
-                                                            centerClient.sendDraft(ws.id, text, quote, mode) {
-                                                                val uploaded = ArrayList<MessageImage>()
-                                                                for (att in atts) {
-                                                                    val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
-                                                                    val img = res.getOrNull() ?: run {
-                                                                        toast(res.exceptionOrNull()?.message ?: UiText.image_upload_failed)
-                                                                        return@sendDraft null
-                                                                    }
-                                                                    uploaded.add(img)
-                                                                }
-                                                                uploaded
-                                                            }
-                                                        },
-                                                        onPluginRequest = centerClient::sendJson,
-                                                        pluginReplies = centerClient.pluginReplies,
-                                                        onForwardMessage = centerClient::forwardMessage,
-                                                        onAddAgent = centerClient::addAgent,
-                                                        onRemoveAgent = centerClient::removeAgent,
-                                                        onClearContext = centerClient::clearContext,
-                                                        onCancelWakeup = centerClient::cancelWakeup,
-                                                        onGrantSearch = centerClient::grantTaskSearch,
-                                                        onCancelSearch = centerClient::cancelTaskSearch,
-                                                        onRetrySearch = centerClient::retryTaskSearch,
-                                                        onOpenShared = { ws, file ->
-                                                            viewModel.navigate(MainRoute.Files(ws, file.file.path, shared = file))
-                                                        },
-                                                        onExtractImages = centerClient::extractImages,
-                                                        onAgentCommand = { ws, agent, command ->
-                                                            centerClient.sendMessage(ws, command, agent)
-                                                        },
-                                                        onRefreshModels = centerClient::refreshModels,
-                                                        onInterrupt = centerClient::interrupt,
-                                                        onAbort = centerClient::abort,
-                                                        onCancelQueued = centerClient::cancelQueued,
-                                                        onToggleArchive = { ws ->
-                                                            if (ws.isArchived) centerClient.unarchiveWorkspace(ws.id)
-                                                            else centerClient.archiveWorkspace(ws.id)
-                                                        },
-                                                        onPromoteTask = centerClient::promoteTask,
-                                                        onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
-                                                        onDownloadUrl = { url, name ->
-                                                            runCatching {
-                                                                downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())
-                                                                toast(UiText.added_to_downloads)
-                                                            }.onFailure { toast(it.message ?: UiText.cannot_download_this_link) }
-                                                        },
-                                                    )
-                                                    is MainRoute.Board -> {
-                                                        val project = centerState.projectById(current.projectId)
-                                                        if (project != null) {
-                                                            BoardScreen(
-                                                                project = project,
-                                                                issueModules = centerState.issues[project.id].orEmpty(),
-                                                                loadNote = { path -> centerClient.fetchFile(project.id, path, isProject = true) },
-                                                                onOpenFile = { path ->
-                                                                    viewModel.navigate(MainRoute.Files(project.id, path, isProject = true))
-                                                                },
-                                                                onBack = { viewModel.navigate(MainRoute.Chat) },
-                                                                onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
-                                                            )
-                                                        } else {
-                                                            viewModel.navigate(MainRoute.Chat)
-                                                        }
-                                                    }
-                                                    is MainRoute.Files -> {
-                                                        val label = if (current.isProject) centerState.projectById(current.workspaceId)?.name
-                                                            else centerState.workspaceById(current.workspaceId)?.name
-                                                        if (label != null) {
-                                                            FilesScreen(
-                                                                rootId = current.workspaceId,
-                                                                rootName = label,
-                                                                isProject = current.isProject,
-                                                                shared = current.shared,
-                                                                initialPath = current.initialPath,
-                                                                initialTab = current.initialTab,
-                                                                client = centerClient,
-                                                                imageLoader = imageLoader,
-                                                                onDownload = { url, name, size ->
-                                                                    runCatching { downloadStore.enqueue(url, name, sourceLabel = label, size = size) }
-                                                                        .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
-                                                                },
-                                                                onBack = { viewModel.navigate(if (current.isProject) MainRoute.Board(current.workspaceId) else MainRoute.Chat) },
-                                                            )
-                                                        } else {
-                                                            viewModel.navigate(MainRoute.Chat)
-                                                        }
-                                                    }
-                                                    is MainRoute.PluginView -> {
-                                                        val ws = centerState.workspaceById(current.workspaceId)
-                                                        if (ws != null) {
-                                                            val pluginState = centerState.pluginStates[ws.id]
-                                                            val widget = pluginState?.view
-                                                            val host = centerState.hostById(ws.hostId)
-                                                            val online = centerState.connected && (host?.connected != false) && !ws.isArchived
-                                                            val bloom = LocalBloomColors.current
-                                                            var reloadTick by remember(ws.id) { mutableIntStateOf(0) }
-                                                            val viewTitle = pluginState.resolveViewTitle(ws.view?.viewId, ws.name)
-                                                            BackHandler { viewModel.navigate(MainRoute.Chat) }
-                                                            LaunchedEffect(ws.id, centerState.connected, pluginState == null) {
-                                                                if (centerState.connected && pluginState == null) {
-                                                                    centerClient.refreshPluginState(ws.id)
-                                                                }
-                                                            }
-                                                            Column(Modifier.fillMaxSize().background(bloom.bg).statusBarsPadding()) {
-                                                                Row(
-                                                                    modifier = Modifier
-                                                                        .fillMaxWidth()
-                                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                                    verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                                ) {
-                                                                    Surface(
-                                                                        onClick = { viewModel.navigate(MainRoute.Chat) },
-                                                                        shape = CircleShape,
-                                                                        color = bloom.soft,
-                                                                        modifier = Modifier
-                                                                            .size(40.dp)
-                                                                            .semantics { contentDescription = UiText.plugin_back_to_chat },
-                                                                    ) {
-                                                                        Box(contentAlignment = Alignment.Center) {
-                                                                            BloomArtIcon("back", size = 21.dp, tint = bloom.ink)
-                                                                        }
-                                                                    }
-                                                                    Text(
-                                                                        text = viewTitle,
-                                                                        fontSize = 18.sp,
-                                                                        fontWeight = FontWeight.SemiBold,
-                                                                        letterSpacing = (-0.3).sp,
-                                                                        color = bloom.ink,
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis,
-                                                                        modifier = Modifier.weight(1f),
-                                                                    )
-                                                                    Surface(
-                                                                        onClick = {
-                                                                            reloadTick += 1
-                                                                            centerClient.refreshPluginState(ws.id)
-                                                                        },
-                                                                        enabled = online,
-                                                                        shape = CircleShape,
-                                                                        color = bloom.soft,
-                                                                        modifier = Modifier
-                                                                            .size(38.dp)
-                                                                            .semantics { contentDescription = UiText.plugin_reload },
-                                                                    ) {
-                                                                        Box(contentAlignment = Alignment.Center) {
-                                                                            BloomArtIcon(
-                                                                                "refresh",
-                                                                                size = 19.dp,
-                                                                                tint = if (online) bloom.ink else bloom.mute,
-                                                                            )
-                                                                        }
-                                                                    }
-                                                                }
-                                                                HorizontalDivider(thickness = 1.dp, color = bloom.rule)
-                                                                Surface(
-                                                                    color = bloom.pane,
-                                                                    modifier = Modifier.fillMaxWidth().weight(1f),
-                                                                ) {
-                                                                    if (widget?.webApp != null) key(ws.id, widget.id, widget.hash) {
-                                                                        PluginWebView(
-                                                                            widget = widget,
-                                                                            workspaceId = ws.id,
-                                                                            assets = pluginState.webAssets,
-                                                                            actionReply = pluginState.actionReply,
-                                                                            online = online,
-                                                                            send = centerClient::sendJson,
-                                                                            sendChat = { text, explicit ->
-                                                                                if (explicit) centerClient.sendDraft(ws.id, text, null, null) { emptyList() }
-                                                                                else {
-                                                                                    val next = listOf(draftText.trimEnd(), text).filter { it.isNotEmpty() }.joinToString("\n\n")
-                                                                                    draftText = next
-                                                                                    viewModel.saveDraft(ws.id, next)
-                                                                                    viewModel.navigate(MainRoute.Chat)
-                                                                                    true
-                                                                                }
-                                                                            },
-                                                                            pluginReplies = centerClient.pluginReplies,
-                                                                            reloadSignal = reloadTick,
-                                                                            onRetryState = { centerClient.refreshPluginState(ws.id) },
-                                                                            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                                                                        )
-                                                                    } else if (widget == null) {
-                                                                        PluginStatePlaceholder(
-                                                                            loading = pluginState == null && online,
-                                                                            message = if (pluginState == null && online) UiText.plugin_loading else UiText.plugin_unavailable,
-                                                                            onRetry = if (pluginState != null || !online) {
-                                                                                { centerClient.refreshPluginState(ws.id) }
-                                                                            } else null,
-                                                                            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                                                                        )
-                                                                    } else Column(
-                                                                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp).navigationBarsPadding(),
-                                                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                                                    ) {
-                                                                        key(ws.id, widget.id, widget.hash) {
-                                                                            PluginWidget(widget, ws.id, online, centerClient::sendJson, null)
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        } else {
-                                                            viewModel.navigate(MainRoute.Chat)
-                                                        }
-                                                    }
-                                                    MainRoute.Surfaces -> SurfaceScreen(
-                                                        state = centerState, client = centerClient, imageLoader = imageLoader,
-                                                        onDownload = { url, name, label, size ->
-                                                            runCatching { downloadStore.enqueue(url, name, sourceLabel = label, size = size) }
-                                                                .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
-                                                        },
-                                                        onBack = { viewModel.navigate(MainRoute.Chat) },
-                                                    )
-                                                }
+                                chatContent = { openDrawer, _ ->
+                                    ChatScreen(
+                                        state = centerState,
+                                        workspace = currentWs,
+                                        prefs = prefs,
+                                        imageLoader = imageLoader,
+                                        draftText = draftText,
+                                        highlightTarget = highlight,
+                                        onClearHighlight = { highlight = null },
+                                        onDraftChange = { next ->
+                                            draftText = next
+                                            viewModel.saveDraft(activeWorkspaceId, next)
+                                        },
+                                        onOpenDrawer = openDrawer,
+                                        onOpenBoard = { pid ->
+                                            val projName = centerState.projectById(pid)?.name ?: UiText.project_board
+                                            stageController.openTab(activeWorkspaceId, StageTab.Board(pid, projName), focusStageOnMobile = true)
+                                        },
+                                        onOpenFiles = { wsId, path, _ ->
+                                            val wsName = centerState.workspaceById(wsId)?.name ?: wsId
+                                            if (path != null) {
+                                                stageController.openTab(activeWorkspaceId, StageTab.File(wsId, wsName, path), focusStageOnMobile = true)
+                                            } else {
+                                                rotaryController.selectMode(DrawerMode.FILES)
+                                                openDrawer()
                                             }
-                                        }
-                                        if (primary) SnackbarHost(
+                                        },
+                                        onOpenPluginView = { wsId ->
+                                            val ws = centerState.workspaceById(wsId)
+                                            val title = ws?.let {
+                                                centerState.pluginStates[wsId].resolveViewTitle(it.view?.viewId, it.name)
+                                            } ?: UiText.plugin_view
+                                            stageController.openTab(
+                                                activeWorkspaceId,
+                                                StageTab.PluginView(wsId, title, ws?.view?.viewId),
+                                                focusStageOnMobile = true,
+                                            )
+                                        },
+                                        onOpenStage = {
+                                            if (activeStageState.hasTabs) {
+                                                stageController.setMobileFace(activeWorkspaceId, DualStageFace.STAGE)
+                                            } else if (currentWs?.view != null) {
+                                                stageController.openTab(
+                                                    activeWorkspaceId,
+                                                    StageTab.PluginView(
+                                                        currentWs.id,
+                                                        activePluginTitle ?: currentWs.name,
+                                                        currentWs.view.viewId,
+                                                    ),
+                                                    focusStageOnMobile = true,
+                                                )
+                                            }
+                                        },
+                                        stageTabCount = activeStageState.tabs.size,
+                                        managePluginViewInStage = true,
+                                        onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
+                                        onOpenSurfaces = {
+                                            rotaryController.selectMode(DrawerMode.DEVICES)
+                                            openDrawer()
+                                        },
+                                        onNewChat = { viewModel.openNewChat(null) },
+                                        onNewProject = viewModel::openNewProject,
+                                        onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
+                                        onRefreshMessages = { wsId ->
+                                            if (!centerState.connected) centerClient.retryConnect()
+                                            centerClient.loadMessages(wsId)
+                                        },
+                                        onLoadMessageDetails = centerClient::loadMessageDetails,
+                                        onLoadSubagentEvents = centerClient::loadSubagentEvents,
+                                        onCancelSubagent = centerClient::cancelSubagent,
+                                        onSendMessage = { ws, text, atts, quote, mode ->
+                                            centerClient.sendDraft(ws.id, text, quote, mode) {
+                                                val uploaded = ArrayList<MessageImage>()
+                                                for (att in atts) {
+                                                    val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
+                                                    val img = res.getOrNull() ?: run {
+                                                        toast(res.exceptionOrNull()?.message ?: UiText.image_upload_failed)
+                                                        return@sendDraft null
+                                                    }
+                                                    uploaded.add(img)
+                                                }
+                                                uploaded
+                                            }
+                                        },
+                                        onPluginRequest = centerClient::sendJson,
+                                        pluginReplies = centerClient.pluginReplies,
+                                        onForwardMessage = centerClient::forwardMessage,
+                                        onAddAgent = centerClient::addAgent,
+                                        onRemoveAgent = centerClient::removeAgent,
+                                        onClearContext = centerClient::clearContext,
+                                        onCancelWakeup = centerClient::cancelWakeup,
+                                        onGrantSearch = centerClient::grantTaskSearch,
+                                        onCancelSearch = centerClient::cancelTaskSearch,
+                                        onRetrySearch = centerClient::retryTaskSearch,
+                                        onOpenShared = { ws, file ->
+                                            val wsName = centerState.workspaceById(ws)?.name ?: ws
+                                            stageController.openTab(
+                                                activeWorkspaceId,
+                                                StageTab.File(ws, wsName, file.file.path, shared = file),
+                                                focusStageOnMobile = true,
+                                            )
+                                        },
+                                        onExtractImages = centerClient::extractImages,
+                                        onAgentCommand = { ws, agent, command ->
+                                            centerClient.sendMessage(ws, command, agent)
+                                        },
+                                        onRefreshModels = centerClient::refreshModels,
+                                        onInterrupt = centerClient::interrupt,
+                                        onAbort = centerClient::abort,
+                                        onCancelQueued = centerClient::cancelQueued,
+                                        onToggleArchive = { ws ->
+                                            if (ws.isArchived) centerClient.unarchiveWorkspace(ws.id)
+                                            else centerClient.archiveWorkspace(ws.id)
+                                        },
+                                        onPromoteTask = centerClient::promoteTask,
+                                        onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
+                                        onDownloadUrl = { url, name ->
+                                            runCatching {
+                                                downloadStore.enqueue(url, name, sourceLabel = currentWs?.name.orEmpty())
+                                                toast(UiText.added_to_downloads)
+                                            }.onFailure { toast(it.message ?: UiText.cannot_download_this_link) }
+                                        },
+                                    )
+                                },
+                                stageContent = { openDrawer, isTablet, headerSwipeModifier ->
+                                    StagePane(
+                                        workspace = currentWs,
+                                        stageState = activeStageState,
+                                        centerState = centerState,
+                                        client = centerClient,
+                                        imageLoader = imageLoader,
+                                        isTablet = isTablet,
+                                        standalone = isStandaloneWs,
+                                        showDrawerMenuButton = isStandaloneWs ||
+                                            (!isTablet && activeStageState.stageSide == StageSide.LEFT) ||
+                                            (isTablet && (activeStageState.maximized || activeStageState.stageSide == StageSide.LEFT)),
+                                        onOpenDrawer = openDrawer,
+                                        onSelectTab = { tabKey -> stageController.activateTab(activeWorkspaceId, tabKey) },
+                                        onCloseTab = { tabKey -> stageController.closeTab(activeWorkspaceId, tabKey) },
+                                        onCloseOthers = { tabKey -> stageController.closeOthers(activeWorkspaceId, tabKey) },
+                                        onCloseToLeft = { tabKey -> stageController.closeToLeft(activeWorkspaceId, tabKey) },
+                                        onCloseToRight = { tabKey -> stageController.closeToRight(activeWorkspaceId, tabKey) },
+                                        onCloseAll = { stageController.closeAll(activeWorkspaceId) },
+                                        onTogglePin = { tabKey -> stageController.togglePin(activeWorkspaceId, tabKey) },
+                                        onSwapSides = { stageController.toggleSide(activeWorkspaceId) },
+                                        onToggleMaximize = { stageController.toggleMaximized(activeWorkspaceId) },
+                                        onSwitchToChat = { stageController.setMobileFace(activeWorkspaceId, DualStageFace.CHAT) },
+                                        onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
+                                        onOpenFileTab = { fileTab ->
+                                            stageController.openTab(activeWorkspaceId, fileTab, focusStageOnMobile = true)
+                                        },
+                                        onQuoteToChat = { snippet ->
+                                            val next = listOf(draftText.trimEnd(), snippet)
+                                                .filter { it.isNotEmpty() }
+                                                .joinToString("\n\n")
+                                            draftText = next
+                                            viewModel.saveDraft(activeWorkspaceId, next)
+                                            stageController.setMobileFace(activeWorkspaceId, DualStageFace.CHAT)
+                                        },
+                                        onSendPluginChat = { text, explicit ->
+                                            val ws = currentWs ?: return@StagePane false
+                                            if (explicit) {
+                                                centerClient.sendDraft(ws.id, text, null, null) { emptyList() }
+                                            } else {
+                                                val next = listOf(draftText.trimEnd(), text)
+                                                    .filter { it.isNotEmpty() }
+                                                    .joinToString("\n\n")
+                                                draftText = next
+                                                viewModel.saveDraft(ws.id, next)
+                                                stageController.setMobileFace(ws.id, DualStageFace.CHAT)
+                                                true
+                                            }
+                                        },
+                                        onDownload = { url, name, label, size ->
+                                            runCatching { downloadStore.enqueue(url, name, sourceLabel = label, size = size) }
+                                                .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
+                                        },
+                                        pluginReplies = centerClient.pluginReplies,
+                                        headerGestureModifier = headerSwipeModifier,
+                                    )
+                                },
+                                snackbarOverlay = {
+                                    Box(Modifier.fillMaxSize()) {
+                                        SnackbarHost(
                                             hostState = snackbarHost,
                                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
                                         )
                                     }
-                                }
-                            }
+                                },
+                            )
                             if (showLookSheet) {
                                 BloomLookSheet(
                                     prefs = prefs,

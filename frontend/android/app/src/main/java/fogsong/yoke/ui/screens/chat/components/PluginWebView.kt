@@ -165,7 +165,9 @@ private class PluginSandboxWebView(context: Context) : WebView(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (event.x > edgeGuardPx) {
+                val withinLeftEdge = event.x <= edgeGuardPx
+                val withinRightEdge = width > 0 && event.x >= (width - edgeGuardPx)
+                if (!withinLeftEdge && !withinRightEdge) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
             }
