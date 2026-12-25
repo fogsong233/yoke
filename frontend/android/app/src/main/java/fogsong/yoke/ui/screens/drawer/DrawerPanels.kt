@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -57,10 +59,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,37 +104,75 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 
 /**
- * Retained state holder for the embedded Files directory tree in the drawer so scroll position,
- * expanded folders, and loaded directory children survive rotary switching.
+ * Hoisted Drawer UI state surviving drawer close/open and conversation switches:
+ * preserves scroll positions for all 5 embedded panels plus per-workspace expanded folders.
+ */
+@Stable
+internal class DrawerSessionCache {
+    val sessionsListState = LazyListState()
+    val devicesListState = LazyListState()
+    val filesListState = LazyListState()
+    val changesListState = LazyListState()
+    val downloadsListState = LazyListState()
+
+    private val expandedDirsByWorkspace = HashMap<String, SnapshotStateMap<String, Boolean>>()
+    private val closedChangesByWorkspace = HashMap<String, SnapshotStateMap<String, Boolean>>()
+
+    fun expandedDirsFor(workspaceId: String): SnapshotStateMap<String, Boolean> =
+        expandedDirsByWorkspace.getOrPut(workspaceId) { mutableStateMapOf() }
+
+    fun closedChangesFor(workspaceId: String): SnapshotStateMap<String, Boolean> =
+        closedChangesByWorkspace.getOrPut(workspaceId) { mutableStateMapOf() }
+}
+
+/**
+ * Retained state holder for the embedded Files directory tree in the drawer so expanded
+ * folders and loaded directory children survive rotary switching and hydrate in 0 ms from
+ * [CenterClient.contentCache].
  */
 @Stable
 internal class DrawerFilesTreeState {
     var workspaceId by mutableStateOf<String?>(null)
     val dirEntries = mutableStateMapOf<String, List<DirEntryItem>>()
-    val expandedDirs = mutableStateMapOf<String, Boolean>()
     val loadingDirs = mutableStateMapOf<String, Boolean>()
     var rootError by mutableStateOf<String?>(null)
     var reloadTick by mutableIntStateOf(0)
 
-    fun resetIfWorkspaceChanged(nextWsId: String?) {
+    fun hydrateFromCache(
+        nextWsId: String?,
+        client: CenterClient?,
+        expandedDirs: Map<String, Boolean>,
+    ) {
         if (workspaceId != nextWsId) {
             workspaceId = nextWsId
             dirEntries.clear()
-            expandedDirs.clear()
             loadingDirs.clear()
             rootError = null
+        }
+        if (nextWsId == null || client == null) return
+        if (!dirEntries.containsKey(".")) {
+            client.peekCachedFile(nextWsId, ".")?.takeIf { it.error == null }?.let { cached ->
+                dirEntries["."] = cached.entries
+            }
+        }
+        for ((dirPath, expanded) in expandedDirs) {
+            if (expanded && !dirEntries.containsKey(dirPath)) {
+                client.peekCachedFile(nextWsId, dirPath)?.takeIf { it.error == null }?.let { cached ->
+                    dirEntries[dirPath] = cached.entries
+                }
+            }
         }
     }
 
     fun refresh() {
-        dirEntries.clear()
         rootError = null
         reloadTick += 1
     }
 }
 
 /**
- * Retained state holder for the embedded Changes tree in the drawer.
+ * Retained state holder for the embedded Changes tree in the drawer, backed by
+ * [CenterClient.contentCache] for instant 0 ms hydration and stale-while-revalidate refresh.
  */
 @Stable
 internal class DrawerChangesTreeState {
@@ -143,10 +187,10 @@ internal class DrawerChangesTreeState {
     var error by mutableStateOf<String?>(null)
     var loaded by mutableStateOf(false)
     var reloadTick by mutableIntStateOf(0)
-    val closedFolders = mutableStateMapOf<String, Boolean>()
 
-    fun resetIfWorkspaceChanged(nextWsId: String?) {
-        if (workspaceId != nextWsId) {
+    fun hydrateFromCache(nextWsId: String?, client: CenterClient?) {
+        val changed = workspaceId != nextWsId
+        if (changed) {
             workspaceId = nextWsId
             files = emptyList()
             against = ""
@@ -157,12 +201,22 @@ internal class DrawerChangesTreeState {
             loading = false
             error = null
             loaded = false
-            closedFolders.clear()
+        }
+        if (nextWsId == null || client == null) return
+        val cached = client.peekCachedDiffList(nextWsId) ?: return
+        if (!loaded || changed) {
+            files = cached.files
+            against = cached.against
+            top = cached.top
+            branch = cached.branch
+            base = cached.base
+            truncated = cached.truncated
+            loaded = true
+            error = null
         }
     }
 
     fun refresh() {
-        loaded = false
         error = null
         reloadTick += 1
     }
@@ -216,6 +270,7 @@ internal fun DrawerDevicesPanel(
     activeWorkspaceId: String?,
     listState: LazyListState,
     client: CenterClient?,
+    isActive: Boolean = true,
     onSelectWorkspace: (String) -> Unit,
     onOpenScreen: (RemoteSurfaceInfo) -> Unit,
     onOpenDeviceRoot: (DeviceRoot) -> Unit,
@@ -223,8 +278,8 @@ internal fun DrawerDevicesPanel(
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
 
-    LaunchedEffect(state.connected, client) {
-        if (state.connected) client?.listSurfaces()
+    LaunchedEffect(isActive, state.connected, client) {
+        if (isActive && state.connected) client?.listSurfaces()
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -266,13 +321,15 @@ internal fun DrawerDevicesPanel(
                     val primaryFileRoot = roots.firstOrNull { it.device } ?: roots.firstOrNull()
 
                     Surface(
-                        shape = BloomShape(22.dp),
+                        shape = BloomShape(14.dp),
                         color = bloom.pane,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, bloom.rule, BloomShape(14.dp)),
                     ) {
                         Column(
-                            modifier = Modifier.padding(13.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                            modifier = Modifier.padding(11.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -437,30 +494,50 @@ internal fun DrawerFilesPanel(
     connected: Boolean,
     client: CenterClient?,
     treeState: DrawerFilesTreeState,
+    expandedDirs: SnapshotStateMap<String, Boolean>,
     listState: LazyListState,
+    isActive: Boolean = true,
+    activeFilePath: String? = null,
     onOpenFile: (workspaceId: String, workspaceName: String, path: String) -> Unit,
     onGoToSessions: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     val scope = rememberCoroutineScope()
     val hasWorkspace = workspace != null && !workspace.task && workspace.view?.mode != "standalone"
+    val targetWsId = if (hasWorkspace) workspace?.id else null
 
-    LaunchedEffect(workspace?.id) {
-        treeState.resetIfWorkspaceChanged(if (hasWorkspace) workspace?.id else null)
-    }
+    // Synchronous 0 ms cache hydration before first paint — prevents spinner flash on drawer reopen!
+    treeState.hydrateFromCache(targetWsId, client, expandedDirs)
 
-    LaunchedEffect(hasWorkspace, workspace?.id, connected, treeState.reloadTick, client) {
+    LaunchedEffect(isActive, targetWsId, connected, treeState.reloadTick, client) {
         val ws = workspace ?: return@LaunchedEffect
-        if (!hasWorkspace || !connected || client == null) return@LaunchedEffect
-        if (treeState.dirEntries.containsKey(".")) return@LaunchedEffect
-        treeState.loadingDirs["."] = true
+        if (!isActive || !hasWorkspace || !connected || client == null) return@LaunchedEffect
+        val force = treeState.reloadTick > 0
+        if (!force && treeState.dirEntries.containsKey(".") && client.isCachedFileFresh(ws.id, ".")) {
+            return@LaunchedEffect
+        }
+        if (!treeState.dirEntries.containsKey(".")) {
+            treeState.loadingDirs["."] = true
+        }
         treeState.rootError = null
-        val res = client.fetchFile(ws.id, ".")
+        val res = client.fetchFile(ws.id, ".", forceRefresh = force)
         treeState.loadingDirs.remove(".")
         if (res.error != null) {
-            treeState.rootError = res.error
+            if (!treeState.dirEntries.containsKey(".") || force) {
+                treeState.rootError = res.error
+            }
         } else {
             treeState.dirEntries["."] = res.entries
+            // Also refresh any currently expanded subdirectories on manual refresh or if missing.
+            val expandedPaths = expandedDirs.entries.filter { it.value }.map { it.key }
+            for (dirPath in expandedPaths) {
+                if (force || !treeState.dirEntries.containsKey(dirPath)) {
+                    val sub = client.fetchFile(ws.id, dirPath, forceRefresh = force)
+                    if (sub.error == null) {
+                        treeState.dirEntries[dirPath] = sub.entries
+                    }
+                }
+            }
         }
     }
 
@@ -474,8 +551,8 @@ internal fun DrawerFilesPanel(
     }
     val activeWorkspace = workspace!!
 
-    val rows = remember(treeState.dirEntries.toMap(), treeState.expandedDirs.toMap()) {
-        flattenDrawerFileTree(treeState.dirEntries, treeState.expandedDirs)
+    val rows = remember(treeState.dirEntries.toMap(), expandedDirs.toMap()) {
+        flattenDrawerFileTree(treeState.dirEntries, expandedDirs)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -500,89 +577,123 @@ internal fun DrawerFilesPanel(
                 }
             }
             else -> {
+                val guideColor = bloom.rule.copy(alpha = 0.7f)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 18.dp, top = 4.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
-                    itemsIndexed(rows, key = { _, r -> r.path }) { idx, row ->
+                    itemsIndexed(rows, key = { _, r -> r.path }) { _, row ->
                         val interaction = remember { MutableInteractionSource() }
-                        val expanded = treeState.expandedDirs[row.path] == true
+                        val expanded = expandedDirs[row.path] == true
                         val loadingDir = treeState.loadingDirs[row.path] == true
-                        val indent = (row.depth * 14).coerceAtMost(56).dp
+                        val selected = !row.isDir && activeFilePath != null && activeFilePath == row.path
+                        val stepDp = 14.dp
+                        val clampedDepth = row.depth.coerceAtMost(5)
+                        val indent = stepDp * clampedDepth
                         val caretRot by animateFloatAsState(
                             targetValue = if (expanded) 90f else 0f,
-                            animationSpec = tween(200, easing = BloomEase),
+                            animationSpec = tween(180, easing = BloomEase),
                             label = "drawer_file_caret",
                         )
-                        Surface(
-                            onClick = {
-                                if (row.isDir) {
-                                    val next = !expanded
-                                    treeState.expandedDirs[row.path] = next
-                                    if (next && !treeState.dirEntries.containsKey(row.path) && client != null && connected) {
-                                        scope.launch {
-                                            treeState.loadingDirs[row.path] = true
-                                            val res = client.fetchFile(activeWorkspace.id, row.path)
-                                            treeState.loadingDirs.remove(row.path)
-                                            if (res.error == null) {
-                                                treeState.dirEntries[row.path] = res.entries
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    onOpenFile(activeWorkspace.id, activeWorkspace.name, row.path)
-                                }
-                            },
-                            interactionSource = interaction,
-                            shape = bloomSplicedShape(idx, rows.size, outer = 16.dp, inner = 4.dp),
-                            color = bloom.pane,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 44.dp)
-                                .bloomPressScale(interaction, 0.975f),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 10.dp + indent, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                if (row.isDir) {
-                                    if (loadingDir) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 1.8.dp,
-                                            color = bloom.accent,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    } else {
-                                        BloomArtIcon(
-                                            name = "drawer_arrow",
-                                            size = 15.dp,
-                                            tint = bloom.dim,
-                                            modifier = Modifier.rotate(caretRot),
-                                        )
+                                .heightIn(min = 36.dp)
+                                .clip(BloomShape(8.dp))
+                                .background(if (selected) bloom.sel else Color.Transparent)
+                                .drawBehind {
+                                    if (clampedDepth > 0) {
+                                        val stepPx = stepDp.toPx()
+                                        val baseOffsetPx = 15.dp.toPx()
+                                        for (level in 0 until clampedDepth) {
+                                            val x = baseOffsetPx + level * stepPx
+                                            drawLine(
+                                                color = guideColor,
+                                                start = Offset(x, 0f),
+                                                end = Offset(x, size.height),
+                                                strokeWidth = 1.dp.toPx(),
+                                            )
+                                        }
                                     }
-                                } else {
-                                    Spacer(Modifier.width(15.dp))
                                 }
-                                BloomFileIcon(name = row.name, isDir = row.isDir)
-                                Text(
-                                    text = if (row.isDir) "${row.name}/" else row.name,
-                                    fontSize = 14.sp,
-                                    fontWeight = if (row.isDir) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = bloom.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (!row.isDir && row.size > 0L) {
-                                    Text(
-                                        text = DownloadFileHelper.formatBytes(row.size),
-                                        fontSize = 11.sp,
-                                        color = bloom.mute,
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                ) {
+                                    if (row.isDir) {
+                                        val next = !expanded
+                                        expandedDirs[row.path] = next
+                                        if (next && client != null) {
+                                            val cachedSub = client.peekCachedFile(activeWorkspace.id, row.path)
+                                            if (cachedSub != null && cachedSub.error == null) {
+                                                treeState.dirEntries[row.path] = cachedSub.entries
+                                            }
+                                            val needsFetch = connected && (
+                                                !treeState.dirEntries.containsKey(row.path) ||
+                                                    !client.isCachedFileFresh(activeWorkspace.id, row.path)
+                                                )
+                                            if (needsFetch) {
+                                                scope.launch {
+                                                    if (!treeState.dirEntries.containsKey(row.path)) {
+                                                        treeState.loadingDirs[row.path] = true
+                                                    }
+                                                    val res = client.fetchFile(activeWorkspace.id, row.path)
+                                                    treeState.loadingDirs.remove(row.path)
+                                                    if (res.error == null) {
+                                                        treeState.dirEntries[row.path] = res.entries
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        onOpenFile(activeWorkspace.id, activeWorkspace.name, row.path)
+                                    }
+                                }
+                                .padding(start = 8.dp + indent, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (row.isDir) {
+                                if (loadingDir) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 1.6.dp,
+                                        color = bloom.accent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                } else {
+                                    BloomArtIcon(
+                                        name = "drawer_arrow",
+                                        size = 13.dp,
+                                        tint = bloom.dim,
+                                        modifier = Modifier.rotate(caretRot),
                                     )
                                 }
+                            } else {
+                                Spacer(Modifier.width(13.dp))
+                            }
+                            BloomFileIcon(name = row.name, isDir = row.isDir)
+                            Text(
+                                text = row.name,
+                                fontSize = 13.5.sp,
+                                fontWeight = when {
+                                    selected -> FontWeight.SemiBold
+                                    row.isDir -> FontWeight.Medium
+                                    else -> FontWeight.Normal
+                                },
+                                color = if (selected) bloom.selink else bloom.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!row.isDir && row.size > 0L) {
+                                Text(
+                                    text = DownloadFileHelper.formatBytes(row.size),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    color = if (selected) bloom.selink.copy(alpha = 0.72f) else bloom.mute,
+                                )
                             }
                         }
                     }
@@ -601,25 +712,33 @@ internal fun DrawerChangesPanel(
     connected: Boolean,
     client: CenterClient?,
     changesState: DrawerChangesTreeState,
+    closedFolders: SnapshotStateMap<String, Boolean>,
     listState: LazyListState,
+    isActive: Boolean = true,
+    activeDiffPath: String? = null,
     onOpenDiff: (workspaceId: String, file: GitChangedFile, against: String) -> Unit,
     onGoToSessions: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     val hasWorkspace = workspace != null && !workspace.task && workspace.view?.mode != "standalone"
+    val targetWsId = if (hasWorkspace) workspace?.id else null
 
-    LaunchedEffect(workspace?.id) {
-        changesState.resetIfWorkspaceChanged(if (hasWorkspace) workspace?.id else null)
-    }
+    // Synchronous 0 ms cache hydration before first paint!
+    changesState.hydrateFromCache(targetWsId, client)
 
-    LaunchedEffect(hasWorkspace, workspace?.id, connected, changesState.reloadTick, client) {
+    LaunchedEffect(isActive, targetWsId, workspace?.git, connected, changesState.reloadTick, client) {
         val ws = workspace ?: return@LaunchedEffect
-        if (!hasWorkspace || !connected || client == null) return@LaunchedEffect
-        if (changesState.loaded) return@LaunchedEffect
-        changesState.loading = true
+        if (!isActive || !hasWorkspace || !connected || client == null) return@LaunchedEffect
+        val force = changesState.reloadTick > 0
+        if (!force && changesState.loaded && client.isCachedDiffListFresh(ws.id)) {
+            return@LaunchedEffect
+        }
+        if (!changesState.loaded) {
+            changesState.loading = true
+        }
         changesState.error = null
-        client.fetchDiffList(ws.id).onSuccess { res ->
+        client.fetchDiffList(ws.id, forceRefresh = force).onSuccess { res ->
             changesState.files = res.files
             changesState.against = res.against
             changesState.top = res.top
@@ -628,7 +747,9 @@ internal fun DrawerChangesPanel(
             changesState.truncated = res.truncated
             changesState.loaded = true
         }.onFailure { err ->
-            changesState.error = err.message ?: UiText.cannot_load_changes
+            if (!changesState.loaded || force) {
+                changesState.error = err.message ?: UiText.cannot_load_changes
+            }
         }
         changesState.loading = false
     }
@@ -644,7 +765,7 @@ internal fun DrawerChangesPanel(
     val activeWorkspace = workspace!!
 
     val changeTree = remember(changesState.files) { ChangesTreeEngine.buildTree(changesState.files) }
-    val closedSet = changesState.closedFolders.entries.asSequence().filter { it.value }.map { it.key }.toSet()
+    val closedSet = closedFolders.entries.asSequence().filter { it.value }.map { it.key }.toSet()
     val visibleRows = remember(changeTree, closedSet) {
         ChangesTreeEngine.flattenVisible(changeTree, closedSet)
     }
@@ -696,114 +817,135 @@ internal fun DrawerChangesPanel(
                 }
             }
             else -> {
+                val guideColor = bloom.rule.copy(alpha = 0.7f)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 18.dp, top = 4.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
-                    itemsIndexed(visibleRows, key = { _, row -> row.key }) { idx, row ->
-                        val shape = bloomSplicedShape(idx, visibleRows.size, outer = 16.dp, inner = 4.dp)
-                        val indent = (row.depth * 14).coerceAtMost(48).dp
+                    itemsIndexed(visibleRows, key = { _, row -> row.key }) { _, row ->
+                        val stepDp = 14.dp
+                        val clampedDepth = row.depth.coerceAtMost(4)
+                        val indent = stepDp * clampedDepth
                         val interaction = remember { MutableInteractionSource() }
                         when (row) {
                             is ChangeTreeRow.Folder -> {
                                 val isClosed = row.dir.path in closedSet
                                 val caretRot by animateFloatAsState(
                                     targetValue = if (isClosed) 0f else 90f,
-                                    animationSpec = tween(200, easing = BloomEase),
+                                    animationSpec = tween(180, easing = BloomEase),
                                     label = "drawer_chg_caret",
                                 )
-                                Surface(
-                                    onClick = {
-                                        if (isClosed) changesState.closedFolders.remove(row.dir.path)
-                                        else changesState.closedFolders[row.dir.path] = true
-                                    },
-                                    interactionSource = interaction,
-                                    shape = shape,
-                                    color = bloom.pane,
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
-                                        .bloomPressScale(interaction, 0.975f),
+                                        .heightIn(min = 34.dp)
+                                        .clip(BloomShape(8.dp))
+                                        .drawBehind {
+                                            if (clampedDepth > 0) {
+                                                val stepPx = stepDp.toPx()
+                                                val baseOffsetPx = 15.dp.toPx()
+                                                for (level in 0 until clampedDepth) {
+                                                    val x = baseOffsetPx + level * stepPx
+                                                    drawLine(
+                                                        color = guideColor,
+                                                        start = Offset(x, 0f),
+                                                        end = Offset(x, size.height),
+                                                        strokeWidth = 1.dp.toPx(),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        .clickable(interactionSource = interaction, indication = null) {
+                                            if (isClosed) closedFolders.remove(row.dir.path)
+                                            else closedFolders[row.dir.path] = true
+                                        }
+                                        .padding(start = 8.dp + indent, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 10.dp + indent, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                    ) {
-                                        BloomArtIcon("drawer_arrow", size = 15.dp, tint = bloom.dim, modifier = Modifier.rotate(caretRot))
-                                        BloomFileIcon(name = row.dir.name, isDir = true)
-                                        Text(
-                                            text = row.dir.name,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = bloom.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
+                                    BloomArtIcon("drawer_arrow", size = 13.dp, tint = bloom.dim, modifier = Modifier.rotate(caretRot))
+                                    BloomFileIcon(name = row.dir.name, isDir = true)
+                                    Text(
+                                        text = row.dir.name,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = bloom.dim,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 }
                             }
                             is ChangeTreeRow.File -> {
                                 val f = row.file
+                                val selected = activeDiffPath != null && activeDiffPath == f.path
                                 val statusColor = when (f.statusLetter) {
                                     "A", "U" -> semantic.diffAddText
                                     "D" -> semantic.diffRemoveText
                                     else -> bloom.accent
                                 }
-                                Surface(
-                                    onClick = { onOpenDiff(activeWorkspace.id, f, changesState.against) },
-                                    interactionSource = interaction,
-                                    shape = shape,
-                                    color = bloom.pane,
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
-                                        .bloomPressScale(interaction, 0.975f),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 10.dp + indent, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .clip(BloomShape(7.dp))
-                                                .background(statusColor.copy(alpha = 0.14f)),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = f.statusLetter,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = statusColor,
-                                            )
-                                        }
-                                        BloomFileIcon(name = row.displayName, isDir = f.path.endsWith("/"))
-                                        Text(
-                                            text = row.displayName,
-                                            fontSize = 14.sp,
-                                            color = bloom.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            if (f.added == null && f.removed == null) {
-                                                Text(UiText.binary, fontSize = 10.5.sp, color = bloom.mute)
-                                            } else {
-                                                f.added?.takeIf { it > 0 }?.let {
-                                                    Text("+$it", color = semantic.diffAddText, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                                                }
-                                                f.removed?.takeIf { it > 0 }?.let {
-                                                    Text("−$it", color = semantic.diffRemoveText, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                        .heightIn(min = 36.dp)
+                                        .clip(BloomShape(8.dp))
+                                        .background(if (selected) bloom.sel else Color.Transparent)
+                                        .drawBehind {
+                                            if (clampedDepth > 0) {
+                                                val stepPx = stepDp.toPx()
+                                                val baseOffsetPx = 15.dp.toPx()
+                                                for (level in 0 until clampedDepth) {
+                                                    val x = baseOffsetPx + level * stepPx
+                                                    drawLine(
+                                                        color = guideColor,
+                                                        start = Offset(x, 0f),
+                                                        end = Offset(x, size.height),
+                                                        strokeWidth = 1.dp.toPx(),
+                                                    )
                                                 }
                                             }
                                         }
+                                        .clickable(interactionSource = interaction, indication = null) {
+                                            onOpenDiff(activeWorkspace.id, f, changesState.against)
+                                        }
+                                        .padding(start = 8.dp + indent, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    if (clampedDepth > 0) Spacer(Modifier.width(13.dp))
+                                    BloomFileIcon(name = row.displayName, isDir = f.path.endsWith("/"))
+                                    Text(
+                                        text = row.displayName,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) bloom.selink else bloom.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (f.added == null && f.removed == null) {
+                                            Text(UiText.binary, fontSize = 10.5.sp, color = bloom.mute)
+                                        } else {
+                                            f.added?.takeIf { it > 0 }?.let {
+                                                Text("+$it", color = semantic.diffAddText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                            }
+                                            f.removed?.takeIf { it > 0 }?.let {
+                                                Text("−$it", color = semantic.diffRemoveText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                            }
+                                        }
+                                        Text(
+                                            text = f.statusLetter,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = statusColor,
+                                        )
                                     }
                                 }
                             }
@@ -923,12 +1065,14 @@ internal fun DrawerDownloadsPanel(
                         DownloadStatus.FAILED, DownloadStatus.CANCELLED -> bloom.mix(bloom.error, bloom.pane, 0.16f) to bloom.error
                     }
                     Surface(
-                        shape = BloomShape(18.dp),
+                        shape = BloomShape(12.dp),
                         color = bloom.pane,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, bloom.rule, BloomShape(12.dp)),
                     ) {
                         Column(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Row(
@@ -1119,18 +1263,18 @@ private fun DrawerSubpanelHeader(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
             Text(
                 text = title,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = bloom.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1138,26 +1282,33 @@ private fun DrawerSubpanelHeader(
             if (subtitle.isNotBlank()) {
                 Text(
                     text = subtitle,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     color = bloom.dim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+            } else {
+                Spacer(Modifier.weight(1f))
             }
-        }
-        trailing?.invoke()
-        if (onRefresh != null) {
-            Surface(
-                onClick = onRefresh,
-                shape = CircleShape,
-                color = bloom.soft,
-                modifier = Modifier.size(32.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    BloomArtIcon("refresh", size = 16.dp, tint = bloom.dim)
+            trailing?.invoke()
+            if (onRefresh != null) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onRefresh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BloomArtIcon("refresh", size = 15.dp, tint = bloom.dim)
                 }
             }
         }
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            thickness = 1.dp,
+            color = bloom.rule.copy(alpha = 0.7f),
+        )
     }
 }
 

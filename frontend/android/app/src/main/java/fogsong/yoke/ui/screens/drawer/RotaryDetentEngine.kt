@@ -7,13 +7,17 @@ import kotlin.math.sign
 
 /**
  * Five-slot cyclic ring of panels embedded in the workspace drawer.
+ * Centered around [SESSIONS] (0):
+ * - Immediate left (`-1`, index 4): [FILES]
+ * - Immediate right (`+1`, index 1): [DOWNLOADS]
+ * - Adjacent pairs: `CHANGES` (3) <-> `FILES` (4) <-> `SESSIONS` (0) <-> `DOWNLOADS` (1) <-> `DEVICES` (2)
  */
 internal enum class DrawerMode(val index: Int, val iconName: String) {
     SESSIONS(0, "chat_bubble"),
-    DEVICES(1, "devices"),
-    FILES(2, "folder_open"),
+    DOWNLOADS(1, "download"),
+    DEVICES(2, "devices"),
     CHANGES(3, "changes"),
-    DOWNLOADS(4, "download");
+    FILES(4, "folder_open");
 
     companion object {
         const val SLOT_COUNT: Int = 5
@@ -85,26 +89,27 @@ internal data class RotaryContentSwipe(
 /**
  * Pure-Kotlin magnetic detent physics engine for the drawer's rotary wheel.
  *
- * Models a precision short-travel electromagnetic detent wheel:
- * - Short travel per detent (~34 dp; ~170 dp for a full 5-slot cycle).
- * - Inside the magnetic well (`|local| < breakawayFraction`), resists motion with a nonlinear
- *   preview displacement `sign(local) * 0.11 * (|local| / 0.42)^1.6`, snapping cleanly back on
- *   release with zero accidental switching.
- * - Crossing breakaway immediately advances [unwrappedIndex] by `±1` (with slight reverse
- *   hysteresis to prevent boundary chatter) so the UI spring can snap crisply into the next slot
- *   and emit a haptic tick.
+ * Models a precision short-throw electromagnetic detent wheel:
+ * - Compact short travel per detent (~20 dp; ~100 dp for a full 5-slot cycle).
+ * - Inside the magnetic well (`|local| < breakawayFraction`), resists motion with a crisp,
+ *   responsive nonlinear preview displacement `sign(local) * 0.28 * (|local| / threshold)^1.30`,
+ *   tracking the thumb synchronously and snapping cleanly back on release with zero accidental
+ *   switching.
+ * - Crossing breakaway immediately advances [unwrappedIndex] by `±1` (with reverse hysteresis
+ *   to prevent boundary chatter) so the UI spring snaps abruptly into the next notch with a
+ *   crisp haptic tick.
  * - Continuous dragging without lifting steps cleanly every `detentTravelDp`.
- * - High-velocity flicks on release carry one extra step cleanly into the next detent.
+ * - Crisp high-velocity flicks on release carry one extra step into the next detent.
  */
 internal class RotaryDetentEngine(
     val slotCount: Int = DrawerMode.SLOT_COUNT,
-    val detentTravelDp: Float = 34f,
-    val breakawayFraction: Float = 0.42f,
-    val previewMaxFraction: Float = 0.11f,
-    val previewExponent: Float = 1.6f,
-    val hysteresisFraction: Float = 0.08f,
-    val flickVelocityDpPerSec: Float = 520f,
-    val flickMinDragDp: Float = 6f,
+    val detentTravelDp: Float = 20f,
+    val breakawayFraction: Float = 0.45f,
+    val previewMaxFraction: Float = 0.28f,
+    val previewExponent: Float = 1.30f,
+    val hysteresisFraction: Float = 0.12f,
+    val flickVelocityDpPerSec: Float = 420f,
+    val flickMinDragDp: Float = 4f,
     initialSlot: Int = 0,
 ) {
     init {
@@ -191,7 +196,7 @@ internal class RotaryDetentEngine(
                 }
             } else {
                 val alignedRemainder = accumulatedDp * vDir
-                if (absV >= flickVelocityDpPerSec * 1.35f && alignedRemainder >= detentTravelDp * 0.18f) {
+                if (absV >= flickVelocityDpPerSec * 1.35f && alignedRemainder >= detentTravelDp * 0.30f) {
                     unwrappedIndex += vDir
                     flickStep = vDir
                 }
@@ -260,9 +265,9 @@ internal class RotaryDetentEngine(
     }
 
     companion object {
-        // Stepped decay table for slots 0..4 from design spec.
-        private val SLOT_ALPHAS = floatArrayOf(1.00f, 0.66f, 0.48f, 0.34f, 0.24f)
-        private val SLOT_SCALES = floatArrayOf(1.00f, 0.89f, 0.83f, 0.78f, 0.73f)
+        // Stepped decay table for slots 0..4 — crisp contrast even on pure OLED black.
+        private val SLOT_ALPHAS = floatArrayOf(1.00f, 0.74f, 0.56f, 0.42f, 0.30f)
+        private val SLOT_SCALES = floatArrayOf(1.00f, 0.91f, 0.85f, 0.81f, 0.77f)
         private const val LEFT_EXIT_WINDOW = 0.42f
 
         /**

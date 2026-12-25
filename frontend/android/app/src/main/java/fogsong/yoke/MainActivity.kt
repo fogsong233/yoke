@@ -86,6 +86,7 @@ import fogsong.yoke.ui.screens.main.MainViewModel
 import fogsong.yoke.ui.screens.main.CreationTarget
 import fogsong.yoke.ui.screens.chat.ChatScreen
 import fogsong.yoke.ui.screens.chat.HighlightTarget
+import fogsong.yoke.ui.screens.drawer.DrawerSessionCache
 import fogsong.yoke.ui.screens.drawer.WorkspaceDrawerSheet
 import fogsong.yoke.ui.components.BloomLookSheet
 import fogsong.yoke.ui.components.CenterLoginScreen
@@ -261,6 +262,7 @@ internal class MainActivity : ComponentActivity() {
                             }
                             var drawerGesturesBlocked by remember { mutableStateOf(false) }
                             val rotaryController = rememberRotaryDrawerController()
+                            val drawerSessionCache = remember { DrawerSessionCache() }
                             val stageController = remember {
                                 StageStateController(SharedPrefsStageSideStore.create(applicationContext))
                             }
@@ -307,8 +309,15 @@ internal class MainActivity : ComponentActivity() {
                                         activeWorkspaceId = activeWorkspaceId,
                                         downloads = downloads,
                                         rotaryController = rotaryController,
+                                        sessionCache = drawerSessionCache,
                                         centerClient = centerClient,
                                         downloadStore = downloadStore,
+                                        activeStageFilePath = (activeStageState.activeTab as? StageTab.File)
+                                            ?.takeIf { !it.isProject && !it.deviceBrowser && it.rootId == activeWorkspaceId }
+                                            ?.path,
+                                        activeStageDiffPath = (activeStageState.activeTab as? StageTab.Diff)
+                                            ?.takeIf { it.workspaceId == activeWorkspaceId }
+                                            ?.file?.path,
                                         onSelectWorkspace = { id ->
                                             viewModel.selectWorkspace(id)
                                             if (!isTablet) scope.launch { drawerState.close() }

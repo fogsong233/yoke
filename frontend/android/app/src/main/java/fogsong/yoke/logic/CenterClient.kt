@@ -42,6 +42,7 @@ import fogsong.yoke.data.auth.CenterCookieJar
 import fogsong.yoke.data.auth.PanelPasswords
 import fogsong.yoke.data.model.PluginWorkspaceState
 import fogsong.yoke.data.model.applyPluginPatch
+import fogsong.yoke.data.cache.WorkspaceContentCache
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.ChatMessage
 import fogsong.yoke.data.model.CommandInfo
@@ -170,6 +171,7 @@ internal class CenterClient(
                     }
                 } else {
                     disconnectSocket()
+                    contentCache.clear()
                     if (address != null) activeWorkspaceId = null
                     address = next
                     mutableState.value = CenterUiState(centerOrigin = next?.origin, managedCenter = managedHint)
@@ -585,6 +587,7 @@ internal class CenterClient(
             }
             "workspace_deleted" -> {
                 val wsId = msg.optStringOrNull("workspaceId") ?: return
+                contentCache.invalidateWorkspace(wsId)
                 mutableState.update { cur ->
                     cur.copy(workspaces = cur.workspaces.filterNot { it.id == wsId }, pluginStates = cur.pluginStates - wsId)
                 }
@@ -615,6 +618,7 @@ internal class CenterClient(
             }
             "workspace_git_update" -> {
                 val wsId = msg.optStringOrNull("workspaceId") ?: return
+                contentCache.invalidateGit(wsId)
                 val git = GitInfo.parse(msg.optJSONObject("git"))
                 val pr = PrInfo.parse(msg.optJSONObject("pr"))
                 mutableState.update { cur ->
@@ -1487,31 +1491,101 @@ internal class CenterClient(
                 .apply { if (geometryEpoch != null) put("geometryEpoch", geometryEpoch) },
         )
 
+    val contentCache: WorkspaceContentCache = WorkspaceContentCache()
+
     val api: CenterApiClient = CenterApiClient(
         httpClient = { httpClient },
         currentAddress = { address },
         hostedUploads = { sendAckSupported },
     )
 
-    // --- Authenticated HTTP REST endpoint delegates ---
+    // --- Authenticated HTTP REST endpoint delegates (with shared LRU cache) ---
 
     suspend fun uploadImage(context: Context, uri: Uri, displayName: String): Result<MessageImage> =
         api.uploadImage(context, uri, displayName)
 
-    suspend fun fetchFile(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): FileViewResult =
-        api.fetchFile(workspaceId, path, isProject, shared)
+    fun peekCachedFile(
+        workspaceId: String,
+        path: String,
+        isProject: Boolean = false,
+        shared: SharedFile? = null,
+    ): FileViewResult? = contentCache.peekFile(workspaceId, path, isProject, shared)?.value
+
+    fun isCachedFileFresh(
+        workspaceId: String,
+        path: String,
+        isProject: Boolean = false,
+        shared: SharedFile? = null,
+    ): Boolean = contentCache.isFileFresh(contentCache.peekFile(workspaceId, path, isProject, shared))
+
+    suspend fun fetchFile(
+        workspaceId: String,
+        path: String,
+        isProject: Boolean = false,
+        shared: SharedFile? = null,
+        forceRefresh: Boolean = false,
+    ): FileViewResult {
+        if (!forceRefresh) {
+            val cached = contentCache.peekFile(workspaceId, path, isProject, shared)
+            if (contentCache.isFileFresh(cached)) return cached!!.value
+        }
+        val fetched = api.fetchFile(workspaceId, path, isProject, shared)
+        if (fetched.error == null) {
+            contentCache.putFile(workspaceId, path, fetched, isProject, shared)
+        }
+        return fetched
+    }
 
     fun rawFileUrl(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): String? =
         api.rawFileUrl(workspaceId, path, isProject, shared)
 
-    suspend fun fetchRawBytes(url: String, maxBytes: Int = 24 * 1024 * 1024): Result<ByteArray> =
-        api.fetchRawBytes(url, maxBytes)
+    fun peekCachedPdf(url: String): ByteArray? = contentCache.peekPdf(url)?.value
 
-    suspend fun fetchDiffList(workspaceId: String): Result<GitChangesResult> =
-        api.fetchDiffList(workspaceId)
+    suspend fun fetchRawBytes(url: String, maxBytes: Int = 24 * 1024 * 1024, forceRefresh: Boolean = false): Result<ByteArray> {
+        if (!forceRefresh) {
+            contentCache.peekPdf(url)?.let { return Result.success(it.value) }
+        }
+        return api.fetchRawBytes(url, maxBytes).onSuccess { bytes ->
+            contentCache.putPdf(url, bytes)
+        }
+    }
 
-    suspend fun fetchFileDiff(workspaceId: String, file: GitChangedFile, against: String): Result<FileDiff> =
-        api.fetchFileDiff(workspaceId, file, against)
+    fun peekCachedDiffList(workspaceId: String): GitChangesResult? =
+        contentCache.peekDiffList(workspaceId)?.value
+
+    fun isCachedDiffListFresh(workspaceId: String): Boolean =
+        contentCache.isDiffListFresh(contentCache.peekDiffList(workspaceId))
+
+    suspend fun fetchDiffList(workspaceId: String, forceRefresh: Boolean = false): Result<GitChangesResult> {
+        if (!forceRefresh) {
+            val cached = contentCache.peekDiffList(workspaceId)
+            if (contentCache.isDiffListFresh(cached)) return Result.success(cached!!.value)
+        }
+        return api.fetchDiffList(workspaceId).onSuccess { res ->
+            contentCache.putDiffList(workspaceId, res)
+        }
+    }
+
+    fun peekCachedFileDiff(workspaceId: String, file: GitChangedFile, against: String): FileDiff? =
+        contentCache.peekFileDiff(workspaceId, file.path, against, file.status)?.value
+
+    fun isCachedFileDiffFresh(workspaceId: String, file: GitChangedFile, against: String): Boolean =
+        contentCache.isFileDiffFresh(contentCache.peekFileDiff(workspaceId, file.path, against, file.status))
+
+    suspend fun fetchFileDiff(
+        workspaceId: String,
+        file: GitChangedFile,
+        against: String,
+        forceRefresh: Boolean = false,
+    ): Result<FileDiff> {
+        if (!forceRefresh) {
+            val cached = contentCache.peekFileDiff(workspaceId, file.path, against, file.status)
+            if (contentCache.isFileDiffFresh(cached)) return Result.success(cached!!.value)
+        }
+        return api.fetchFileDiff(workspaceId, file, against).onSuccess { diff ->
+            contentCache.putFileDiff(workspaceId, file.path, against, file.status, diff)
+        }
+    }
 
     suspend fun fetchRemoteSettings(hostId: String?): Result<RemoteSettingsSnapshot> =
         api.fetchRemoteSettings(hostId)

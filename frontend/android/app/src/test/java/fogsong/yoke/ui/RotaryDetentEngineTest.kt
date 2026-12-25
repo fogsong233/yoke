@@ -15,18 +15,18 @@ import kotlin.math.pow
 class RotaryDetentEngineTest {
 
     @Test
-    fun shortTravelBreakawayAndNonlinearWellPreviewMatchSpec() {
+    fun shortTravelBreakawayAndResponsiveWellPreviewMatchSpec() {
         val engine = RotaryDetentEngine()
-        assertEquals(34f, engine.detentTravelDp, 0.001f)
-        assertEquals(0.42f, engine.breakawayFraction, 0.001f)
-        assertEquals(14.28f, engine.breakawayDp, 0.01f)
+        assertEquals(20f, engine.detentTravelDp, 0.001f)
+        assertEquals(0.45f, engine.breakawayFraction, 0.001f)
+        assertEquals(9.0f, engine.breakawayDp, 0.01f)
 
         engine.startDrag()
-        // Halfway to breakaway: stays in slot 0 with nonlinear damped preview.
+        // Halfway to breakaway: stays in slot 0 with crisp, responsive nonlinear preview.
         val half = engine.onDragDelta(engine.breakawayDp * 0.5f)
         assertEquals(0, half.activeIndex)
         assertEquals(0, half.stepDelta)
-        val expectedHalf = 0.11f * 0.5.pow(1.6).toFloat()
+        val expectedHalf = 0.28f * 0.5.pow(1.30).toFloat()
         assertEquals(expectedHalf, half.previewOffset, 0.0005f)
         assertEquals(expectedHalf, half.targetVisualPos, 0.0005f)
 
@@ -34,7 +34,7 @@ class RotaryDetentEngineTest {
         val nearEdge = engine.onDragDelta(engine.breakawayDp * 0.45f)
         assertEquals(0, nearEdge.activeIndex)
         assertEquals(0, nearEdge.stepDelta)
-        assertTrue(nearEdge.previewOffset in expectedHalf..0.11f)
+        assertTrue(nearEdge.previewOffset in expectedHalf..0.28f)
 
         val release = engine.endDrag(velocityDpPerSec = 40f)
         assertEquals(0, release.activeIndex)
@@ -44,28 +44,28 @@ class RotaryDetentEngineTest {
     }
 
     @Test
-    fun crossingBreakawayAdvancesDetentAndCyclesModFiveInBothDirections() {
+    fun compactHundredDpTravelCyclesAllFiveSlotsInBothDirections() {
         val engine = RotaryDetentEngine()
         engine.startDrag()
 
-        // Cross forward breakaway -> snaps to slot 1.
-        val first = engine.onDragDelta(15f)
+        // Cross forward breakaway (~9dp) -> snaps to slot 1.
+        val first = engine.onDragDelta(9.5f)
         assertEquals(1, first.activeIndex)
         assertEquals(1, first.unwrappedIndex)
         assertEquals(1, first.stepDelta)
 
-        // Continuous drag of 4 more 34dp detents cycles cleanly back to slot 0 (unwrapped 5).
-        val step2 = engine.onDragDelta(34f)
+        // Continuous drag of 4 more 20dp detents cycles cleanly back to slot 0 (total ~89.5dp).
+        val step2 = engine.onDragDelta(20f)
         assertEquals(2, step2.activeIndex)
         assertEquals(1, step2.stepDelta)
 
-        val step3 = engine.onDragDelta(34f)
+        val step3 = engine.onDragDelta(20f)
         assertEquals(3, step3.activeIndex)
 
-        val step4 = engine.onDragDelta(34f)
+        val step4 = engine.onDragDelta(20f)
         assertEquals(4, step4.activeIndex)
 
-        val step5 = engine.onDragDelta(34f)
+        val step5 = engine.onDragDelta(20f)
         assertEquals(0, step5.activeIndex)
         assertEquals(5, step5.unwrappedIndex)
 
@@ -73,12 +73,12 @@ class RotaryDetentEngineTest {
 
         // Reverse drag wraps cleanly from 0 -> 4 -> 3.
         engine.startDrag()
-        val back1 = engine.onDragDelta(-15f)
+        val back1 = engine.onDragDelta(-9.5f)
         assertEquals(4, back1.activeIndex)
         assertEquals(4, back1.unwrappedIndex)
         assertEquals(-1, back1.stepDelta)
 
-        val back2 = engine.onDragDelta(-34f)
+        val back2 = engine.onDragDelta(-20f)
         assertEquals(3, back2.activeIndex)
         assertEquals(3, back2.unwrappedIndex)
         assertEquals(-1, back2.stepDelta)
@@ -90,17 +90,17 @@ class RotaryDetentEngineTest {
         val engine = RotaryDetentEngine()
         engine.startDrag()
 
-        val step = engine.onDragDelta(14.5f)
+        val step = engine.onDragDelta(9.2f)
         assertEquals(1, step.activeIndex)
         assertEquals(1, step.stepDelta)
 
-        // Small reverse jitter (< breakaway + hysteresis = 0.50 * 34 = 17dp) must NOT bounce back to 0.
-        val jitter = engine.onDragDelta(-15f)
+        // Small reverse jitter (< (0.45 + 0.12) * 20 = 11.4dp) must NOT bounce back to 0.
+        val jitter = engine.onDragDelta(-10f)
         assertEquals(1, jitter.activeIndex)
         assertEquals(0, jitter.stepDelta)
 
         // Intentional reverse past hysteresis threshold returns cleanly to 0.
-        val intentionalBack = engine.onDragDelta(-4f)
+        val intentionalBack = engine.onDragDelta(-3f)
         assertEquals(0, intentionalBack.activeIndex)
         assertEquals(-1, intentionalBack.stepDelta)
     }
@@ -109,8 +109,8 @@ class RotaryDetentEngineTest {
     fun singleLargeDragDeltaStepsMultipleDetentsAccurately() {
         val engine = RotaryDetentEngine()
         engine.startDrag()
-        // First breakaway (14.28) + 2 full detents (68) = 82.28 -> 85dp advances 3 slots cleanly.
-        val multi = engine.onDragDelta(85f)
+        // First breakaway (9.0) + 2 full detents (40.0) = 49.0 -> 51dp advances 3 slots cleanly.
+        val multi = engine.onDragDelta(51f)
         assertEquals(3, multi.stepDelta)
         assertEquals(3, multi.activeIndex)
         assertEquals(3, multi.unwrappedIndex)
@@ -120,10 +120,10 @@ class RotaryDetentEngineTest {
     fun highVelocityFlickAdvancesOneExtraDetentOnRelease() {
         val engine = RotaryDetentEngine()
         engine.startDrag()
-        val pre = engine.onDragDelta(8f)
+        val pre = engine.onDragDelta(5f)
         assertEquals(0, pre.activeIndex)
 
-        val flick = engine.endDrag(velocityDpPerSec = 680f)
+        val flick = engine.endDrag(velocityDpPerSec = 520f)
         assertEquals(1, flick.activeIndex)
         assertEquals(1, flick.flickStepDelta)
         assertEquals(1f, flick.targetVisualPos, 0.0001f)
@@ -147,12 +147,13 @@ class RotaryDetentEngineTest {
         assertEquals(2, shortestCycleDelta(4, 1, 5))
 
         val engine = RotaryDetentEngine(initialSlot = 0)
-        assertEquals(-1, engine.selectSlot(DrawerMode.DOWNLOADS.index))
-        assertEquals(DrawerMode.DOWNLOADS.index, engine.activeIndex)
+        // Left of SESSIONS (0) is FILES (4 -> -1 step); right of SESSIONS (0) is DOWNLOADS (1 -> +1 step).
+        assertEquals(-1, engine.selectSlot(DrawerMode.FILES.index))
+        assertEquals(DrawerMode.FILES.index, engine.activeIndex)
         assertEquals(-1, engine.unwrappedIndex)
 
-        assertEquals(2, engine.selectSlot(DrawerMode.DEVICES.index))
-        assertEquals(DrawerMode.DEVICES.index, engine.activeIndex)
+        assertEquals(2, engine.selectSlot(DrawerMode.DOWNLOADS.index))
+        assertEquals(DrawerMode.DOWNLOADS.index, engine.activeIndex)
         assertEquals(1, engine.unwrappedIndex)
     }
 
@@ -166,23 +167,23 @@ class RotaryDetentEngineTest {
         assertEquals(1.00f, rest[0].scale, 0.001f)
         assertEquals(1.00f, rest[0].pillAlpha, 0.001f)
 
-        // Monotonic stepped decay across slots 0..4.
+        // Monotonic stepped decay across slots 0..4 with high OLED legibility.
         for (i in 0 until 4) {
             assertTrue("alpha decays $i -> ${i + 1}", rest[i].alpha > rest[i + 1].alpha)
             assertTrue("scale decays $i -> ${i + 1}", rest[i].scale > rest[i + 1].scale)
             assertEquals((i + 1).toFloat(), rest[i + 1].position, 0.0001f)
         }
-        assertEquals(0.66f, rest[1].alpha, 0.001f)
-        assertEquals(0.48f, rest[2].alpha, 0.001f)
-        assertEquals(0.34f, rest[3].alpha, 0.001f)
-        assertEquals(0.24f, rest[4].alpha, 0.001f)
+        assertEquals(0.74f, rest[1].alpha, 0.001f)
+        assertEquals(0.56f, rest[2].alpha, 0.001f)
+        assertEquals(0.42f, rest[3].alpha, 0.001f)
+        assertEquals(0.30f, rest[4].alpha, 0.001f)
 
         // At visualPos = 1.0, slot 1 becomes the left anchor and slot 0 wraps seamlessly to slot 4.
         val shifted = RotaryDetentEngine.slotLayout(1f, 5)
         assertEquals(0f, shifted[1].position, 0.0001f)
         assertEquals(1f, shifted[1].alpha, 0.001f)
         assertEquals(4f, shifted[0].position, 0.0001f)
-        assertEquals(0.24f, shifted[0].alpha, 0.001f)
+        assertEquals(0.30f, shifted[0].alpha, 0.001f)
 
         // Mid-transition continuity: no alpha jumps or NaN across a full negative-to-positive sweep.
         var prev = RotaryDetentEngine.slotLayout(-2f, 5)

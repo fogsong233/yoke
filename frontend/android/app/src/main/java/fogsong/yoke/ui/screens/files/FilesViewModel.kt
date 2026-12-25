@@ -71,7 +71,25 @@ internal class FilesViewModel(
     private val shared: SharedFile? = null,
 ) : ViewModel() {
     private val normalizedInitial = shared?.file?.path ?: initialPath?.replace(Regex("""(?::\d+(?:-\d+)?(?::\d+)?|#L?\d+(?:-L?\d+)?)$"""), "")?.trim().orEmpty().ifEmpty { "." }
-    private val mutableState = MutableStateFlow(FilesUiState(tab = initialTab, currentPath = normalizedInitial))
+    private val initialCachedFile = client.peekCachedFile(workspaceId, normalizedInitial, isProject, shared)
+    private val initialCachedPdf = if (normalizedInitial.endsWith(".pdf", ignoreCase = true)) {
+        client.rawFileUrl(workspaceId, normalizedInitial, isProject, shared)?.let(client::peekCachedPdf)
+    } else null
+    private val initialCachedDiffList = client.peekCachedDiffList(workspaceId)
+    private val mutableState = MutableStateFlow(
+        FilesUiState(
+            tab = initialTab,
+            currentPath = normalizedInitial,
+            fileResult = initialCachedFile,
+            pdfBytes = initialCachedPdf,
+            diffAgainst = initialCachedDiffList?.against.orEmpty(),
+            diffFiles = initialCachedDiffList?.files.orEmpty(),
+            diffTop = initialCachedDiffList?.top.orEmpty(),
+            diffBranch = initialCachedDiffList?.branch,
+            diffBase = initialCachedDiffList?.base,
+            changesTruncated = initialCachedDiffList?.truncated == true,
+        ),
+    )
     val state: StateFlow<FilesUiState> = mutableState.asStateFlow()
 
     fun selectTab(tab: Int) {
@@ -81,7 +99,18 @@ internal class FilesViewModel(
     fun openPath(path: String) {
         if (shared != null) return
         val next = path.trim().ifEmpty { "." }
-        mutableState.update { it.copy(currentPath = next, fileResult = null, pdfBytes = null, pdfError = null) }
+        val cachedFile = client.peekCachedFile(workspaceId, next, isProject, shared)
+        val cachedPdf = if (next.endsWith(".pdf", ignoreCase = true)) {
+            client.rawFileUrl(workspaceId, next, isProject, shared)?.let(client::peekCachedPdf)
+        } else null
+        mutableState.update {
+            it.copy(
+                currentPath = next,
+                fileResult = cachedFile,
+                pdfBytes = cachedPdf,
+                pdfError = null,
+            )
+        }
     }
 
     fun navigateUp(): Boolean {
@@ -101,52 +130,130 @@ internal class FilesViewModel(
     }
 
     fun selectDiffFile(file: GitChangedFile?) {
-        mutableState.update { it.copy(selectedDiffFile = file, diffContent = null, diffTruncated = false, diffError = null) }
+        val cur = mutableState.value
+        val cached = file?.let { client.peekCachedFileDiff(workspaceId, it, cur.diffAgainst) }
+        mutableState.update {
+            it.copy(
+                selectedDiffFile = file,
+                diffContent = cached?.text,
+                diffTruncated = cached?.truncated == true,
+                diffError = null,
+            )
+        }
     }
 
     fun refresh() {
         mutableState.update { it.copy(reloadTick = it.reloadTick + 1) }
     }
 
-    suspend fun loadCurrentPath() {
+    suspend fun loadCurrentPath(forceRefresh: Boolean = false) {
         val cur = mutableState.value
         if (cur.isPdfPath) {
-            mutableState.update { it.copy(loadingFile = true, pdfError = null) }
             val url = client.rawFileUrl(workspaceId, cur.currentPath, isProject, shared)
+            val cached = if (!forceRefresh && url != null) client.peekCachedPdf(url) else null
+            if (cached != null) {
+                mutableState.update { it.copy(pdfBytes = cached, pdfError = null, loadingFile = false) }
+                return
+            }
+            if (cur.pdfBytes == null) {
+                mutableState.update { it.copy(loadingFile = true, pdfError = null) }
+            }
             if (url != null) {
-                client.fetchRawBytes(url)
-                    .onSuccess { bytes -> mutableState.update { it.copy(pdfBytes = bytes, loadingFile = false) } }
+                client.fetchRawBytes(url, forceRefresh = forceRefresh)
+                    .onSuccess { bytes -> mutableState.update { it.copy(pdfBytes = bytes, pdfError = null, loadingFile = false) } }
                     .onFailure { err -> mutableState.update { it.copy(pdfError = err.message ?: UiText.cannot_load_pdf, loadingFile = false) } }
             } else {
                 mutableState.update { it.copy(pdfError = UiText.center_address_not_configured, loadingFile = false) }
             }
         } else {
-            mutableState.update { it.copy(loadingFile = true) }
-            val result = client.fetchFile(workspaceId, cur.currentPath, isProject, shared)
-            mutableState.update { it.copy(fileResult = result, loadingFile = false) }
+            val cached = client.peekCachedFile(workspaceId, cur.currentPath, isProject, shared)
+            if (cached != null && cur.fileResult == null) {
+                mutableState.update { it.copy(fileResult = cached, loadingFile = false) }
+            }
+            if (!forceRefresh && cached != null && client.isCachedFileFresh(workspaceId, cur.currentPath, isProject, shared)) {
+                mutableState.update { it.copy(fileResult = cached, loadingFile = false) }
+                return
+            }
+            // Only show blocking spinner when nothing is cached yet (stale-while-revalidate!).
+            if (cached == null && cur.fileResult == null) {
+                mutableState.update { it.copy(loadingFile = true) }
+            }
+            val result = client.fetchFile(workspaceId, cur.currentPath, isProject, shared, forceRefresh = forceRefresh)
+            mutableState.update {
+                if (it.currentPath != cur.currentPath) it
+                else if (result.error != null && it.fileResult != null && !forceRefresh) it.copy(loadingFile = false)
+                else it.copy(fileResult = result, loadingFile = false)
+            }
         }
     }
 
-    suspend fun loadDiffList() {
-        mutableState.update { it.copy(loadingDiff = true, diffError = null) }
-        client.fetchDiffList(workspaceId).onSuccess { res ->
-            mutableState.update { it.copy(diffAgainst = res.against, diffFiles = res.files,
-                diffTop = res.top, diffBranch = res.branch, diffBase = res.base, changesTruncated = res.truncated) }
+    suspend fun loadDiffList(forceRefresh: Boolean = false) {
+        val cached = client.peekCachedDiffList(workspaceId)
+        if (cached != null && mutableState.value.diffFiles.isEmpty()) {
+            mutableState.update {
+                it.copy(
+                    diffAgainst = cached.against,
+                    diffFiles = cached.files,
+                    diffTop = cached.top,
+                    diffBranch = cached.branch,
+                    diffBase = cached.base,
+                    changesTruncated = cached.truncated,
+                )
+            }
+        }
+        if (!forceRefresh && cached != null && client.isCachedDiffListFresh(workspaceId)) {
+            mutableState.update { it.copy(loadingDiff = false, diffError = null) }
+            return
+        }
+        if (cached == null && mutableState.value.diffFiles.isEmpty()) {
+            mutableState.update { it.copy(loadingDiff = true, diffError = null) }
+        }
+        client.fetchDiffList(workspaceId, forceRefresh = forceRefresh).onSuccess { res ->
+            mutableState.update {
+                it.copy(
+                    diffAgainst = res.against,
+                    diffFiles = res.files,
+                    diffTop = res.top,
+                    diffBranch = res.branch,
+                    diffBase = res.base,
+                    changesTruncated = res.truncated,
+                    diffError = null,
+                )
+            }
         }.onFailure { err ->
-            mutableState.update { it.copy(diffError = err.message ?: UiText.cannot_load_changes) }
+            mutableState.update {
+                if (it.diffFiles.isNotEmpty() && !forceRefresh) it
+                else it.copy(diffError = err.message ?: UiText.cannot_load_changes)
+            }
         }
         mutableState.update { it.copy(loadingDiff = false) }
     }
 
-    suspend fun loadSelectedDiff() {
+    suspend fun loadSelectedDiff(forceRefresh: Boolean = false) {
         val cur = mutableState.value
         val file = cur.selectedDiffFile ?: return
-        mutableState.update { it.copy(loadingDiff = true, diffError = null) }
-        val diff = client.fetchFileDiff(workspaceId, file, cur.diffAgainst)
+        val cached = client.peekCachedFileDiff(workspaceId, file, cur.diffAgainst)
+        if (cached != null && cur.diffContent == null) {
+            mutableState.update { it.copy(diffContent = cached.text, diffTruncated = cached.truncated, diffError = null) }
+        }
+        if (!forceRefresh && cached != null && client.isCachedFileDiffFresh(workspaceId, file, cur.diffAgainst)) {
+            mutableState.update { it.copy(loadingDiff = false, diffError = null) }
+            return
+        }
+        if (cached == null && cur.diffContent == null) {
+            mutableState.update { it.copy(loadingDiff = true, diffError = null) }
+        }
+        val diff = client.fetchFileDiff(workspaceId, file, cur.diffAgainst, forceRefresh = forceRefresh)
         mutableState.update {
             if (it.selectedDiffFile != file) it
-            else it.copy(diffContent = diff.getOrNull()?.text, diffTruncated = diff.getOrNull()?.truncated == true, loadingDiff = false,
-                diffError = diff.exceptionOrNull()?.let { err -> err.message ?: UiText.cannot_load_diff })
+            else it.copy(
+                diffContent = diff.getOrNull()?.text ?: it.diffContent,
+                diffTruncated = diff.getOrNull()?.truncated ?: it.diffTruncated,
+                loadingDiff = false,
+                diffError = diff.exceptionOrNull()?.let { err ->
+                    if (it.diffContent != null && !forceRefresh) null else (err.message ?: UiText.cannot_load_diff)
+                },
+            )
         }
     }
 }

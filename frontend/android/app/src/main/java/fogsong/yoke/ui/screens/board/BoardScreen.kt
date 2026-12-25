@@ -77,6 +77,7 @@ internal fun BoardScreen(
     onOpenWorkspace: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     loadNote: suspend (String) -> FileViewResult,
+    embeddedInStage: Boolean = false,
 ) {
     val bloom = LocalBloomColors.current
     var tab by remember { mutableIntStateOf(0) }
@@ -119,21 +120,25 @@ internal fun BoardScreen(
     Column(
         modifier = Modifier.fillMaxSize().background(bloom.bg).navigationBarsPadding(),
     ) {
-        // Bloom Panel Header (`panels.css`: 44dp circular back button + bold title)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(onClick = onBack, shape = CircleShape, color = bloom.pane, modifier = Modifier.size(44.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    BloomArtIcon("expand_more", size = 20.dp, tint = bloom.ink, modifier = Modifier.rotate(90f))
+        if (!embeddedInStage) {
+            // Bloom Panel Header (`panels.css`: 44dp circular back button + bold title)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(onClick = onBack, shape = CircleShape, color = bloom.pane, modifier = Modifier.size(44.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
+                        BloomArtIcon("expand_more", size = 20.dp, tint = bloom.ink, modifier = Modifier.rotate(90f))
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(project.name, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(UiText.project_board, fontSize = 12.sp, color = bloom.dim)
                 }
             }
-            Column(Modifier.weight(1f)) {
-                Text(project.name, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(UiText.project_board, fontSize = 12.sp, color = bloom.dim)
-            }
+        } else {
+            Spacer(Modifier.height(6.dp))
         }
 
         // Bloom Pill Tab Switcher (`--soft` track, `--accent` active pill)

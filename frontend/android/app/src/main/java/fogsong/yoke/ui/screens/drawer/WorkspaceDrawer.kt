@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -142,8 +145,11 @@ internal fun WorkspaceDrawerSheet(
     onSetReporting: (String, Boolean) -> Unit = { _, _ -> },
     onSetDefaultAccount: (String?) -> Unit = {},
     rotaryController: RotaryDrawerController? = null,
+    sessionCache: DrawerSessionCache? = null,
     centerClient: CenterClient? = null,
     downloadStore: DownloadStore? = null,
+    activeStageFilePath: String? = null,
+    activeStageDiffPath: String? = null,
     onOpenStageFile: (workspaceId: String, workspaceName: String, path: String) -> Unit = { _, _, _ -> },
     onOpenStageDiff: (workspaceId: String, file: GitChangedFile, against: String) -> Unit = { _, _, _ -> },
     onOpenStageScreen: (RemoteSurfaceInfo) -> Unit = { onOpenSurfaces() },
@@ -178,12 +184,13 @@ internal fun WorkspaceDrawerSheet(
         archivedWorkspaces.filter { it.projectLink == null }.sortedByDescending { it.sortTimestamp }
     }
 
-    // Preserved states across all 5 embedded drawer panels
-    val sessionsListState = rememberLazyListState()
-    val devicesListState = rememberLazyListState()
-    val filesListState = rememberLazyListState()
-    val changesListState = rememberLazyListState()
-    val downloadsListState = rememberLazyListState()
+    // Preserved states across all 5 embedded drawer panels (hoisted via DrawerSessionCache so drawer close/open keeps scroll + expanded tree)
+    val drawerCache = sessionCache ?: remember { DrawerSessionCache() }
+    val sessionsListState = drawerCache.sessionsListState
+    val devicesListState = drawerCache.devicesListState
+    val filesListState = drawerCache.filesListState
+    val changesListState = drawerCache.changesListState
+    val downloadsListState = drawerCache.downloadsListState
     val filesTreeState = remember { DrawerFilesTreeState() }
     val changesTreeState = remember { DrawerChangesTreeState() }
 
@@ -212,13 +219,13 @@ internal fun WorkspaceDrawerSheet(
         shape = BloomShape(topEnd = 28.dp, bottomEnd = 28.dp),
     ) {
         Column(modifier = Modifier.fillMaxHeight().systemBarsPadding()) {
-            // 1. Minimal Rotary Top Bar: Yoke Logo (tap -> Settings, long-press -> Appearance) + 5-Icon Cyclic Wheel
+            // 1. Balanced Rotary Top Bar: Yoke Logo on left (tap -> Settings, long-press -> Appearance) + compact right-aligned 5-Icon Cyclic Wheel
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                    .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val markInteraction = remember { MutableInteractionSource() }
                 val markPressed by markInteraction.collectIsPressedAsState()
@@ -229,7 +236,7 @@ internal fun WorkspaceDrawerSheet(
                 )
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .combinedClickable(
                             interactionSource = markInteraction,
@@ -244,15 +251,15 @@ internal fun WorkspaceDrawerSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     YokeLogo(
-                        modifier = Modifier.offset(y = (-1).dp).width(26.dp).height(21.dp).rotate(markRotate),
+                        modifier = Modifier.offset(y = (-1).dp).width(24.dp).height(20.dp).rotate(markRotate),
                         contentDescription = UiText.settings,
                     )
                     if (!state.connected) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(bottom = 5.dp, end = 5.dp)
-                                .size(8.dp)
+                                .padding(bottom = 4.dp, end = 4.dp)
+                                .size(7.5.dp)
                                 .clip(CircleShape)
                                 .background(bloom.error),
                         )
@@ -262,11 +269,13 @@ internal fun WorkspaceDrawerSheet(
                 RotaryModeWheelHeader(
                     controller = controller,
                     activeDownloads = activeDownloads,
-                    modifier = Modifier.weight(1f).height(42.dp),
+                    modifier = Modifier.weight(1f).height(38.dp),
                 )
             }
 
-            // 2. 1:1 Synchronized Horizontal Swipe Body across the 5 embedded panels
+            // 2. 1:1 Synchronized Horizontal Swipe Body across the 5 embedded panels.
+            // Keep active + both circular neighbors mounted with stable key(slotIndex) so rolling
+            // in either direction runs at locked frame rate with zero mid-drag LazyColumn rebuilds.
             val swipe = RotaryDetentEngine.contentSwipe(controller.visualPos, DrawerMode.SLOT_COUNT)
             BoxWithConstraints(
                 modifier = Modifier
@@ -275,109 +284,139 @@ internal fun WorkspaceDrawerSheet(
                     .clipToBounds(),
             ) {
                 val widthPx = with(LocalDensity.current) { maxWidth.toPx().coerceAtLeast(1f) }
-                val visibleSlots = remember(swipe.baseSlot, swipe.nextSlot, swipe.progress) {
-                    if (swipe.progress > 0.001f && swipe.nextSlot != swipe.baseSlot) {
-                        listOf(swipe.baseSlot, swipe.nextSlot)
-                    } else {
-                        listOf(swipe.baseSlot)
-                    }
+                val activeIdx = controller.activeIndex
+                val mountedSlots = remember(activeIdx, swipe.baseSlot, swipe.nextSlot) {
+                    linkedSetOf(
+                        floorMod(activeIdx - 1, DrawerMode.SLOT_COUNT),
+                        activeIdx,
+                        floorMod(activeIdx + 1, DrawerMode.SLOT_COUNT),
+                        swipe.baseSlot,
+                        swipe.nextSlot,
+                    ).toList()
                 }
-                for (slotIndex in visibleSlots) {
-                    val isBase = slotIndex == swipe.baseSlot
-                    val tx = (if (isBase) swipe.baseTranslationXFraction else swipe.nextTranslationXFraction) * widthPx
-                    val pageAlpha = if (isBase) swipe.baseAlpha else swipe.nextAlpha
-                    val pageScale = if (isBase) swipe.baseScale else swipe.nextScale
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                translationX = tx
-                                alpha = pageAlpha
-                                scaleX = pageScale
-                                scaleY = pageScale
-                            },
-                    ) {
-                        when (DrawerMode.fromIndex(slotIndex)) {
-                            DrawerMode.SESSIONS -> {
-                                DrawerSessionsBody(
-                                    state = state,
-                                    activeWorkspaceId = activeWorkspaceId,
-                                    searchQuery = searchQuery,
-                                    onSearchQueryChange = { searchQuery = it },
-                                    showStartMenu = showStartMenu,
-                                    onToggleStartMenu = { showStartMenu = !showStartMenu },
-                                    conversations = conversations,
-                                    activeProjects = activeProjects,
-                                    shelvedProjects = shelvedProjects,
-                                    folderGroups = folderGroups,
-                                    standaloneArchived = standaloneArchived,
-                                    activeWorkspaces = activeWorkspaces,
-                                    archivedWorkspaces = archivedWorkspaces,
-                                    expandedGroups = expandedGroups,
-                                    expandedProjectArchives = expandedProjectArchives,
-                                    showConversations = showConversations,
-                                    onToggleConversations = { showConversations = !showConversations },
-                                    showShelved = showShelved,
-                                    onToggleShelved = { showShelved = !showShelved },
-                                    showArchived = showArchived,
-                                    onToggleArchived = { showArchived = !showArchived },
-                                    listState = sessionsListState,
-                                    onSelectWorkspace = onSelectWorkspace,
-                                    onJumpToMessage = onJumpToMessage,
-                                    onNewChat = onNewChat,
-                                    onNewFolder = onNewFolder,
-                                    onNewProject = onNewProject,
-                                    onRequestRemoval = { removal = it },
-                                    onPurgeArchived = onPurgeArchived,
-                                    onLongClickWorkspace = { ws ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        workspaceMenuTarget = ws
-                                    },
-                                    onLongClickProject = { proj ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        projectMenuTarget = proj
-                                    },
-                                )
-                            }
-                            DrawerMode.DEVICES -> {
-                                DrawerDevicesPanel(
-                                    state = state,
-                                    activeWorkspaceId = activeWorkspaceId,
-                                    listState = devicesListState,
-                                    client = centerClient,
-                                    onSelectWorkspace = onSelectWorkspace,
-                                    onOpenScreen = onOpenStageScreen,
-                                    onOpenDeviceRoot = onOpenStageDeviceRoot,
-                                )
-                            }
-                            DrawerMode.FILES -> {
-                                DrawerFilesPanel(
-                                    workspace = activeWs,
-                                    connected = state.connected,
-                                    client = centerClient,
-                                    treeState = filesTreeState,
-                                    listState = filesListState,
-                                    onOpenFile = onOpenStageFile,
-                                    onGoToSessions = { controller.selectMode(DrawerMode.SESSIONS) },
-                                )
-                            }
-                            DrawerMode.CHANGES -> {
-                                DrawerChangesPanel(
-                                    workspace = activeWs,
-                                    connected = state.connected,
-                                    client = centerClient,
-                                    changesState = changesTreeState,
-                                    listState = changesListState,
-                                    onOpenDiff = onOpenStageDiff,
-                                    onGoToSessions = { controller.selectMode(DrawerMode.SESSIONS) },
-                                )
-                            }
-                            DrawerMode.DOWNLOADS -> {
-                                DrawerDownloadsPanel(
-                                    downloads = downloads,
-                                    downloadStore = downloadStore,
-                                    listState = downloadsListState,
-                                )
+                for (slotIndex in mountedSlots) {
+                    key(slotIndex) {
+                        val isBase = slotIndex == swipe.baseSlot
+                        val isNext = slotIndex == swipe.nextSlot && swipe.progress > 0.001f && swipe.nextSlot != swipe.baseSlot
+                        val isVisible = isBase || isNext
+                        val tx = when {
+                            isBase -> swipe.baseTranslationXFraction * widthPx
+                            isNext -> swipe.nextTranslationXFraction * widthPx
+                            else -> widthPx * 2f
+                        }
+                        val pageAlpha = when {
+                            isBase -> swipe.baseAlpha
+                            isNext -> swipe.nextAlpha
+                            else -> 0f
+                        }
+                        val pageScale = when {
+                            isBase -> swipe.baseScale
+                            isNext -> swipe.nextScale
+                            else -> 0.97f
+                        }
+                        val mode = DrawerMode.fromIndex(slotIndex)
+                        val isActivePanel = controller.activeMode == mode
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationX = tx
+                                    alpha = if (isVisible) pageAlpha else 0f
+                                    scaleX = pageScale
+                                    scaleY = pageScale
+                                },
+                        ) {
+                            when (mode) {
+                                DrawerMode.SESSIONS -> {
+                                    DrawerSessionsBody(
+                                        state = state,
+                                        activeWorkspaceId = activeWorkspaceId,
+                                        searchQuery = searchQuery,
+                                        onSearchQueryChange = { searchQuery = it },
+                                        showStartMenu = showStartMenu,
+                                        onToggleStartMenu = { showStartMenu = !showStartMenu },
+                                        conversations = conversations,
+                                        activeProjects = activeProjects,
+                                        shelvedProjects = shelvedProjects,
+                                        folderGroups = folderGroups,
+                                        standaloneArchived = standaloneArchived,
+                                        activeWorkspaces = activeWorkspaces,
+                                        archivedWorkspaces = archivedWorkspaces,
+                                        expandedGroups = expandedGroups,
+                                        expandedProjectArchives = expandedProjectArchives,
+                                        showConversations = showConversations,
+                                        onToggleConversations = { showConversations = !showConversations },
+                                        showShelved = showShelved,
+                                        onToggleShelved = { showShelved = !showShelved },
+                                        showArchived = showArchived,
+                                        onToggleArchived = { showArchived = !showArchived },
+                                        listState = sessionsListState,
+                                        onSelectWorkspace = onSelectWorkspace,
+                                        onJumpToMessage = onJumpToMessage,
+                                        onNewChat = onNewChat,
+                                        onNewFolder = onNewFolder,
+                                        onNewProject = onNewProject,
+                                        onRequestRemoval = { removal = it },
+                                        onPurgeArchived = onPurgeArchived,
+                                        onLongClickWorkspace = { ws ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            workspaceMenuTarget = ws
+                                        },
+                                        onLongClickProject = { proj ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            projectMenuTarget = proj
+                                        },
+                                    )
+                                }
+                                DrawerMode.DEVICES -> {
+                                    DrawerDevicesPanel(
+                                        state = state,
+                                        activeWorkspaceId = activeWorkspaceId,
+                                        listState = devicesListState,
+                                        client = centerClient,
+                                        isActive = isActivePanel,
+                                        onSelectWorkspace = onSelectWorkspace,
+                                        onOpenScreen = onOpenStageScreen,
+                                        onOpenDeviceRoot = onOpenStageDeviceRoot,
+                                    )
+                                }
+                                DrawerMode.FILES -> {
+                                    val expandedMap = drawerCache.expandedDirsFor(activeWs?.id ?: "__none__")
+                                    DrawerFilesPanel(
+                                        workspace = activeWs,
+                                        connected = state.connected,
+                                        client = centerClient,
+                                        treeState = filesTreeState,
+                                        expandedDirs = expandedMap,
+                                        listState = filesListState,
+                                        isActive = isActivePanel,
+                                        activeFilePath = activeStageFilePath,
+                                        onOpenFile = onOpenStageFile,
+                                        onGoToSessions = { controller.selectMode(DrawerMode.SESSIONS) },
+                                    )
+                                }
+                                DrawerMode.CHANGES -> {
+                                    val closedMap = drawerCache.closedChangesFor(activeWs?.id ?: "__none__")
+                                    DrawerChangesPanel(
+                                        workspace = activeWs,
+                                        connected = state.connected,
+                                        client = centerClient,
+                                        changesState = changesTreeState,
+                                        closedFolders = closedMap,
+                                        listState = changesListState,
+                                        isActive = isActivePanel,
+                                        activeDiffPath = activeStageDiffPath,
+                                        onOpenDiff = onOpenStageDiff,
+                                        onGoToSessions = { controller.selectMode(DrawerMode.SESSIONS) },
+                                    )
+                                }
+                                DrawerMode.DOWNLOADS -> {
+                                    DrawerDownloadsPanel(
+                                        downloads = downloads,
+                                        downloadStore = downloadStore,
+                                        listState = downloadsListState,
+                                    )
+                                }
                             }
                         }
                     }
@@ -452,55 +491,77 @@ internal fun RotaryModeWheelHeader(
     val impact = controller.impactScale
 
     BoxWithConstraints(
-        modifier = modifier.clipToBounds(),
-        contentAlignment = Alignment.CenterStart,
+        modifier = modifier,
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        val totalWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(180f) }
-        val slotWidthDp = 42.dp
+        val availWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(154f) }
+        val slotWidthDp = 34.dp
         val slotWidthPx = with(density) { slotWidthDp.toPx() }
-        val stepPx = ((totalWidthPx - slotWidthPx) / (DrawerMode.SLOT_COUNT - 1).toFloat())
-            .coerceIn(with(density) { 36.dp.toPx() }, with(density) { 58.dp.toPx() })
+        val preferredStepPx = with(density) { 36.dp.toPx() }
+        val minStepPx = with(density) { 30.dp.toPx() }
+        val stepPx = minOf(
+            preferredStepPx,
+            ((availWidthPx - slotWidthPx) / (DrawerMode.SLOT_COUNT - 1).toFloat()).coerceAtLeast(minStepPx),
+        )
+        val wheelWidthDp = with(density) { (slotWidthPx + stepPx * (DrawerMode.SLOT_COUNT - 1)).toDp() }
 
-        for (visual in slots) {
-            val mode = DrawerMode.fromIndex(visual.slotIndex)
-            val isDownload = mode == DrawerMode.DOWNLOADS
-            val combinedScale = visual.scale * (1f + (impact - 1f) * visual.pillAlpha)
-            val tint = lerp(bloom.dim, bloom.selink, visual.pillAlpha)
-            val pillColor = bloom.sel.copy(alpha = visual.pillAlpha)
-            val label = drawerModeLabel(mode)
+        Box(
+            modifier = Modifier
+                .width(wheelWidthDp)
+                .height(36.dp)
+                .clipToBounds(),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            for (visual in slots) {
+                val mode = DrawerMode.fromIndex(visual.slotIndex)
+                val isDownload = mode == DrawerMode.DOWNLOADS
+                val combinedScale = visual.scale * (1f + (impact - 1f) * visual.pillAlpha)
+                val tint = lerp(bloom.dim, bloom.selink, visual.pillAlpha)
+                val pillColor = bloom.sel.copy(alpha = visual.pillAlpha)
+                val pillBorder = bloom.accent.copy(alpha = 0.24f * visual.pillAlpha)
+                val label = drawerModeLabel(mode)
+                val pillShape = BloomShape(11.dp)
 
-            Box(
-                modifier = Modifier
-                    .size(width = slotWidthDp, height = 38.dp)
-                    .graphicsLayer {
-                        translationX = visual.position * stepPx
-                        scaleX = combinedScale
-                        scaleY = combinedScale
-                        alpha = visual.alpha
-                    }
-                    .clip(BloomShape(14.dp))
-                    .background(pillColor)
-                    .clickable(
-                        interactionSource = remember(mode) { MutableInteractionSource() },
-                        indication = null,
-                    ) { controller.selectMode(mode) }
-                    .semantics { contentDescription = label },
-                contentAlignment = Alignment.Center,
-            ) {
-                BloomArtIcon(
-                    name = mode.iconName,
-                    size = 21.dp,
-                    tint = tint,
-                )
-                if (isDownload && activeDownloads > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 6.dp, end = 6.dp)
-                            .size(7.5.dp)
-                            .clip(CircleShape)
-                            .background(bloom.accent),
+                Box(
+                    modifier = Modifier
+                        .size(width = slotWidthDp, height = 34.dp)
+                        .graphicsLayer {
+                            translationX = visual.position * stepPx
+                            scaleX = combinedScale
+                            scaleY = combinedScale
+                            alpha = visual.alpha
+                        }
+                        .clip(pillShape)
+                        .background(pillColor)
+                        .then(
+                            if (visual.pillAlpha > 0.02f) {
+                                Modifier.border(1.dp, pillBorder, pillShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable(
+                            interactionSource = remember(mode) { MutableInteractionSource() },
+                            indication = null,
+                        ) { controller.selectMode(mode) }
+                        .semantics { contentDescription = label },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BloomArtIcon(
+                        name = mode.iconName,
+                        size = 19.dp,
+                        tint = tint,
                     )
+                    if (isDownload && activeDownloads > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 5.dp, end = 5.dp)
+                                .size(6.5.dp)
+                                .clip(CircleShape)
+                                .background(bloom.accent),
+                        )
+                    }
                 }
             }
         }

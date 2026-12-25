@@ -3,6 +3,8 @@ package fogsong.yoke.ui.screens.stage
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -134,16 +136,25 @@ internal fun StagePane(
     val bloom = LocalBloomColors.current
     val haptic = LocalHapticFeedback.current
     val activeTab = stageState.activeTab
-    val reloadTicks = remember(workspace?.id) { mutableStateMapOf<String, Int>() }
-    val fileViewModels = remember(workspace?.id) { mutableStateMapOf<String, FilesViewModel>() }
-    val diffCache = remember(workspace?.id) { mutableStateMapOf<String, StageDiffCacheEntry>() }
+    val reloadTicks = remember { mutableStateMapOf<String, Int>() }
+    val fileViewModels = remember { mutableStateMapOf<String, FilesViewModel>() }
+    val diffCache = remember { mutableStateMapOf<String, StageDiffCacheEntry>() }
 
-    // Clean up cached ViewModels for tabs that were closed.
-    val openKeys = remember(stageState.tabs) { stageState.tabs.mapTo(hashSetOf()) { it.key } }
-    LaunchedEffect(openKeys) {
-        fileViewModels.keys.retainAll(openKeys)
-        diffCache.keys.retainAll(openKeys)
-        reloadTicks.keys.retainAll(openKeys)
+    // Bound in-memory ViewModel maps while keeping recently visited tabs across conversation switches
+    // (actual file/diff bytes live in CenterClient.contentCache for instant 0 ms re-hydration).
+    LaunchedEffect(fileViewModels.size) {
+        if (fileViewModels.size > 36) {
+            val openKeys = stageState.tabs.mapTo(hashSetOf()) { it.key }
+            val evict = fileViewModels.keys.filterNot { it in openKeys }.take(fileViewModels.size - 24)
+            evict.forEach(fileViewModels::remove)
+        }
+    }
+    LaunchedEffect(diffCache.size) {
+        if (diffCache.size > 48) {
+            val openKeys = stageState.tabs.mapTo(hashSetOf()) { it.key }
+            val evict = diffCache.keys.filterNot { it in openKeys }.take(diffCache.size - 32)
+            evict.forEach(diffCache::remove)
+        }
     }
 
     Column(
@@ -200,13 +211,17 @@ internal fun StagePane(
                         var menuOpen by remember(tab.key) { mutableStateOf(false) }
 
                         Box {
-                            Surface(
-                                shape = BloomShape(14.dp),
-                                color = if (selected) bloom.sel else bloom.pane,
+                            val tabShape = BloomShape(9.dp)
+                            Row(
                                 modifier = Modifier
-                                    .height(34.dp)
-                                    .widthIn(min = 64.dp, max = 188.dp)
-                                    .clip(BloomShape(14.dp))
+                                    .height(30.dp)
+                                    .widthIn(min = 60.dp, max = 180.dp)
+                                    .clip(tabShape)
+                                    .background(if (selected) bloom.sel else Color.Transparent)
+                                    .then(
+                                        if (selected) Modifier.border(1.dp, bloom.rule, tabShape)
+                                        else Modifier,
+                                    )
                                     .combinedClickable(
                                         interactionSource = remember(tab.key) { MutableInteractionSource() },
                                         indication = null,
@@ -215,52 +230,49 @@ internal fun StagePane(
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             menuOpen = true
                                         },
-                                    ),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(
-                                        start = 9.dp,
-                                        end = if (canCloseSingle && (selected || isTablet)) 5.dp else 10.dp,
-                                    ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    StageTabIcon(tab, selected)
-                                    Text(
-                                        text = tab.title,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) bloom.selink else bloom.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    if (tab.pinned) {
-                                        BloomArtIcon(
-                                            name = "push_pin",
-                                            size = 13.dp,
-                                            tint = if (selected) bloom.selink else bloom.accent,
-                                        )
-                                    }
-                                    if (canCloseSingle && (selected || isTablet)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .combinedClickable(
-                                                    interactionSource = remember(tab.key) { MutableInteractionSource() },
-                                                    indication = null,
-                                                    onClick = { onCloseTab(tab.key) },
-                                                )
-                                                .semantics { contentDescription = UiText.close_tab },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            BloomArtIcon(
-                                                name = "close",
-                                                size = 13.dp,
-                                                tint = if (selected) bloom.selink.copy(alpha = 0.8f) else bloom.dim,
+                                    .padding(
+                                        start = 8.dp,
+                                        end = if (canCloseSingle && (selected || isTablet)) 4.dp else 9.dp,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                StageTabIcon(tab, selected)
+                                Text(
+                                    text = tab.title,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) bloom.selink else bloom.dim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (tab.pinned) {
+                                    BloomArtIcon(
+                                        name = "push_pin",
+                                        size = 12.dp,
+                                        tint = if (selected) bloom.selink else bloom.accent,
+                                    )
+                                }
+                                if (canCloseSingle && (selected || isTablet)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .combinedClickable(
+                                                interactionSource = remember(tab.key) { MutableInteractionSource() },
+                                                indication = null,
+                                                onClick = { onCloseTab(tab.key) },
                                             )
-                                        }
+                                            .semantics { contentDescription = UiText.close_tab },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        BloomArtIcon(
+                                            name = "close",
+                                            size = 12.dp,
+                                            tint = if (selected) bloom.selink.copy(alpha = 0.75f) else bloom.mute,
+                                        )
                                     }
                                 }
                             }
@@ -389,6 +401,7 @@ internal fun StagePane(
                                 centerState = centerState,
                                 client = client,
                                 standalone = standalone,
+                                isActiveTab = isCurrent,
                                 reloadTick = reloadTicks[pluginTab.key] ?: 0,
                                 onSendChat = onSendPluginChat,
                                 pluginReplies = pluginReplies,
@@ -450,6 +463,7 @@ internal fun StagePane(
                                             },
                                             onBack = { onCloseTab(activeTab.key) },
                                             onOpenWorkspace = onOpenWorkspace,
+                                            embeddedInStage = true,
                                         )
                                     } else {
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -480,19 +494,16 @@ private fun StageHeaderIconButton(
 ) {
     val bloom = LocalBloomColors.current
     val interaction = remember { MutableInteractionSource() }
-    Surface(
-        onClick = onClick,
-        interactionSource = interaction,
-        shape = CircleShape,
-        color = bloom.soft,
+    Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(30.dp)
+            .clip(BloomShape(8.dp))
             .bloomPressScale(interaction, 0.90f)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            BloomArtIcon(iconName, size = 18.dp, tint = bloom.ink)
-        }
+        BloomArtIcon(iconName, size = 17.dp, tint = bloom.dim)
     }
 }
 
@@ -515,6 +526,7 @@ private fun StagePluginViewContent(
     centerState: CenterUiState,
     client: CenterClient,
     standalone: Boolean,
+    isActiveTab: Boolean,
     reloadTick: Int,
     onSendChat: suspend (String, Boolean) -> Boolean,
     pluginReplies: Flow<JSONObject>,
@@ -548,6 +560,7 @@ private fun StagePluginViewContent(
                     sendChat = if (standalone) null else onSendChat,
                     pluginReplies = pluginReplies,
                     reloadSignal = reloadTick,
+                    isActiveTab = isActiveTab,
                     onRetryState = { client.refreshPluginState(tab.workspaceId) },
                     modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                 )
@@ -592,7 +605,7 @@ private fun StageFileContent(
     val semantic = LocalSemanticColors.current
     val context = LocalContext.current
 
-    // Device folder browsers reuse the full directory navigator experience directly inside Stage.
+    // Device folder browsers reuse the directory navigator directly inside Stage (without double header).
     if (tab.deviceBrowser) {
         FilesScreen(
             rootId = tab.rootId,
@@ -606,6 +619,7 @@ private fun StageFileContent(
             onDownload = onDownload,
             onBack = {},
             deviceBrowser = true,
+            embeddedInStage = true,
         )
         return
     }
@@ -615,11 +629,7 @@ private fun StageFileContent(
     var markdownSourceMode by remember(tab.key, currentPath) { mutableStateOf(false) }
 
     LaunchedEffect(cachedVm, currentPath, ui.reloadTick) {
-        if (ui.fileResult == null && ui.pdfBytes == null && ui.pdfError == null) {
-            cachedVm.loadCurrentPath()
-        } else if (ui.reloadTick > 0) {
-            cachedVm.loadCurrentPath()
-        }
+        cachedVm.loadCurrentPath(forceRefresh = ui.reloadTick > 0)
     }
 
     val isMarkdown = currentPath.endsWith(".md", ignoreCase = true) || currentPath.endsWith(".mdx", ignoreCase = true)
@@ -627,81 +637,70 @@ private fun StageFileContent(
     val isFileLoaded = ui.isPdfPath || (res != null && !res.isDirectory && res.error == null)
 
     Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-        // Compact file path + Copy / Preview-Source / Download bar
-        Surface(
-            shape = BloomShape(18.dp),
-            color = bloom.pane,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+        // Flush low-noise monospace breadcrumb strip + ghost actions (zero floating boxes)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(bloom.bg)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            Text(
+                text = if (currentPath == ".") "/" else currentPath,
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = bloom.dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (isFileLoaded && isMarkdown && res?.content != null) {
                 Text(
-                    text = if (currentPath == ".") "/" else currentPath,
-                    fontSize = 12.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = bloom.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    text = if (markdownSourceMode) UiText.preview else UiText.source,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (markdownSourceMode) bloom.selink else bloom.dim,
+                    modifier = Modifier
+                        .clip(BloomShape(6.dp))
+                        .background(if (markdownSourceMode) bloom.sel else Color.Transparent)
+                        .clickable { markdownSourceMode = !markdownSourceMode }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
-                if (isFileLoaded && isMarkdown && res?.content != null) {
-                    Surface(
-                        onClick = { markdownSourceMode = !markdownSourceMode },
-                        shape = BloomShape(14.dp),
-                        color = if (markdownSourceMode) bloom.sel else bloom.soft,
-                    ) {
-                        Text(
-                            text = if (markdownSourceMode) UiText.preview else UiText.source,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (markdownSourceMode) bloom.selink else bloom.strong,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-                if (isFileLoaded && res?.content != null) {
-                    Surface(
-                        onClick = {
+            }
+            if (isFileLoaded && res?.content != null) {
+                Text(
+                    text = UiText.copy,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = bloom.dim,
+                    modifier = Modifier
+                        .clip(BloomShape(6.dp))
+                        .clickable {
                             copyToClipboard(context, currentPath, res.content)
                             Toast.makeText(context, UiText.file_contents_copied, Toast.LENGTH_SHORT).show()
-                        },
-                        shape = BloomShape(14.dp),
-                        color = bloom.soft,
-                    ) {
-                        Text(
-                            text = UiText.copy,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = bloom.strong,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-                if (isFileLoaded) {
-                    client.rawFileUrl(tab.rootId, currentPath, tab.isProject, tab.shared)?.let { rawUrl ->
-                        Surface(
-                            onClick = {
+                        }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+            }
+            if (isFileLoaded) {
+                client.rawFileUrl(tab.rootId, currentPath, tab.isProject, tab.shared)?.let { rawUrl ->
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(BloomShape(6.dp))
+                            .clickable {
                                 onDownload(rawUrl, currentPath.substringAfterLast('/'), tab.shared?.file?.size ?: res?.size ?: -1L)
                                 Toast.makeText(context, UiText.added_to_downloads, Toast.LENGTH_SHORT).show()
                             },
-                            shape = BloomShape(14.dp),
-                            color = bloom.soft,
-                        ) {
-                            Text(
-                                text = "↓",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = bloom.strong,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            )
-                        }
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BloomArtIcon("download", size = 15.dp, tint = bloom.dim)
                     }
                 }
             }
         }
+        HorizontalDivider(thickness = 1.dp, color = bloom.rule.copy(alpha = 0.65f))
 
         ui.truncationNotice?.let { notice ->
             Surface(
@@ -735,6 +734,7 @@ private fun StageFileContent(
                     imageLoader = imageLoader,
                     onDownload = onDownload,
                     onBack = {},
+                    embeddedInStage = true,
                 )
             }
             res?.isImage == true -> {
@@ -749,21 +749,21 @@ private fun StageFileContent(
             }
             res?.content != null -> {
                 if (isMarkdown && !markdownSourceMode) {
-                    Surface(
-                        color = bloom.pane,
-                        shape = BloomShape(topStart = 22.dp, topEnd = 22.dp),
-                        modifier = Modifier.fillMaxSize().padding(top = 4.dp),
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(bloom.bg)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
-                        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                            MarkdownView(
-                                markdown = res.content,
-                                imageLoader = imageLoader,
-                                onOpenFile = { linked ->
-                                    onOpenFileTab(StageTab.File(tab.rootId, tab.rootName, linked, tab.isProject))
-                                },
-                                onDownloadUrl = { url, name -> onDownload(url, name, -1L) },
-                            )
-                        }
+                        MarkdownView(
+                            markdown = res.content,
+                            imageLoader = imageLoader,
+                            onOpenFile = { linked ->
+                                onOpenFileTab(StageTab.File(tab.rootId, tab.rootName, linked, tab.isProject))
+                            },
+                            onDownloadUrl = { url, name -> onDownload(url, name, -1L) },
+                        )
                     }
                 } else {
                     BloomCodeView(
@@ -802,66 +802,68 @@ private fun StageDiffContent(
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     var loading by remember(tab.key) { mutableStateOf(false) }
-    val cached = cache[tab.key]
+    val cached = cache[tab.key] ?: client.peekCachedFileDiff(tab.workspaceId, tab.file, tab.against)?.let { d ->
+        StageDiffCacheEntry(text = d.text, truncated = d.truncated, error = null).also { cache[tab.key] = it }
+    }
 
     LaunchedEffect(tab.key, reloadTick) {
-        if (cache.containsKey(tab.key) && reloadTick == 0) return@LaunchedEffect
-        loading = true
-        val res = client.fetchFileDiff(tab.workspaceId, tab.file, tab.against)
-        cache[tab.key] = StageDiffCacheEntry(
-            text = res.getOrNull()?.text,
-            truncated = res.getOrNull()?.truncated == true,
-            error = res.exceptionOrNull()?.message,
-        )
+        val force = reloadTick > 0
+        if (!force && cache.containsKey(tab.key) && client.isCachedFileDiffFresh(tab.workspaceId, tab.file, tab.against)) {
+            return@LaunchedEffect
+        }
+        if (cache[tab.key] == null) loading = true
+        val res = client.fetchFileDiff(tab.workspaceId, tab.file, tab.against, forceRefresh = force)
+        val prev = cache[tab.key]
+        cache[tab.key] = if (res.isFailure && prev?.text != null && !force) {
+            prev
+        } else {
+            StageDiffCacheEntry(
+                text = res.getOrNull()?.text,
+                truncated = res.getOrNull()?.truncated == true,
+                error = res.exceptionOrNull()?.message,
+            )
+        }
         loading = false
     }
 
     Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-        Surface(
-            shape = BloomShape(18.dp),
-            color = bloom.pane,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(bloom.bg)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = tab.file.path,
-                        fontSize = 12.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = bloom.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        tab.file.added?.takeIf { it > 0 }?.let {
-                            Text("+$it", color = semantic.diffAddText, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        tab.file.removed?.takeIf { it > 0 }?.let {
-                            Text("−$it", color = semantic.diffRemoveText, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-                if (tab.file.status != "deleted") {
-                    Surface(
-                        onClick = { onOpenSourceFile(tab.file.path) },
-                        shape = BloomShape(14.dp),
-                        color = bloom.soft,
-                    ) {
-                        Text(
-                            text = UiText.label_file,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = bloom.strong,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                }
+            Text(
+                text = tab.file.path,
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = bloom.dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            tab.file.added?.takeIf { it > 0 }?.let {
+                Text("+$it", color = semantic.diffAddText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            tab.file.removed?.takeIf { it > 0 }?.let {
+                Text("−$it", color = semantic.diffRemoveText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (tab.file.status != "deleted") {
+                Text(
+                    text = UiText.label_file,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = bloom.strong,
+                    modifier = Modifier
+                        .clip(BloomShape(6.dp))
+                        .clickable { onOpenSourceFile(tab.file.path) }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                )
             }
         }
+        HorizontalDivider(thickness = 1.dp, color = bloom.rule.copy(alpha = 0.65f))
 
         if (cached?.truncated == true) {
             Surface(

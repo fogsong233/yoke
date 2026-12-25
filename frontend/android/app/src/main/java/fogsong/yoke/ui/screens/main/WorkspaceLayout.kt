@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -60,13 +61,15 @@ import fogsong.yoke.ui.screens.drawer.BloomDrawer
 import fogsong.yoke.ui.screens.drawer.BloomDrawerState
 import fogsong.yoke.ui.screens.drawer.RightEdgeGestureAxis
 import fogsong.yoke.ui.screens.drawer.RotaryDrawerController
-import fogsong.yoke.ui.screens.drawer.RotaryEdgeTicksOverlay
 import fogsong.yoke.ui.screens.drawer.classifyRightEdgeGesture
 import fogsong.yoke.ui.screens.stage.DualStageFace
+import fogsong.yoke.ui.screens.stage.LocalStageTouchCoordinator
 import fogsong.yoke.ui.screens.stage.StageSide
+import fogsong.yoke.ui.screens.stage.StageTouchCoordinator
 import fogsong.yoke.ui.theme.BloomEase
 import fogsong.yoke.ui.theme.LocalBloomColors
 import kotlin.math.abs
+import kotlin.math.sign
 import kotlinx.coroutines.launch
 
 private const val HANDLE = 16f
@@ -222,6 +225,7 @@ internal fun DualStageWorkspaceLayout(
     var pinned by rememberSaveable { mutableStateOf(true) }
     var leftRatio by rememberSaveable { mutableFloatStateOf(prefs.getFloat("left", .255f)) }
     var stageRatio by rememberSaveable { mutableFloatStateOf(prefs.getFloat("stage_split", .44f)) }
+    val touchCoordinator = remember { StageTouchCoordinator() }
 
     // Keep latest lambdas for movableContentOf slots without invalidating their identity.
     val latestChat by rememberUpdatedState(chatContent)
@@ -244,215 +248,216 @@ internal fun DualStageWorkspaceLayout(
         }
     }
 
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .background(LocalBloomColors.current.bg)
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-    ) {
-        val width = maxWidth.value
-        val isTablet = width >= TWO
+    CompositionLocalProvider(LocalStageTouchCoordinator provides touchCoordinator) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .background(LocalBloomColors.current.bg)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        ) {
+            val width = maxWidth.value
+            val isTablet = width >= TWO
 
-        if (!isTablet) {
-            val leftFace = if (stageSide == StageSide.RIGHT) DualStageFace.CHAT else DualStageFace.STAGE
-            val rightFace = if (stageSide == StageSide.RIGHT) DualStageFace.STAGE else DualStageFace.CHAT
-            val canDualPage = hasStage && !standalone
-            val activeFace = when {
-                standalone -> DualStageFace.STAGE
-                !canDualPage -> DualStageFace.CHAT
-                else -> mobileFace
-            }
-            val onLeftFace = standalone || !canDualPage || activeFace == leftFace
-
-            BackHandler(enabled = canDualPage && activeFace == rightFace && drawerState.fraction == 0f) {
-                onMobileFaceChange(leftFace)
-            }
-
-            BloomDrawer(
-                drawerState = drawerState,
-                gesturesEnabled = gesturesEnabled && onLeftFace,
-                rotaryController = rotaryController,
-                drawerContent = {
-                    drawerSlot({ scope.launch { drawerState.close() } }, false)
-                },
-            ) {
-                Box(Modifier.fillMaxSize()) {
-                    if (standalone) {
-                        stageSlot({ scope.launch { drawerState.open() } }, false, Modifier)
-                    } else if (!canDualPage) {
-                        chatSlot({ scope.launch { drawerState.open() } }, false)
-                    } else {
-                        MobileDualStagePager(
-                            stageSide = stageSide,
-                            activeFace = activeFace,
-                            gesturesEnabled = gesturesEnabled && drawerState.fraction == 0f,
-                            onFaceChange = onMobileFaceChange,
-                            chatPage = {
-                                chatSlot({ scope.launch { drawerState.open() } }, false)
-                            },
-                            stagePage = { headerSwipeModifier ->
-                                stageSlot({ scope.launch { drawerState.open() } }, false, headerSwipeModifier)
-                            },
-                        )
-                    }
-                    snackbarOverlay()
+            if (!isTablet) {
+                val leftFace = if (stageSide == StageSide.RIGHT) DualStageFace.CHAT else DualStageFace.STAGE
+                val rightFace = if (stageSide == StageSide.RIGHT) DualStageFace.STAGE else DualStageFace.CHAT
+                val canDualPage = hasStage && !standalone
+                val activeFace = when {
+                    standalone -> DualStageFace.STAGE
+                    !canDualPage -> DualStageFace.CHAT
+                    else -> mobileFace
                 }
-            }
-            return@BoxWithConstraints
-        }
+                val onLeftFace = standalone || !canDualPage || activeFace == leftFace
 
-        // Tablet / Wide layout (>= TWO; full 3-pane >= 840dp)
-        LaunchedEffect(Unit) { drawerState.close() }
-        val showStage = standalone || hasStage
-        val showChat = !standalone && !(showStage && stageMaximized)
-        val allowThreePane = width >= TABLET_THREE_MIN
-        val showLeft = pinned && (!showStage || !showChat || allowThreePane)
-        val sizes = dualStageWidths(width, leftRatio, stageRatio, showLeft)
-        val toggleDrawer: () -> Unit = { pinned = !pinned }
+                BackHandler(enabled = canDualPage && activeFace == rightFace && drawerState.fraction == 0f) {
+                    onMobileFaceChange(leftFace)
+                }
 
-        Box(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxSize()) {
-                AnimatedVisibility(
-                    visible = showLeft,
-                    enter = expandHorizontally(tween(320, easing = BloomEase), Alignment.End),
-                    exit = shrinkHorizontally(tween(280, easing = BloomEase), Alignment.End),
+                BloomDrawer(
+                    drawerState = drawerState,
+                    gesturesEnabled = gesturesEnabled && onLeftFace,
+                    rotaryController = rotaryController,
+                    drawerContent = {
+                        drawerSlot({ scope.launch { drawerState.close() } }, false)
+                    },
                 ) {
-                    Row {
-                        val edgeDensity = LocalDensity.current
-                        val leftEdgePx = with(edgeDensity) { 16.dp.toPx() }
-                        val leftWidthPx = with(edgeDensity) { sizes.left.dp.toPx() }
-                        Box(
-                            Modifier
-                                .width(sizes.left.dp)
-                                .fillMaxHeight()
-                                .clipToBounds()
-                                .pointerInput(rotaryController, leftWidthPx, leftEdgePx) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                        if (down.position.x < leftWidthPx - leftEdgePx) return@awaitEachGesture
-                                        val slop = viewConfiguration.touchSlop
-                                        val tracker = VelocityTracker()
-                                        tracker.addPosition(down.uptimeMillis, down.position)
-                                        var totalDx = 0f
-                                        var totalDy = 0f
-                                        var axis = RightEdgeGestureAxis.UNDECIDED
-                                        try {
-                                            while (true) {
-                                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (!change.pressed) {
-                                                    if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
-                                                        val vyDp = -tracker.calculateVelocity().y / edgeDensity.density
-                                                        rotaryController.endWheelDrag(vyDp)
-                                                        change.consume()
-                                                    }
-                                                    break
-                                                }
-                                                val delta = change.positionChange()
-                                                tracker.addPosition(change.uptimeMillis, change.position)
-                                                if (axis == RightEdgeGestureAxis.UNDECIDED) {
-                                                    totalDx += delta.x
-                                                    totalDy += delta.y
-                                                    axis = classifyRightEdgeGesture(totalDx, totalDy, slop, wheelEnabled = true)
-                                                    if (axis == RightEdgeGestureAxis.HORIZONTAL_CLOSE) break
-                                                    if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
-                                                        change.consume()
-                                                        rotaryController.startWheelDrag()
-                                                        rotaryController.onWheelDragDelta(-totalDy / edgeDensity.density)
-                                                    }
-                                                } else if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
-                                                    change.consume()
-                                                    if (delta.y != 0f) {
-                                                        rotaryController.onWheelDragDelta(-delta.y / edgeDensity.density)
-                                                    }
-                                                }
-                                            }
-                                        } finally {
-                                            if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL && rotaryController.wheelActive) {
-                                                rotaryController.cancelWheelDrag()
-                                            }
-                                        }
-                                    }
+                    Box(Modifier.fillMaxSize()) {
+                        if (standalone) {
+                            stageSlot({ scope.launch { drawerState.open() } }, false, Modifier)
+                        } else if (!canDualPage) {
+                            chatSlot({ scope.launch { drawerState.open() } }, false)
+                        } else {
+                            MobileDualStagePager(
+                                stageSide = stageSide,
+                                activeFace = activeFace,
+                                gesturesEnabled = gesturesEnabled && drawerState.fraction == 0f,
+                                onFaceChange = onMobileFaceChange,
+                                chatPage = {
+                                    chatSlot({ scope.launch { drawerState.open() } }, false)
                                 },
-                        ) {
-                            drawerSlot({ pinned = false }, true)
-                            RotaryEdgeTicksOverlay(
-                                controller = rotaryController,
-                                modifier = Modifier.align(Alignment.CenterEnd),
+                                stagePage = { headerSwipeModifier ->
+                                    stageSlot({ scope.launch { drawerState.open() } }, false, headerSwipeModifier)
+                                },
                             )
                         }
-                        RotaryPaneHandle(
-                            value = sizes.left,
-                            minimum = if (width >= THREE) MIN_LEFT else 228f,
-                            maximum = sizes.maxLeft,
-                            direction = 1f,
-                            rotaryController = rotaryController,
-                            resize = { leftRatio = it / width },
-                            save = { prefs.edit().putFloat("left", leftRatio).apply() },
-                        )
+                        snackbarOverlay()
                     }
                 }
-
-                // Right dual-stage area
-                Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                    val rightAreaWidth = (width - if (showLeft) sizes.left + HANDLE else 0f).coerceAtLeast(320f)
-                    when {
-                        !showStage -> {
-                            // Single centered comfortable reading column when all stage tabs are closed.
-                            Box(
-                                modifier = Modifier.fillMaxSize().background(LocalBloomColors.current.bg),
-                                contentAlignment = Alignment.TopCenter,
-                            ) {
-                                Box(Modifier.widthIn(max = 920.dp).fillMaxSize()) {
-                                    chatSlot(toggleDrawer, true)
-                                }
-                            }
-                        }
-                        !showChat -> {
-                            // Standalone view or maximized Stage fills the entire right area.
-                            stageSlot(toggleDrawer, true, Modifier)
-                        }
-                        stageSide == StageSide.RIGHT -> {
-                            Row(Modifier.fillMaxSize()) {
-                                Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                                    chatSlot(toggleDrawer, true)
-                                }
-                                PaneHandle(
-                                    value = sizes.right,
-                                    minimum = if (width >= THREE) MIN_RIGHT else 264f,
-                                    maximum = sizes.maxRight,
-                                    direction = -1f,
-                                    resize = { stageRatio = (it / rightAreaWidth).coerceIn(0.25f, 0.72f) },
-                                    save = { prefs.edit().putFloat("stage_split", stageRatio).apply() },
-                                )
-                                Box(Modifier.width(sizes.right.dp).fillMaxHeight().clipToBounds()) {
-                                    stageSlot(toggleDrawer, true, Modifier)
-                                }
-                            }
-                        }
-                        else -> {
-                            // Swapped: Stage on the left primary spot, Chat on the right copilot spot.
-                            Row(Modifier.fillMaxSize()) {
-                                Box(Modifier.width(sizes.right.dp).fillMaxHeight().clipToBounds()) {
-                                    stageSlot(toggleDrawer, true, Modifier)
-                                }
-                                PaneHandle(
-                                    value = sizes.right,
-                                    minimum = if (width >= THREE) MIN_RIGHT else 264f,
-                                    maximum = sizes.maxRight,
-                                    direction = 1f,
-                                    resize = { stageRatio = (it / rightAreaWidth).coerceIn(0.25f, 0.72f) },
-                                    save = { prefs.edit().putFloat("stage_split", stageRatio).apply() },
-                                )
-                                Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                                    chatSlot(toggleDrawer, true)
-                                }
-                            }
-                        }
-                    }
-                }
+                return@BoxWithConstraints
             }
-            snackbarOverlay()
+
+            // Tablet / Wide layout (>= TWO; full 3-pane >= 840dp)
+            LaunchedEffect(Unit) { drawerState.close() }
+            val showStage = standalone || hasStage
+            val showChat = !standalone && !(showStage && stageMaximized)
+            val allowThreePane = width >= TABLET_THREE_MIN
+            val showLeft = pinned && (!showStage || !showChat || allowThreePane)
+            val sizes = dualStageWidths(width, leftRatio, stageRatio, showLeft)
+            val toggleDrawer: () -> Unit = { pinned = !pinned }
+
+            Box(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = showLeft,
+                        enter = expandHorizontally(tween(320, easing = BloomEase), Alignment.End),
+                        exit = shrinkHorizontally(tween(280, easing = BloomEase), Alignment.End),
+                    ) {
+                        Row {
+                            val edgeDensity = LocalDensity.current
+                            val leftEdgePx = with(edgeDensity) { 16.dp.toPx() }
+                            val leftWidthPx = with(edgeDensity) { sizes.left.dp.toPx() }
+                            Box(
+                                Modifier
+                                    .width(sizes.left.dp)
+                                    .fillMaxHeight()
+                                    .clipToBounds()
+                                    .pointerInput(rotaryController, leftWidthPx, leftEdgePx) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                            if (down.position.x < leftWidthPx - leftEdgePx) return@awaitEachGesture
+                                            val lockSlop = minOf(viewConfiguration.touchSlop, with(edgeDensity) { 7.dp.toPx() })
+                                            val tracker = VelocityTracker()
+                                            tracker.addPosition(down.uptimeMillis, down.position)
+                                            var totalDx = 0f
+                                            var totalDy = 0f
+                                            var axis = RightEdgeGestureAxis.UNDECIDED
+                                            try {
+                                                while (true) {
+                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) {
+                                                        if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
+                                                            val vyDp = -tracker.calculateVelocity().y / edgeDensity.density
+                                                            rotaryController.endWheelDrag(vyDp)
+                                                            change.consume()
+                                                        }
+                                                        break
+                                                    }
+                                                    val delta = change.positionChange()
+                                                    tracker.addPosition(change.uptimeMillis, change.position)
+                                                    if (axis == RightEdgeGestureAxis.UNDECIDED) {
+                                                        totalDx += delta.x
+                                                        totalDy += delta.y
+                                                        axis = classifyRightEdgeGesture(totalDx, totalDy, lockSlop, wheelEnabled = true)
+                                                        if (axis == RightEdgeGestureAxis.HORIZONTAL_CLOSE) break
+                                                        if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
+                                                            change.consume()
+                                                            rotaryController.startWheelDrag()
+                                                            val excessDy = totalDy - sign(totalDy) * lockSlop
+                                                            if (abs(excessDy) > 0.1f) {
+                                                                rotaryController.onWheelDragDelta(-excessDy / edgeDensity.density)
+                                                            }
+                                                        }
+                                                    } else if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
+                                                        change.consume()
+                                                        if (delta.y != 0f) {
+                                                            rotaryController.onWheelDragDelta(-delta.y / edgeDensity.density)
+                                                        }
+                                                    }
+                                                }
+                                            } finally {
+                                                if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL && rotaryController.wheelActive) {
+                                                    rotaryController.cancelWheelDrag()
+                                                }
+                                            }
+                                        }
+                                    },
+                            ) {
+                                drawerSlot({ pinned = false }, true)
+                            }
+                            RotaryPaneHandle(
+                                value = sizes.left,
+                                minimum = if (width >= THREE) MIN_LEFT else 228f,
+                                maximum = sizes.maxLeft,
+                                direction = 1f,
+                                rotaryController = rotaryController,
+                                resize = { leftRatio = it / width },
+                                save = { prefs.edit().putFloat("left", leftRatio).apply() },
+                            )
+                        }
+                    }
+
+                    // Right dual-stage area
+                    Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                        val rightAreaWidth = (width - if (showLeft) sizes.left + HANDLE else 0f).coerceAtLeast(320f)
+                        when {
+                            !showStage -> {
+                                // Single centered comfortable reading column when all stage tabs are closed.
+                                Box(
+                                    modifier = Modifier.fillMaxSize().background(LocalBloomColors.current.bg),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    Box(Modifier.widthIn(max = 920.dp).fillMaxSize()) {
+                                        chatSlot(toggleDrawer, true)
+                                    }
+                                }
+                            }
+                            !showChat -> {
+                                // Standalone view or maximized Stage fills the entire right area.
+                                stageSlot(toggleDrawer, true, Modifier)
+                            }
+                            stageSide == StageSide.RIGHT -> {
+                                Row(Modifier.fillMaxSize()) {
+                                    Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                                        chatSlot(toggleDrawer, true)
+                                    }
+                                    PaneHandle(
+                                        value = sizes.right,
+                                        minimum = if (width >= THREE) MIN_RIGHT else 264f,
+                                        maximum = sizes.maxRight,
+                                        direction = -1f,
+                                        resize = { stageRatio = (it / rightAreaWidth).coerceIn(0.25f, 0.72f) },
+                                        save = { prefs.edit().putFloat("stage_split", stageRatio).apply() },
+                                    )
+                                    Box(Modifier.width(sizes.right.dp).fillMaxHeight().clipToBounds()) {
+                                        stageSlot(toggleDrawer, true, Modifier)
+                                    }
+                                }
+                            }
+                            else -> {
+                                // Swapped: Stage on the left primary spot, Chat on the right copilot spot.
+                                Row(Modifier.fillMaxSize()) {
+                                    Box(Modifier.width(sizes.right.dp).fillMaxHeight().clipToBounds()) {
+                                        stageSlot(toggleDrawer, true, Modifier)
+                                    }
+                                    PaneHandle(
+                                        value = sizes.right,
+                                        minimum = if (width >= THREE) MIN_RIGHT else 264f,
+                                        maximum = sizes.maxRight,
+                                        direction = 1f,
+                                        resize = { stageRatio = (it / rightAreaWidth).coerceIn(0.25f, 0.72f) },
+                                        save = { prefs.edit().putFloat("stage_split", stageRatio).apply() },
+                                    )
+                                    Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                                        chatSlot(toggleDrawer, true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                snackbarOverlay()
+            }
         }
     }
 }
@@ -468,18 +473,26 @@ private fun MobileDualStagePager(
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val touchCoordinator = LocalStageTouchCoordinator.current
     val leftFace = if (stageSide == StageSide.RIGHT) DualStageFace.CHAT else DualStageFace.STAGE
     val rightFace = if (stageSide == StageSide.RIGHT) DualStageFace.STAGE else DualStageFace.CHAT
     val targetOffset = if (activeFace == rightFace) 1f else 0f
 
     val offset = remember { Animatable(targetOffset) }
     var dragging by remember { mutableStateOf(false) }
+    var liveDragOffset by remember { mutableFloatStateOf(targetOffset) }
+    var settledStageSide by remember { mutableStateOf(stageSide) }
+    val sideJustFlipped = settledStageSide != stageSide
 
-    LaunchedEffect(targetOffset) {
-        if (!dragging && abs(offset.value - targetOffset) > 0.001f) {
+    LaunchedEffect(stageSide, targetOffset) {
+        if (settledStageSide != stageSide) {
+            settledStageSide = stageSide
+            liveDragOffset = targetOffset
+            offset.snapTo(targetOffset)
+        } else if (!dragging && abs(offset.value - targetOffset) > 0.001f) {
             offset.animateTo(
                 targetValue = targetOffset,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 480f),
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 520f),
             )
         }
     }
@@ -491,88 +504,224 @@ private fun MobileDualStagePager(
 
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val widthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
+        val edgePx = with(density) { 44.dp.toPx() }
         val flickPxPerSec = with(density) { 420.dp.toPx() }
 
-        fun makeHorizontalPagerModifier(key: Any, allowAnyStart: Boolean): Modifier =
-            Modifier.pointerInput(key, gesturesEnabled, widthPx) {
-                if (!gesturesEnabled) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val slop = viewConfiguration.touchSlop
-                    val tracker = VelocityTracker()
-                    tracker.addPosition(down.uptimeMillis, down.position)
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var locked = false
-                    var startOffset = offset.value
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                if (locked) {
-                                    dragging = false
-                                    val vx = tracker.calculateVelocity().x
-                                    val goRight = when {
-                                        vx < -flickPxPerSec -> true
-                                        vx > flickPxPerSec -> false
-                                        else -> offset.value >= 0.42f
-                                    }
-                                    val destFace = if (goRight) latestRightFace else latestLeftFace
-                                    latestOnFaceChange(destFace)
-                                    scope.launch {
-                                        offset.animateTo(
-                                            targetValue = if (goRight) 1f else 0f,
-                                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 480f),
-                                        )
-                                    }
-                                }
-                                break
-                            }
-                            val delta = change.positionChange()
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            if (!locked) {
-                                if (!allowAnyStart && change.isConsumed) break
-                                totalDx += delta.x
-                                totalDy += delta.y
-                                if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
-                                val onLeft = latestActiveFace == latestLeftFace
-                                // On the left face, leave rightward drags to BloomDrawer; only claim leftward drags into rightFace.
-                                if (onLeft && totalDx > slop) break
-                                // On the right face, only claim rightward drags back to leftFace.
-                                if (!onLeft && totalDx < -slop) break
-                                val validDir = (onLeft && totalDx < -slop) || (!onLeft && totalDx > slop)
-                                if (validDir && abs(totalDx) > abs(totalDy) * 1.25f) {
-                                    locked = true
-                                    dragging = true
-                                    startOffset = offset.value
-                                    change.consume()
-                                    val next = (startOffset - totalDx / widthPx).coerceIn(0f, 1f)
-                                    scope.launch { offset.snapTo(next) }
-                                }
-                            } else {
+        fun finishDrag(finalOffset: Float, vx: Float) {
+            dragging = false
+            val goRight = when {
+                vx < -flickPxPerSec -> true
+                vx > flickPxPerSec -> false
+                else -> finalOffset >= 0.38f
+            }
+            val destFace = if (goRight) latestRightFace else latestLeftFace
+            latestOnFaceChange(destFace)
+            scope.launch {
+                offset.snapTo(finalOffset)
+                offset.animateTo(
+                    targetValue = if (goRight) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 520f),
+                )
+            }
+        }
+
+        fun cancelDrag() {
+            if (!dragging) return
+            val cur = liveDragOffset
+            dragging = false
+            val target = if (latestActiveFace == latestRightFace) 1f else 0f
+            scope.launch {
+                offset.snapTo(cur)
+                offset.animateTo(target, spring(dampingRatio = 0.86f, stiffness = 520f))
+            }
+        }
+
+        // 1. Stage header Initial-pass horizontal swipe (always works across tabs & controls on non-WebView tabs too)
+        val headerSwipeModifier = Modifier.pointerInput("stage_header_initial", gesturesEnabled, widthPx) {
+            if (!gesturesEnabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val slop = viewConfiguration.touchSlop
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, down.position)
+                var totalDx = 0f
+                var totalDy = 0f
+                var locked = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (locked) {
                                 change.consume()
-                                val next = (offset.value - delta.x / widthPx).coerceIn(0f, 1f)
-                                scope.launch { offset.snapTo(next) }
+                                finishDrag(liveDragOffset, tracker.calculateVelocity().x)
                             }
+                            break
                         }
-                    } finally {
-                        if (locked && dragging) {
-                            dragging = false
-                            val target = if (latestActiveFace == latestRightFace) 1f else 0f
-                            scope.launch { offset.animateTo(target, spring(dampingRatio = 0.86f, stiffness = 480f)) }
+                        if (!locked && change.isConsumed) break
+                        val delta = change.positionChange()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        if (!locked) {
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                            val onLeft = latestActiveFace == latestLeftFace
+                            if (onLeft && totalDx > slop) break
+                            if (!onLeft && totalDx < -slop) break
+                            val validDir = (onLeft && totalDx < -slop) || (!onLeft && totalDx > slop)
+                            if (validDir && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                locked = true
+                                dragging = true
+                                liveDragOffset = (offset.value - totalDx / widthPx).coerceIn(0f, 1f)
+                                change.consume()
+                            }
+                        } else {
+                            change.consume()
+                            liveDragOffset = (liveDragOffset - delta.x / widthPx).coerceIn(0f, 1f)
                         }
                     }
+                } finally {
+                    if (locked && dragging) cancelDrag()
                 }
             }
+        }
 
-        val headerSwipeModifier = makeHorizontalPagerModifier("stage_header_pager", allowAnyStart = true)
-        val contentSwipeModifier = makeHorizontalPagerModifier("dual_content_pager", allowAnyStart = false)
+        // 2. Content Initial-pass arbiter:
+        //    - Claims generous 44 dp return-edge swipes immediately (preempting WebViews, code blocks, diffs).
+        //    - On an active PluginWebView, also claims clean body horizontal swipes whenever the web page
+        //      cannot scroll horizontally in that direction, while leaving all vertical scrolling & taps 100% native.
+        val initialArbiterModifier = Modifier.pointerInput(
+            "dual_content_initial",
+            gesturesEnabled,
+            widthPx,
+            edgePx,
+            touchCoordinator,
+        ) {
+            if (!gesturesEnabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val onStage = latestActiveFace == DualStageFace.STAGE
+                val inLeftEdge = down.position.x <= edgePx
+                val inRightEdge = down.position.x >= (widthPx - edgePx)
+                val hasStageScroller = touchCoordinator?.hasActiveStageScroller() == true
+                if (!onStage && !inLeftEdge && !inRightEdge) return@awaitEachGesture
 
-        val p = offset.value
+                val slop = viewConfiguration.touchSlop
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, down.position)
+                var totalDx = 0f
+                var totalDy = 0f
+                var locked = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (locked) {
+                                change.consume()
+                                finishDrag(liveDragOffset, tracker.calculateVelocity().x)
+                            }
+                            break
+                        }
+                        if (!locked && change.isConsumed) break
+                        val delta = change.positionChange()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        if (!locked) {
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                            val onLeft = latestActiveFace == latestLeftFace
+                            if (onLeft && totalDx > slop) break
+                            if (!onLeft && totalDx < -slop) break
+                            val validDir = (onLeft && totalDx < -slop) || (!onLeft && totalDx > slop)
+                            if (validDir) {
+                                val fromReturnEdge = (!onLeft && inLeftEdge) || (onLeft && inRightEdge)
+                                val scrollerYields = onStage && hasStageScroller &&
+                                    touchCoordinator?.canActiveStageScrollHorizontally(totalDx) != true
+                                val edgeTrigger = fromReturnEdge && abs(totalDx) > abs(totalDy) * 1.25f
+                                val bodyTrigger = scrollerYields && abs(totalDx) > slop * 1.15f &&
+                                    abs(totalDx) > abs(totalDy) * 1.45f
+                                if (edgeTrigger || bodyTrigger) {
+                                    locked = true
+                                    dragging = true
+                                    liveDragOffset = (offset.value - totalDx / widthPx).coerceIn(0f, 1f)
+                                    change.consume()
+                                }
+                            }
+                        } else {
+                            change.consume()
+                            liveDragOffset = (liveDragOffset - delta.x / widthPx).coerceIn(0f, 1f)
+                        }
+                    }
+                } finally {
+                    if (locked && dragging) cancelDrag()
+                }
+            }
+        }
+
+        // 3. Content Main-pass fallback for regular Compose content (Chat, Markdown, unconsumed Stage areas).
+        val contentSwipeModifier = Modifier.pointerInput("dual_content_main", gesturesEnabled, widthPx) {
+            if (!gesturesEnabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val slop = viewConfiguration.touchSlop
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, down.position)
+                var totalDx = 0f
+                var totalDy = 0f
+                var locked = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (locked) {
+                                change.consume()
+                                finishDrag(liveDragOffset, tracker.calculateVelocity().x)
+                            }
+                            break
+                        }
+                        val delta = change.positionChange()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        if (!locked) {
+                            if (change.isConsumed) break
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                            val onLeft = latestActiveFace == latestLeftFace
+                            if (onLeft && totalDx > slop) break
+                            if (!onLeft && totalDx < -slop) break
+                            val validDir = (onLeft && totalDx < -slop) || (!onLeft && totalDx > slop)
+                            if (validDir && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                if (latestActiveFace == DualStageFace.STAGE &&
+                                    touchCoordinator?.canActiveStageScrollHorizontally(totalDx) == true
+                                ) {
+                                    break
+                                }
+                                locked = true
+                                dragging = true
+                                liveDragOffset = (offset.value - totalDx / widthPx).coerceIn(0f, 1f)
+                                change.consume()
+                            }
+                        } else {
+                            change.consume()
+                            liveDragOffset = (liveDragOffset - delta.x / widthPx).coerceIn(0f, 1f)
+                        }
+                    }
+                } finally {
+                    if (locked && dragging) cancelDrag()
+                }
+            }
+        }
+
+        val p = when {
+            sideJustFlipped -> targetOffset
+            dragging -> liveDragOffset
+            else -> offset.value
+        }
         val chatOnLeft = stageSide == StageSide.RIGHT
 
-        Box(Modifier.fillMaxSize().then(contentSwipeModifier)) {
+        Box(Modifier.fillMaxSize().then(initialArbiterModifier).then(contentSwipeModifier)) {
             // Chat page kept alive at all times
             Box(
                 Modifier
@@ -664,7 +813,10 @@ private fun RotaryPaneHandle(
                                     RightEdgeGestureAxis.VERTICAL_WHEEL -> {
                                         change.consume()
                                         rotaryController.startWheelDrag()
-                                        rotaryController.onWheelDragDelta(-totalDy / density.density)
+                                        val excessDy = totalDy - sign(totalDy) * slop
+                                        if (abs(excessDy) > 0.1f) {
+                                            rotaryController.onWheelDragDelta(-excessDy / density.density)
+                                        }
                                     }
                                     RightEdgeGestureAxis.UNDECIDED -> Unit
                                 }

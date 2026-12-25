@@ -998,16 +998,16 @@ class BloomRenderTest {
             assertEquals(1, settingsOpened)
             assertEquals(0, appearanceOpened)
 
-            // Vertical swipe in right thumb scrim zone -> advances rotary wheel without closing Drawer!
+            // Short compact vertical swipe (~50dp) in right thumb scrim zone -> advances rotary wheel without closing Drawer!
             val start = android.os.SystemClock.uptimeMillis()
             val rightX = 696f
             touch(view, start, MotionEvent.ACTION_DOWN, rightX, 900f)
             settleLayout(view, 2)
-            touch(view, start, MotionEvent.ACTION_MOVE, rightX, 820f)
+            touch(view, start, MotionEvent.ACTION_MOVE, rightX, 878f)
             settleLayout(view, 2)
-            touch(view, start, MotionEvent.ACTION_MOVE, rightX, 740f)
+            touch(view, start, MotionEvent.ACTION_MOVE, rightX, 856f)
             settleLayout(view, 2)
-            touch(view, start, MotionEvent.ACTION_UP, rightX, 720f)
+            touch(view, start, MotionEvent.ACTION_UP, rightX, 848f)
             settleLayout(view)
             assertTrue("Drawer stays open after vertical wheel drag", drawer.fraction > 0.9f)
             assertNotEquals(fogsong.yoke.ui.screens.drawer.DrawerMode.SESSIONS, rotary.activeMode)
@@ -1113,6 +1113,163 @@ class BloomRenderTest {
                 stageContent = { _, _, _ ->
                     androidx.compose.runtime.DisposableEffect(Unit) { stageMounts++; onDispose {} }
                     Box(Modifier.fillMaxSize().background(LocalBloomColors.current.soft))
+                },
+            )
+        }
+    }
+
+    @Test fun mobileDualStageSwipesBackOverTouchConsumingWebViewAndPreservesVerticalScroll() {
+        val drawer = BloomDrawerState()
+        val side = androidx.compose.runtime.mutableStateOf(fogsong.yoke.ui.screens.stage.StageSide.RIGHT)
+        val face = androidx.compose.runtime.mutableStateOf(fogsong.yoke.ui.screens.stage.DualStageFace.STAGE)
+        var webCanScrollX = false
+        var webVerticalMoves = 0
+        var webHorizontalMiddleMoves = 0
+
+        draw(null, after = { view ->
+            // 1. Vertical drag inside WebView must pass straight to WebView (never hijacked by pager).
+            val vStart = android.os.SystemClock.uptimeMillis()
+            touch(view, vStart, MotionEvent.ACTION_DOWN, 360f, 900f)
+            settleLayout(view, 1)
+            touch(view, vStart, MotionEvent.ACTION_MOVE, 360f, 700f)
+            settleLayout(view, 1)
+            touch(view, vStart, MotionEvent.ACTION_MOVE, 360f, 520f)
+            settleLayout(view, 1)
+            touch(view, vStart, MotionEvent.ACTION_UP, 360f, 500f)
+            settleLayout(view)
+            assertEquals(fogsong.yoke.ui.screens.stage.DualStageFace.STAGE, face.value)
+            assertTrue("Vertical scroll reaches WebView ($webVerticalMoves)", webVerticalMoves >= 2)
+
+            // 2. When WebView cannot scroll horizontally, swiping right across WebView body returns to Chat!
+            val s1 = android.os.SystemClock.uptimeMillis()
+            touch(view, s1, MotionEvent.ACTION_DOWN, 220f, 800f)
+            settleLayout(view, 1)
+            touch(view, s1, MotionEvent.ACTION_MOVE, 420f, 800f)
+            settleLayout(view, 1)
+            touch(view, s1, MotionEvent.ACTION_MOVE, 640f, 800f)
+            settleLayout(view, 1)
+            touch(view, s1, MotionEvent.ACTION_UP, 660f, 800f)
+            settleLayout(view)
+            assertEquals(fogsong.yoke.ui.screens.stage.DualStageFace.CHAT, face.value)
+
+            // 3. Swap Stage to LEFT and return to Stage -> swiping LEFT across WebView body glides to Chat!
+            side.value = fogsong.yoke.ui.screens.stage.StageSide.LEFT
+            face.value = fogsong.yoke.ui.screens.stage.DualStageFace.STAGE
+            settleLayout(view)
+            val s2 = android.os.SystemClock.uptimeMillis()
+            touch(view, s2, MotionEvent.ACTION_DOWN, 540f, 800f)
+            settleLayout(view, 1)
+            touch(view, s2, MotionEvent.ACTION_MOVE, 320f, 800f)
+            settleLayout(view, 1)
+            touch(view, s2, MotionEvent.ACTION_MOVE, 120f, 800f)
+            settleLayout(view, 1)
+            touch(view, s2, MotionEvent.ACTION_UP, 100f, 800f)
+            settleLayout(view)
+            assertEquals(fogsong.yoke.ui.screens.stage.DualStageFace.CHAT, face.value)
+
+            // 4. When WebView CAN scroll horizontally, middle horizontal drag goes to WebView,
+            //    while dragging from the 44dp return edge STILL returns to Chat!
+            side.value = fogsong.yoke.ui.screens.stage.StageSide.RIGHT
+            face.value = fogsong.yoke.ui.screens.stage.DualStageFace.STAGE
+            webCanScrollX = true
+            webHorizontalMiddleMoves = 0
+            settleLayout(view)
+
+            val sMid = android.os.SystemClock.uptimeMillis()
+            touch(view, sMid, MotionEvent.ACTION_DOWN, 300f, 800f)
+            settleLayout(view, 1)
+            touch(view, sMid, MotionEvent.ACTION_MOVE, 460f, 800f)
+            settleLayout(view, 1)
+            touch(view, sMid, MotionEvent.ACTION_MOVE, 580f, 800f)
+            settleLayout(view, 1)
+            touch(view, sMid, MotionEvent.ACTION_UP, 600f, 800f)
+            settleLayout(view)
+            assertEquals(fogsong.yoke.ui.screens.stage.DualStageFace.STAGE, face.value)
+            assertTrue("Horizontally scrollable WebView receives middle drag", webHorizontalMiddleMoves >= 1)
+
+            val sEdge = android.os.SystemClock.uptimeMillis()
+            touch(view, sEdge, MotionEvent.ACTION_DOWN, 18f, 800f)
+            settleLayout(view, 1)
+            touch(view, sEdge, MotionEvent.ACTION_MOVE, 240f, 800f)
+            settleLayout(view, 1)
+            touch(view, sEdge, MotionEvent.ACTION_MOVE, 560f, 800f)
+            settleLayout(view, 1)
+            touch(view, sEdge, MotionEvent.ACTION_UP, 600f, 800f)
+            settleLayout(view)
+            assertEquals(fogsong.yoke.ui.screens.stage.DualStageFace.CHAT, face.value)
+        }) {
+            val rotary = fogsong.yoke.ui.screens.drawer.rememberRotaryDrawerController()
+            fogsong.yoke.ui.screens.main.DualStageWorkspaceLayout(
+                hasStage = true,
+                standalone = false,
+                stageSide = side.value,
+                stageMaximized = false,
+                mobileFace = face.value,
+                onMobileFaceChange = { face.value = it },
+                drawerState = drawer,
+                rotaryController = rotary,
+                gesturesEnabled = true,
+                drawerContent = { _, _ -> Box(Modifier.fillMaxSize()) },
+                chatContent = { _, _ -> Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) },
+                stageContent = { _, _, _ ->
+                    val coordinator = fogsong.yoke.ui.screens.stage.LocalStageTouchCoordinator.current
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { ctx ->
+                            object : android.view.View(ctx) {
+                                override fun canScrollHorizontally(direction: Int): Boolean = webCanScrollX
+                                override fun onTouchEvent(event: MotionEvent): Boolean {
+                                    if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                                        if (event.x == 360f) webVerticalMoves++ else webHorizontalMiddleMoves++
+                                    }
+                                    return true // Always consumes, matching real Android WebView
+                                }
+                            }.also { coordinator?.register("test-webview", it) }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        onRelease = { coordinator?.unregister("test-webview", it) },
+                    )
+                },
+            )
+        }
+    }
+
+    @Test fun mobileDualStageSwipesBackOverCodeViewAtHorizontalBoundary() {
+        val drawer = BloomDrawerState()
+        val face = androidx.compose.runtime.mutableStateOf(fogsong.yoke.ui.screens.stage.DualStageFace.STAGE)
+        draw(null, after = { view ->
+            // Swipe right across the middle of a BloomCodeView at column 0 -> must glide cleanly back to Chat!
+            val start = android.os.SystemClock.uptimeMillis()
+            touch(view, start, MotionEvent.ACTION_DOWN, 220f, 800f)
+            settleLayout(view, 1)
+            touch(view, start, MotionEvent.ACTION_MOVE, 420f, 800f)
+            settleLayout(view, 1)
+            touch(view, start, MotionEvent.ACTION_MOVE, 640f, 800f)
+            settleLayout(view, 1)
+            touch(view, start, MotionEvent.ACTION_UP, 660f, 800f)
+            settleLayout(view)
+            assertEquals(fogsong.yoke.ui.screens.stage.DualStageFace.CHAT, face.value)
+        }) {
+            val rotary = fogsong.yoke.ui.screens.drawer.rememberRotaryDrawerController()
+            fogsong.yoke.ui.screens.main.DualStageWorkspaceLayout(
+                hasStage = true,
+                standalone = false,
+                stageSide = fogsong.yoke.ui.screens.stage.StageSide.RIGHT,
+                stageMaximized = false,
+                mobileFace = face.value,
+                onMobileFaceChange = { face.value = it },
+                drawerState = drawer,
+                rotaryController = rotary,
+                gesturesEnabled = true,
+                drawerContent = { _, _ -> Box(Modifier.fillMaxSize()) },
+                chatContent = { _, _ -> Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) },
+                stageContent = { _, _, _ ->
+                    fogsong.yoke.ui.screens.files.BloomCodeView(
+                        content = "fun main() {\n    println(\"hello world\")\n}\n",
+                        extension = "kt",
+                        isDark = true,
+                        filePath = "Main.kt",
+                        onQuoteLines = {},
+                    )
                 },
             )
         }

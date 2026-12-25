@@ -22,7 +22,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -32,8 +31,10 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import fogsong.yoke.ui.screens.stage.LocalStageTouchCoordinator
 import fogsong.yoke.ui.theme.BloomDrawerEase
 import kotlin.math.abs
+import kotlin.math.sign
 import kotlinx.coroutines.launch
 
 internal fun drawerWidthDp(width: Float) = minOf(width * .91f, 412f)
@@ -94,12 +95,15 @@ internal fun BloomDrawer(
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val touchCoordinator = LocalStageTouchCoordinator.current
     val showing = drawerState.fraction > 0f
     BackHandler(showing) { scope.launch { drawerState.close() } }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = drawerWidthDp(maxWidth.value).dp
         val px = with(density) { width.toPx().coerceAtLeast(1f) }
-        val cardRightZonePx = with(density) { 18.dp.toPx() }
+        val cardOverlapPx = with(density) { 14.dp.toPx() }
+        val leftEdgeOpenPx = with(density) { 36.dp.toPx() }
         val flickPxPerSec = with(density) { 350.dp.toPx() }
         val drag = rememberDraggableState { drawerState.drag(it / px) }
         val swipe = Modifier.draggable(
@@ -114,193 +118,207 @@ internal fun BloomDrawer(
                 }
             },
         )
-        // Observe after children so horizontal code blocks can consume their own drags.
+
+        // Content host:
+        // 1. Main-pass rightward drag opens drawer anywhere on unconsumed content (lets code blocks scroll first).
+        // 2. Initial-pass left-edge (36 dp) rightward drag ensures embedded WebViews never trap drawer opening.
         Box(
-            Modifier.fillMaxSize().pointerInput(gesturesEnabled, px) {
-                if (!gesturesEnabled) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val velocity = VelocityTracker()
-                    velocity.addPosition(down.uptimeMillis, down.position)
-                    val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, dx ->
-                        if (dx > 0f) {
-                            change.consume()
-                            drawerState.drag(dx / px)
+            Modifier
+                .fillMaxSize()
+                .pointerInput(gesturesEnabled, px, leftEdgeOpenPx, touchCoordinator) {
+                    if (!gesturesEnabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (down.position.x > leftEdgeOpenPx || touchCoordinator?.hasActiveStageScroller() != true) {
+                            return@awaitEachGesture
                         }
-                    } ?: return@awaitEachGesture
-                    velocity.addPosition(start.uptimeMillis, start.position)
-                    val ended = horizontalDrag(start.id) { change ->
-                        velocity.addPosition(change.uptimeMillis, change.position)
-                        drawerState.drag(change.positionChange().x / px)
-                        change.consume()
+                        val slop = viewConfiguration.touchSlop
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var locked = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (locked) {
+                                    change.consume()
+                                    val open = drawerState.fraction >= .40f || tracker.calculateVelocity().x > flickPxPerSec
+                                    scope.launch { if (open) drawerState.open() else drawerState.close() }
+                                }
+                                break
+                            }
+                            val delta = change.positionChange()
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            if (!locked) {
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                                if (totalDx < -slop) break
+                                if (totalDx > slop && totalDx > abs(totalDy) * 1.25f) {
+                                    locked = true
+                                    change.consume()
+                                    drawerState.drag(totalDx / px)
+                                }
+                            } else {
+                                change.consume()
+                                drawerState.drag(delta.x / px)
+                            }
+                        }
                     }
-                    val open = ended && (drawerState.fraction >= .45f || velocity.calculateVelocity().x > flickPxPerSec)
-                    scope.launch { if (open) drawerState.open() else drawerState.close() }
                 }
-            },
+                .pointerInput(gesturesEnabled, px) {
+                    if (!gesturesEnabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val velocity = VelocityTracker()
+                        velocity.addPosition(down.uptimeMillis, down.position)
+                        val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, dx ->
+                            if (dx > 0f) {
+                                change.consume()
+                                drawerState.drag(dx / px)
+                            }
+                        } ?: return@awaitEachGesture
+                        velocity.addPosition(start.uptimeMillis, start.position)
+                        val ended = horizontalDrag(start.id) { change ->
+                            velocity.addPosition(change.uptimeMillis, change.position)
+                            drawerState.drag(change.positionChange().x / px)
+                            change.consume()
+                        }
+                        val open = ended && (drawerState.fraction >= .45f || velocity.calculateVelocity().x > flickPxPerSec)
+                        scope.launch { if (open) drawerState.open() else drawerState.close() }
+                    }
+                },
         ) { content() }
+
         if (showing) {
-            val drawerRightPx = drawerState.fraction.coerceIn(0f, 1f) * px
-            // Backdrop scrim (visual dim only; gestures are unified in the right thumb overlay below).
-            Box(
-                Modifier.fillMaxSize().background(
-                    Color(0x5C111427).copy(alpha = .36f * drawerState.fraction.coerceIn(0f, 1f)),
-                ),
-            )
-            // Drawer card + right-edge 18dp vertical wheel hook (does not block taps inside card).
+            // Unified parent wrapper over BOTH DrawerCard and exposed scrim:
+            // One seamless PointerEventPass.Initial right-edge thumb zone covering
+            // `[drawerRightPx - 14dp .. screenWidth]` with zero seam split and full tap pass-through
+            // inside the card's 14dp margin.
             Box(
                 Modifier
-                    .width(width)
-                    .fillMaxHeight()
-                    .graphicsLayer { translationX = (drawerState.fraction - 1f) * px }
-                    .then(
-                        if (rotaryController != null) {
-                            Modifier.pointerInput(rotaryController, px, cardRightZonePx) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                    if (down.position.x < px - cardRightZonePx) return@awaitEachGesture
-                                    val slop = viewConfiguration.touchSlop
-                                    val tracker = VelocityTracker()
-                                    tracker.addPosition(down.uptimeMillis, down.position)
-                                    var totalDx = 0f
-                                    var totalDy = 0f
-                                    var axis = RightEdgeGestureAxis.UNDECIDED
-                                    try {
-                                        while (true) {
-                                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                            if (!change.pressed) {
-                                                if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
-                                                    val vyDp = -tracker.calculateVelocity().y / density.density
-                                                    rotaryController.endWheelDrag(vyDp)
+                    .fillMaxSize()
+                    .pointerInput(rotaryController, px, cardOverlapPx, flickPxPerSec, gesturesEnabled) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val drawerRightPx = drawerState.fraction.coerceIn(0f, 1f) * px
+                            val startedOnScrim = down.position.x >= drawerRightPx
+                            val inRightThumbZone = down.position.x >= (drawerRightPx - cardOverlapPx)
+                            if (!inRightThumbZone) return@awaitEachGesture
+
+                            val lockSlop = minOf(viewConfiguration.touchSlop, with(density) { 7.dp.toPx() })
+                            val tracker = VelocityTracker()
+                            tracker.addPosition(down.uptimeMillis, down.position)
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var axis = RightEdgeGestureAxis.UNDECIDED
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        when (axis) {
+                                            RightEdgeGestureAxis.UNDECIDED -> {
+                                                if (startedOnScrim) {
                                                     change.consume()
-                                                }
-                                                break
-                                            }
-                                            val delta = change.positionChange()
-                                            tracker.addPosition(change.uptimeMillis, change.position)
-                                            if (axis == RightEdgeGestureAxis.UNDECIDED) {
-                                                totalDx += delta.x
-                                                totalDy += delta.y
-                                                axis = classifyRightEdgeGesture(totalDx, totalDy, slop, wheelEnabled = true)
-                                                if (axis == RightEdgeGestureAxis.HORIZONTAL_CLOSE) {
-                                                    // Hand off horizontal drag back to Drawer swipe.
-                                                    break
-                                                }
-                                                if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
-                                                    change.consume()
-                                                    rotaryController.startWheelDrag()
-                                                    rotaryController.onWheelDragDelta(-totalDy / density.density)
-                                                }
-                                            } else if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
-                                                change.consume()
-                                                if (delta.y != 0f) {
-                                                    rotaryController.onWheelDragDelta(-delta.y / density.density)
-                                                }
-                                            }
-                                        }
-                                    } finally {
-                                        if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL && rotaryController.wheelActive) {
-                                            rotaryController.cancelWheelDrag()
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .then(swipe),
-            ) {
-                drawerContent()
-                if (rotaryController != null) {
-                    RotaryEdgeTicksOverlay(
-                        controller = rotaryController,
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                    )
-                }
-            }
-            // Right-side exposed scrim: strictly 3-way mutually exclusive (Tap close / Horizontal drag close / Vertical wheel).
-            val scrimWidth = (maxWidth - width * drawerState.fraction.coerceIn(0f, 1f)).coerceAtLeast(0.dp)
-            if (scrimWidth > 0.dp && drawerRightPx > 0f) {
-                Box(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(scrimWidth)
-                        .fillMaxHeight()
-                        .pointerInput(rotaryController, px, flickPxPerSec, gesturesEnabled) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val slop = viewConfiguration.touchSlop
-                                val tracker = VelocityTracker()
-                                tracker.addPosition(down.uptimeMillis, down.position)
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var axis = RightEdgeGestureAxis.UNDECIDED
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            change.consume()
-                                            when (axis) {
-                                                RightEdgeGestureAxis.UNDECIDED -> {
                                                     scope.launch { drawerState.close() }
                                                 }
-                                                RightEdgeGestureAxis.HORIZONTAL_CLOSE -> {
-                                                    val vx = tracker.calculateVelocity().x
-                                                    val open = vx > flickPxPerSec ||
-                                                        (vx > -flickPxPerSec && drawerState.fraction >= .28f)
-                                                    scope.launch { if (open) drawerState.open() else drawerState.close() }
-                                                }
-                                                RightEdgeGestureAxis.VERTICAL_WHEEL -> {
-                                                    val vyDp = -tracker.calculateVelocity().y / density.density
-                                                    rotaryController?.endWheelDrag(vyDp)
-                                                }
                                             }
-                                            break
+                                            RightEdgeGestureAxis.HORIZONTAL_CLOSE -> {
+                                                change.consume()
+                                                val vx = tracker.calculateVelocity().x
+                                                val open = vx > flickPxPerSec ||
+                                                    (vx > -flickPxPerSec && drawerState.fraction >= .28f)
+                                                scope.launch { if (open) drawerState.open() else drawerState.close() }
+                                            }
+                                            RightEdgeGestureAxis.VERTICAL_WHEEL -> {
+                                                change.consume()
+                                                val vyDp = -tracker.calculateVelocity().y / density.density
+                                                rotaryController?.endWheelDrag(vyDp)
+                                            }
                                         }
-                                        val delta = change.positionChange()
-                                        tracker.addPosition(change.uptimeMillis, change.position)
-                                        if (axis == RightEdgeGestureAxis.UNDECIDED) {
+                                        break
+                                    }
+                                    val delta = change.positionChange()
+                                    tracker.addPosition(change.uptimeMillis, change.position)
+                                    when (axis) {
+                                        RightEdgeGestureAxis.UNDECIDED -> {
                                             totalDx += delta.x
                                             totalDy += delta.y
-                                            axis = classifyRightEdgeGesture(
+                                            val candidate = classifyRightEdgeGesture(
                                                 totalDx = totalDx,
                                                 totalDy = totalDy,
-                                                touchSlop = slop,
+                                                touchSlop = lockSlop,
                                                 wheelEnabled = rotaryController != null,
                                             )
-                                            when (axis) {
-                                                RightEdgeGestureAxis.HORIZONTAL_CLOSE -> {
-                                                    change.consume()
-                                                    drawerState.drag(totalDx / px)
-                                                }
+                                            when (candidate) {
                                                 RightEdgeGestureAxis.VERTICAL_WHEEL -> {
+                                                    axis = RightEdgeGestureAxis.VERTICAL_WHEEL
                                                     change.consume()
                                                     rotaryController?.startWheelDrag()
-                                                    rotaryController?.onWheelDragDelta(-totalDy / density.density)
+                                                    val excessDy = totalDy - sign(totalDy) * lockSlop
+                                                    if (abs(excessDy) > 0.1f) {
+                                                        rotaryController?.onWheelDragDelta(-excessDy / density.density)
+                                                    }
+                                                }
+                                                RightEdgeGestureAxis.HORIZONTAL_CLOSE -> {
+                                                    if (startedOnScrim || totalDx < 0f) {
+                                                        axis = RightEdgeGestureAxis.HORIZONTAL_CLOSE
+                                                        change.consume()
+                                                        drawerState.drag(totalDx / px)
+                                                    } else {
+                                                        // Rightward drag inside drawer card: let card handle.
+                                                        break
+                                                    }
                                                 }
                                                 RightEdgeGestureAxis.UNDECIDED -> Unit
                                             }
-                                        } else if (axis == RightEdgeGestureAxis.HORIZONTAL_CLOSE) {
+                                        }
+                                        RightEdgeGestureAxis.HORIZONTAL_CLOSE -> {
                                             change.consume()
                                             drawerState.drag(delta.x / px)
-                                        } else if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL) {
+                                        }
+                                        RightEdgeGestureAxis.VERTICAL_WHEEL -> {
                                             change.consume()
                                             if (delta.y != 0f) {
                                                 rotaryController?.onWheelDragDelta(-delta.y / density.density)
                                             }
                                         }
                                     }
-                                } finally {
-                                    if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL && rotaryController?.wheelActive == true) {
-                                        rotaryController.cancelWheelDrag()
-                                    }
                                 }
+                            } finally {
+                                if (axis == RightEdgeGestureAxis.VERTICAL_WHEEL && rotaryController?.wheelActive == true) {
+                                    rotaryController.cancelWheelDrag()
+                                }
+                            }
+                        }
+                    },
+            ) {
+                // Backdrop dim (blocks accidental taps from falling through to main content under the scrim)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Color(0x5C111427).copy(alpha = .36f * drawerState.fraction.coerceIn(0f, 1f)),
+                        )
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false).consume()
                             }
                         },
                 )
+                // Drawer card
+                Box(
+                    Modifier
+                        .width(width)
+                        .fillMaxHeight()
+                        .graphicsLayer { translationX = (drawerState.fraction - 1f) * px }
+                        .then(swipe),
+                ) {
+                    drawerContent()
+                }
             }
         }
     }

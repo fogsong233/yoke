@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import fogsong.yoke.core.UiText
 import fogsong.yoke.data.model.PluginWidgetState
+import fogsong.yoke.ui.screens.stage.LocalStageTouchCoordinator
 import fogsong.yoke.ui.theme.BloomColors
 import fogsong.yoke.ui.theme.BloomShape
 import fogsong.yoke.ui.theme.LocalBloomColors
@@ -154,24 +155,43 @@ private class WebChannel {
 }
 
 /**
- * Isolated WebView subclass that keeps system edge-back / drawer edge swipes intact
- * while preventing parent drawer/scroll containers from hijacking in-app interactive drags
- * (such as chart crosshairs or horizontal sliders).
+ * Isolated WebView subclass that keeps parent horizontal pager / drawer edge swipes responsive:
+ * - Never blocks parent intercept unconditionally on ACTION_DOWN.
+ * - Vertical drags claim parent intercept so in-page vertical scrolling stays 100% smooth.
+ * - Horizontal drags ONLY claim parent intercept when outside the 40 dp edge guard AND the
+ *   loaded web page can actually scroll horizontally in that direction.
  */
 private class PluginSandboxWebView(context: Context) : WebView(context) {
-    private val edgeGuardPx = (28f * resources.displayMetrics.density)
+    private val edgeGuardPx = (40f * resources.displayMetrics.density)
+    private val slopPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+    private var axisDecided = false
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val withinLeftEdge = event.x <= edgeGuardPx
-                val withinRightEdge = width > 0 && event.x >= (width - edgeGuardPx)
-                if (!withinLeftEdge && !withinRightEdge) {
-                    parent?.requestDisallowInterceptTouchEvent(true)
+                downX = event.x
+                downY = event.y
+                axisDecided = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!axisDecided) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (kotlin.math.abs(dy) >= slopPx || kotlin.math.abs(dx) >= slopPx) {
+                        axisDecided = true
+                        val inEdge = downX <= edgeGuardPx || (width > 0 && downX >= width - edgeGuardPx)
+                        val vertical = kotlin.math.abs(dy) >= kotlin.math.abs(dx)
+                        val canScrollX = !inEdge && dx != 0f && canScrollHorizontally(if (dx > 0f) -1 else 1)
+                        parent?.requestDisallowInterceptTouchEvent(vertical || canScrollX)
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                axisDecided = false
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
         }
@@ -211,7 +231,7 @@ private fun localWebView(
             blockNetworkLoads = true
             blockNetworkImage = true
             useWideViewPort = true
-            loadWithOverviewMode = true
+            loadWithOverviewMode = false
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
@@ -262,11 +282,26 @@ internal fun PluginWebView(
     modifier: Modifier = Modifier,
     pluginReplies: Flow<JSONObject> = emptyFlow(),
     reloadSignal: Int = 0,
+    isActiveTab: Boolean = true,
     onRetryState: (() -> Unit)? = null,
 ) {
     var localReload by remember(widget.id, widget.hash) { mutableIntStateOf(0) }
     val instanceKey = reloadSignal + localReload
     val colors = LocalBloomColors.current
+    val touchCoordinator = LocalStageTouchCoordinator.current
+    val coordinatorKey = remember(workspaceId, widget.id, widget.hash, instanceKey) {
+        "webview:$workspaceId:${widget.id}:${widget.hash}:$instanceKey"
+    }
+    var mountedWebView by remember(coordinatorKey) { mutableStateOf<WebView?>(null) }
+    DisposableEffect(touchCoordinator, coordinatorKey, mountedWebView, isActiveTab) {
+        val view = mountedWebView
+        if (touchCoordinator != null && view != null && isActiveTab) {
+            touchCoordinator.register(coordinatorKey, view)
+        }
+        onDispose {
+            touchCoordinator?.unregister(coordinatorKey, view)
+        }
+    }
     val surfaceArgb = colors.pane.toArgb()
 
     LaunchedEffect(workspaceId, widget.id, widget.hash, online, assets, instanceKey) {
@@ -588,15 +623,18 @@ internal fun PluginWebView(
                     factory = { ctx ->
                         localWebView(ctx, surfaceArgb, channel, ::receive) {
                             crashed = true
-                        }
+                        }.also { mountedWebView = it }
                     },
                     modifier = Modifier.fillMaxSize(),
                     onRelease = {
+                        if (mountedWebView === it) mountedWebView = null
+                        touchCoordinator?.unregister(coordinatorKey, it)
                         clearAllPending()
                         channel.close()
                         it.destroy()
                     },
                     update = { webView ->
+                        if (mountedWebView !== webView) mountedWebView = webView
                         webView.setBackgroundColor(surfaceArgb)
                     },
                 )

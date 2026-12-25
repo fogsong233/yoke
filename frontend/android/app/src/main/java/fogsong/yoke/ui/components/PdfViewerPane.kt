@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -56,6 +57,7 @@ import kotlinx.coroutines.withContext
 /**
  * Native zero-WebView PDF viewer backed by Android's built-in PdfRenderer.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PdfViewerPane(
     pdfBytes: ByteArray,
@@ -172,7 +174,7 @@ internal fun PdfViewerPane(
                                 translationX = offset.x,
                                 translationY = offset.y,
                             )
-                            .transformable(transform),
+                            .transformable(state = transform, canPan = { scale > 1f }),
                     )
                 }
                 Surface(
