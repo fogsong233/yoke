@@ -19,6 +19,7 @@ import fogsong.yoke.ui.components.withSelectedFormulas
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import android.view.MotionEvent
 import kotlinx.coroutines.*
@@ -916,13 +917,22 @@ class BloomRenderTest {
             }
             settle()
             assertEquals("Automatically request the previous page once", 1, pages)
+            // Left swipe on Chat no longer hijacks SentMessages (reserved for peer Chat <-> Stage paging).
             start = android.os.SystemClock.uptimeMillis()
             touch(MotionEvent.ACTION_DOWN, 610f)
-            touch(MotionEvent.ACTION_MOVE, 500f)
-            touch(MotionEvent.ACTION_MOVE, 210f)
-            touch(MotionEvent.ACTION_UP, 180f)
+            touch(MotionEvent.ACTION_MOVE, 420f)
+            touch(MotionEvent.ACTION_MOVE, 180f)
+            touch(MotionEvent.ACTION_UP, 160f)
             settle()
-            assertTrue("Left pull should open sent messages", blocked.value)
+            assertFalse("Left swipe must not open sent overlay", blocked.value)
+
+            // Tapping the compact SentMessages header icon opens SentMessagesView.
+            // Header rail has SentMessages (history) + Board (view_kanban) aligned at top-right.
+            press(view, 598f, 46f)
+            settle()
+            assertTrue("Top-bar SentMessages icon should open sent messages", blocked.value)
+
+            // Right pull still closes SentMessagesView cleanly.
             start = android.os.SystemClock.uptimeMillis()
             touch(MotionEvent.ACTION_DOWN, 70f)
             touch(MotionEvent.ACTION_MOVE, 300f)
@@ -930,6 +940,8 @@ class BloomRenderTest {
             touch(MotionEvent.ACTION_UP, 620f)
             settle()
             assertFalse("Right pull should close sent messages", blocked.value)
+
+            // Agent sheet blocks drawer gestures.
             start = android.os.SystemClock.uptimeMillis()
             touch(MotionEvent.ACTION_DOWN, 58f, 130f)
             touch(MotionEvent.ACTION_UP, 58f, 130f)
@@ -956,6 +968,224 @@ class BloomRenderTest {
         }) {
             BloomDrawer(drawer, !blocked.value, {}) {
                 chatFixture(thread, older = { assertEquals(12345L, it); pages++ }, block = { blocked.value = it })
+            }
+        }
+    }
+
+    @Test fun rotaryDrawerDeletesCloseOpensSettingsOnLogoAndDrivesWheelFromRightEdge() {
+        val drawer = BloomDrawerState().apply { drag(1f) }
+        var settingsOpened = 0
+        var appearanceOpened = 0
+        lateinit var rotary: fogsong.yoke.ui.screens.drawer.RotaryDrawerController
+        val downloads = listOf(
+            fogsong.yoke.data.download.DownloadEntry(
+                id = "dl-1",
+                url = "https://example.com/report.pdf",
+                fileName = "report.pdf",
+                mimeType = "application/pdf",
+                status = fogsong.yoke.data.download.DownloadStatus.DOWNLOADING,
+                totalBytes = 1000L,
+                downloadedBytes = 400L,
+                createdAt = 1_700_000_000_000L,
+            ),
+        )
+        draw(null, after = { view ->
+            assertEquals(fogsong.yoke.ui.screens.drawer.DrawerMode.SESSIONS, rotary.activeMode)
+
+            // Tap Yoke Logo at top-left -> opens Settings directly!
+            press(view, 60f, 56f)
+            settleLayout(view)
+            assertEquals(1, settingsOpened)
+            assertEquals(0, appearanceOpened)
+
+            // Vertical swipe in right thumb scrim zone -> advances rotary wheel without closing Drawer!
+            val start = android.os.SystemClock.uptimeMillis()
+            val rightX = 696f
+            touch(view, start, MotionEvent.ACTION_DOWN, rightX, 900f)
+            settleLayout(view, 2)
+            touch(view, start, MotionEvent.ACTION_MOVE, rightX, 820f)
+            settleLayout(view, 2)
+            touch(view, start, MotionEvent.ACTION_MOVE, rightX, 740f)
+            settleLayout(view, 2)
+            touch(view, start, MotionEvent.ACTION_UP, rightX, 720f)
+            settleLayout(view)
+            assertTrue("Drawer stays open after vertical wheel drag", drawer.fraction > 0.9f)
+            assertNotEquals(fogsong.yoke.ui.screens.drawer.DrawerMode.SESSIONS, rotary.activeMode)
+
+            // Cycle through all 5 embedded panels cleanly (Devices / Files / Changes / Downloads / Sessions).
+            for (mode in fogsong.yoke.ui.screens.drawer.DrawerMode.entries) {
+                rotary.selectMode(mode, withHaptic = false)
+                settleLayout(view)
+                assertEquals(mode, rotary.activeMode)
+                frame(view)
+            }
+
+            // Tap exposed right scrim -> closes drawer (original behavior preserved!).
+            press(view, 696f, 600f)
+            settleLayout(view)
+            assertEquals(0f, drawer.fraction, 0.02f)
+        }) {
+            rotary = fogsong.yoke.ui.screens.drawer.rememberRotaryDrawerController()
+            BloomDrawer(
+                drawerState = drawer,
+                gesturesEnabled = true,
+                rotaryController = rotary,
+                drawerContent = {
+                    WorkspaceDrawerSheet(
+                        state = state,
+                        activeWorkspaceId = "w",
+                        downloads = downloads,
+                        rotaryController = rotary,
+                        onSelectWorkspace = {},
+                        onNewChat = {},
+                        onNewProject = {},
+                        onNewFolder = {},
+                        onOpenAppearance = { appearanceOpened++ },
+                        onOpenSettings = { settingsOpened++ },
+                        onOpenBoard = {},
+                        onPurgeArchived = {},
+                    )
+                },
+            ) {
+                Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane))
+            }
+        }
+    }
+
+    @Test fun mobileDualStageSwipesAndSwapsWhileKeepingBothFacesMounted() {
+        val drawer = BloomDrawerState()
+        val side = androidx.compose.runtime.mutableStateOf(fogsong.yoke.ui.screens.stage.StageSide.RIGHT)
+        val face = androidx.compose.runtime.mutableStateOf(fogsong.yoke.ui.screens.stage.DualStageFace.CHAT)
+        var chatMounts = 0
+        var stageMounts = 0
+        draw(null, after = { view ->
+            assertEquals(1, chatMounts)
+            assertEquals(1, stageMounts)
+            // Swipe left on Chat -> glides to Stage
+            val s1 = android.os.SystemClock.uptimeMillis()
+            touch(view, s1, MotionEvent.ACTION_DOWN, 620f, 800f)
+            settleLayout(view, 1)
+            touch(view, s1, MotionEvent.ACTION_MOVE, 360f, 800f)
+            settleLayout(view, 1)
+            touch(view, s1, MotionEvent.ACTION_MOVE, 120f, 800f)
+            settleLayout(view, 1)
+            touch(view, s1, MotionEvent.ACTION_UP, 90f, 800f)
+            settleLayout(view)
+            assertEquals(fogsong.yoke.ui.screens.stage.DualStageFace.STAGE, face.value)
+            assertEquals(0f, drawer.fraction, 0.01f)
+
+            // Swap sides (Stage -> LEFT, Chat -> RIGHT) -> neither Chat nor Stage remounts!
+            side.value = fogsong.yoke.ui.screens.stage.StageSide.LEFT
+            settleLayout(view)
+            assertEquals(1, chatMounts)
+            assertEquals(1, stageMounts)
+
+            // Now on LEFT face (Stage), swipe left -> glides to Chat!
+            val s2 = android.os.SystemClock.uptimeMillis()
+            touch(view, s2, MotionEvent.ACTION_DOWN, 620f, 800f)
+            settleLayout(view, 1)
+            touch(view, s2, MotionEvent.ACTION_MOVE, 300f, 800f)
+            settleLayout(view, 1)
+            touch(view, s2, MotionEvent.ACTION_MOVE, 100f, 800f)
+            settleLayout(view, 1)
+            touch(view, s2, MotionEvent.ACTION_UP, 80f, 800f)
+            settleLayout(view)
+            assertEquals(fogsong.yoke.ui.screens.stage.DualStageFace.CHAT, face.value)
+            assertEquals(1, chatMounts)
+            assertEquals(1, stageMounts)
+        }) {
+            val rotary = fogsong.yoke.ui.screens.drawer.rememberRotaryDrawerController()
+            fogsong.yoke.ui.screens.main.DualStageWorkspaceLayout(
+                hasStage = true,
+                standalone = false,
+                stageSide = side.value,
+                stageMaximized = false,
+                mobileFace = face.value,
+                onMobileFaceChange = { face.value = it },
+                drawerState = drawer,
+                rotaryController = rotary,
+                gesturesEnabled = true,
+                drawerContent = { _, _ -> Box(Modifier.fillMaxSize()) },
+                chatContent = { _, _ ->
+                    androidx.compose.runtime.DisposableEffect(Unit) { chatMounts++; onDispose {} }
+                    Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane))
+                },
+                stageContent = { _, _, _ ->
+                    androidx.compose.runtime.DisposableEffect(Unit) { stageMounts++; onDispose {} }
+                    Box(Modifier.fillMaxSize().background(LocalBloomColors.current.soft))
+                },
+            )
+        }
+    }
+
+    @Test fun tabletDualStageSwapsSidesAndMaximizesWithoutRemounting() {
+        val drawer = BloomDrawerState()
+        val side = androidx.compose.runtime.mutableStateOf(fogsong.yoke.ui.screens.stage.StageSide.RIGHT)
+        val maximized = androidx.compose.runtime.mutableStateOf(false)
+        val hasStage = androidx.compose.runtime.mutableStateOf(true)
+        var chatMounts = 0
+        var stageMounts = 0
+        var chatX = -1f
+        var stageX = -1f
+        draw(null, after = { view ->
+            assertEquals(1, chatMounts)
+            assertEquals(1, stageMounts)
+            assertTrue("Default RIGHT: chat ($chatX) left of stage ($stageX)", chatX < stageX)
+
+            // Swap sides -> Stage moves left of Chat with ZERO remounts!
+            side.value = fogsong.yoke.ui.screens.stage.StageSide.LEFT
+            settleLayout(view)
+            assertEquals(1, chatMounts)
+            assertEquals(1, stageMounts)
+            assertTrue("Swapped LEFT: stage ($stageX) left of chat ($chatX)", stageX < chatX)
+
+            // Maximize Stage -> Stage stays mounted without remounting!
+            maximized.value = true
+            settleLayout(view)
+            assertEquals(1, stageMounts)
+
+            // Restore split -> Stage still never remounted!
+            maximized.value = false
+            settleLayout(view)
+            assertEquals(1, stageMounts)
+
+            // Close all stage tabs -> collapses cleanly to centered Chat.
+            hasStage.value = false
+            settleLayout(view)
+            assertTrue(chatX >= 0f)
+        }) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(.6f),
+            ) {
+                val rotary = fogsong.yoke.ui.screens.drawer.rememberRotaryDrawerController()
+                fogsong.yoke.ui.screens.main.DualStageWorkspaceLayout(
+                    hasStage = hasStage.value,
+                    standalone = false,
+                    stageSide = side.value,
+                    stageMaximized = maximized.value,
+                    mobileFace = fogsong.yoke.ui.screens.stage.DualStageFace.CHAT,
+                    onMobileFaceChange = {},
+                    drawerState = drawer,
+                    rotaryController = rotary,
+                    gesturesEnabled = true,
+                    drawerContent = { _, _ -> Box(Modifier.fillMaxSize()) },
+                    chatContent = { _, _ ->
+                        androidx.compose.runtime.DisposableEffect(Unit) { chatMounts++; onDispose {} }
+                        Box(
+                            Modifier.fillMaxSize().onGloballyPositioned {
+                                chatX = it.localToRoot(androidx.compose.ui.geometry.Offset.Zero).x
+                            },
+                        )
+                    },
+                    stageContent = { _, _, _ ->
+                        androidx.compose.runtime.DisposableEffect(Unit) { stageMounts++; onDispose {} }
+                        Box(
+                            Modifier.fillMaxSize().onGloballyPositioned {
+                                stageX = it.localToRoot(androidx.compose.ui.geometry.Offset.Zero).x
+                            },
+                        )
+                    },
+                )
             }
         }
     }
