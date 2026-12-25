@@ -1,12 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ContextType } from "react";
 import { createPortal } from "react-dom";
-import {
-  webAppRpc,
-  type PluginFetchReply,
-  type webAppView,
-  type Widget,
-  type widgetActionReply,
-} from "agent-team-wire/protocol/plugin";
+import { webAppRpc, type webAppView, type Widget } from "agent-team-wire/protocol/plugin";
 import { webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
 import type { z } from "zod";
 import { subscribeColorMode } from "../ui/colorMode";
@@ -161,11 +155,11 @@ export function WebAppView({
 
   // Fallback for direct context prop injection (e.g. unit tests without subscribeReply)
   useEffect(() => {
-    if (actionReply) handleReplyEvent(actionReply as z.infer<typeof widgetActionReply>);
+    if (actionReply) handleReplyEvent(actionReply);
   }, [actionReply, handleReplyEvent]);
 
   useEffect(() => {
-    if (fetchReply) handleReplyEvent(fetchReply as PluginFetchReply);
+    if (fetchReply) handleReplyEvent(fetchReply);
   }, [fetchReply, handleReplyEvent]);
 
   useEffect(() => {

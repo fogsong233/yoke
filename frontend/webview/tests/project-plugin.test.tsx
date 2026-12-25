@@ -313,7 +313,7 @@ describe("native project plugins", () => {
         </PluginContext.Provider>,
       );
 
-      const iframe = screen.getByTitle("nvda") as HTMLIFrameElement;
+      const iframe = screen.getByTitle("nvda");
       expect(readWebAppTheme(iframe)).toMatchObject({
         mode: "dark",
         tokens: {
@@ -330,7 +330,9 @@ describe("native project plugins", () => {
         },
       });
 
-      const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+      const postSpy = vi
+        .spyOn((iframe as HTMLIFrameElement).contentWindow!, "postMessage")
+        .mockImplementation(() => {});
       fireEvent.load(iframe);
       expect(postSpy).toHaveBeenCalledTimes(1);
 
@@ -338,7 +340,9 @@ describe("native project plugins", () => {
       act(() => {
         port1!.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent<string>);
       });
-      const initMsg = JSON.parse(portMessages[0]);
+      const initMsg = JSON.parse(portMessages[0]) as {
+        theme: { tokens: { surface2: string; ok: string } };
+      };
       expect(initMsg.theme.tokens.surface2).toBe("#202024");
       expect(initMsg.theme.tokens.ok).toBe("#5bb98c");
 
@@ -410,7 +414,7 @@ describe("native project plugins", () => {
         );
       });
 
-      const replies = portMessages.slice(1).map((m) => JSON.parse(m));
+      const replies = portMessages.slice(1).map((m) => JSON.parse(m) as Record<string, unknown>);
       expect(replies).toEqual([
         {
           type: "reply",

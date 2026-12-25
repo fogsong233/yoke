@@ -424,12 +424,15 @@ export class ProjectPlugin {
               maxAssetBytes: webAppAssetLimit,
               maxPackageBytes: webAppPackageLimit,
               browser:
-                "Approved classic scripts run in an isolated document with native DOM, Canvas and events. Fetch reads approved bundle assets only.",
+                "Approved classic scripts run in an isolated document with native DOM, Canvas and events. window.fetch reads approved bundle assets only.",
+              network:
+                "Declare exact public https:// origins in allow_origins (triggers SHA-256 approval) to call window.yoke.fetch(url, init?) via the host and node proxy with strict SSRF, header, redirect, timeout (15s) and response size (512 KiB) enforcement. Scripts, MCP and non-loopback HTTP probes inherit the node's configured proxy automatically.",
               resources:
                 "Declare local scripts and stylesheet links in the entry. Dynamic resource hints, child frames and document writes are disabled.",
               bridge: {
                 object: "window.yoke",
                 alias: "window.arteam",
+                concurrency: "Up to 16 concurrent call/fetch requests tracked by request ID.",
                 call: "call(action, payload?) → Promise<JSON> (supports concurrent calls)",
                 fetch:
                   "fetch(url, {method?, headers?, body?}) → Promise<ResponseLike>. Host-proxied HTTPS requests restricted to approved view allow_origins with SSRF protection and node proxy support.",

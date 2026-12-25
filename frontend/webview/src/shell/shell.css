@@ -128,7 +128,7 @@ body {
   margin-inline: auto;
 }
 
-.standalone-stage .plugin-workspace-view {
+.standalone-stage .plugin-workspace-view:not([data-web-app]) {
   flex: 1;
   min-height: 0;
   overflow: auto;

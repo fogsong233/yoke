@@ -42,6 +42,8 @@
 
 `run.script` 指向部署目录中已批准的 `.mjs` 文件。Node 执行命令、视图和操作时，通过标准输入传入一份 JSON，通过标准输出读取一份 JSON。操作响应的 `operations` 可替换指定 ID 的组件，或向 `log_stream` 追加日志。需要二次确认的操作可在积木或 `[[actions]]` 中填写 `confirm`。操作执行器在响应不确定时保留原 ID 的记录，避免重试造成重复执行。
 
+当节点配置了 `[node] proxy`（或运行环境设置了 `HTTPS_PROXY`/`HTTP_PROXY`）时，Node 会在执行允许联网的插件脚本、本地 MCP 与非回环 HTTP 探针时自动注入 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`（包含 `127.0.0.1,localhost,::1`）和 `NODE_USE_ENV_PROXY=1`，并支持 `config.toml` 热重载同步；`network = false` 的触发器门控与只读任务严禁注入代理或放开网络。脚本超时或非零退出时会收集最多 4 KiB 的 `stderr` 并经环境变量与代理凭据脱敏后返回简短诊断信息。
+
 `[[mcp]]` 可注册多个本地 stdio MCP 服务，分别以 `plugin:<name>` 接入项目会话。`[[probes]]` 支持 `http`、`tcp` 和 `command`；命令探针以脚本退出码判定服务状态。状态灯支持立即检查。
 
 `[env_refs]` 将插件内的变量名映射到节点上的变量名。节点进程的 `ARTEAM_PLUGIN_ENV_ALLOWLIST` 用逗号分隔允许引用的变量名。清单只保存引用名。节点为插件子进程单独构建环境，并拒绝返回包含白名单密钥原值的脚本、MCP 和差异输出。`plugin_inspect` 只显示允许引用的变量名称。
@@ -58,9 +60,10 @@ kind = "web_app"
 mode = "launcher"
 entry = "widgets/dashboard/index.html"
 actions = ["set-count"]
+allow_origins = ["https://api.example.com"]
 ```
 
-`entry` 指向 `.agent-team/widgets/<name>/` 下的 HTML。`actions` 列出应用可调用的 `[[actions]]` ID。在审批、回滚或重新绑定后，Center 根据已批准哈希为当前工作区发放入口所属目录的资产包。
+`entry` 指向 `.agent-team/widgets/<name>/` 下的 HTML。`actions` 列出应用可调用的 `[[actions]]` ID。可选的 `allow_origins` 声明允许应用经由主机代发请求的精确公网 `https://` origin 白名单（禁止通配符、明文 `http://`、路径、凭据以及回环/私网/元数据地址），任何增删改都会触发 SHA-256 用户审批并在审批原因与差异中明确提示。在审批、回滚或重新绑定后，Center 根据已批准哈希为当前工作区发放入口所属目录的资产包。
 
 单个资产限 512 KiB，插件快照总大小限 4 MiB。支持 HTML、JavaScript、CSS、JSON、纯文本、SVG、PNG、JPEG、GIF、WebP、AVIF、ICO 和字体。入口通过相对路径引用本目录的脚本、样式表和图片。脚本使用普通 JavaScript 或预先打包的 classic bundle。样式表用本地 `<link rel="stylesheet">` 引入，CSS 的 `url()` 可指向本地图片或字体。应用用 `fetch("./data.json")` 读取已批准的资产。校验会拒绝外链、CSS `@import` 和内联 `on*` 属性。
 
@@ -68,12 +71,13 @@ actions = ["set-count"]
 
 Web 使用仅授予 `allow-scripts` 的匿名源 iframe。外层文档通过 CSP 阻止子框架导航，并在 Chromium 152 及以上通过 `Connection-Allowlist: ()` 拦截网络连接。Android 使用隔离 WebView，禁用网络访问、Cookie 和本地文件。两端共用运行时、CSP 和 Trusted Types 规则，需要支持 Trusted Types 的浏览器或 WebView。Web 端低于 152 的 Chromium 和缺少 Trusted Types 的客户端会显示更新提示。[浏览器 CSP](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy) [Connection Allowlist](https://developer.chrome.com/blog/connection-allowlist-announcement) [Android WebView 设置](https://developer.android.com/reference/android/webkit/WebSettings)
 
-- `window.yoke.call(action, payload?)` 返回解析为动作 JSON `data` 的 Promise。`[[actions]]` 的 `confirm` 经宿主对话框确认。动作脚本返回 `{ data: … }`，并可从 `widget.data` 读取上一次的状态。
+- `window.yoke.call(action, payload?)` 返回解析为动作 JSON `data` 的 Promise，支持多路并发调用（最多 16 路并发请求，按 `actionId` 追踪）。`[[actions]]` 的 `confirm` 经宿主对话框确认。动作脚本返回 `{ data: … }`，并可从 `widget.data` 读取上一次的状态。
+- `window.yoke.fetch(url, init?)` 经宿主与执行节点代发受控外网 HTTPS 请求（保持浏览器/WebView 零直连外网），返回贴近原生 `Response` 的只读对象（含 `ok`、`status`、`statusText`、`url`、`headers`、`text()`、`json()`、`arrayBuffer()`、`bytes()`、`clone()`）。Node 侧强制校验精确 `allow_origins` 白名单、安全方法（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`）与安全请求头白名单、严格 SSRF/DNS/重定向防护（拦截回环/私网/链路本地/云元数据 IP 与跨白名单重定向）、自动复用节点代理、512 KiB 响应上限与 15 秒超时，且自动剥离响应 `Set-Cookie` 与凭据。`window.fetch` 仍仅允许读取本地打包资产。
 - `window.yoke.onPatch(fn)` 订阅当前状态与后续 `widget_patch`，回调收到 `{ revision, data, actionId? }`，返回的函数取消订阅。
 - `window.yoke.sendChat(text, { send: true })` 经宿主确认后发送到当前工作区。省略 `send` 时，文本追加到草稿并切到 Chat。纯视图工作区会拒绝此调用。
-- `window.yoke.theme` 提供 `mode`、`tokens` 和返回取消订阅函数的 `subscribe(fn)`。主题同步到 `document.documentElement.dataset.theme`、`colorScheme` 和 CSS 变量 `--yoke-background`、`--yoke-surface`、`--yoke-text`、`--yoke-muted`、`--yoke-accent`、`--yoke-border`、`--yoke-danger`。
+- `window.yoke.theme` 提供 `mode`、`tokens` 和返回取消订阅函数的 `subscribe(fn)`。主题同步到 `document.documentElement.dataset.theme`、`colorScheme` 和完整 CSS 变量 `--yoke-background`、`--yoke-surface`、`--yoke-surface2`、`--yoke-text`、`--yoke-secondary`、`--yoke-muted`、`--yoke-border`、`--yoke-accent`、`--yoke-ok`、`--yoke-danger`、`--yoke-warn`。
 
-`window.arteam` 是同一冻结对象的兼容别名。宿主的消息通道保存在运行时的私有闭包中。
+`window.arteam` 是同一冻结对象的兼容别名。宿主的消息通道保存在运行时的私有闭包中。未捕获的脚本异常与 `unhandledrejection` 会上报宿主并渲染可关闭/一键重载的错误提示条，不破坏页面 DOM。
 
 运行 `node --import tsx --test frontend/webview/tests/sandbox-browser.mjs`，可用无头 Edge 和 Firefox 检查绘图、DOM 事件、桥接和出站阻断。其他安装路径可通过 `YOKE_EDGE`、`YOKE_FIREFOX` 指定。
 

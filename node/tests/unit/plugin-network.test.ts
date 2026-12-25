@@ -171,7 +171,11 @@ console.log(JSON.stringify({ text: JSON.stringify({ envProxy: process.env.NODE_U
         requestId: crypto.randomUUID(),
       }),
     );
-    const parsed = JSON.parse(reply.text!);
+    const parsed = JSON.parse(reply.text!) as {
+      envProxy: string;
+      noProxy: string;
+      data: { proxiedUrl: string };
+    };
     expect(parsed.envProxy).toBe("1");
     expect(parsed.noProxy).toContain("127.0.0.1");
     expect(parsed.noProxy).toContain("localhost");
@@ -403,7 +407,7 @@ console.log(JSON.stringify({ text: JSON.stringify({ envProxy: process.env.NODE_U
       entry: "widgets/market/index.html",
       allow_origins: ["https://api.example.test"],
     };
-    const publicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+    const publicLookup = () => Promise.resolve([{ address: "93.184.216.34", family: 4 }]);
     const proxyUrl = `http://user:proxy-secret-xyz@127.0.0.1:${proxyPort}`;
 
     // 1. Disallowed origin / scheme / header
@@ -442,7 +446,8 @@ console.log(JSON.stringify({ text: JSON.stringify({ envProxy: process.env.NODE_U
           { url: "https://api.example.test/quote" },
           {
             proxy: proxyUrl,
-            lookup: async () => [{ address: privateIp, family: privateIp.includes(":") ? 6 : 4 }],
+            lookup: () =>
+              Promise.resolve([{ address: privateIp, family: privateIp.includes(":") ? 6 : 4 }]),
           },
         ),
       ).rejects.toThrow("Blocked private or reserved network address");

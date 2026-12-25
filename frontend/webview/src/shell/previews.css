@@ -604,10 +604,6 @@
 }
 
 @media (max-width: 768px) {
-  .yoke-root .content-stage {
-    max-width: 65%;
-  }
-
   .yoke-root .content-stage .fp-download > span {
     position: absolute;
     clip-path: inset(50%);
