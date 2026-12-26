@@ -50,6 +50,22 @@ const MIME: Record<string, string> = {
   ".bmp": "image/bmp",
 };
 
+function isPdfBytes(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.length, 1024) - 5;
+  for (let i = 0; i <= limit; i++) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const GZIP_EXTS = new Set([".js", ".css", ".html", ".json", ".svg", ".webmanifest"]);
 const gzip = promisify(zlib.gzip);
 
@@ -201,12 +217,22 @@ export class HttpHandler {
             .then((response) => {
               if (!("bytes" in response) || !response.bytes)
                 return json(res, response.status, response.body);
-              const type = MIME[path.win32.extname(response.name).toLowerCase()];
-              res.setHeader(
-                "Content-Type",
-                type?.startsWith("image/") ? type : "application/octet-stream",
-              );
-              res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+              const ext = path.win32.extname(response.name).toLowerCase();
+              if (ext === ".pdf" && isPdfBytes(response.bytes)) {
+                const name = encodeURIComponent(
+                  path.win32.basename(response.name) || "document.pdf",
+                );
+                res.setHeader("Content-Type", "application/pdf");
+                res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${name}`);
+                res.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+              } else {
+                const type = MIME[ext];
+                res.setHeader(
+                  "Content-Type",
+                  type?.startsWith("image/") ? type : "application/octet-stream",
+                );
+                res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+              }
               res.setHeader("X-Content-Type-Options", "nosniff");
               res.end(response.bytes);
             })
@@ -279,10 +305,23 @@ export class HttpHandler {
               res.setHeader("Cache-Control", "no-store");
               if (!pathname.endsWith("/raw")) return json(res, 200, body);
               const ext = path.win32.extname(input).toLowerCase();
-              res.setHeader("Content-Type", MIME[ext] ?? "application/octet-stream");
-              res.setHeader("Content-Security-Policy", "sandbox");
+              const rawBytes = Buffer.from(body.raw ?? "", "base64");
+              if (ext === ".pdf" && isPdfBytes(rawBytes)) {
+                const name = encodeURIComponent(path.win32.basename(input) || "document.pdf");
+                res.setHeader("Content-Type", "application/pdf");
+                res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${name}`);
+                res.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+              } else {
+                res.setHeader(
+                  "Content-Type",
+                  ext === ".pdf"
+                    ? "application/octet-stream"
+                    : (MIME[ext] ?? "application/octet-stream"),
+                );
+                res.setHeader("Content-Security-Policy", "sandbox");
+              }
               res.setHeader("X-Content-Type-Options", "nosniff");
-              res.end(Buffer.from(body.raw ?? "", "base64"));
+              res.end(rawBytes);
             })
             .catch((e: unknown) => {
               if (e instanceof DeviceUnavailable) return json(res, e.status, { error: e.message });
@@ -642,19 +681,41 @@ export class HttpHandler {
   // Headers go out only once the file is open, so an unreadable file is
   // still an error response; a cancelled download closes the file.
   private sendRaw(abs: string, res: http.ServerResponse, fail: (e: unknown) => void): void {
-    fs.promises.stat(abs).then((stat) => {
+    fs.promises.stat(abs).then(async (stat) => {
       if (!stat.isFile()) return fail(new NotRegularFile());
       if (stat.size >= RAW_LIMIT) return json(res, 413, { error: RAW_TOO_LARGE });
+      const ext = path.extname(abs).toLowerCase();
+      const validPdf =
+        ext === ".pdf" &&
+        (await fs.promises
+          .open(abs, "r")
+          .then(async (fh) => {
+            try {
+              const head = Buffer.alloc(Math.min(stat.size, 1024));
+              const { bytesRead } = await fh.read(head, 0, head.length, 0);
+              return isPdfBytes(head.subarray(0, bytesRead));
+            } finally {
+              await fh.close();
+            }
+          })
+          .catch(() => false));
       const stream = fs.createReadStream(abs, { end: Math.max(0, stat.size - 1) });
       stream.once("error", (e) => {
         if (!res.headersSent) fail(e);
       });
       stream.once("open", () => {
-        const ext = path.extname(abs).toLowerCase();
-        res.setHeader("Content-Type", MIME[ext] ?? "application/octet-stream");
-        // A previewed .html/.svg must not run script on the app's origin; a
-        // sandboxed PDF would not render at all.
-        if (ext !== ".pdf") res.setHeader("Content-Security-Policy", "sandbox");
+        if (validPdf) {
+          res.setHeader("Content-Type", "application/pdf");
+          res.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+        } else {
+          res.setHeader(
+            "Content-Type",
+            ext === ".pdf" ? "application/octet-stream" : (MIME[ext] ?? "application/octet-stream"),
+          );
+          // A previewed .html/.svg must not run script on the app's origin; a
+          // sandboxed PDF would not render at all.
+          res.setHeader("Content-Security-Policy", "sandbox");
+        }
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Cache-Control", "no-store");
         const name = encodeURIComponent(path.basename(abs));

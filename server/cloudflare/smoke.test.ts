@@ -410,8 +410,19 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   assert.equal(raw.headers.get("x-content-type-options"), "nosniff");
   assert.equal(await raw.text(), "File on node");
   const book = join(root, "book.pdf");
-  await writeFile(book, "");
+  await writeFile(book, "%PDF-1.4\n%%EOF\n");
   const rawBook = origin + "/api/file/raw?ws=" + workspaceId + "&path=book.pdf";
+  const pdfRes = await fetch(rawBook, { headers });
+  assert.equal(pdfRes.status, 200);
+  assert.equal(pdfRes.headers.get("content-type"), "application/pdf");
+  assert.match(pdfRes.headers.get("content-disposition") ?? "", /^inline;/);
+  assert.equal(pdfRes.headers.get("content-security-policy"), "frame-ancestors 'self'");
+  await writeFile(book, "<html><script>alert(1)</script></html>");
+  const fakePdfRes = await fetch(rawBook, { headers });
+  assert.equal(fakePdfRes.status, 200);
+  assert.equal(fakePdfRes.headers.get("content-type"), "application/octet-stream");
+  assert.match(fakePdfRes.headers.get("content-security-policy") ?? "", /sandbox/);
+  await writeFile(book, "");
   for (const size of [10, 24, 51]) {
     await truncate(book, size * 1024 * 1024);
     assert.equal((await fetch(rawBook, { headers })).status, 413);

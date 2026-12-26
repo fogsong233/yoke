@@ -585,6 +585,7 @@ function FileBrowser({
         {"error" in load && <div className="file-note file-error">{load.error}</div>}
         {view?.kind === "dir" && <DirView view={view} open={open} />}
         {view?.kind === "text" &&
+          !(/\.pdf$/i.test(path) && view.content.slice(0, 1024).includes("%PDF-")) &&
           (isMarkdown && !source ? (
             <div className="file-markdown message-content">
               <FileOpenContext.Provider value={pinned ? null : openRef}>
@@ -600,18 +601,31 @@ function FileBrowser({
               exactSelection={shared}
             />
           ))}
-        {view?.kind === "text" && view.truncated && (
-          <div className="file-note">
-            Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
-          </div>
-        )}
+        {view?.kind === "text" &&
+          !(/\.pdf$/i.test(path) && view.content.slice(0, 1024).includes("%PDF-")) &&
+          view.truncated && (
+            <div className="file-note">
+              Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
+            </div>
+          )}
         {view?.kind === "image" &&
           (view.size < RAW_LIMIT ? (
             <ImagePreview key={raw} src={raw} path={path} />
           ) : (
             <div className="file-note">Image · {formatSize(view.size)} · Download to view</div>
           ))}
-        {view?.kind === "binary" && (
+        {view &&
+          /\.pdf$/i.test(path) &&
+          (view.kind === "binary" ||
+            (view.kind === "text" && view.content.slice(0, 1024).includes("%PDF-"))) &&
+          (view.size < RAW_LIMIT ? (
+            <div className="file-pdf">
+              <iframe className="file-pdf-frame" src={raw} title={name} />
+            </div>
+          ) : (
+            <div className="file-note">PDF · {formatSize(view.size)} · Download to view</div>
+          ))}
+        {view?.kind === "binary" && !/\.pdf$/i.test(path) && (
           <div className="file-note">Binary file · {formatSize(view.size)}</div>
         )}
       </div>

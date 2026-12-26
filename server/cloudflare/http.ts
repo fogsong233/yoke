@@ -56,12 +56,41 @@ const contentTypes: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 
+function isPdfBytes(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.length, 1024) - 5;
+  for (let i = 0; i <= limit; i++) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function binary(bytes: Uint8Array, name: string) {
+  const ext = path.win32.extname(name).toLowerCase();
+  if (ext === ".pdf" && isPdfBytes(bytes)) {
+    const fileName = encodeURIComponent(path.win32.basename(name) || "document.pdf");
+    return new Response(bytes, {
+      headers: {
+        ...noCache,
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename*=UTF-8''${fileName}`,
+        // A sandboxed PDF cannot render in Chromium/Firefox; magic-byte check + nosniff
+        // prevents HTML masquerading as PDF while frame-ancestors blocks clickjacking.
+        "Content-Security-Policy": "frame-ancestors 'self'",
+      },
+    });
+  }
   return new Response(bytes, {
     headers: {
       ...noCache,
-      "Content-Type":
-        contentTypes[path.win32.extname(name).toLowerCase()] ?? "application/octet-stream",
+      "Content-Type": contentTypes[ext] ?? "application/octet-stream",
       "Content-Security-Policy": "default-src 'none'; sandbox",
     },
   });

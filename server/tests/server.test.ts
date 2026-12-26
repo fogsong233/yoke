@@ -280,6 +280,24 @@ describe("file preview", () => {
       headers: { Cookie: cookie },
     });
     expect(page.headers["content-security-policy"]).toBe("sandbox");
+
+    // Valid %PDF- renders inline without CSP sandbox; HTML disguised as .pdf stays sandboxed.
+    fs.writeFileSync(path.join(base, "notes", "deep", "doc.pdf"), "%PDF-1.4\n%%EOF\n");
+    fs.writeFileSync(
+      path.join(base, "notes", "deep", "fake.pdf"),
+      "<html><script>alert(1)</script>",
+    );
+    const pdf = await request("/api/file/raw?ws=ws-h&path=notes/deep/doc.pdf", {
+      headers: { Cookie: cookie },
+    });
+    expect(pdf.headers["content-type"]).toBe("application/pdf");
+    expect(pdf.headers["content-security-policy"]).toBe("frame-ancestors 'self'");
+    expect(pdf.headers["content-disposition"]).toContain("inline");
+    const fakePdf = await request("/api/file/raw?ws=ws-h&path=notes/deep/fake.pdf", {
+      headers: { Cookie: cookie },
+    });
+    expect(fakePdf.headers["content-type"]).toBe("application/octet-stream");
+    expect(fakePdf.headers["content-security-policy"]).toBe("sandbox");
   });
 
   it("reports a missing file, and needs a login", async () => {

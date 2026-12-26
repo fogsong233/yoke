@@ -297,3 +297,43 @@ it("shows ten command lines in a drawer and opens the complete result with its e
   fireEvent.click(stage.getByRole("button", { name: "Close stage" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Content Stage" })).toBeNull());
 });
+
+it("renders inline PDFs with a new-tab action in the Content Stage file preview", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string) => {
+      const { pathname, searchParams: query } = new URL(String(url), "http://localhost/");
+      const file = query.get("path") ?? "";
+      const body =
+        pathname === "/api/diff"
+          ? { files: [] }
+          : file === "." || file === "/repo"
+            ? {
+                kind: "dir",
+                path: "/repo",
+                entries: [{ name: "report.pdf", dir: false, size: 8192 }],
+                truncated: false,
+              }
+            : {
+                kind: "binary",
+                path: "/repo/report.pdf",
+                size: 8192,
+              };
+      return Promise.resolve(Response.json(body));
+    }),
+  );
+  boot();
+  fireEvent.click(rail().getByRole("button", { name: "Files" }));
+  fireEvent.click(await explorer().findByRole("button", { name: "report.pdf" }));
+  const stageEl = screen.getByRole("region", { name: "Content Stage" });
+  const stage = within(stageEl);
+  await waitFor(() => {
+    const frame = stageEl.querySelector("iframe.file-pdf-frame");
+    expect(frame).not.toBeNull();
+    expect(frame!.getAttribute("title")).toBe("report.pdf");
+    expect(frame!.getAttribute("src")).toBe("api/file/raw?ws=lead&path=%2Frepo%2Freport.pdf");
+  });
+  const openTab = stage.getByRole("link", { name: "Open PDF in new tab" });
+  expect(openTab.getAttribute("href")).toBe("api/file/raw?ws=lead&path=%2Frepo%2Freport.pdf");
+  expect(openTab.getAttribute("target")).toBe("_blank");
+});

@@ -264,9 +264,18 @@ describe("FilesPanel", () => {
     document.getSelection()!.removeAllRanges();
   });
 
-  it("shows images, names binaries, and reports errors", async () => {
+  it("shows images, inline PDFs, names binaries, and reports errors", async () => {
     views = {
       "p.png": { kind: "image", path: "/w/p.png", size: 10 },
+      "doc.pdf": { kind: "binary", path: "/w/doc.pdf", size: 4200 },
+      "ascii.pdf": {
+        kind: "text",
+        path: "/w/ascii.pdf",
+        size: 64,
+        content: "%PDF-1.4\n%%EOF\n",
+        truncated: false,
+      },
+      "huge.pdf": { kind: "binary", path: "/w/huge.pdf", size: 12 * 1024 * 1024 },
       "b.bin": { kind: "binary", path: "/w/b.bin", size: 3000 },
     };
     const img = open("p.png");
@@ -275,6 +284,24 @@ describe("FilesPanel", () => {
       "api/file/raw?ws=w1&path=%2Fw%2Fp.png",
     );
     img.unmount();
+    const pdf = open("doc.pdf");
+    await waitFor(() =>
+      expect(pdf.container.querySelector("iframe.file-pdf-frame")).not.toBeNull(),
+    );
+    expect(pdf.container.querySelector("iframe.file-pdf-frame")!.getAttribute("src")).toBe(
+      "api/file/raw?ws=w1&path=%2Fw%2Fdoc.pdf",
+    );
+    pdf.unmount();
+    const asciiPdf = open("ascii.pdf");
+    await waitFor(() =>
+      expect(asciiPdf.container.querySelector("iframe.file-pdf-frame")).not.toBeNull(),
+    );
+    asciiPdf.unmount();
+    const hugePdf = open("huge.pdf");
+    await waitFor(() =>
+      expect(hugePdf.container.textContent).toContain("PDF · 12.0 MB · Download to view"),
+    );
+    hugePdf.unmount();
     const bin = open("b.bin");
     await waitFor(() => expect(bin.container.textContent).toContain("Binary file · 2.9 KB"));
     bin.unmount();

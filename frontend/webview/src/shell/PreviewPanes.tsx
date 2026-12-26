@@ -177,6 +177,12 @@ export function FileExplorer({
           : parent),
   );
   const dir = view?.kind === "dir";
+  const isPdf =
+    !!view &&
+    /\.pdf$/i.test(path) &&
+    (view.kind === "binary" ||
+      (view.kind === "text" && view.content.slice(0, 1024).includes("%PDF-")));
+  const rawPdfUrl = isPdf && view.size < RAW_LIMIT ? fileUrl(query, path, true) : undefined;
   const canGoUp = path !== parent && (!shared || path !== ".");
   const treePath = relativeTo(base, path) !== undefined ? path : base;
   const changes = useResource<Changes>(
@@ -223,6 +229,18 @@ export function FileExplorer({
         onOpen={open}
       />
       {controls}
+      {rawPdfUrl && (
+        <a
+          className="yoke-dock-icon"
+          href={rawPdfUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open PDF in new tab"
+          title="Open PDF in new tab"
+        >
+          <ShellIcon name="external" size={14} />
+        </a>
+      )}
       <DockIcon
         icon="copy"
         label="Copy path"
@@ -266,7 +284,7 @@ export function FileExplorer({
       )}
       {!dir && (
         <div className="yoke-file-preview">
-          {view?.kind === "text" ? (
+          {view?.kind === "text" && !isPdf ? (
             <TextPreview
               key={`${path}:${sequence ?? ""}:${target.line ?? ""}:${target.endLine ?? ""}`}
               view={view}
@@ -296,7 +314,13 @@ export function FileExplorer({
                 ) : (
                   <p className="file-note">Image · {formatSize(view.size)} · Download to view</p>
                 ))}
-              {view?.kind === "binary" && (
+              {isPdf &&
+                (rawPdfUrl ? (
+                  <PdfFile key={path} src={rawPdfUrl} title={nameOf(path)} />
+                ) : (
+                  <p className="file-note">PDF · {formatSize(view.size)} · Download to view</p>
+                ))}
+              {view?.kind === "binary" && !isPdf && (
                 <p className="file-note">Binary file · {formatSize(view.size)}</p>
               )}
             </>
@@ -474,6 +498,14 @@ function ImageFile({ src, path }: { src: string; path: string }) {
   ) : (
     <div className="file-image">
       <img src={src} alt={path} onError={() => setFailed(true)} />
+    </div>
+  );
+}
+
+function PdfFile({ src, title }: { src: string; title: string }) {
+  return (
+    <div className="file-pdf">
+      <iframe className="file-pdf-frame" src={src} title={title} />
     </div>
   );
 }
