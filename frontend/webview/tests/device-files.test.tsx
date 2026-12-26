@@ -112,7 +112,9 @@ describe("FilesPanel over a device share", () => {
     );
     expect(paths()).toEqual([".", "docs"]);
     fireEvent.click(container.querySelector(".dir-entry")!);
-    await waitFor(() => expect(container.textContent).toContain("Binary file · 24.0 MB"));
+    await waitFor(() =>
+      expect(container.textContent).toContain("PDF · 24.0 MB · Download to view"),
+    );
     expect(paths()).toEqual([".", "docs", "docs/book.pdf"]);
     expect(calls.every((c) => !c.url.includes("ws="))).toBe(true);
   });
@@ -164,7 +166,9 @@ describe("FilesPanel over a device share", () => {
       expect(container.querySelector(".dir-entry-name")?.textContent).toBe("book.pdf"),
     );
     fireEvent.click(container.querySelector(".dir-entry")!);
-    await waitFor(() => expect(container.textContent).toContain("Binary file · 24.0 MB"));
+    await waitFor(() =>
+      expect(container.textContent).toContain("PDF · 24.0 MB · Download to view"),
+    );
     fireEvent.click(await findByRole("button", { name: "Download" }));
     expect((await findByRole("alert")).textContent).toContain("read-only share");
     const post = calls.find((c) => c.url.startsWith("api/transfer"));
