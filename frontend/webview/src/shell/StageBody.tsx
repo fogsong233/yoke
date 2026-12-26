@@ -121,6 +121,7 @@ export function StageBody({
           onRevealChat={revealChat}
           onCloseBoard={onClose}
           onRenameProject={(project) => onOperation({ kind: "rename-project", id: project.id })}
+          onBindFolder={(project) => onOperation({ kind: "bind-folder", id: project.id })}
         />
       );
     case "tasks":

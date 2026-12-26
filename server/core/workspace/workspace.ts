@@ -2052,6 +2052,66 @@ export class Workspace {
     return true;
   }
 
+  checkBindFolder(cwd: string): void {
+    if (!this.task) throw new Error("Workspace already has a directory");
+    if (!cwd.trim()) throw new Error("Directory path is required");
+    if (!this.isQuiet) throw new Error("Wait until this session is idle before binding a folder");
+    const host = this.hostRegistry.get(this.hostId);
+    if (!host?.connected) throw new Error(`Device unavailable: ${this.hostId}`);
+  }
+
+  // Graduates a folderless task workspace into a directory-backed workspace
+  // in-place, preserving its id, agents and chat history while starting fresh
+  // non-task sessions rooted at `cwd`.
+  bindFolder(cwd: string, projectName?: string): void {
+    const trimmed = cwd.trim();
+    this.checkBindFolder(trimmed);
+    const host = this.hostRegistry.get(this.hostId)!;
+    const hostModels = this.hostModels();
+    for (const [agentId, entry] of this.agents) {
+      const oldCfg = entry.session.getState().config;
+      const backend = oldCfg.backend ?? backendForModel(entry.info.model, hostModels);
+      const providerEnv =
+        host.type === "local"
+          ? this.cb?.sessionEnv?.(entry.info.model, entry.info.account)
+          : undefined;
+      const nextConfig: SessionConfig = {
+        cwd: trimmed,
+        model: entry.info.model,
+        backend,
+        ...(oldCfg.effort && { effort: oldCfg.effort }),
+        ...(oldCfg.fast && { fast: oldCfg.fast }),
+        ...(oldCfg.goal && { goal: oldCfg.goal }),
+        ...(backend === "claude" && { permissionMode: "bypassPermissions" }),
+        ...(providerEnv && { providerEnv }),
+      };
+      this.releaseSession(agentId, entry);
+      const session = host.createSession(agentId, nextConfig, entry.info.account, this.id);
+      entry.session = session;
+      entry.handler = this.attachSession(agentId, session);
+      entry.currentMsg = null;
+      entry.lastContext = null;
+      entry.turnContext = undefined;
+      entry.runState = undefined;
+      entry.activity = null;
+      entry.lastPrompt = undefined;
+      entry.lastImageUrls = undefined;
+      entry.pausedUntil = undefined;
+      entry.retryPending = undefined;
+      this.cb?.onAgentUpdated?.(this.id, this.agentInfo(entry), true);
+    }
+    delete this.task;
+    this.cwd = trimmed;
+    this.project = projectName || trimmed.split(/[\\/]/).filter(Boolean).at(-1) || trimmed;
+    this.git = null;
+    this.pr = null;
+    if (this.messagesLoaded) {
+      this.pushSystemMessage(
+        `Bound workspace folder \`${trimmed}\`. Previous chat history, board and notes are preserved; the agent will start a fresh session in this directory.`,
+      );
+    }
+  }
+
   private agentState(a: AgentEntry): RunState {
     return a.runState ?? a.session.runState ?? (a.session.isRunning ? "working" : "idle");
   }

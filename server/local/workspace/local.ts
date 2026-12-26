@@ -247,10 +247,24 @@ export abstract class LocalWorkspaces {
         this.projectAction(ws, () => this.projects.createTask(msg));
         return;
       case "promote_task":
+        if (typeof msg.path === "string" && msg.path.trim()) {
+          return this.route(ws, () =>
+            this.promoteTaskWithFolder(
+              ws,
+              msg.workspaceId as string,
+              msg.name as string,
+              msg.path as string,
+            ),
+          );
+        }
         this.projectAction(ws, () =>
           this.projects.promoteTask(msg.workspaceId as string, msg.name as string),
         );
         return;
+      case "bind_project_folder":
+        return this.route(ws, () =>
+          this.bindProjectFolder(ws, msg.projectId as string, msg.path as string),
+        );
       case "create_workspace":
         return this.route(ws, () =>
           this.createWorkspace(
@@ -1120,6 +1134,57 @@ export abstract class LocalWorkspaces {
         hostId,
       ),
     );
+  }
+
+  private async resolveProjectRoot(hostId: string, pathInput: string): Promise<string | null> {
+    const resolvedHostId = this.target(hostId).id;
+    const remote = this.remote(resolvedHostId);
+    return remote
+      ? (
+          await remote.request<{ cwd: string }>("resolve", {
+            cwd: pathInput,
+            createIfMissing: true,
+          })
+        ).cwd
+      : resolveWorkspacePath(pathInput ?? "", { createIfMissing: true });
+  }
+
+  private async bindProjectFolder(ws: Reply, projectId: string, pathInput: string): Promise<void> {
+    const trimmed = (pathInput ?? "").trim();
+    if (!trimmed) {
+      ws({ type: "error", message: "Directory path is required" });
+      return;
+    }
+    const { hostId } = this.projects.checkBindFolder(projectId);
+    const root = await this.resolveProjectRoot(hostId, trimmed);
+    if (!root) {
+      ws({ type: "error", message: `Not a directory: ${pathInput}` });
+      return;
+    }
+    this.projectAction(ws, () => {
+      this.projects.bindFolder(projectId, root);
+      if (this.branchTimer && !this.remote(hostId)) void this.git.scan();
+    });
+  }
+
+  private async promoteTaskWithFolder(
+    ws: Reply,
+    workspaceId: string,
+    name: string,
+    pathInput: string,
+  ): Promise<void> {
+    const trimmed = (pathInput ?? "").trim();
+    const { workspace } = this.projects.checkPromoteTask(workspaceId, name);
+    const hostId = workspace.hostId;
+    const root = await this.resolveProjectRoot(hostId, trimmed);
+    if (!root) {
+      ws({ type: "error", message: `Not a directory: ${pathInput}` });
+      return;
+    }
+    this.projectAction(ws, () => {
+      this.projects.promoteTask(workspaceId, name, root);
+      if (this.branchTimer && !this.remote(hostId)) void this.git.scan();
+    });
   }
 
   private projectAction(ws: Reply, action: () => unknown): void {

@@ -100,6 +100,25 @@ describe("temporary conversations", () => {
     expect(sock.frames()).toContainEqual({ type: "promote_task", workspaceId: "t1", name: "t1" });
   });
 
+  it("includes an optional workspace folder when provided during upgrade", () => {
+    const t = task("chord");
+    const { sock } = boot([t], [], "chord");
+    fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
+    const dialog = within(
+      document.querySelector('[aria-label="Upgrade to project"]') as HTMLElement,
+    );
+    fireEvent.change(dialog.getByLabelText("Workspace folder (optional)"), {
+      target: { value: "  D:\\projects\\chord  " },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Upgrade" }));
+    expect(sock.frames()).toContainEqual({
+      type: "promote_task",
+      workspaceId: "chord",
+      name: "chord",
+      path: "D:\\projects\\chord",
+    });
+  });
+
   it("keeps the conversation name when the project name is cleared", () => {
     const { sock } = boot([task("Study")], [], "Study");
     fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
@@ -206,5 +225,34 @@ describe("task projects", () => {
     } finally {
       history.replaceState(null, "", original);
     }
+  });
+
+  it("binds a folder to an existing folderless task project from the header and Files panel", () => {
+    const lead = task("chord", {
+      hostId: "local",
+      projectLink: { projectId: "tp1", role: "lead" },
+    });
+    const { sock } = boot(
+      [lead],
+      [taskProject({ id: "tp1", name: "chord", hostId: "local" })],
+      lead.id,
+    );
+
+    // 1. Explorer Files panel shows Bind folder CTA for a folderless task project
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
+    const explorer = within(screen.getByRole("complementary", { name: "Explorer" }));
+    expect(explorer.getByText("No workspace folder")).toBeTruthy();
+    fireEvent.click(explorer.getByRole("button", { name: "Bind folder" }));
+
+    const dialog = within(screen.getByRole("dialog", { name: "Bind folder · chord" }));
+    fireEvent.change(dialog.getByLabelText("Folder path"), {
+      target: { value: "D:\\projects\\chord" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Bind folder" }));
+    expect(sock.frames()).toContainEqual({
+      type: "bind_project_folder",
+      projectId: "tp1",
+      path: "D:\\projects\\chord",
+    });
   });
 });

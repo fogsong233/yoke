@@ -1,12 +1,16 @@
 import { useEffect, useId, useRef, useState, type RefObject, type ReactNode } from "react";
 import type { ShellProps } from "./types";
 import { useTransient } from "../core/navigation";
-import type { Project, Workspace } from "../state/useServer";
+import type { HostInfo, Project, Workspace } from "../state/useServer";
+import { deviceLabel } from "../core/device-label";
 import { CreateWorkspaceDialog, useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
 import { TaskDialog } from "../workspace/TaskDialog";
 import { ShellIcon } from "./icons";
 
-export type WorkspaceOperation = { kind: "rename-project" | "delete-workspace"; id: string };
+export type WorkspaceOperation = {
+  kind: "rename-project" | "bind-folder" | "delete-workspace";
+  id: string;
+};
 
 function StartActions({ controllers: { tree }, server }: ShellProps) {
   return (
@@ -185,6 +189,167 @@ function RenameProject({
   );
 }
 
+function BindProjectFolder({
+  project,
+  hosts,
+  connected,
+  onListDirs,
+  dirSuggestions,
+  onBind,
+  onClose,
+}: {
+  project: Project;
+  hosts: HostInfo[];
+  connected: boolean;
+  onListDirs: (prefix: string, hostId?: string) => void;
+  dirSuggestions: { hostId?: string; prefix: string; dirs: string[] };
+  onBind: (path: string) => void;
+  onClose: () => void;
+}) {
+  const hostId = project.hostId ?? "local";
+  const host = hosts.find((h) => h.id === hostId);
+  const hostLabel = host ? deviceLabel(host, hosts) : hostId;
+  const online = connected && (!host || host.connected);
+  const [dirPath, setDirPath] = useState("~/");
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestIdx, setSuggestIdx] = useState(0);
+  const focus = useRef<HTMLInputElement>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(debounceRef.current);
+      clearTimeout(blurTimerRef.current);
+    };
+  }, []);
+
+  const requestDirs = (value: string) => {
+    clearTimeout(debounceRef.current);
+    if (!online) return;
+    debounceRef.current = setTimeout(
+      () =>
+        hosts.length === 1 && hosts[0].type === "local"
+          ? onListDirs(value)
+          : onListDirs(value, hostId),
+      120,
+    );
+  };
+
+  const suggestions =
+    (!dirSuggestions.hostId || dirSuggestions.hostId === hostId) &&
+    dirSuggestions.prefix === dirPath
+      ? dirSuggestions.dirs
+      : [];
+
+  const handlePathChange = (value: string) => {
+    setDirPath(value);
+    setSuggestOpen(true);
+    setSuggestIdx(0);
+    requestDirs(value);
+  };
+
+  const pickSuggestion = (dir: string) => {
+    setDirPath(dir);
+    setSuggestIdx(0);
+    requestDirs(dir);
+  };
+
+  const handlePathKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    if (!suggestOpen || suggestions.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSuggestIdx((i) => (i + 1) % suggestions.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSuggestIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+    } else if (e.key === "Tab" || e.key === "Enter") {
+      e.preventDefault();
+      pickSuggestion(suggestions[suggestIdx]);
+    } else if (e.key === "Escape") {
+      setSuggestOpen(false);
+    }
+  };
+
+  const trimmed = dirPath.trim();
+  const valid = online && trimmed.length > 0;
+
+  return (
+    <Dialog
+      transient
+      title={`Bind folder · ${project.name}`}
+      focus={focus}
+      onClose={() => (suggestOpen && suggestions.length > 0 ? setSuggestOpen(false) : onClose())}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (valid) {
+            onBind(trimmed);
+            onClose();
+          }
+        }}
+      >
+        <p className="dialog-body">
+          Binds a folder on {hostLabel} to “{project.name}”. Your chat history, board, and notes
+          stay intact; the agent starts a fresh session in this directory with Files, Git changes,
+          and plugins enabled.
+        </p>
+        <label className="dialog-field path-field">
+          <span>Folder path</span>
+          <input
+            ref={focus}
+            value={dirPath}
+            onChange={(e) => handlePathChange(e.target.value)}
+            onKeyDown={handlePathKeyDown}
+            onFocus={() => {
+              clearTimeout(blurTimerRef.current);
+              setSuggestOpen(true);
+              requestDirs(dirPath);
+            }}
+            onBlur={() => {
+              blurTimerRef.current = setTimeout(() => setSuggestOpen(false), 150);
+            }}
+            placeholder="~/projects/..."
+            autoComplete="off"
+            spellCheck={false}
+          />
+          {suggestOpen && suggestions.length > 0 && (
+            <div className="dir-suggest">
+              {suggestions.map((dir, i) => (
+                <div
+                  key={dir}
+                  className={`dir-suggest-item ${i === suggestIdx ? "active" : ""}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    pickSuggestion(dir);
+                  }}
+                >
+                  {dir}
+                </div>
+              ))}
+            </div>
+          )}
+        </label>
+        {!online && (
+          <p className="dialog-body" role="status">
+            {connected ? "Device offline" : "Disconnected"}
+          </p>
+        )}
+        <div className="dialog-actions">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn-primary" disabled={!valid}>
+            Bind folder
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function WorkspaceDialogs({
   operation,
   onCloseOperation,
@@ -249,6 +414,10 @@ export function WorkspaceDialogs({
     operation?.kind === "rename-project"
       ? tree.projects.find((p) => p.id === operation.id)
       : undefined;
+  const bindProject =
+    operation?.kind === "bind-folder"
+      ? tree.projects.find((p) => p.id === operation.id && p.taskProject && p.archivedAt == null)
+      : undefined;
   const targetWorkspace =
     operation?.kind === "delete-workspace"
       ? tree.workspaces.find((w) => w.id === operation.id)
@@ -284,6 +453,19 @@ export function WorkspaceDialogs({
         project={targetProject}
         connected={connected}
         onRename={(name) => tree.renameProject(targetProject.id, name)}
+        onClose={onCloseOperation}
+      />
+    );
+  if (bindProject)
+    return (
+      <BindProjectFolder
+        key={bindProject.id}
+        project={bindProject}
+        hosts={tree.hosts}
+        connected={connected}
+        onListDirs={tree.listDirs}
+        dirSuggestions={tree.dirSuggestions}
+        onBind={(path) => tree.bindProjectFolder(bindProject.id, path)}
         onClose={onCloseOperation}
       />
     );

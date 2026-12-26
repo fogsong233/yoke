@@ -19,6 +19,7 @@ const action = z.object({
   type: z.enum([
     "create_task",
     "promote_task",
+    "bind_project_folder",
     "create_workspace",
     "create_project",
     "delete_project",
@@ -67,8 +68,11 @@ export class Projects {
       override create(...args: Parameters<ProjectManager["create"]>) {
         return store.state.storage.transactionSync(() => super.create(...args));
       }
-      override promoteTask(id: string, name: string) {
-        return store.state.storage.transactionSync(() => super.promoteTask(id, name));
+      override promoteTask(id: string, name: string, root?: string) {
+        return store.state.storage.transactionSync(() => super.promoteTask(id, name, root));
+      }
+      override bindFolder(id: string, root: string) {
+        return store.state.storage.transactionSync(() => super.bindFolder(id, root));
       }
       override delete(id: string) {
         store.state.storage.transactionSync(() => super.delete(id));
@@ -258,9 +262,16 @@ export class Projects {
       case "create_task":
         this.manager.createTask(m);
         break;
-      case "promote_task":
-        this.manager.promoteTask(id.parse(m.workspaceId), id.parse(m.name));
+      case "promote_task": {
+        const wsId = id.parse(m.workspaceId);
+        const name = id.parse(m.name);
+        const folder = m.path?.trim();
+        if (folder) return this.promoteWithFolder(wsId, name, folder, live);
+        this.manager.promoteTask(wsId, name);
         break;
+      }
+      case "bind_project_folder":
+        return this.bindFolder(id.parse(m.projectId), id.parse(m.path), live);
       case "create_workspace":
       case "create_project":
         return this.resolve(m, live);
@@ -327,6 +338,35 @@ export class Projects {
       const project = this.manager.ensureFor(cwd, m.projectName, host.id, root || cwd);
       this.create(name, cwd, { projectId: project.id, role: "worker", unreported: true }, host.id);
     }
+    return true;
+  }
+  private async bindFolder(projectId: string, pathInput: string, live: () => boolean) {
+    const trimmed = pathInput.trim();
+    if (!trimmed) throw Error("Directory path is required");
+    const { hostId } = this.manager.checkBindFolder(projectId);
+    const host = this.target(hostId);
+    const { cwd } = await host.request<{ cwd: string; root: string }>("resolve", {
+      cwd: trimmed,
+      createIfMissing: true,
+    });
+    if (!cwd || !host.connected || !live()) throw Error("Device or browser disconnected");
+    this.manager.bindFolder(projectId, cwd);
+    return true;
+  }
+  private async promoteWithFolder(
+    workspaceId: string,
+    name: string,
+    pathInput: string,
+    live: () => boolean,
+  ) {
+    const { workspace } = this.manager.checkPromoteTask(workspaceId, name);
+    const host = this.target(workspace.hostId);
+    const { cwd } = await host.request<{ cwd: string; root: string }>("resolve", {
+      cwd: pathInput,
+      createIfMissing: true,
+    });
+    if (!cwd || !host.connected || !live()) throw Error("Device or browser disconnected");
+    this.manager.promoteTask(workspaceId, name, cwd);
     return true;
   }
 }

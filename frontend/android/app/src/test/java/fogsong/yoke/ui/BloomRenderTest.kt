@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import fogsong.yoke.data.auth.AppearancePrefs
 import fogsong.yoke.data.auth.BloomTone
@@ -1377,6 +1378,64 @@ class BloomRenderTest {
                 sent.add(it)
                 responses[sent.lastIndex].await()
             })
+        }
+    }
+
+    @Test fun drawerFilesOffersBindFolderForTaskProject() {
+        val project = ProjectInfo(
+            id = "proj-chord",
+            name = "chord",
+            root = "",
+            hostId = "desktop",
+            leadWorkspaceId = "ws-chord",
+            createdAt = 1L,
+            taskProject = true,
+        )
+        val lead = WorkspaceInfo(
+            id = "ws-chord",
+            name = "chord",
+            project = "",
+            hostId = "desktop",
+            cwd = "",
+            task = true,
+            projectLink = ProjectLink("proj-chord", "lead"),
+        )
+        var bound: ProjectInfo? = null
+        draw(null, after = { view ->
+            val root = (view as? ComposeView)?.getChildAt(0)
+            val owner = root?.javaClass?.getMethod("getSemanticsOwner")?.invoke(root)
+                as? androidx.compose.ui.semantics.SemanticsOwner
+            val nodes = mutableListOf<androidx.compose.ui.semantics.SemanticsNode>()
+            fun walk(n: androidx.compose.ui.semantics.SemanticsNode) {
+                nodes.add(n)
+                n.children.forEach(::walk)
+            }
+            owner?.unmergedRootSemanticsNode?.let(::walk)
+            val bindNode = nodes.firstOrNull { node ->
+                node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)
+                    ?.any { it.text == UiText.bind_folder } == true
+            }
+            assertNotNull("Expected Bind folder CTA in Files empty state", bindNode)
+            val clickable = generateSequence(bindNode) { it.parent }.firstOrNull {
+                it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick) != null
+            }
+            assertNotNull("Expected Bind folder CTA to be clickable", clickable)
+            clickable!!.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)!!.action?.invoke()
+            settleLayout(view)
+            assertEquals("proj-chord", bound?.id)
+        }) {
+            fogsong.yoke.ui.screens.drawer.DrawerFilesPanel(
+                workspace = lead,
+                connected = true,
+                client = null,
+                treeState = androidx.compose.runtime.remember { fogsong.yoke.ui.screens.drawer.DrawerFilesTreeState() },
+                expandedDirs = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf() },
+                listState = androidx.compose.foundation.lazy.rememberLazyListState(),
+                bindableProject = project,
+                onBindFolder = { bound = it },
+                onOpenFile = { _, _, _ -> },
+                onGoToSessions = {},
+            )
         }
     }
 

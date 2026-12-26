@@ -359,6 +359,16 @@ export function Shell(props: ShellProps) {
       },
     },
     {
+      id: "bind-folder",
+      title: "Bind folder",
+      icon: "folder",
+      disabled: !operable || !activeProject?.taskProject || activeProject.archivedAt != null,
+      run: () => {
+        if (activeProject?.taskProject && activeProject.archivedAt == null)
+          setOperation({ kind: "bind-folder", id: activeProject.id });
+      },
+    },
+    {
       id: "archive-project",
       title: activeProject?.archivedAt != null ? "Restore project" : "Archive project",
       icon: "archive",
@@ -545,6 +555,7 @@ export function Shell(props: ShellProps) {
               onOpenFile={(path) => openFile({ path })}
               onOpenDiff={openDiff}
               onOpenBoard={openBoard}
+              onBindFolder={(id) => setOperation({ kind: "bind-folder", id })}
               onOpenScreen={(hostId, title) => openStage({ kind: "screen", hostId, title })}
               onDeviceFiles={() => openStage({ kind: "devices" })}
             />
@@ -560,6 +571,11 @@ export function Shell(props: ShellProps) {
                 onShowStage={selection ? () => setMobileStage(scope) : undefined}
                 onBoard={
                   !temporary && activeProject ? () => openBoard(activeProject.id) : undefined
+                }
+                onBindFolder={
+                  !temporary && activeProject?.taskProject && activeProject.archivedAt == null
+                    ? () => setOperation({ kind: "bind-folder", id: activeProject.id })
+                    : undefined
                 }
                 onPlugin={binding ? openPlugin : undefined}
                 onTasks={ws && !temporary ? () => openStage({ kind: "tasks" }) : undefined}

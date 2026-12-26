@@ -1671,7 +1671,20 @@ export function useServer() {
       [send],
     ),
     promoteTask: useCallback(
-      (workspaceId: string, name: string) => send({ type: "promote_task", workspaceId, name }),
+      (workspaceId: string, name: string, path?: string) => {
+        const trimmed = path?.trim();
+        return send({
+          type: "promote_task",
+          workspaceId,
+          name,
+          ...(trimmed ? { path: trimmed } : {}),
+        });
+      },
+      [send],
+    ),
+    bindProjectFolder: useCallback(
+      (projectId: string, path: string) =>
+        send({ type: "bind_project_folder", projectId, path: path.trim() }),
       [send],
     ),
     renameProject: useCallback(

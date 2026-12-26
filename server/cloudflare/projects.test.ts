@@ -877,3 +877,69 @@ void test("project records stay bounded, roll back in full and delete only their
   assert.equal(reopened.get(p.id), undefined);
   assert.equal(await reopened.notes(q.id, false).handler({ file: "sub/test.md" }), "kept");
 });
+
+void test("binds a folder to a task project and supports folder on promote_task atomically across restart", async (t) => {
+  const { state } = database(t);
+  const host = new RemoteHost("desktop", "Desktop", undefined, () => {});
+  Object.defineProperty(host, "connected", { value: true });
+  host.settings.taskChat = true;
+  const resolveCalls: unknown[] = [];
+  t.mock.method(host, "request", (method: string, data: unknown) => {
+    assert.equal(method, "resolve");
+    resolveCalls.push(data);
+    const { cwd } = data as { cwd: string };
+    return Promise.resolve({ cwd, root: cwd });
+  });
+  const hosts = new Map([[host.id, host]]);
+  const panel = new Panel(hosts, new Store(state));
+  const { manager } = panel.projects;
+
+  const lead = manager.createTask({
+    name: "Chord",
+    model: "claude-opus-5-5",
+    hostId: "desktop",
+  });
+  const promoted = manager.promoteTask(lead.id, "chord");
+  assert.equal(promoted.taskProject, true);
+  const writeObjective = manager
+    .toolsFor(lead)!
+    .tools.find((tool) => tool.name === "write_objective")!;
+  await writeObjective.handler({ id: "core/init", title: "Init", goal: "Keep board" });
+
+  await panel.projects.handle(
+    { type: "bind_project_folder", projectId: promoted.id, path: "/projects/chord" },
+    () => true,
+  );
+  assert.deepEqual(resolveCalls, [{ cwd: "/projects/chord", createIfMissing: true }]);
+  assert.equal(manager.get(promoted.id)?.taskProject, undefined);
+  assert.equal(manager.get(promoted.id)?.root, "/projects/chord");
+  assert.equal(lead.task, undefined);
+  assert.equal(lead.cwd, "/projects/chord");
+
+  // Direct promote_task with path in one step
+  const direct = manager.createTask({
+    name: "Direct",
+    model: "claude-opus-5-5",
+    hostId: "desktop",
+  });
+  await panel.projects.handle(
+    { type: "promote_task", workspaceId: direct.id, name: "direct", path: "/projects/direct" },
+    () => true,
+  );
+  assert.equal(resolveCalls.length, 2);
+  assert.equal(direct.task, undefined);
+  assert.equal(direct.cwd, "/projects/direct");
+
+  // Reopen Durable Object state: ProjectData.restore must validate project.root === lead.cwd
+  const reopened = new Panel(hosts, new Store(state));
+  assert.deepEqual(reopened.projects.get(promoted.id), {
+    root: "/projects/chord",
+    hostId: "desktop",
+  });
+  const objectives = reopened.projects.manager
+    .list()
+    .find((p) => p.id === promoted.id)!
+    .objectives.map((o) => ("id" in o ? o.id : ""));
+  assert.deepEqual(objectives, ["core/init"]);
+  assert.equal(reopened.resource(direct.id, false)?.cwd, "/projects/direct");
+});

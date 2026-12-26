@@ -52,6 +52,7 @@ type BoardProps = ShellProps & {
   projectId?: string;
   onRevealChat?: () => void;
   onRenameProject?: (project: Project) => void;
+  onBindFolder?: (project: Project) => void;
   onCloseBoard?: () => void;
 };
 export interface SessionInfo {
@@ -103,6 +104,7 @@ function ProjectBoard({
   project,
   onRevealChat,
   onRenameProject,
+  onBindFolder,
   onCloseBoard,
 }: BoardProps & { project: Project }) {
   const { boardSessions } = inspector;
@@ -329,6 +331,17 @@ function ProjectBoard({
               Graph
             </button>
           </div>
+        )}
+        {onBindFolder && project.taskProject && project.archivedAt == null && (
+          <button
+            className="yoke-board-icon"
+            aria-label={`Bind folder for ${project.name}`}
+            title="Bind folder"
+            disabled={!server.connected}
+            onClick={() => onBindFolder(project)}
+          >
+            <ShellIcon name="folder" size={14} />
+          </button>
         )}
         {onRenameProject && (
           <button

@@ -317,14 +317,14 @@ export class ProjectManager {
     return this.host.createTask(name, hostId, { model, effort }, link);
   }
 
-  promoteTask(id: string, name: string): Project {
+  checkPromoteTask(id: string, name: string): { workspace: Workspace; title: string } {
     const w = this.host.workspace(id);
     if (!w?.task || w.isArchived || !w.isQuiet || !w.agents.size)
       throw Error("Select an active, idle conversation");
     if (w.projectLink) {
       const current = this.require(w.projectLink.projectId);
       if (current.taskProject && current.leadWorkspaceId === w.id && w.projectLink.role === "lead")
-        return current;
+        return { workspace: w, title: taskName.parse(name) };
       throw Error("This task already belongs to a project");
     }
     if (!this.taskDevices().some((h) => h.id === w.hostId))
@@ -338,7 +338,61 @@ export class ProjectManager {
       )
     )
       throw Error("This task already belongs to a project");
+    return { workspace: w, title };
+  }
+
+  promoteTask(id: string, name: string, root?: string): Project {
+    const { workspace: w, title } = this.checkPromoteTask(id, name);
+    const trimmedRoot = root?.trim();
+    if (w.projectLink) {
+      const current = this.require(w.projectLink.projectId);
+      if (trimmedRoot) return this.bindFolder(current.id, trimmedRoot);
+      return current;
+    }
+    const pending = this.store.list().filter((p) => p.taskProject && p.leadWorkspaceId === w.id);
     const existing = pending[0];
+    if (trimmedRoot) {
+      const taken = this.store
+        .list()
+        .find(
+          (p) =>
+            p.id !== existing?.id && p.root === trimmedRoot && (p.hostId ?? "local") === w.hostId,
+        );
+      if (taken) throw new Error(`${trimmedRoot} is already the project "${taken.name}"`);
+      w.checkBindFolder(trimmedRoot);
+      if (!this.host.loadWorkspace(w)) throw new Error(`History of "${w.name}" could not be read`);
+      const project =
+        existing ??
+        this.store.create(title, trimmedRoot, { hostId: w.hostId, leadWorkspaceId: w.id });
+      const prevRoot = project.root;
+      const prevTaskProject = project.taskProject;
+      const prevName = project.name;
+      try {
+        project.name = title;
+        project.root = trimmedRoot;
+        delete project.taskProject;
+        this.store.save(project);
+        this.issues(project.id);
+        w.projectLink = { projectId: project.id, role: "lead" };
+        w.bindFolder(trimmedRoot, project.name);
+        this.host.saveWorkspaceNow(w);
+      } catch (e) {
+        w.projectLink = undefined;
+        if (existing) {
+          project.name = prevName;
+          project.root = prevRoot;
+          if (prevTaskProject) project.taskProject = true;
+          this.store.save(project);
+        } else {
+          this.removeProject(project.id);
+        }
+        throw e;
+      }
+      this.installTools(w);
+      this.changed(project.id);
+      this.host.workspaceChanged(w);
+      return project;
+    }
     const project =
       existing ??
       this.store.create(title, "", { taskProject: true, hostId: w.hostId, leadWorkspaceId: w.id });
@@ -354,6 +408,87 @@ export class ProjectManager {
     this.installTools(w);
     this.changed(project.id);
     this.host.workspaceChanged(w);
+    return project;
+  }
+
+  checkBindFolder(projectId: string): { project: Project; hostId: string } {
+    const project = this.require(projectId);
+    if (!project.taskProject) throw new Error("This project already has a directory");
+    if (project.archivedAt) throw new Error("Restore this project before binding a folder");
+    const hostId = project.hostId ?? "local";
+    const lead = this.taskLead(project);
+    if (!lead || lead.isArchived) throw new Error("Project lead is unavailable");
+    if (!lead.isQuiet) throw new Error("Wait until the lead is idle before binding a folder");
+    const members = this.members(project.id);
+    const busy = members.filter((w) => !w.isArchived && !w.isQuiet);
+    if (busy.length) {
+      throw new Error(
+        `Still busy: ${busy.map((w) => `"${w.name}"`).join(", ")}; wait until idle first`,
+      );
+    }
+    const remoteActive = members.filter(
+      (w) => w.id !== lead.id && w.task && !w.isArchived && w.hostId !== hostId,
+    );
+    if (remoteActive.length) {
+      throw new Error(
+        `Archive or remove task session(s) on another device first: ${remoteActive.map((w) => `"${w.name}"`).join(", ")}`,
+      );
+    }
+    return { project, hostId };
+  }
+
+  bindFolder(projectId: string, root: string): Project {
+    const { project, hostId } = this.checkBindFolder(projectId);
+    const trimmedRoot = root.trim();
+    if (!trimmedRoot) throw new Error("Directory path is required");
+    const taken = this.store
+      .list()
+      .find(
+        (p) => p.id !== project.id && p.root === trimmedRoot && (p.hostId ?? "local") === hostId,
+      );
+    if (taken) throw new Error(`${trimmedRoot} is already the project "${taken.name}"`);
+    const lead = this.taskLead(project)!;
+    const members = this.members(project.id);
+    const sameHostTasks = members.filter((w) => w.id !== lead.id && w.task && w.hostId === hostId);
+    const otherHostArchived = members.filter(
+      (w) => w.id !== lead.id && w.task && w.hostId !== hostId && w.isArchived,
+    );
+
+    lead.checkBindFolder(trimmedRoot);
+    for (const w of sameHostTasks) w.checkBindFolder(trimmedRoot);
+    if (!this.host.loadWorkspace(lead))
+      throw new Error(`History of "${lead.name}" could not be read`);
+    for (const w of sameHostTasks) {
+      if (!w.isArchived && !this.host.loadWorkspace(w))
+        throw new Error(`History of "${w.name}" could not be read`);
+    }
+
+    project.root = trimmedRoot;
+    delete project.taskProject;
+    this.store.save(project);
+    this.issues(project.id);
+
+    lead.bindFolder(trimmedRoot, project.name);
+    this.host.saveWorkspaceNow(lead);
+    for (const w of sameHostTasks) {
+      w.bindFolder(trimmedRoot, project.name);
+      this.host.saveWorkspaceNow(w);
+    }
+    for (const w of otherHostArchived) {
+      w.projectLink = undefined;
+      for (const a of w.agents.values()) {
+        a.revokeSearch?.();
+        a.session.setPanelTools?.(null);
+      }
+      this.host.saveWorkspaceNow(w);
+    }
+
+    this.installTools(lead);
+    for (const w of sameHostTasks) this.installTools(w);
+
+    this.changed(project.id);
+    this.host.workspaceChanged(lead);
+    for (const w of [...sameHostTasks, ...otherHostArchived]) this.host.workspaceChanged(w);
     return project;
   }
 

@@ -6,7 +6,7 @@ import { openSource } from "../../scripts/device-runtime";
 import { RemoteHost } from "../core/remote";
 import { Libraries } from "../core/libraries";
 import { diskCache } from "../local/cache";
-import { FakeHost } from "./fakes";
+import { FakeHost, type FakeSession } from "./fakes";
 
 const create = {
   type: "create_task",
@@ -19,8 +19,23 @@ it("recovers an interrupted promotion in the portable library", async () => {
   const base = mkdtempSync(join(tmpdir(), "arteam-pending-"));
   writeFileSync(join(base, "config.toml"), "");
   class Tasks extends FakeHost {
+    sessions = new Map<string, FakeSession>();
     override getInfo() {
       return { ...super.getInfo(), taskChat: true };
+    }
+    override createSession(agentId: string, config: Parameters<FakeHost["createSession"]>[1]) {
+      const s = super.createSession(agentId, config) as FakeSession;
+      this.sessions.set(agentId, s);
+      return s;
+    }
+    override restoreSession(agentId: string, state: Parameters<FakeHost["restoreSession"]>[1]) {
+      const s = super.restoreSession(agentId, state) as FakeSession;
+      this.sessions.set(agentId, s);
+      return s;
+    }
+    override destroySession(agentId: string) {
+      super.destroySession(agentId);
+      this.sessions.delete(agentId);
     }
   }
   const device = new Tasks();
@@ -154,4 +169,154 @@ it("rejects creation on older hosts without changing the library", async () => {
     source.close();
     rmSync(base, { force: true, recursive: true, maxRetries: 4 });
   }
+});
+
+it("binds a folder to an existing task project and supports folder on upgrade in the portable library", async () => {
+  const base = mkdtempSync(join(tmpdir(), "arteam-bind-"));
+  const chordDir = join(base, "chord-repo");
+  const directDir = join(base, "direct-repo");
+  writeFileSync(join(base, "config.toml"), "");
+  class Tasks extends FakeHost {
+    sessions = new Map<string, FakeSession>();
+    override getInfo() {
+      return { ...super.getInfo(), taskChat: true };
+    }
+    override createSession(agentId: string, config: Parameters<FakeHost["createSession"]>[1]) {
+      const s = super.createSession(agentId, config) as FakeSession;
+      this.sessions.set(agentId, s);
+      return s;
+    }
+    override restoreSession(agentId: string, state: Parameters<FakeHost["restoreSession"]>[1]) {
+      const s = super.restoreSession(agentId, state) as FakeSession;
+      this.sessions.set(agentId, s);
+      return s;
+    }
+    override destroySession(agentId: string) {
+      super.destroySession(agentId);
+      this.sessions.delete(agentId);
+    }
+  }
+  const device = new Tasks();
+  let source = openSource(base, () => {}, device);
+  const cacheDir = join(base, "cache");
+  mkdirSync(cacheDir);
+  const library = new Libraries(
+    diskCache(cacheDir),
+    () => {},
+    () => false,
+    () => ({}),
+  );
+  onTestFinished(() => {
+    source.close();
+    library.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const host = new RemoteHost("desktop", "Desktop", undefined, () => {});
+  library.attach(host);
+  host.libraryId = source.id;
+  vi.spyOn(host, "connected", "get").mockReturnValue(true);
+  vi.spyOn(host, "request").mockImplementation((_, params) => source.request(params));
+  const sync = () =>
+    host.onLibrary!({
+      id: source.id,
+      frame: { type: "library_snapshot", ...source.snapshot() },
+    });
+  const route = async (body: Record<string, unknown>) => {
+    const result = library.route(body, () => {});
+    expect(result).toBeDefined();
+    await result;
+    sync();
+  };
+  sync();
+
+  // 1. Create temporary task, record chat history, promote without folder, add board objective & worker
+  await route({ ...create, name: "Chord chat", effort: "high" });
+  const lead = source.snapshot().workspaces[0];
+  await route({ type: "send_message", workspaceId: lead.id, content: "keep this history" });
+  const leadSession = device.sessions.get(lead.agents[0].id)!;
+  leadSession.isRunning = false;
+  leadSession.emit("event", { kind: "text", content: "reply saved" });
+  leadSession.emit("event", { kind: "result", content: "" });
+  await route({ type: "promote_task", workspaceId: lead.id, name: "chord" });
+  const promoted = source.snapshot().projects[0];
+  expect(promoted).toMatchObject({ name: "chord", taskProject: true, root: "" });
+  const writeObj = device.sessions
+    .get(lead.agents[0].id)!
+    .panelTools!.tools.find((t) => t.name === "write_objective")!;
+  await writeObj.handler({ id: "core/plan", title: "Plan", goal: "Ship chord" });
+  await route({ ...create, name: "Helper", projectId: promoted.id });
+  const worker = source.snapshot().workspaces.find((w) => w.id !== lead.id)!;
+
+  // 2. Bind missing folder chordDir (created automatically) via Libraries.route
+  await route({ type: "bind_project_folder", projectId: promoted.id, path: chordDir });
+  const boundProject = source.snapshot().projects.find((p) => p.id === promoted.id)!;
+  expect(boundProject.taskProject).toBeUndefined();
+  expect(boundProject.root).toBe(chordDir);
+  expect(boundProject.objectives.map((o) => ("id" in o ? o.id : ""))).toContain("core/plan");
+
+  const boundLead = source.snapshot().workspaces.find((w) => w.id === lead.id)!;
+  const boundWorker = source.snapshot().workspaces.find((w) => w.id === worker.id)!;
+  expect(boundLead.task).toBeUndefined();
+  expect(boundLead.cwd).toBe(chordDir);
+  expect(boundLead.agents[0].id).toBe(lead.agents[0].id);
+  expect(boundWorker.task).toBeUndefined();
+  expect(boundWorker.cwd).toBe(chordDir);
+  expect(device.sessions.get(lead.agents[0].id)!.getState().config).toMatchObject({
+    cwd: chordDir,
+    effort: "high",
+  });
+  expect(device.sessions.get(lead.agents[0].id)!.getState().config.task).toBeUndefined();
+  expect(
+    device.sessions
+      .get(lead.agents[0].id)!
+      .panelTools!.tools.some((t) => t.name === "start_session"),
+  ).toBe(true);
+  expect(
+    device.sessions.get(lead.agents[0].id)!.panelTools!.tools.some((t) => t.name === "start_task"),
+  ).toBe(false);
+
+  // Binding again must be rejected cleanly
+  await expect(
+    route({ type: "bind_project_folder", projectId: promoted.id, path: directDir }),
+  ).rejects.toThrow(/already has a directory/i);
+
+  // 3. Upgrade a fresh temporary chat directly with a folder path in one step
+  await route({ ...create, name: "Direct chat" });
+  const directWs = source
+    .snapshot()
+    .workspaces.find((w) => w.id !== lead.id && w.id !== worker.id)!;
+  await route({
+    type: "promote_task",
+    workspaceId: directWs.id,
+    name: "direct",
+    path: directDir,
+  });
+  const directProj = source.snapshot().projects.find((p) => p.name === "direct")!;
+  expect(directProj.taskProject).toBeUndefined();
+  expect(directProj.root).toBe(directDir);
+  expect(source.snapshot().workspaces.find((w) => w.id === directWs.id)).toMatchObject({
+    cwd: directDir,
+  });
+
+  // 4. Restart portable library and verify messages, objectives & non-task directory projects survive
+  source.close();
+  source = openSource(base, () => {}, device);
+  expect(source.snapshot().projects.find((p) => p.id === promoted.id)).toMatchObject({
+    root: chordDir,
+  });
+  expect(
+    source
+      .snapshot()
+      .projects.find((p) => p.id === promoted.id)!
+      .objectives.map((o) => ("id" in o ? o.id : "")),
+  ).toContain("core/plan");
+  const page = JSON.parse(
+    (
+      await source.request({
+        body: { type: "load_messages", workspaceId: lead.id, limit: 20 },
+      })
+    ).data!,
+  ) as { messages: Array<{ content: string }> };
+  expect(page.messages.some((m) => m.content === "keep this history")).toBe(true);
+  expect(page.messages.some((m) => m.content.includes("Bound workspace folder"))).toBe(true);
 });

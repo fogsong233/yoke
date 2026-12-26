@@ -221,9 +221,9 @@ export function useWorkspaceTree(
   const closeUpgrade = useCallback(() => setUpgradeTask(undefined), []);
   const promoteTask = server.promoteTask;
   const confirmUpgrade = useCallback(
-    (name: string) => {
+    (name: string, path?: string) => {
       if (!upgradeTask || nav.route.workspace !== upgradeTask) return;
-      promoteTask(upgradeTask, name);
+      promoteTask(upgradeTask, name, path);
       closeUpgrade();
     },
     [upgradeTask, nav, promoteTask, closeUpgrade],
@@ -258,6 +258,7 @@ export function useWorkspaceTree(
     confirmDeleteProject,
     closeDeleteProject,
     renameProject,
+    bindProjectFolder: server.bindProjectFolder,
     renameBoardProject,
     archiveBoardProject,
     deleteBoardProject,

@@ -50,6 +50,12 @@ export function AgentPopover(props: ShellProps) {
       <div className="yoke-stream-dialogs">
         <UpgradeTaskDialog
           currentName={ws.name}
+          hostId={ws.hostId}
+          hostConnected={
+            server.connected && !session.missingDevice && session.device?.connected !== false
+          }
+          onListDirs={tree.listDirs}
+          dirSuggestions={tree.dirSuggestions}
           onClose={tree.closeUpgrade}
           onUpgrade={tree.confirmUpgrade}
         />

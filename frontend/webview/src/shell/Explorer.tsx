@@ -319,6 +319,7 @@ type ExplorerProps = ShellProps & {
   onOpenFile: (path: string) => void;
   onOpenDiff: (changes: Changes, file: ChangedFile) => void;
   onOpenBoard: (id: string) => void;
+  onBindFolder?: (id: string) => void;
   onOpenScreen: (hostId: string, title: string) => void;
   onDeviceFiles: () => void;
 };
@@ -333,6 +334,7 @@ export function Explorer({
   onOpenFile,
   onOpenDiff,
   onOpenBoard,
+  onBindFolder,
   onOpenScreen,
   onDeviceFiles,
   server,
@@ -376,23 +378,40 @@ export function Explorer({
   );
 
   function body() {
-    if (scoped && !workspace)
+    if (scoped && !workspace) {
+      const bindable =
+        session.activeProject?.taskProject && session.activeProject.archivedAt == null
+          ? session.activeProject
+          : undefined;
       return (
         <div className="explorer-empty">
           <span>
             <ShellIcon name={scopedPanels[panel]} />
           </span>
-          <strong>No workspace</strong>
+          <strong>{bindable ? "No workspace folder" : "No workspace"}</strong>
           <p>
-            {activeWs && isTemporary(activeWs)
-              ? "This chat is not linked to a workspace."
-              : "Choose a folder workspace to browse its contents."}
+            {bindable
+              ? `Project “${bindable.name}” has no workspace folder yet. Bind a folder to browse files, Git changes, and plugins.`
+              : activeWs && isTemporary(activeWs)
+                ? "This chat is not linked to a workspace."
+                : "Choose a folder workspace to browse its contents."}
           </p>
+          {bindable && onBindFolder && (
+            <button
+              type="button"
+              className="shell-action"
+              disabled={!connected}
+              onClick={() => onBindFolder(bindable.id)}
+            >
+              Bind folder
+            </button>
+          )}
           <button type="button" className="shell-action" onClick={onProjects}>
             Browse projects
           </button>
         </div>
       );
+    }
     if (panel === "Open") {
       const entries = openIds.flatMap((id) => {
         const ws = byId.get(id);

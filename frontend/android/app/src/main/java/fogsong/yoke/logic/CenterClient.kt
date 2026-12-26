@@ -1190,8 +1190,25 @@ internal class CenterClient(
                 .put("targetAgentId", targetAgentId),
         )
 
-    fun promoteTask(wsId: String, name: String) =
-        sendJson(JSONObject().put("type", "promote_task").put("workspaceId", wsId).put("name", name))
+    fun promoteTask(wsId: String, name: String, path: String? = null) =
+        sendJson(
+            JSONObject()
+                .put("type", "promote_task")
+                .put("workspaceId", wsId)
+                .put("name", name)
+                .apply {
+                    val trimmed = path?.trim().orEmpty()
+                    if (trimmed.isNotEmpty()) put("path", trimmed)
+                },
+        )
+
+    fun bindProjectFolder(projectId: String, path: String) =
+        sendJson(
+            JSONObject()
+                .put("type", "bind_project_folder")
+                .put("projectId", projectId)
+                .put("path", path.trim()),
+        )
 
     fun setDefaultAccount(account: String?, hostId: String? = null) =
         sendJson(

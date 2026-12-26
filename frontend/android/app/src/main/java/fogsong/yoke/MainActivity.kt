@@ -380,6 +380,12 @@ internal class MainActivity : ComponentActivity() {
                                         },
                                         onPurgeArchived = { centerClient.purgeArchived(it) },
                                         onRenameProject = centerClient::renameProject,
+                                        onBindProjectFolder = { pid, path ->
+                                            if (centerClient.bindProjectFolder(pid, path)) {
+                                                toast(UiText.bind_folder_requested)
+                                            }
+                                        },
+                                        onListDirs = { prefix, hId -> centerClient.listDirs(prefix, hId) },
                                         onArchiveProject = centerClient::archiveProject,
                                         onDeleteProject = centerClient::deleteProject,
                                         onArchiveWorkspace = centerClient::archiveWorkspace,
@@ -503,7 +509,10 @@ internal class MainActivity : ComponentActivity() {
                                             if (ws.isArchived) centerClient.unarchiveWorkspace(ws.id)
                                             else centerClient.archiveWorkspace(ws.id)
                                         },
-                                        onPromoteTask = centerClient::promoteTask,
+                                        onPromoteTask = { wsId, name, path ->
+                                            centerClient.promoteTask(wsId, name, path)
+                                        },
+                                        onListDirs = { prefix, hId -> centerClient.listDirs(prefix, hId) },
                                         onDrawerGesturesBlocked = { drawerGesturesBlocked = it },
                                         onDownloadUrl = { url, name ->
                                             runCatching {

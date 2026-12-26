@@ -348,7 +348,12 @@ export class Panel {
     const handled = this.projects.handle(raw, () => this.clients.has(socket));
     if (handled !== false) {
       await handled;
-      if (m.type === "create_workspace" || m.type === "create_project")
+      if (
+        m.type === "create_workspace" ||
+        m.type === "create_project" ||
+        m.type === "bind_project_folder" ||
+        (m.type === "promote_task" && !!m.path?.trim())
+      )
         for (const host of this.hosts.values()) this.scan(host);
       return;
     }

@@ -12,6 +12,7 @@ export function ChatHeader({
   onNavigation,
   onShowStage,
   onBoard,
+  onBindFolder,
   onPlugin,
   pluginTitle,
   onTasks,
@@ -20,6 +21,7 @@ export function ChatHeader({
   onNavigation: () => void;
   onShowStage?: () => void;
   onBoard?: () => void;
+  onBindFolder?: () => void;
   onPlugin?: () => void;
   pluginTitle: string;
   onTasks?: () => void;
@@ -109,6 +111,18 @@ export function ChatHeader({
           )}
           {!temporary && (
             <>
+              {onBindFolder && activeProject?.taskProject && activeProject.archivedAt == null && (
+                <button
+                  type="button"
+                  className="shell-icon chat-stage-chip"
+                  aria-label="Bind folder"
+                  title="Bind folder"
+                  disabled={offline}
+                  onClick={onBindFolder}
+                >
+                  <ShellIcon name="folder" size={15} />
+                </button>
+              )}
               {onBoard && (
                 <button
                   type="button"

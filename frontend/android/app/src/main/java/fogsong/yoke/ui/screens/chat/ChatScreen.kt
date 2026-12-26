@@ -196,7 +196,8 @@ internal fun ChatScreen(
     onAbort: (String, String?) -> Unit,
     onCancelQueued: (String, String) -> Unit,
     onToggleArchive: (WorkspaceInfo) -> Unit,
-    onPromoteTask: (String, String) -> Unit = { _, _ -> },
+    onPromoteTask: (String, String, String?) -> Unit = { _, _, _ -> },
+    onListDirs: (String, String) -> Unit = { _, _ -> },
     onDrawerGesturesBlocked: (Boolean) -> Unit = {},
     onDownloadUrl: (String, String?) -> Unit,
 ) {
@@ -973,8 +974,11 @@ internal fun ChatScreen(
     if (showUpgradeSheet && workspace != null) {
         UpgradeConversationSheet(
             currentName = workspace.name,
-            onUpgrade = { name ->
-                onPromoteTask(workspace.id, name)
+            state = state,
+            hostId = workspace.hostId,
+            onListDirs = onListDirs,
+            onUpgrade = { name, path ->
+                onPromoteTask(workspace.id, name, path)
                 holdFeedback = UiText.project_upgrade_requested
             },
             onDismiss = { showUpgradeSheet = false },

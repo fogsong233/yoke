@@ -5,8 +5,10 @@ import fogsong.yoke.ui.components.bloomSheetScroll
 import fogsong.yoke.ui.components.PendingRemoval
 import fogsong.yoke.ui.components.RemovalConfirmation
 import fogsong.yoke.data.model.drawerProjects
+import fogsong.yoke.data.model.parentFolder
 import fogsong.yoke.data.model.workerFolder
 import fogsong.yoke.data.model.FolderStart
+import fogsong.yoke.ui.components.BloomSelectPill
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -44,12 +46,17 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import fogsong.yoke.ui.theme.BloomShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -137,6 +144,8 @@ internal fun WorkspaceDrawerSheet(
     onOpenBoard: (String) -> Unit,
     onPurgeArchived: (String?) -> Unit,
     onRenameProject: (String, String) -> Unit = { _, _ -> },
+    onBindProjectFolder: (String, String) -> Unit = { _, _ -> },
+    onListDirs: (String, String) -> Unit = { _, _ -> },
     onArchiveProject: (String, Boolean) -> Unit = { _, _ -> },
     onDeleteProject: (String) -> Unit = {},
     onArchiveWorkspace: (String) -> Unit = {},
@@ -205,9 +214,14 @@ internal fun WorkspaceDrawerSheet(
     removal?.let { RemovalConfirmation(it) { removal = null } }
     var workspaceMenuTarget by remember { mutableStateOf<WorkspaceInfo?>(null) }
     var projectMenuTarget by remember { mutableStateOf<ProjectInfo?>(null) }
+    var projectMenuStartBind by remember { mutableStateOf(false) }
 
     val activeDownloads = remember(downloads) { downloads.count { it.isActive } }
     val activeWs = remember(state.workspaces, activeWorkspaceId) { state.workspaces.firstOrNull { it.id == activeWorkspaceId } }
+    val activeBindableProject = remember(state.projects, activeWs) {
+        val pid = activeWs?.projectLink?.projectId ?: return@remember null
+        state.projects.firstOrNull { it.id == pid && it.taskProject && !it.isArchived }
+    }
     val activeHostMetrics = remember(state.hosts, activeWs?.hostId) {
         state.hostById(activeWs?.hostId)?.metrics ?: state.hosts.firstOrNull { it.connected && it.metrics != null }?.metrics
     }
@@ -364,6 +378,7 @@ internal fun WorkspaceDrawerSheet(
                                         },
                                         onLongClickProject = { proj ->
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            projectMenuStartBind = false
                                             projectMenuTarget = proj
                                         },
                                     )
@@ -391,6 +406,11 @@ internal fun WorkspaceDrawerSheet(
                                         listState = filesListState,
                                         isActive = isActivePanel,
                                         activeFilePath = activeStageFilePath,
+                                        bindableProject = activeBindableProject,
+                                        onBindFolder = { proj ->
+                                            projectMenuStartBind = true
+                                            projectMenuTarget = proj
+                                        },
                                         onOpenFile = onOpenStageFile,
                                         onGoToSessions = { controller.selectMode(DrawerMode.SESSIONS) },
                                     )
@@ -406,6 +426,11 @@ internal fun WorkspaceDrawerSheet(
                                         listState = changesListState,
                                         isActive = isActivePanel,
                                         activeDiffPath = activeStageDiffPath,
+                                        bindableProject = activeBindableProject,
+                                        onBindFolder = { proj ->
+                                            projectMenuStartBind = true
+                                            projectMenuTarget = proj
+                                        },
                                         onOpenDiff = onOpenStageDiff,
                                         onGoToSessions = { controller.selectMode(DrawerMode.SESSIONS) },
                                     )
@@ -454,13 +479,20 @@ internal fun WorkspaceDrawerSheet(
     projectMenuTarget?.let { proj ->
         DrawerProjectActionSheet(
             project = proj,
+            state = state,
             deviceLabel = proj.hostId?.let { id -> state.hostById(id)?.label ?: id },
+            initialBind = projectMenuStartBind,
+            onListDirs = onListDirs,
             onOpenBoard = { onOpenBoard(proj.id) },
+            onBindFolder = { path -> onBindProjectFolder(proj.id, path) },
             onRename = { newName -> onRenameProject(proj.id, newName) },
             onArchive = { onArchiveProject(proj.id, true) },
             onRestore = { onArchiveProject(proj.id, false) },
             onDelete = { onDeleteProject(proj.id) },
-            onDismiss = { projectMenuTarget = null },
+            onDismiss = {
+                projectMenuStartBind = false
+                projectMenuTarget = null
+            },
         )
     }
 }
@@ -1427,8 +1459,12 @@ private fun DrawerWorkspaceActionSheet(
 @Composable
 private fun DrawerProjectActionSheet(
     project: ProjectInfo,
+    state: CenterUiState,
     deviceLabel: String?,
+    initialBind: Boolean = false,
+    onListDirs: (prefix: String, hostId: String) -> Unit,
     onOpenBoard: () -> Unit,
+    onBindFolder: (String) -> Unit,
     onRename: (String) -> Unit,
     onArchive: () -> Unit,
     onRestore: () -> Unit,
@@ -1436,9 +1472,21 @@ private fun DrawerProjectActionSheet(
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
+    val canBind = project.taskProject && !project.isArchived
+    val hostId = project.hostId ?: "local"
+    val hostOnline = state.connected && (state.hostById(hostId)?.connected ?: true)
     var renaming by remember { mutableStateOf(false) }
+    var bindingFolder by remember(project.id, initialBind) { mutableStateOf(initialBind && canBind) }
+    var bindPath by remember(project.id) { mutableStateOf("~/") }
     var renameText by remember(project.name) { mutableStateOf(project.name) }
     var confirmingDelete by remember { mutableStateOf(false) }
+
+    LaunchedEffect(bindingFolder, bindPath, hostId, hostOnline) {
+        if (bindingFolder && hostOnline && bindPath.isNotBlank()) {
+            delay(120)
+            onListDirs(bindPath, hostId)
+        }
+    }
 
     ModalBottomSheet(
         sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1462,6 +1510,75 @@ private fun DrawerProjectActionSheet(
             )
 
             when {
+                bindingFolder -> {
+                    Text(UiText.bind_folder_hint, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+                    Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                        Box(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+                            if (bindPath.isEmpty()) Text(UiText.folder_path, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+                            BasicTextField(
+                                value = bindPath,
+                                onValueChange = { bindPath = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontFamily = FontFamily.Monospace),
+                                cursorBrush = SolidColor(bloom.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    if (!hostOnline) Text(UiText.device_offline, style = MaterialTheme.typography.bodySmall, color = bloom.error)
+                    val parent = parentFolder(bindPath)
+                    if (parent != bindPath) BloomSelectPill("↑ $parent", false) { bindPath = parent }
+                    if (hostOnline && state.dirHostId == hostId && state.dirPrefix == bindPath) {
+                        if (state.dirLoading) Text(UiText.loading_folders, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+                        state.dirError?.let { error ->
+                            Text(error, style = MaterialTheme.typography.bodySmall, color = bloom.error)
+                            BloomSelectPill(UiText.retry, false) { onListDirs(bindPath, hostId) }
+                        }
+                    }
+                    if (hostOnline && (state.dirHostId == null || state.dirHostId == hostId) &&
+                        state.dirPrefix == bindPath && state.dirSuggestions.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            val dirs = state.dirSuggestions
+                            dirs.forEachIndexed { idx, dir ->
+                                Surface(
+                                    onClick = { bindPath = dir },
+                                    shape = bloomSplicedShape(idx, dirs.size, outer = 18.dp, inner = 5.dp),
+                                    color = bloom.pane,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = bloom.accent)
+                                        Text(dir, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(
+                            onClick = { if (initialBind) onDismiss() else bindingFolder = false },
+                            shape = CircleShape,
+                            color = bloom.pane,
+                            modifier = Modifier.weight(1f).height(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) { Text(UiText.cancel, color = bloom.dim) }
+                        }
+                        Button(
+                            enabled = hostOnline && bindPath.isNotBlank(),
+                            onClick = { onBindFolder(bindPath.trim()); onDismiss() },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
+                            modifier = Modifier.weight(1.3f).height(44.dp),
+                        ) { Text(UiText.bind_folder, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
                 renaming -> {
                     Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                         Box(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
@@ -1507,13 +1624,14 @@ private fun DrawerProjectActionSheet(
                     }
                 }
                 else -> {
-                    val actions = listOf(
-                        Triple("view_kanban", UiText.open_project_board) { onOpenBoard(); onDismiss() },
-                        Triple("edit", UiText.rename_project) { renaming = true },
-                        if (project.isArchived) Triple("unarchive", UiText.restore_project) { onRestore(); onDismiss() }
-                        else Triple("archive", UiText.archive_project) { onArchive(); onDismiss() },
-                        Triple("delete", UiText.delete_project) { confirmingDelete = true },
-                    )
+                    val actions = buildList {
+                        add(Triple("view_kanban", UiText.open_project_board) { onOpenBoard(); onDismiss() })
+                        if (canBind) add(Triple("folder_open", UiText.bind_folder) { bindingFolder = true })
+                        add(Triple("edit", UiText.rename_project) { renaming = true })
+                        if (project.isArchived) add(Triple("unarchive", UiText.restore_project) { onRestore(); onDismiss() })
+                        else add(Triple("archive", UiText.archive_project) { onArchive(); onDismiss() })
+                        add(Triple("delete", UiText.delete_project) { confirmingDelete = true })
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         actions.forEachIndexed { idx, (icon, label, click) ->
                             val danger = icon == "delete"

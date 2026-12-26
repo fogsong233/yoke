@@ -18,6 +18,7 @@ import { LocalWorkspaces } from "../workspace/local";
 export const libraryWrites = new Set([
   "create_task",
   "promote_task",
+  "bind_project_folder",
   "create_workspace",
   "create_project",
   "rename_project",
@@ -41,7 +42,12 @@ export const libraryWrites = new Set([
   "forward_message",
 ]);
 const reads = new Set(["load_messages", "load_message_details", "load_subagent_events", "search"]);
-const projectActions = new Set(["rename_project", "archive_project", "delete_project"]);
+const projectActions = new Set([
+  "rename_project",
+  "bind_project_folder",
+  "archive_project",
+  "delete_project",
+]);
 
 export type LibraryFiles = (
   cwd: string,
@@ -266,11 +272,14 @@ export class Library extends LocalWorkspaces {
         if (typeof body[key] !== "string" || !body[key]) throw Error("Missing " + key);
     };
     if (type === "create_task") required("name", "hostId", "model");
-    else if (type === "promote_task") required("workspaceId", "name");
-    else if (type === "create_project" || type === "create_workspace") required("name", "path");
+    else if (type === "promote_task") {
+      required("workspaceId", "name");
+      if (body.path !== undefined && typeof body.path !== "string") throw Error("Invalid path");
+    } else if (type === "create_project" || type === "create_workspace") required("name", "path");
     else if (projectActions.has(type)) {
       required("projectId");
       if (type === "rename_project") required("name");
+      if (type === "bind_project_folder") required("path");
     } else if (type === "purge_archived") {
       if (body.projectId !== null) required("projectId");
     } else if (type !== "search") {

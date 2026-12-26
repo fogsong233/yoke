@@ -81,6 +81,7 @@ import fogsong.yoke.data.download.DownloadStore
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.DirEntryItem
 import fogsong.yoke.data.model.GitChangedFile
+import fogsong.yoke.data.model.ProjectInfo
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.data.model.WorkspaceInfo
 import fogsong.yoke.logic.CenterClient
@@ -498,6 +499,8 @@ internal fun DrawerFilesPanel(
     listState: LazyListState,
     isActive: Boolean = true,
     activeFilePath: String? = null,
+    bindableProject: ProjectInfo? = null,
+    onBindFolder: ((ProjectInfo) -> Unit)? = null,
     onOpenFile: (workspaceId: String, workspaceName: String, path: String) -> Unit,
     onGoToSessions: () -> Unit,
 ) {
@@ -544,7 +547,8 @@ internal fun DrawerFilesPanel(
     if (!hasWorkspace) {
         DrawerNoWorkspaceEmptyState(
             title = UiText.no_workspace,
-            subtitle = UiText.no_workspace_files_hint,
+            subtitle = bindableProject?.let { UiText.no_workspace_bind_hint(it.name) } ?: UiText.no_workspace_files_hint,
+            onBindFolder = bindableProject?.let { p -> onBindFolder?.let { cb -> { cb(p) } } },
             onGoToSessions = onGoToSessions,
         )
         return
@@ -716,6 +720,8 @@ internal fun DrawerChangesPanel(
     listState: LazyListState,
     isActive: Boolean = true,
     activeDiffPath: String? = null,
+    bindableProject: ProjectInfo? = null,
+    onBindFolder: ((ProjectInfo) -> Unit)? = null,
     onOpenDiff: (workspaceId: String, file: GitChangedFile, against: String) -> Unit,
     onGoToSessions: () -> Unit,
 ) {
@@ -757,7 +763,8 @@ internal fun DrawerChangesPanel(
     if (!hasWorkspace) {
         DrawerNoWorkspaceEmptyState(
             title = UiText.no_workspace,
-            subtitle = UiText.no_workspace_changes_hint,
+            subtitle = bindableProject?.let { UiText.no_workspace_bind_hint(it.name) } ?: UiText.no_workspace_changes_hint,
+            onBindFolder = bindableProject?.let { p -> onBindFolder?.let { cb -> { cb(p) } } },
             onGoToSessions = onGoToSessions,
         )
         return
@@ -1316,6 +1323,7 @@ private fun DrawerSubpanelHeader(
 private fun DrawerNoWorkspaceEmptyState(
     title: String,
     subtitle: String,
+    onBindFolder: (() -> Unit)? = null,
     onGoToSessions: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
@@ -1339,6 +1347,21 @@ private fun DrawerNoWorkspaceEmptyState(
                 style = MaterialTheme.typography.bodySmall,
                 color = bloom.dim,
             )
+            if (onBindFolder != null) {
+                Surface(
+                    onClick = onBindFolder,
+                    shape = CircleShape,
+                    color = bloom.accent,
+                ) {
+                    Text(
+                        text = UiText.bind_folder,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = bloom.on,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                    )
+                }
+            }
             Surface(
                 onClick = onGoToSessions,
                 shape = CircleShape,

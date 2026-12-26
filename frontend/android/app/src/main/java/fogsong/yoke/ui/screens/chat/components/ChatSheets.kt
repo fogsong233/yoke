@@ -29,15 +29,21 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import fogsong.yoke.data.model.parentFolder
 import fogsong.yoke.ui.theme.BloomShape
+import fogsong.yoke.ui.theme.bloomSplicedShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -53,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -461,11 +468,22 @@ internal fun ManageAgentsSheet(
 @Composable
 internal fun UpgradeConversationSheet(
     currentName: String,
-    onUpgrade: (String) -> Unit,
+    state: CenterUiState,
+    hostId: String,
+    onListDirs: (prefix: String, hostId: String) -> Unit,
+    onUpgrade: (String, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
     var projectName by remember(currentName) { mutableStateOf(currentName) }
+    var folderPath by remember(currentName) { mutableStateOf("") }
+    val hostOnline = state.connected && state.hosts.any { it.id == hostId && it.connected }
+    LaunchedEffect(folderPath, hostId, hostOnline) {
+        if (hostOnline && folderPath.isNotBlank()) {
+            kotlinx.coroutines.delay(120)
+            onListDirs(folderPath, hostId)
+        }
+    }
     ModalBottomSheet(
         sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
@@ -475,10 +493,14 @@ internal fun UpgradeConversationSheet(
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().bloomSheetScroll().padding(horizontal = 18.dp).padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(UiText.upgrade_to_project, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
-            Text(UiText.add_a_shared_board_and_collaborate_with, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+            Text(
+                if (folderPath.isNotBlank()) UiText.bind_folder_hint else UiText.upgrade_folder_hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = bloom.dim,
+            )
             Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                     if (projectName.isEmpty()) Text(UiText.project_name, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
@@ -492,15 +514,68 @@ internal fun UpgradeConversationSheet(
                     )
                 }
             }
+            Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+                    if (folderPath.isEmpty()) Text(UiText.folder_path_optional, style = MaterialTheme.typography.bodyMedium, color = bloom.mute)
+                    BasicTextField(
+                        value = folderPath,
+                        onValueChange = { folderPath = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontFamily = FontFamily.Monospace),
+                        cursorBrush = SolidColor(bloom.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            if (folderPath.isNotBlank()) {
+                val parent = parentFolder(folderPath)
+                if (parent != folderPath) BloomSelectPill("↑ $parent", false) { folderPath = parent }
+                if (hostOnline && state.dirHostId == hostId && state.dirPrefix == folderPath) {
+                    if (state.dirLoading) Text(UiText.loading_folders, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+                    state.dirError?.let { error ->
+                        Text(error, style = MaterialTheme.typography.bodySmall, color = bloom.error)
+                        BloomSelectPill(UiText.retry, false) { onListDirs(folderPath, hostId) }
+                    }
+                }
+                if (hostOnline && (state.dirHostId == null || state.dirHostId == hostId) &&
+                    state.dirPrefix == folderPath && state.dirSuggestions.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        val dirs = state.dirSuggestions
+                        dirs.forEachIndexed { idx, dir ->
+                            Surface(
+                                onClick = { folderPath = dir },
+                                shape = bloomSplicedShape(idx, dirs.size, outer = 18.dp, inner = 5.dp),
+                                color = bloom.pane,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = bloom.accent)
+                                    Text(dir, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Surface(onClick = onDismiss, shape = CircleShape, color = bloom.pane, modifier = Modifier.weight(1f).height(46.dp)) {
                     Box(contentAlignment = Alignment.Center) { Text(UiText.cancel, color = bloom.dim) }
                 }
                 Button(
-                    enabled = projectName.isNotBlank(),
+                    enabled = projectName.isNotBlank() && (folderPath.isBlank() || hostOnline),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
-                    onClick = { onUpgrade(projectName.trim()); onDismiss() },
+                    onClick = {
+                        onUpgrade(projectName.trim(), folderPath.trim().takeIf { it.isNotEmpty() })
+                        onDismiss()
+                    },
                     modifier = Modifier.weight(1.3f).height(46.dp),
                 ) { Text(UiText.upgrade_to_project, fontWeight = FontWeight.SemiBold) }
             }
