@@ -24,6 +24,8 @@ import {
   parseFileRef,
 } from "./fileRef";
 import { codeText, copyText } from "./clipboard";
+import { MermaidDiagram } from "./MermaidDiagram";
+import { detectMermaidDiagram } from "./mermaidFlow";
 import { useScrollEdges } from "../ui/scrollEdges";
 
 export function CopyButton({ text }: { text: () => string }) {
@@ -44,6 +46,14 @@ export function CopyButton({ text }: { text: () => string }) {
   );
 }
 
+function hastText(node: unknown): string {
+  if (!node || typeof node !== "object") return "";
+  const n = node as { type?: string; value?: string; children?: unknown[] };
+  if (n.type === "text" && typeof n.value === "string") return n.value;
+  if (Array.isArray(n.children)) return n.children.map(hastText).join("");
+  return "";
+}
+
 export function CodeBlock({ children, node, ...rest }: ComponentProps<"pre"> & ExtraProps) {
   const preRef = useRef<HTMLPreElement>(null);
   const [wrap, setWrap] = useState(false);
@@ -52,17 +62,18 @@ export function CodeBlock({ children, node, ...rest }: ComponentProps<"pre"> & E
   const language = Array.isArray(classes)
     ? classes.find((name) => typeof name === "string" && name.startsWith("language-"))
     : undefined;
-  useScrollEdges(preRef, wrap);
+  const langName = typeof language === "string" ? language.slice(9) : undefined;
+  const rawSource = element?.type === "element" ? hastText(element).replace(/\n$/, "") : "";
+  const isMermaid = rawSource.length > 0 && detectMermaidDiagram(rawSource, langName) !== null;
+  useScrollEdges(preRef, wrap || isMermaid);
   const text = () => {
     const code = preRef.current?.querySelector("code");
-    return code ? codeText(code) : "";
+    return code ? codeText(code) : rawSource;
   };
-  // The button sits outside the <pre>: inside, it scrolled away with a wide
-  // block's lines.
-  return (
+  const codeBlock = (
     <div className="code-block" data-wrap={wrap}>
       <div className="code-block-head">
-        <span>{typeof language === "string" ? language.slice(9) : "Code"}</span>
+        <span>{langName ?? "Code"}</span>
         <button
           type="button"
           className="shell-action"
@@ -80,6 +91,10 @@ export function CodeBlock({ children, node, ...rest }: ComponentProps<"pre"> & E
       </div>
     </div>
   );
+  if (isMermaid) {
+    return <MermaidDiagram source={rawSource} fallback={codeBlock} />;
+  }
+  return codeBlock;
 }
 
 function ScrollTable({ node: _node, ...props }: ComponentProps<"table"> & ExtraProps) {

@@ -35,7 +35,12 @@ const TEXT_MODE_ARG = /\\(?:text(?:rm|bf|it|tt|sf|normal)?|mbox)\s*\{[^{}]*\}/g;
 const ALNUM = /[A-Za-z0-9]/;
 const URL_START = /^(?:https?:\/\/|www\.)/i;
 const URL_END = /[\s<>]/;
-const QUICK = /[$\\]|https?:\/\/|www\.|^[ \t>]*(`{3,}|~{3,})[ \t]*math/im;
+const BARE_MERMAID_OPEN = /^[ \t]*(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)[ \t]*\r?$/i;
+const BARE_MERMAID_BODY =
+  /^(?:[ \t]+.+|%%.*|subgraph\b.*|end[ \t]*|direction\s+(?:TB|TD|BT|RL|LR)[ \t]*|classDef\b.*|class\b.*|style\b.*|linkStyle\b.*|.*(?:-->|---|-\.->|==>).*)\r?$/i;
+const BARE_MERMAID_ARROW = /-->|-\.->|==>|---/;
+const QUICK =
+  /[$\\]|https?:\/\/|www\.|^[ \t>]*(`{3,}|~{3,})[ \t]*math|^[ \t]*(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)[ \t]*$/im;
 
 export interface PreparedSource {
   text: string;
@@ -167,6 +172,23 @@ export function prepareSource(md: string): PreparedSource {
         out += md.slice(i, close);
         i = close;
         continue;
+      }
+      const lineSlice = md.slice(i, lines.end(l));
+      if (BARE_MERMAID_OPEN.test(lineSlice)) {
+        let endLine = l;
+        let hasArrow = false;
+        for (let k = l + 1; k < lines.starts.length; k++) {
+          const next = md.slice(lines.starts[k], lines.end(k));
+          if (!next.trim() || !BARE_MERMAID_BODY.test(next)) break;
+          if (BARE_MERMAID_ARROW.test(next)) hasArrow = true;
+          endLine = k;
+        }
+        if (endLine > l && hasArrow) {
+          const close = lines.end(endLine);
+          out += `${i > 0 && !out.endsWith("\n\n") ? "\n" : ""}\`\`\`mermaid\n${md.slice(i, close)}\n\`\`\`${close < n ? "\n" : ""}`;
+          i = close;
+          continue;
+        }
       }
     }
 

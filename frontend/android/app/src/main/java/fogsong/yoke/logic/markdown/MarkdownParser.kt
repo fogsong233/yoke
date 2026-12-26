@@ -26,8 +26,9 @@ internal object MarkdownParser {
 
     fun parse(source: String): List<MdBlock> {
         if (source.isBlank()) return emptyList()
+        val prepared = MermaidFlowParser.preprocessBareFlowcharts(source)
         return try {
-            blocks(document(source), 0)
+            blocks(document(prepared), 0)
         } catch (_: StackOverflowError) {
             // CommonMark visitors recurse over list/quote nesting before mapping starts.
             listOf(MdBlock.Paragraph(listOf(MdInline.Text(source))))

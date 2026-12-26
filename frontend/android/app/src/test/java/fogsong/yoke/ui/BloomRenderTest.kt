@@ -1439,6 +1439,42 @@ class BloomRenderTest {
         }
     }
 
+    @Test fun markdownRendersMermaidFlowchartAndTogglesSource() {
+        val md = """
+            ```mermaid
+            flowchart TD
+                A["1. 读取语境<br/>光标左512字 KV / 右128字 FIM / 本文L2热词 / 括号栈"] --> B["2. 每按一键 (&lt;1ms 音节图)<br/>全拼 + 前缀简拼 + 模糊/错拼 + 英文 + 符号边"]
+                B --> C["3. 24.8M ChordLM 增量打分<br/>融合：按键代价 + 模型语义 + L2文档记忆 + 有门控个人记忆"]
+                C --> D["4. 滞回防闪烁 & 分段展示<br/>高置信段正常显示，低置信段轻微弱提示"]
+                D --> E{"结果对了？"}
+                E -- "对了：空格上屏" --> F["5a. 高置信下词预测 + 键盘符号键位高亮<br/>(候选栏绝不塞符号)"]
+                E -- "某段错了：一动纠正" --> G["5b. 点错段换词(余段自动重算) / 以词定字 / 长按别再出"]
+                G --> F
+                F --> H["6. 延迟结算 (~8秒定稿后对比)<br/>只学定稿与回改信号；全删丢弃；粘贴只进本文L2"]
+            ```
+        """.trimIndent()
+        draw("mermaid_chord", after = { view ->
+            val root = (view as? ComposeView)?.getChildAt(0)
+            val owner = root?.javaClass?.getMethod("getSemanticsOwner")?.invoke(root)
+                as? androidx.compose.ui.semantics.SemanticsOwner
+            val nodes = mutableListOf<androidx.compose.ui.semantics.SemanticsNode>()
+            fun walk(n: androidx.compose.ui.semantics.SemanticsNode) {
+                nodes.add(n)
+                n.children.forEach(::walk)
+            }
+            owner?.unmergedRootSemanticsNode?.let(::walk)
+            val sourceBtn = nodes.firstOrNull { node ->
+                node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)
+                    ?.any { it.text == UiText.source_label } == true
+            }
+            assertNotNull("Expected Source toggle button on Mermaid card", sourceBtn)
+        }) {
+            Box(Modifier.fillMaxSize().background(LocalBloomColors.current.bg).padding(12.dp)) {
+                MarkdownView(markdown = md, selectable = false)
+            }
+        }
+    }
+
     @Composable
     private fun chatFixture(
         thread: WorkspaceInfo, draft: String = "", change: (String) -> Unit = {},

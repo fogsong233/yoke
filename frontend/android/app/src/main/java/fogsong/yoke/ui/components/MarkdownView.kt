@@ -103,6 +103,7 @@ import fogsong.yoke.logic.markdown.AlertKind
 import fogsong.yoke.logic.markdown.MarkdownParser
 import fogsong.yoke.logic.markdown.MdBlock
 import fogsong.yoke.logic.markdown.MdInline
+import fogsong.yoke.logic.markdown.MermaidFlowParser
 import fogsong.yoke.logic.markdown.SyntaxHighlighter
 import fogsong.yoke.logic.markdown.TableAlign
 import fogsong.yoke.ui.theme.BloomEase
@@ -192,7 +193,13 @@ private fun MarkdownBlockView(
                 )
             }
         }
-        is MdBlock.CodeBlock -> BloomCodeBlockCard(block, inToolCall = inToolCall, onHoldCopy = onHoldCopy, onDoubleClick = onDoubleClick)
+        is MdBlock.CodeBlock -> {
+            if (!inToolCall && block.closed && MermaidFlowParser.detect(block.code, block.language) != null) {
+                MermaidDiagramCard(block, onHoldCopy = onHoldCopy, onDoubleClick = onDoubleClick)
+            } else {
+                BloomCodeBlockCard(block, inToolCall = inToolCall, onHoldCopy = onHoldCopy, onDoubleClick = onDoubleClick)
+            }
+        }
         is MdBlock.MathBlock -> MathBlockCard(block.latex, onHoldCopy = onHoldCopy)
         is MdBlock.BlockQuote -> BlockQuoteCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
         is MdBlock.ListBlock -> ListBlockView(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
