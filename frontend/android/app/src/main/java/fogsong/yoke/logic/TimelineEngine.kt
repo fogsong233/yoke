@@ -381,11 +381,6 @@ internal object TimelineEngine {
         reportedLength > 480 || text.lineSequence().take(10).count() > 9 ||
             text.lineSequence().any { it.length > 160 }
 
-    // Reverse layout measures from the bottom. Keep the step header where it was,
-    // or bring it back to the viewport edge if it scrolled out above the user.
-    fun collapsedOffset(itemOffset: Int, top: Int, height: Int, collapsed: Int): Int =
-        -itemOffset - (height - collapsed).coerceAtLeast(0) + (-top).coerceAtLeast(0)
-
     fun rawCommand(text: String, name: String?): String {
         val source = if (name == null) text else text.removePrefix("**$name**").trimStart()
         val lines = source.lines()

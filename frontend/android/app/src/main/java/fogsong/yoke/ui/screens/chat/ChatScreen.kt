@@ -1,7 +1,7 @@
 package fogsong.yoke.ui.screens.chat
 
-import fogsong.yoke.ui.screens.chat.components.LocalStepCollapse
-import fogsong.yoke.logic.TimelineEngine
+import fogsong.yoke.ui.components.LocalMessageAnchor
+import fogsong.yoke.ui.components.MessageAnchor
 import androidx.compose.runtime.CompositionLocalProvider
 import fogsong.yoke.core.UiText
 import fogsong.yoke.data.model.SharedFile
@@ -686,67 +686,61 @@ internal fun ChatScreen(
                                             val idx = messages.lastIndex - reverseIndex
                                             val isCompact = msg.continuesTurn(messages.getOrNull(idx - 1))
                                             if (idx > 0 && !isCompact && !prefs.compactMode) Spacer(Modifier.height(13.dp))
-                                            MessageSelection(
-                                                onQuote = { selected ->
-                                                    chatViewModel.setQuotedMessage(msg.copy(content = selected))
-                                                    composerExpanded = true
-                                                },
-                                                onCopyAll = { copyMessage(msg.content) },
-                                            ) {
-                                                when (msg.kind) {
-                                                    "user" -> {
-                                                        DisposableEffect(msg.id) {
-                                                            onDispose { visibleUserRects.remove(msg.id) }
-                                                        }
-                                                        val morphCorner = lerp(7.dp, 24.dp, if (returning == null) portalSnapshot?.startPhase ?: pullPhase else 0f)
-                                                        UserMessageBubble(
-                                                            message = msg,
-                                                            agents = workspace.agents,
-                                                            imageLoader = imageLoader,
-                                                            bubbleModifier = if (msg.from == null) bubbleTransition(msg.id, false) else Modifier,
-                                                            bottomEndRadius = morphCorner,
-                                                            authorAlpha = 1f - pullPhase,
-                                                            highlight = msg.id == highlightMessageId,
-                                                            onBubbleBounds = { rect -> visibleUserRects[msg.id] = rect },
-                                                            onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
-                                                            onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                            onOpenWorkspace = onOpenWorkspace,
-                                                            onDownloadUrl = onDownloadUrl,
-                                                            onCopied = { label -> holdFeedback = label },
-
-                                                            onMessageActions = { chatViewModel.setActionTarget(msg) },
-                                                        )
-                                                    }
-                                                    "system" -> Box(
-                                                        modifier = Modifier.graphicsLayer {
-                                                            translationX = -pullX
-                                                            alpha = pullFade
-                                                        },
-                                                    ) {
-                                                        if (msg.widget != null || msg.id.startsWith("plugin:") || msg.id.startsWith("plugin-preview:")) {
-                                                            PluginMessage(msg, workspace.id, state.connected, onPluginRequest) {
-                                                                chatViewModel.setQuotedMessage(msg)
-                                                                composerExpanded = true
+                                            CompositionLocalProvider(LocalMessageAnchor provides MessageAnchor(listState, msg.id)) {
+                                                MessageSelection(
+                                                    onQuote = { selected ->
+                                                        chatViewModel.setQuotedMessage(msg.copy(content = selected))
+                                                        composerExpanded = true
+                                                    },
+                                                    onCopyAll = { copyMessage(msg.content) },
+                                                ) {
+                                                    when (msg.kind) {
+                                                        "user" -> {
+                                                            DisposableEffect(msg.id) {
+                                                                onDispose { visibleUserRects.remove(msg.id) }
                                                             }
-                                                        } else SystemMessageBanner(
-                                                            message = msg,
-                                                            onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                        )
-                                                    }
-                                                    else -> {
-                                                        Box(
+                                                            val morphCorner = lerp(7.dp, 24.dp, if (returning == null) portalSnapshot?.startPhase ?: pullPhase else 0f)
+                                                            UserMessageBubble(
+                                                                message = msg,
+                                                                agents = workspace.agents,
+                                                                imageLoader = imageLoader,
+                                                                bubbleModifier = if (msg.from == null) bubbleTransition(msg.id, false) else Modifier,
+                                                                bottomEndRadius = morphCorner,
+                                                                authorAlpha = 1f - pullPhase,
+                                                                highlight = msg.id == highlightMessageId,
+                                                                onBubbleBounds = { rect -> visibleUserRects[msg.id] = rect },
+                                                                onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
+                                                                onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                                onOpenWorkspace = onOpenWorkspace,
+                                                                onDownloadUrl = onDownloadUrl,
+                                                                onCopied = { label -> holdFeedback = label },
+
+                                                                onMessageActions = { chatViewModel.setActionTarget(msg) },
+                                                            )
+                                                        }
+                                                        "system" -> Box(
                                                             modifier = Modifier.graphicsLayer {
                                                                 translationX = -pullX
                                                                 alpha = pullFade
                                                             },
                                                         ) {
-                                                            val anchor: (Int, Int, Int) -> Unit = { top, height, collapsed ->
-                                                                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == msg.id }?.let { item ->
-                                                                    listState.requestScrollToItem(item.index, TimelineEngine.collapsedOffset(
-                                                                        item.offset, top - chatBounds.top.toInt(), height, collapsed))
+                                                            if (msg.widget != null || msg.id.startsWith("plugin:") || msg.id.startsWith("plugin-preview:")) {
+                                                                PluginMessage(msg, workspace.id, state.connected, onPluginRequest) {
+                                                                    chatViewModel.setQuotedMessage(msg)
+                                                                    composerExpanded = true
                                                                 }
-                                                            }
-                                                            CompositionLocalProvider(LocalStepCollapse provides anchor) {
+                                                            } else SystemMessageBanner(
+                                                                message = msg,
+                                                                onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                            )
+                                                        }
+                                                        else -> {
+                                                            Box(
+                                                                modifier = Modifier.graphicsLayer {
+                                                                    translationX = -pullX
+                                                                    alpha = pullFade
+                                                                },
+                                                            ) {
                                                                 AgentMessageCard(
                                                                     message = msg,
                                                                     agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,

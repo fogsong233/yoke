@@ -20,6 +20,7 @@ import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import android.view.MotionEvent
 import kotlinx.coroutines.*
@@ -832,6 +833,106 @@ class BloomRenderTest {
         view.draw(Canvas(it))
     }
 
+    @Test fun doubleTapTallThinkingReturnsTheHeaderToTheSecondTap() {
+        val list = androidx.compose.foundation.lazy.LazyListState(10, 300)
+        var top = 0f
+        var height = 0
+        draw(null, after = { view ->
+            assertTrue("Expected a multi-screen step", height > 1800)
+            press(view, 220f, 685f)
+            settleLayout(view, 5)
+            press(view, 220f, 700f)
+            settleLayout(view, 5)
+            assertTrue("Expected an animated collapse", height > 160)
+            settleLayout(view)
+            assertTrue("Expected a compact step, got $height", height < 160)
+            assertEquals(700f, top + height / 2f, 2f)
+        }) {
+            androidx.compose.foundation.lazy.LazyColumn(state = list, reverseLayout = true) {
+                items(10) { Spacer(Modifier.height(130.dp)) }
+                item(key = "current") {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        fogsong.yoke.ui.components.LocalMessageAnchor provides
+                            fogsong.yoke.ui.components.MessageAnchor(list, "current"),
+                    ) {
+                        Box(Modifier.onGloballyPositioned {
+                            top = it.positionInRoot().y
+                            height = it.size.height
+                        }) {
+                            fogsong.yoke.ui.screens.chat.components.BloomStepBox(
+                                emptyList(), "Review all changes. ".repeat(230), null, true, false, {}, {}, {})
+                        }
+                    }
+                }
+                items(10) { Spacer(Modifier.height(130.dp)) }
+            }
+        }
+    }
+
+    @Test fun doubleTapLongThinkingCollapsesInPlaceWhileLiveAndAfterCompletion() {
+        val text = "Review this change and check the next item. ".repeat(80)
+        for (live in listOf(false, true)) {
+            val events = if (live) emptyList() else listOf(StreamEvent("thinking", text))
+            var height = 0
+            draw(null, after = { view ->
+                if (!live) {
+                    press(view, 100f, 45f)
+                    settleLayout(view)
+                }
+                assertTrue("Expected a long thinking body", height > 900)
+                press(view, 240f, 780f)
+                settleLayout(view, 5)
+                press(view, 240f, 780f)
+                settleLayout(view, 12)
+                assertTrue("Should collapse before any scroll, live=$live", height < 200)
+            }) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.onSizeChanged { height = it.height }) {
+                        fogsong.yoke.ui.screens.chat.components.BloomStepBox(
+                            events, if (live) text else null, null, live, false, {}, {}, {})
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun toolStepsSurviveLeavingTheLazyListAndStillCollapseOnDoubleTap() {
+        val list = androidx.compose.foundation.lazy.LazyListState()
+        val events = listOf(StreamEvent("tool_use", "**Bash**\necho " + "long command ".repeat(10), "Bash"))
+        var height = 0
+        var disposed = false
+        draw(null, after = { view ->
+            val compact = height
+            press(view, 100f, 45f)
+            settleLayout(view)
+            val expanded = height
+            assertTrue(expanded > compact + 140)
+            list.requestScrollToItem(40)
+            settleLayout(view)
+            assertTrue("Expected the message to leave composition", disposed)
+            height = 0
+            list.requestScrollToItem(0)
+            settleLayout(view)
+            assertEquals("Scrolling alone should preserve expansion", expanded, height)
+            press(view, 150f, height - 60f)
+            settleLayout(view, 5)
+            press(view, 150f, height - 60f)
+            settleLayout(view, 12)
+            assertEquals(compact, height)
+        }) {
+            androidx.compose.foundation.lazy.LazyColumn(state = list) {
+                item(key = "message") {
+                    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { disposed = true } }
+                    Box(Modifier.onSizeChanged { height = it.height }) {
+                        fogsong.yoke.ui.screens.chat.components.BloomStepBox(
+                            events, null, null, false, false, {}, {}, {})
+                    }
+                }
+                items(60) { Spacer(Modifier.height(120.dp)) }
+            }
+        }
+    }
+
     @Test fun doubleTapWrappedCommandCollapsesWithoutNeedingAnotherScroll() {
         var height = 0
         val command = "**Bash**\n" + "echo abcdefghijklmnop ".repeat(6)
@@ -931,6 +1032,21 @@ class BloomRenderTest {
                         emptyList(), null, expanded.value, false, {}, {}, {}, {}, {}, {}, null)
                 }
             }
+        }
+    }
+
+    @Test fun drawerProjectSpacing() = draw("drawer-projects") {
+        val projects = state.copy(
+            projects = state.projects + ProjectInfo("p2", "Chord", "/second", "pc", "other"),
+            workspaces = state.workspaces.filter { it.projectLink != null } +
+                ws.copy(id = "other", name = "Editor", projectLink = ProjectLink("p2", "lead")),
+        )
+        BloomExpressiveTheme(AppearancePrefs(), false) {
+            BloomDrawer(androidx.compose.runtime.remember { BloomDrawerState().apply { drag(1f) } }, true, {
+                WorkspaceDrawerSheet(projects, "worker", emptyList(), onSelectWorkspace = {}, onNewChat = {},
+                    onNewProject = {}, onNewFolder = {}, onOpenSurfaces = {}, onOpenSettings = {},
+                    onOpenBoard = {}, onPurgeArchived = {})
+            }) { Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) }
         }
     }
 

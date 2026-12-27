@@ -60,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -204,7 +205,7 @@ private fun MarkdownBlockView(
         is MdBlock.BlockQuote -> BlockQuoteCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
         is MdBlock.ListBlock -> ListBlockView(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
         is MdBlock.Table -> TableCard(block, onOpenFile)
-        is MdBlock.Details -> DetailsBlockCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
+        is MdBlock.Details -> DetailsBlockCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
         is MdBlock.StandaloneImage -> MarkdownImageCard(block.alt, block.url, imageLoader, onDownloadUrl)
         MdBlock.ThematicBreak -> HorizontalDivider(
             modifier = Modifier.padding(vertical = 4.dp),
@@ -690,11 +691,11 @@ private fun DetailsBlockCard(
     onOpenFile: ((String) -> Unit)?,
     onDownloadUrl: ((String, String?) -> Unit)?,
     onHoldCopy: ((String) -> Unit)?,
-    onDoubleClick: (() -> Unit)?,
     inToolCall: Boolean,
 ) {
     val bloom = LocalBloomColors.current
-    var open by remember(block.summary, block.defaultOpen) { mutableStateOf(block.defaultOpen) }
+    var open by rememberSaveable(block.summary, block.defaultOpen) { mutableStateOf(block.defaultOpen) }
+    val fold = rememberMessageFold { open = false }
     val rot by animateFloatAsState(
         targetValue = if (open) 180f else 0f,
         animationSpec = tween(240, easing = BloomEase),
@@ -703,7 +704,7 @@ private fun DetailsBlockCard(
     Surface(
         shape = BloomShape(18.dp),
         color = bloom.soft,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(fold.modifier(open)),
     ) {
         Column {
             Row(
@@ -726,14 +727,14 @@ private fun DetailsBlockCard(
             AnimatedVisibility(
                 visible = open,
                 enter = expandVertically(tween(240, easing = BloomEase)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                exit = shrinkVertically(tween(160), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
             ) {
                 Column(
                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     block.blocks.forEach { inner ->
-                        MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
+                        MarkdownBlockView(inner, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, fold.collapse, inToolCall)
                     }
                 }
             }

@@ -16,7 +16,7 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,7 +49,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import fogsong.yoke.ui.components.rememberMessageFold
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +60,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -923,10 +924,8 @@ private fun TimelineBlockList(
  * Collapsible agent steps.
  * - Collapsed: `24dp` `--soft` pill, NO chevron arrow, shows live `Thinking · Xs` + `stepSummary` + `·`-joined tool names (`+N`)
  * - Expanded: `22dp` `10% accent + pane` surface; auto-opens while live thinking and auto-folds when done unless manually toggled
- * - DOUBLE-TAP anywhere inside expanded tool list collapses it immediately (`useToolCollapse`)!
+ * - Double-tapping expanded steps, including live and completed thinking, folds the group.
  */
-internal val LocalStepCollapse = androidx.compose.runtime.compositionLocalOf<(Int, Int, Int) -> Unit> { { _, _, _ -> } }
-
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun BloomStepBox(
@@ -940,8 +939,8 @@ internal fun BloomStepBox(
     onCopied: (String) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    val haptic = LocalHapticFeedback.current
-    var toggled by remember { mutableStateOf<Boolean?>(null) }
+    // The chat list saves these overrides per message when it disposes off-screen rows.
+    var toggled by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val open = toggled ?: (liveText != null)
     val liveSecs = rememberElapsedSeconds(liveSince)
     val tools = remember(events) { TimelineEngine.stepTools(events) }
@@ -949,17 +948,7 @@ internal fun BloomStepBox(
         val counted = if (liveText != null) events + StreamEvent(kind = "thinking") else events
         TimelineEngine.stepSummary(counted)
     }
-    val canDoubleTapCollapse = open && events.any { it.kind == "tool_use" || it.kind == "tool_result" }
-    val anchor by rememberUpdatedState(LocalStepCollapse.current)
-    val headerHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
-    val bounds = remember { IntArray(2) }
-    val collapseAction = remember(haptic, headerHeight) {
-        {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            if (toggled != false) anchor(bounds[0], bounds[1], headerHeight)
-            toggled = false
-        }
-    }
+    val fold = rememberMessageFold { toggled = false }
 
     val groupRadius by animateDpAsState(
         targetValue = if (open) 22.dp else 24.dp,
@@ -973,15 +962,7 @@ internal fun BloomStepBox(
         color = groupBg,
         modifier = Modifier
             .fillMaxWidth()
-            .onGloballyPositioned {
-                bounds[0] = it.positionInRoot().y.toInt()
-                bounds[1] = it.size.height
-            }
-            .pointerInput(canDoubleTapCollapse, collapseAction) {
-                if (canDoubleTapCollapse) {
-                    detectTapGestures(onDoubleTap = { collapseAction() })
-                }
-            },
+            .then(fold.modifier(open)),
     ) {
         Column(modifier = Modifier.padding(if (open) 5.dp else 0.dp)) {
             Row(
@@ -995,9 +976,9 @@ internal fun BloomStepBox(
                     .combinedClickable(
                         onClick = {
                             if (!open && summarized) onLoadDetails()
-                            if (open) collapseAction() else toggled = true
+                            if (open) fold.collapse() else toggled = true
                         },
-                        onDoubleClick = if (open) collapseAction else null,
+                        onDoubleClick = if (open) fold.collapse else null,
                     )
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1044,7 +1025,7 @@ internal fun BloomStepBox(
             AnimatedVisibility(
                 visible = open,
                 enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
-                exit = androidx.compose.animation.ExitTransition.None,
+                exit = shrinkVertically(tween(135, easing = BloomUnrollEase), shrinkTowards = Alignment.Top) + fadeOut(tween(100)),
             ) {
                 Column(
                     modifier = Modifier.padding(top = 3.dp),
@@ -1066,13 +1047,14 @@ internal fun BloomStepBox(
                             onOpenFile = onOpenFile,
                             onLoadDetails = onLoadDetails,
                             onCopied = onCopied,
-                            onDoubleTapCollapse = if (canDoubleTapCollapse) collapseAction else null,
+                            onDoubleTapCollapse = fold.collapse,
                         )
                     }
                     if (liveText != null) {
                         LiveThinkingRow(
                             text = liveText,
                             secs = liveSecs,
+                            onDoubleTapCollapse = fold.collapse,
                             shape = BloomShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 17.dp, bottomEnd = 17.dp),
                             onOpenFile = onOpenFile,
                             onCopied = onCopied,
@@ -1106,8 +1088,8 @@ private fun EventItemRow(
     val bloom = LocalBloomColors.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var resultOpen by remember { mutableStateOf(false) }
-    var bodyOverride by remember { mutableStateOf<Boolean?>(null) }
+    var resultOpen by rememberSaveable { mutableStateOf(false) }
+    var bodyOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
 
     val isResult = ev.kind == "tool_result"
     val isToolUse = ev.kind == "tool_use"
@@ -1160,21 +1142,23 @@ private fun EventItemRow(
         bloom.mix(bloom.accent, bloom.pane, 0.03f)
     }
 
-    val latestDoubleTap by rememberUpdatedState(onDoubleTapCollapse)
+    // Only explicitly opened details own the gesture. Default command previews
+    // and thinking still close their enclosing step group.
+    val fold = rememberMessageFold { resultOpen = false }
+    val header = remember { IntArray(1) }
+    val inset = with(androidx.compose.ui.platform.LocalDensity.current) { 7.dp.roundToPx() }
+    val closeResult = remember(fold, inset) {
+        { fold.collapseAtTap({ resultOpen = false }, inset + header[0] / 2) }
+    }
+    val closeDetails = remember(fold, inset) {
+        { fold.collapseAtTap({ bodyOverride = false }, inset + header[0] / 2) }
+    }
+    val explicitBody = isToolUse && bodyOverride == true
+    val closeBody = if (explicitBody) closeDetails else onDoubleTapCollapse
     Surface(
         shape = shape,
         color = rowBg,
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (onDoubleTapCollapse != null) {
-                    Modifier.pointerInput(true) {
-                        detectTapGestures(onDoubleTap = { latestDoubleTap?.invoke() })
-                    }
-                } else {
-                    Modifier
-                },
-            ),
+        modifier = Modifier.fillMaxWidth().then(if (hasResult || isResult || hasHiddenBody) fold.bounds else Modifier),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -1182,7 +1166,7 @@ private fun EventItemRow(
         ) {
             // `.event-row`
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().onSizeChanged { header[0] = it.height },
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -1308,6 +1292,7 @@ private fun EventItemRow(
             if (isResult) {
                 AnimatedVisibility(
                     visible = resultOpen && ev.content.isNotEmpty(),
+                    modifier = fold.gestures(closeResult),
                     enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
                     exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
@@ -1316,7 +1301,7 @@ private fun EventItemRow(
                         isMarkdown = ev.isMarkdown,
                         onOpenFile = onOpenFile,
                         onCopied = onCopied,
-                        onDoubleTapCollapse = onDoubleTapCollapse,
+                        onDoubleTapCollapse = closeResult,
                     )
                 }
             } else {
@@ -1327,18 +1312,19 @@ private fun EventItemRow(
                     (!isToolUse || bodyOpen)
                 AnimatedVisibility(
                     visible = showBody,
+                    modifier = if (explicitBody) fold.gestures(closeDetails) else Modifier,
                     enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
                     exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
                     CompositionLocalProvider(LocalContentColor provides if (ev.kind == "thinking") bloom.dim else bloom.ink) {
                         if (isToolUse && !bodyText.startsWith("\u0060\u0060\u0060") && !bodyText.startsWith("~~~")) {
                             BloomCodeBlockCard(MdBlock.CodeBlock("", raw), inToolCall = true,
-                                onHoldCopy = onCopied, onDoubleClick = onDoubleTapCollapse)
+                                onHoldCopy = onCopied, onDoubleClick = closeBody)
                         } else MarkdownView(
                             markdown = bodyText,
                             onOpenFile = onOpenFile,
                             onHoldCopy = onCopied,
-                            onDoubleClick = onDoubleTapCollapse,
+                            onDoubleClick = closeBody,
                             selectable = false,
                             inToolCall = isToolUse,
                         )
@@ -1367,6 +1353,7 @@ private fun EventItemRow(
                 // Tool Result expandable panel
                 AnimatedVisibility(
                     visible = hasResult && resultOpen && !ev.toolResult.isNullOrEmpty(),
+                    modifier = fold.gestures(closeResult),
                     enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
                     exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
@@ -1375,7 +1362,7 @@ private fun EventItemRow(
                         isMarkdown = ev.toolResultIsMarkdown,
                         onOpenFile = onOpenFile,
                         onCopied = onCopied,
-                        onDoubleTapCollapse = onDoubleTapCollapse,
+                        onDoubleTapCollapse = closeResult,
                     )
                 }
             }
@@ -1450,6 +1437,7 @@ private fun EventResultBody(
 private fun LiveThinkingRow(
     text: String,
     secs: Long,
+    onDoubleTapCollapse: () -> Unit,
     shape: androidx.compose.ui.graphics.Shape,
     onOpenFile: (String) -> Unit,
     onCopied: (String) -> Unit,
@@ -1476,6 +1464,7 @@ private fun LiveThinkingRow(
                         markdown = text,
                         onOpenFile = onOpenFile,
                         onHoldCopy = onCopied,
+                        onDoubleClick = onDoubleTapCollapse,
                         selectable = false,
                         inToolCall = true,
                     )
@@ -1507,7 +1496,8 @@ private fun SubAgentItem(
 ) {
     val bloom = LocalBloomColors.current
     val sa = ev.subagent ?: return
-    var open by remember(sa.taskId) { mutableStateOf(false) }
+    var open by rememberSaveable(sa.taskId) { mutableStateOf(false) }
+    val fold = rememberMessageFold { open = false }
     val needsLoad = (sa.eventCount ?: 0) > (sa.events?.size ?: 0)
     LaunchedEffect(open, needsLoad) {
         if (open && needsLoad) onLoadSubagent(sa.taskId)
@@ -1553,7 +1543,7 @@ private fun SubAgentItem(
     Surface(
         shape = BloomShape(cardRadius),
         color = bloom.soft,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(fold.modifier(open)),
     ) {
         Column {
             Column(
@@ -1640,6 +1630,7 @@ private fun SubAgentItem(
                                         markdown = sa.prompt,
                                         onOpenFile = onOpenFile,
                                         onHoldCopy = onCopied,
+                                        onDoubleClick = fold.collapse,
                                         selectable = false,
                                         inToolCall = true,
                                     )
@@ -1679,6 +1670,7 @@ private fun SubAgentItem(
                                         markdown = sa.summary,
                                         onOpenFile = onOpenFile,
                                         onHoldCopy = onCopied,
+                                        onDoubleClick = fold.collapse,
                                         selectable = false,
                                         inToolCall = true,
                                     )
@@ -1716,7 +1708,8 @@ internal fun BannerItem(
 ) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    val fold = rememberMessageFold { open = false }
 
     val level = TimelineEngine.bannerLevelOf(ev)
     val iconName = TimelineEngine.bannerIconOf(level)
@@ -1734,7 +1727,7 @@ internal fun BannerItem(
     Surface(
         shape = shape,
         color = bg,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(fold.modifier(open)).animateContentSize(tween(160)),
     ) {
         Row(
             modifier = Modifier.padding(
@@ -1773,6 +1766,7 @@ internal fun BannerItem(
                                 markdown = ev.content,
                                 onOpenFile = onOpenFile,
                                 onHoldCopy = onCopied,
+                                onDoubleClick = if (open) fold.collapse else null,
                                 selectable = false,
                                 inToolCall = true,
                             )
@@ -1825,7 +1819,8 @@ private fun PanelActionItem(
     onCopied: (String) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    val fold = rememberMessageFold { open = false }
     val parts = remember(ev.content, ev.toolResult, action) {
         TimelineEngine.parseActionParts(ev, action, workspaceNameOf)
     }
@@ -1843,7 +1838,7 @@ private fun PanelActionItem(
         else -> "reply"
     }
 
-    Surface(shape = shape, color = bg, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = shape, color = bg, modifier = Modifier.fillMaxWidth().then(fold.modifier(open)).animateContentSize(tween(160))) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = if (open) 9.dp else 7.dp),
             verticalAlignment = if (open) Alignment.Top else Alignment.CenterVertically,
@@ -1901,6 +1896,7 @@ private fun PanelActionItem(
                                 markdown = parts.quote,
                                 onOpenFile = onOpenFile,
                                 onHoldCopy = onCopied,
+                                onDoubleClick = fold.collapse,
                                 selectable = false,
                                 inToolCall = true,
                             )

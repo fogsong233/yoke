@@ -855,7 +855,8 @@ private fun DrawerSessionsBody(
                             modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 6.dp),
                         )
                     }
-                    items(activeProjects, key = { "proj_${it.id}" }) { project ->
+                    itemsIndexed(activeProjects, key = { _, project -> "proj_${project.id}" }) { index, project ->
+                        if (index > 0) Spacer(Modifier.height(9.dp))
                         val liveMembers = activeWorkspaces
                             .filter { it.projectLink?.projectId == project.id }
                             .sortedWith(
@@ -948,7 +949,8 @@ private fun DrawerSessionsBody(
                         )
                     }
                     if (showShelved) {
-                        items(shelvedProjects, key = { "sh_${it.id}" }) { proj ->
+                        itemsIndexed(shelvedProjects, key = { _, project -> "sh_${project.id}" }) { index, proj ->
+                            if (index > 0) Spacer(Modifier.height(9.dp))
                             val members = state.workspaces.filter { it.projectLink?.projectId == proj.id }
                             val expanded = expandedGroups["sh:${proj.id}"] ?: false
                             BloomDrawerGroupCard(
