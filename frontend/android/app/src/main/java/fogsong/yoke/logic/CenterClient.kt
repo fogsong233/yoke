@@ -1116,6 +1116,7 @@ internal class CenterClient(
     // until the same connection confirms delivery, including after image upload.
     suspend fun sendDraft(
         wsId: String, content: String, quote: JSONObject? = null, deliveryMode: String? = null,
+        target: String? = null,
         upload: suspend () -> List<MessageImage>? = { emptyList() },
     ): Boolean {
         val connection = socket
@@ -1149,7 +1150,7 @@ internal class CenterClient(
         if (pendingSends.putIfAbsent(key, pending) != null) return false
         return try {
             val sent = if (pluginId == null) {
-                enqueueMessage(wsId, content, null, images, quote, deliveryMode, clientId)
+                enqueueMessage(wsId, content, target, images, quote, deliveryMode, clientId)
             } else {
                 sendJson(JSONObject().put("type", "plugin_command").put("workspaceId", wsId)
                     .put("content", content).put("requestId", pluginId))
@@ -1170,7 +1171,7 @@ internal class CenterClient(
         if (forwardRef?.messageId == quote?.optStringOrNull("messageId")) return true
         // Local command echoes may omit the quote (web delivery.ts).
         if (quote == null || forwardRef != null || files.isNotEmpty() || status != MessageStatus.DONE) return false
-        val command = text.replaceFirst(Regex("(?:^|\\s)@\\S+\\s*"), " ").trim()
+        val command = text.trim()
         return Regex("^/(usage|cost|context)$|^/(model|effort|fast|goal)( |$)").containsMatchIn(command)
     }
 

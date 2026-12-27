@@ -1064,6 +1064,35 @@ class BloomRenderTest {
             onStopAll = {}, onInterruptAll = {}, onCancelWakeup = {}, onDismiss = {})
     }
 
+    @Test fun recipientChipKeepsLiteralAtTextAndCanBeRemoved() {
+        val member = agent.copy(id = "b", name = "Builder", isDefault = false)
+        val workspace = ws.copy(agents = listOf(agent, member))
+        val body = "Install @roamhq/wrtc "
+        val draft = androidx.compose.runtime.mutableStateOf(body + "@Bui")
+        val recipient = androidx.compose.runtime.mutableStateOf<String?>(null)
+        draw(null, after = { view ->
+            fun tapBuilder() {
+                val point = drawerTextNodes(view).getValue("@Builder").center
+                press(view, point.x, point.y)
+                settleLayout(view)
+            }
+            tapBuilder()
+            assertEquals(body, draft.value)
+            assertEquals(member.id, recipient.value)
+            capture(view, "recipient-chip")
+            tapBuilder()
+            assertEquals(body, draft.value)
+            assertEquals(null, recipient.value)
+        }) {
+            Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) {
+                ChatComposer(workspace, state, draft.value, emptyList(), null, sending = false, expanded = true,
+                    recipientId = recipient.value, onSelectRecipient = { recipient.value = it },
+                    onDraftChange = { draft.value = it }, onClearQuote = {}, onPickImages = {},
+                    onRemoveAttachment = {}, onSend = {}, onSteer = {}, onStop = {})
+            }
+        }
+    }
+
     @Test fun inlineCodeAndComposer() = draw("composer") {
         Column(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) {
             MarkdownView("**Release** · `android-v0.8.0` and `main`\n\n1. `Project Plugin` and `<repo>/.agent-team/plugin.toml`",
@@ -1768,7 +1797,7 @@ class BloomRenderTest {
             onOpenBoard = {}, onOpenFiles = { _, _, _ -> }, onNewChat = {}, onNewProject = {},
             onLoadOlder = { _, before -> older(before) }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
             onLoadSubagentEvents = { _, _, _ -> }, onCancelSubagent = { _, _, _ -> },
-            onSendMessage = { _, text, _, _, _ -> send(text) }, onForwardMessage = { _, _, _ -> },
+            onSendMessage = { _, text, _, _, _, _ -> send(text) }, onForwardMessage = { _, _, _ -> },
             onAddAgent = { _, _, _, _, _, _ -> }, onRemoveAgent = { _, _ -> }, onClearContext = { _, _ -> },
             onGrantSearch = { _, _, _ -> }, onCancelSearch = {}, onRetrySearch = {}, onOpenShared = { _, _ -> },
             onExtractImages = { _, _, _ -> }, onAgentCommand = { _, _, _ -> }, onRefreshModels = {},

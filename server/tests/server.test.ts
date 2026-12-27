@@ -367,10 +367,12 @@ describe("server websocket", () => {
 
   it("keeps the order of sends when one waits on an image download", async () => {
     const { ws, next } = await connect();
-    const send = (content: string, images?: Array<{ name: string; url: string }>) =>
-      ws.send(JSON.stringify({ type: "send_message", workspaceId: "ws-h", content, images }));
-    send("@first look at this", [{ name: "s", url: "uploads/slow.png" }]);
-    send("@second then fix it");
+    const send = (target: string, content: string, images?: Array<{ name: string; url: string }>) =>
+      ws.send(
+        JSON.stringify({ type: "send_message", workspaceId: "ws-h", target, content, images }),
+      );
+    send("first", "look at this", [{ name: "s", url: "uploads/slow.png" }]);
+    send("second", "then fix it");
     const errors = [(await next("error")).message, (await next("error")).message];
     ws.close();
     expect(errors).toEqual(["Agent not found: first", "Agent not found: second"]);

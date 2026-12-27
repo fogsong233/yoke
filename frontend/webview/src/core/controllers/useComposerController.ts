@@ -8,7 +8,6 @@ import { imageCandidate, uploadImage } from "../../state/uploadImage";
 import type { AgentInfo, Message, MessageDelivery } from "../../state/useServer";
 import { agentQueues } from "../../workspace/agents";
 import { useHideAgentCommands } from "../../ui/commandPreference";
-import { addressedTo, mentionToken, resolveMention } from "./mentions";
 import type { Drafts } from "./useDrafts";
 import type { InspectorController } from "./useInspectorController";
 import type { SessionController } from "./useSessionController";
@@ -33,6 +32,7 @@ export function useComposerController(
     pendingImages,
     restoringImages,
     quotedMsg,
+    recipientId,
     setHasInput,
     updateExtras,
     confirmSend,
@@ -50,9 +50,13 @@ export function useComposerController(
   const [, refreshText] = useState(0);
   const text = activeWsId ? inputMapRef.current.get(activeWsId) : "";
   const hasInput = !!text.trim();
-  const mentionTarget = addressedTo(text);
+  const recipient = activeWs?.agents.find((agent) => agent.id === recipientId);
+  const selectRecipient = useCallback(
+    (recipientId?: string) => updateExtras((prev) => ({ ...prev, recipientId })),
+    [updateExtras],
+  );
   const targetAgent = activeWs
-    ? ((mentionTarget ? resolveMention(activeWs.agents, mentionTarget) : undefined) ??
+    ? (recipient ??
       member ??
       activeWs.agents.find((agent) => agent.isDefault) ??
       activeWs.agents[0])
@@ -71,6 +75,7 @@ export function useComposerController(
   const hasAgents = !!activeWs?.agents.length || pluginCommands.length > 0;
   const sendingLabel = activeWsId ? sending.get(activeWsId) : undefined;
   const canSend =
+    (!recipientId || !!recipient) &&
     (hasInput || pendingImages.length > 0) &&
     (!!activeWs?.agents.length || isPluginCommand(text.trim())) &&
     !sendingLabel &&
@@ -273,26 +278,26 @@ export function useComposerController(
       const before = value.slice(0, start ?? el?.selectionStart ?? value.length);
       const at = before.lastIndexOf("@");
       if (at !== -1) {
-        const prefix = before.slice(0, at) + "@" + mentionToken(ws.agents, agent);
+        const prefix = before.slice(0, at);
         const tail = value.slice(end ?? el?.selectionEnd ?? value.length);
-        setText(prefix + (tail.startsWith(" ") ? "" : " ") + tail, prefix.length + 1);
+        selectRecipient(agent.id);
+        const join = !prefix || prefix.endsWith(" ") ? tail.replace(/^ /, "") : tail;
+        setText(prefix + join, prefix.length);
       }
       setMention(null);
       el?.focus();
     },
-    [currentText, setText, textareaRef],
+    [currentText, setText, textareaRef, selectRecipient],
   );
   const messageAgent = useCallback(
     (agent: AgentInfo) => {
       const ws = activeWsRef.current;
       if (!ws) return;
-      const value = currentText();
-      const prev = value.match(/^@(\S+)(?:\s|$)/);
-      const body = prev && resolveMention(ws.agents, prev[1]) ? value.slice(prev[0].length) : value;
       clearCompletions();
-      setText("@" + mentionToken(ws.agents, agent) + " " + body);
+      selectRecipient(agent.id);
+      textareaRef.current?.focus();
     },
-    [currentText, clearCompletions, setText],
+    [clearCompletions, selectRecipient, textareaRef],
   );
   const startComposition = () => {
     composing.current = true;
@@ -305,7 +310,7 @@ export function useComposerController(
 
   const send = useCallback(
     async (delivery?: MessageDelivery) => {
-      let raw = currentText();
+      const raw = currentText();
       const text = raw.trim();
       const ws = activeWsRef.current;
       if (
@@ -315,16 +320,8 @@ export function useComposerController(
         restoringImages
       )
         return false;
-      const recipient =
-        member && !isPluginCommand(text) && !addressedTo(text)
-          ? mentionToken(ws.agents, member)
-          : null;
-      const content = recipient ? ("@" + recipient + " " + text).trim() : text;
-      if (recipient && (server.managedCenter || ws.portable)) {
-        inputMapRef.current.set(ws.id, content, raw);
-        raw = content;
-        if (textareaRef.current) textareaRef.current.value = content;
-      }
+      if (recipientId && !ws.agents.some((agent) => agent.id === recipientId)) return false;
+      const target = recipientId ?? (!isPluginCommand(text) ? member?.id : undefined);
       if (inputMapRef.current.get(ws.id) !== raw) inputMapRef.current.set(ws.id, raw);
       const draft = inputMapRef.current.snapshot(ws.id);
       markSending(ws.id, pendingImages.length ? "Uploading..." : "Sending...");
@@ -332,8 +329,8 @@ export function useComposerController(
       try {
         sent = await sendMessage(
           ws.id,
-          content,
-          undefined,
+          text,
+          target,
           pendingImages.length
             ? {
                 files: pendingImages.map(({ file }) => file),
@@ -365,7 +362,8 @@ export function useComposerController(
       const active = activeWsIdRef.current === ws.id;
       if (active && el && el.value !== raw && inputMapRef.current.snapshot(ws.id) === draft)
         inputMapRef.current.set(ws.id, el.value);
-      if (!confirmSend({ images: pendingImages, quote: quotedMsg }, draft) || !active) return false;
+      if (!confirmSend({ images: pendingImages, quote: quotedMsg, recipientId }, draft) || !active)
+        return false;
       clearCompletions();
       if (el) el.value = "";
       setHasInput(false);
@@ -376,7 +374,7 @@ export function useComposerController(
       currentText,
       isPluginCommand,
       sendMessage,
-      server.managedCenter,
+      recipientId,
       member,
       pendingImages,
       restoringImages,
@@ -439,7 +437,12 @@ export function useComposerController(
     mentionIdx,
     mentionAgents,
     applyMention,
-    mentionTarget,
+    recipientId,
+    recipient,
+    removeRecipient: () => {
+      selectRecipient();
+      textareaRef.current?.focus();
+    },
     cmdQuery: command?.query ?? null,
     cmdIdx,
     filteredCmds,

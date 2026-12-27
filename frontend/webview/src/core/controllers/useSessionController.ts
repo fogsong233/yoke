@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AUTO_RELOAD, type AgentInfo, type Message, type Workspace } from "../../state/useServer";
+import { AUTO_RELOAD, type AgentInfo, type Workspace } from "../../state/useServer";
 import type { AgentPopoverActions } from "../../shell/AgentPopover";
 import { isAgentActive } from "../../workspace/agents";
 import { modelsForDevice } from "../conversation";
@@ -9,7 +9,6 @@ import { useFlag } from "../navigation";
 import type { Drafts } from "./useDrafts";
 import type { InspectorController } from "./useInspectorController";
 import type { WorkspaceContext } from "./useWorkspaceControllers";
-import { addressedTo, resolveMention } from "./mentions";
 
 export type SessionController = ReturnType<typeof useSessionController>;
 const JUMP_PAGE = 200;
@@ -480,24 +479,14 @@ export function useSessionController(
   };
 }
 
-const messageRecipients = new WeakMap<Message, string | null>();
-
 function memberThread(ws: Workspace, member: AgentInfo) {
-  const recipients = new Map<string, string | undefined>();
   return {
     ...ws,
     agents: [member],
     messages: ws.messages.filter((m) => {
       if (m.kind === "agent") return m.agentId === member.id;
       if (m.kind !== "user" || m.from) return false;
-      let to = messageRecipients.get(m);
-      if (to === undefined) {
-        to = addressedTo(m.content);
-        if (m.status === "done") messageRecipients.set(m, to);
-      }
-      if (to === null) return false;
-      if (!recipients.has(to)) recipients.set(to, resolveMention(ws.agents, to)?.id);
-      return recipients.get(to) === member.id;
+      return m.recipientId === member.id;
     }),
   };
 }

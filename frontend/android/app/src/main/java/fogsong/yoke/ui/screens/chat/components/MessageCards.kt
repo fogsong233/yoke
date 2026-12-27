@@ -107,7 +107,6 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
 
-private val MENTION_PREFIX_REGEX = Regex("^@(\\S+)(\\s+|$)")
 
 /**
  * Yoke start stage with Bloom conversation and project actions.
@@ -387,7 +386,7 @@ internal fun UserMessageBubble(
                             style = MaterialTheme.typography.bodyLarge, color = bloom.selink)
                     } else UserMentionAndMarkdown(
                         content = message.content,
-                        agents = agents,
+                        mentionedAgent = agents.firstOrNull { it.id == message.recipientId },
                         imageLoader = imageLoader,
                         onOpenFile = onOpenFile,
                         onDownloadUrl = onDownloadUrl,
@@ -440,28 +439,22 @@ internal fun UserMessageBubble(
 @Composable
 private fun UserMentionAndMarkdown(
     content: String,
-    agents: List<AgentInfo>,
+    mentionedAgent: AgentInfo?,
     imageLoader: ImageLoader,
     onOpenFile: (String) -> Unit,
     onDownloadUrl: (String, String?) -> Unit,
     onHoldCopy: (String) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    val match = remember(content) { MENTION_PREFIX_REGEX.find(content) }
-    val mentionName = match?.groupValues?.get(1)
-    val rest = if (match != null) content.substring(match.range.last + 1) else content
-    val mentionedAgent = remember(mentionName, agents) {
-        if (mentionName != null) agents.find { it.name == mentionName } else null
-    }
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        if (mentionName != null) {
-            val pillBg = mentionedAgent?.color?.let { raw ->
+        if (mentionedAgent != null) {
+            val pillBg = mentionedAgent.color.let { raw ->
                 runCatching { Color(android.graphics.Color.parseColor(raw)) }.getOrNull()
             } ?: bloom.accent
             Surface(shape = CircleShape, color = pillBg) {
                 Text(
-                    text = "@$mentionName",
+                    text = "@${mentionedAgent.name}",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
@@ -469,10 +462,10 @@ private fun UserMentionAndMarkdown(
                 )
             }
         }
-        if (rest.isNotEmpty()) {
+        if (content.isNotEmpty()) {
             CompositionLocalProvider(LocalContentColor provides bloom.selink) {
                 MarkdownView(
-                    markdown = rest,
+                    markdown = content,
                     imageLoader = imageLoader,
                     onOpenFile = onOpenFile,
                     onDownloadUrl = onDownloadUrl,

@@ -402,6 +402,8 @@ internal class MainActivity : ComponentActivity() {
                                         prefs = prefs,
                                         imageLoader = imageLoader,
                                         draftText = draftText,
+                                        recipientFor = viewModel::recipientFor,
+                                        saveRecipient = viewModel::saveRecipient,
                                         highlightTarget = highlight,
                                         onClearHighlight = { highlight = null },
                                         onDraftChange = { next ->
@@ -465,8 +467,8 @@ internal class MainActivity : ComponentActivity() {
                                         onLoadMessageDetails = centerClient::loadMessageDetails,
                                         onLoadSubagentEvents = centerClient::loadSubagentEvents,
                                         onCancelSubagent = centerClient::cancelSubagent,
-                                        onSendMessage = { ws, text, atts, quote, mode ->
-                                            centerClient.sendDraft(ws.id, text, quote, mode) {
+                                        onSendMessage = { ws, text, atts, quote, mode, recipient ->
+                                            centerClient.sendDraft(ws.id, text, quote, mode, recipient) {
                                                 val uploaded = ArrayList<MessageImage>()
                                                 for (att in atts) {
                                                     val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)

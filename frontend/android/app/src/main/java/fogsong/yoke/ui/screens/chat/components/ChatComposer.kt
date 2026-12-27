@@ -127,6 +127,8 @@ internal fun ChatComposer(
     attachments: List<PendingAttachment>,
     quotedMessage: ChatMessage?,
     memberAgent: AgentInfo? = null,
+    recipientId: String? = null,
+    onSelectRecipient: (String?) -> Unit = {},
     sending: Boolean,
     expanded: Boolean = false,
     onExpandedChange: (Boolean) -> Unit = {},
@@ -144,13 +146,12 @@ internal fun ChatComposer(
 ) {
     val bloom = LocalBloomColors.current
     val haptic = LocalHapticFeedback.current
-    val mentionName = draft.takeIf { it.startsWith("@") }?.drop(1)?.takeWhile { !it.isWhitespace() }
-    val targetAgent = workspace.agents.find { it.name.equals(mentionName, ignoreCase = true) }
-        ?: memberAgent ?: workspace.defaultAgent
+    val selected = workspace.agents.find { it.id == recipientId }
+    val targetAgent = selected ?: memberAgent ?: workspace.defaultAgent
     val stops = remember(workspace.agents, workspace.messages, targetAgent) { workspace.stopActions(targetAgent) }
     val busy = stops.any { it.agentId != null }
     val hasContent = draft.isNotBlank() || attachments.isNotEmpty()
-    val forceExpanded = expanded || hasContent || quotedMessage != null
+    val forceExpanded = expanded || hasContent || quotedMessage != null || recipientId != null
     val focusRequester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     // Keep IME composition and selection for edits. A replacement from a command,
@@ -249,9 +250,11 @@ internal fun ChatComposer(
             if (forceExpanded || reveal > 0f) {
                 val commands = state.composerCommands(workspace)
                 val showSlash = draft.startsWith("/") && draft.none { it.isWhitespace() } && commands.isNotEmpty()
-                val mention = draft.substringAfterLast('@', "")
-                val at = draft.lastIndexOf('@')
-                val matchesMention = if (at >= 0 && (at == 0 || draft[at - 1].isWhitespace()) && mention.none { it.isWhitespace() }) {
+                val cursor = field.selection.start
+                val prefix = draft.take(cursor)
+                val mention = prefix.substringAfterLast('@', "")
+                val at = prefix.lastIndexOf('@')
+                val matchesMention = if (field.selection.collapsed && at >= 0 && (at == 0 || draft[at - 1].isWhitespace()) && mention.none { it.isWhitespace() }) {
                     workspace.agents.filter { it.name.startsWith(mention, ignoreCase = true) }
                 } else emptyList()
                 val showMention = matchesMention.isNotEmpty() && workspace.agents.size > 1
@@ -296,7 +299,13 @@ internal fun ChatComposer(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             matchesMention.forEach { agent ->
                                 Surface(
-                                    onClick = { onDraftChange(draft.take(at + 1) + agent.name + " ") },
+                                    onClick = {
+                                        val body = draft.removeRange(at, cursor)
+                                        edit = TextFieldValue(body, TextRange(at))
+                                        onSelectRecipient(agent.id)
+                                        onDraftChange(body)
+                                        focusRequester.requestFocus()
+                                    },
                                     shape = BloomShape(18.dp),
                                     color = bloom.sel,
                                 ) {
@@ -402,7 +411,29 @@ internal fun ChatComposer(
                                     BloomArtIcon("attach", size = 24.dp, tint = bloom.dim)
                                 }
 
-                                if (memberAgent != null) {
+                                if (recipientId != null) {
+                                    Surface(
+                                        onClick = { onSelectRecipient(null) },
+                                        shape = BloomShape(14.dp),
+                                        color = if (selected != null) bloom.sel else bloom.soft,
+                                        modifier = Modifier.padding(end = 3.dp, bottom = 5.dp),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = "@${selected?.name ?: recipientId}",
+                                                color = if (selected != null) bloom.selink else bloom.error,
+                                                fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.widthIn(max = 78.dp),
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            )
+                                            BloomArtIcon("close", size = 14.dp, tint = bloom.selink)
+                                        }
+                                    }
+                                } else if (memberAgent != null) {
                                     Surface(
                                         shape = BloomShape(12.dp),
                                         color = bloom.sel,
@@ -428,7 +459,7 @@ internal fun ChatComposer(
                                 ) {
                                     if (draft.isEmpty()) {
                                         val hint = when {
-                                            memberAgent != null -> UiText.message
+                                            recipientId != null || memberAgent != null -> UiText.message
                                             targetAgent != null -> if (busy) UiText.to_agent(targetAgent.name) else UiText.message_agent(targetAgent.name)
                                             else -> UiText.message_or_for_commands
                                         }
@@ -453,7 +484,7 @@ internal fun ChatComposer(
                                     )
                                 }
 
-                                val canSend = hasContent && !sending
+                                val canSend = hasContent && !sending && (recipientId == null || selected != null)
                                 if (busy) {
                                     ComposerAction("queue", UiText.queue_send_after_the_current_response,
                                         if (canSend) bloom.ink.copy(alpha = .08f) else Color.Transparent,

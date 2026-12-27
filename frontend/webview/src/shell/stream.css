@@ -577,6 +577,31 @@
   border-color: var(--border-focus);
 }
 
+.yoke-root .yoke-composer > .yoke-recipient {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  margin: 10px 12px 0;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.yoke-root .yoke-recipient > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.yoke-root .yoke-recipient:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
 .yoke-root .yoke-composer > textarea {
   display: block;
   width: 100%;

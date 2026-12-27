@@ -14,7 +14,7 @@ export type Outgoing = {
 const unconfirmed = "Delivery not confirmed. Check the conversation before retrying.";
 
 function localCommand(content: string) {
-  const command = content.replace(/(?:^|\s)@\S+\s*/, " ").trim();
+  const command = content.trim();
   return (
     /^\/(?:usage|cost|context)$/.test(command) ||
     /^\/(?:model|effort|fast|goal)(?: |$)/.test(command)

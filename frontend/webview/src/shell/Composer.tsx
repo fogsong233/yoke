@@ -2,7 +2,6 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { subscribeColorMode } from "../ui/colorMode";
 import type { ShellProps } from "./types";
 import { originLabel } from "../chat/messages";
-import { mentionToken } from "../core/controllers/mentions";
 import type { ComposerController } from "../core/controllers/useComposerController";
 import { shortModel } from "../format";
 import { AgentGlyph } from "../workspace/avatar";
@@ -131,7 +130,7 @@ export function Composer({ controllers, nav }: ShellProps) {
                     onClick={() => composer.applyMention(agent)}
                   >
                     <AgentGlyph agent={agent} size={14} />
-                    <code>@{mentionToken(ws.agents, agent)}</code>
+                    <code>@{agent.name || agent.id}</code>
                     <span className="yoke-stream-clip">{modelLabel(agent.model)}</span>
                   </button>
                 ))}
@@ -173,6 +172,18 @@ export function Composer({ controllers, nav }: ShellProps) {
               </div>
             ))}
           </div>
+        )}
+        {composer.recipientId && (
+          <button
+            type="button"
+            className="yoke-recipient"
+            aria-label={`Remove recipient ${composer.recipient?.name ?? composer.recipientId}`}
+            onClick={composer.removeRecipient}
+          >
+            {composer.recipient && <AgentGlyph agent={composer.recipient} size={15} />}
+            <span>@{composer.recipient?.name ?? "Unavailable agent"}</span>
+            <ShellIcon name="close" size={13} />
+          </button>
         )}
         <textarea
           ref={attach}

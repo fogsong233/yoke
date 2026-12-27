@@ -177,7 +177,9 @@ internal fun ChatScreen(
     onLoadMessageDetails: (String, String) -> Unit,
     onLoadSubagentEvents: (String, String, String) -> Unit,
     onCancelSubagent: (String, String, String) -> Unit,
-    onSendMessage: suspend (WorkspaceInfo, String, List<PendingAttachment>, JSONObject?, String?) -> Boolean,
+    onSendMessage: suspend (WorkspaceInfo, String, List<PendingAttachment>, JSONObject?, String?, String?) -> Boolean,
+    recipientFor: (String) -> String? = { null },
+    saveRecipient: (String, String?) -> Unit = { _, _ -> },
     onPluginRequest: (JSONObject) -> Boolean = { false },
     pluginReplies: Flow<JSONObject> = emptyFlow(),
     onForwardMessage: (String, String, String) -> Unit,
@@ -235,7 +237,12 @@ internal fun ChatScreen(
         }
     }
 
-    var composerExpanded by remember(workspace?.id) { mutableStateOf(draftText.isNotEmpty()) }
+    var recipientId by remember(workspace?.id) { mutableStateOf(workspace?.id?.let(recipientFor)) }
+    fun selectRecipient(id: String?) {
+        recipientId = id
+        workspace?.id?.let { saveRecipient(it, id) }
+    }
+    var composerExpanded by remember(workspace?.id) { mutableStateOf(draftText.isNotEmpty() || recipientId != null) }
     var filteredAgentId by remember(workspace?.id) { mutableStateOf<String?>(null) }
     var showSearchSheet by remember(workspace?.id) { mutableStateOf(false) }
     if (showSearchSheet && workspace != null && workspace.task) {
@@ -371,9 +378,8 @@ internal fun ChatScreen(
         val text = draftText.trim()
         val files = attachments
         if (text.isEmpty() && files.isEmpty()) return
-        val finalContent = if (filteredAgent != null && !text.startsWith("@") && !text.startsWith("/")) {
-            "@${filteredAgent.name} $draftText"
-        } else draftText
+        val selected = recipientId
+        val target = selected ?: filteredAgent?.id?.takeUnless { text.startsWith("/") }
         val quoteJson = quotedMessage?.let {
             JSONObject()
                 .put("messageId", it.id)
@@ -383,15 +389,18 @@ internal fun ChatScreen(
         sending = true
         sendScope.launch {
             val ok = try {
-                onSendMessage(workspace, finalContent, files, quoteJson, deliveryMode)
+                onSendMessage(workspace, draftText, files, quoteJson, deliveryMode, target)
             } finally {
                 sending = false
             }
             if (ok) {
                 following = true
                 onClearHighlight()
-                val unchanged = latestDraft == draftText
-                if (unchanged) onDraftChange("")
+                val unchanged = latestDraft == draftText && recipientId == selected
+                if (unchanged) {
+                    onDraftChange("")
+                    selectRecipient(null)
+                }
                 chatViewModel.clearAfterSend(files, quotedMessage)
                 val remaining = chatViewModel.uiState.value
                 if (unchanged && remaining.pendingAttachments.isEmpty() && remaining.quotedMessage == null) {
@@ -504,7 +513,7 @@ internal fun ChatScreen(
                                 online = pluginOnline,
                                 send = onPluginRequest,
                                 sendChat = if (standalone) null else { text, explicit ->
-                                    if (explicit) onSendMessage(workspace, text, emptyList(), null, null)
+                                    if (explicit) onSendMessage(workspace, text, emptyList(), null, null, null)
                                     else {
                                         onDraftChange(listOf(latestDraft.trimEnd(), text).filter { it.isNotEmpty() }.joinToString("\n\n"))
                                         showPluginChat = true
@@ -839,6 +848,8 @@ internal fun ChatScreen(
                                 attachments = attachments,
                                 quotedMessage = quotedMessage,
                                 memberAgent = filteredAgent,
+                                recipientId = recipientId,
+                                onSelectRecipient = ::selectRecipient,
                                 sending = sending,
                                 expanded = composerExpanded,
                                 onExpandedChange = { composerExpanded = it },
@@ -945,9 +956,7 @@ internal fun ChatScreen(
             filteredAgentId = initialAgent ?: filteredAgentId,
             onFilterAgent = { filteredAgentId = it },
             onMessageAgent = { ag ->
-                if (!draftText.startsWith("@${ag.name} ")) {
-                    onDraftChange("@${ag.name} $draftText")
-                }
+                selectRecipient(ag.id)
                 composerExpanded = true
             },
             onAddAgent = { name, model, avatar, color, effort ->

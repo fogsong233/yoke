@@ -186,9 +186,10 @@ it("uses controller completion, preserves IME and drafts until ACK, and sends a 
   expect(frames("send_message")).toHaveLength(0);
   fireEvent.change(input, { target: { value: "@Bu" } });
   fireEvent.keyDown(input, { key: "Tab" });
-  expect(input.value).toBe("@Builder ");
+  expect(input.value).toBe("");
+  expect(screen.getByRole("button", { name: "Remove recipient Builder" })).toBeTruthy();
   fireEvent.compositionStart(input);
-  fireEvent.change(input, { target: { value: "@Builder 检查一下" } });
+  fireEvent.change(input, { target: { value: "检查一下" } });
   fireEvent.keyDown(input, { key: "Enter", isComposing: true });
   expect(frames("send_message")).toHaveLength(0);
   const composition = new CompositionEvent("compositionend", { bubbles: true });
@@ -201,15 +202,14 @@ it("uses controller completion, preserves IME and drafts until ACK, and sends a 
   fireEvent.click(screen.getByRole("button", { name: "Ask about lines" }));
   fireEvent.click(screen.getByRole("button", { name: "Quote this message" }));
   expect(screen.getByText(/Replying to/).textContent).toContain("A prior answer");
-  expect(input.value).toBe(
-    "@Builder 检查一下\n\n`src/read.ts:7-8`\n```ts\nconst value = 2;\n```\n",
-  );
+  expect(input.value).toBe("检查一下\n\n`src/read.ts:7-8`\n```ts\nconst value = 2;\n```\n");
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(frames("send_message")).toHaveLength(1));
   const sent = frames("send_message")[0];
   expect(sent).toMatchObject({
     workspaceId: "ws-main",
     content: input.value.trim(),
+    target: builder.id,
     quote: { messageId: "reply", agentId: architect.id, content: "A prior answer" },
   });
   expect(input.value).toContain("检查一下");
@@ -219,6 +219,7 @@ it("uses controller completion, preserves IME and drafts until ACK, and sends a 
   });
   expect(input.value).toBe("");
   expect(screen.queryByRole("button", { name: "Remove quote" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Remove recipient Builder" })).toBeNull();
 });
 
 it("attaches pasted images and preserves queue, per-agent stop and stop-all actions", async () => {
@@ -272,6 +273,17 @@ it("attaches pasted images and preserves queue, per-agent stop and stop-all acti
   ]);
 });
 
+it("preserves pasted @ text and never routes it to a matching agent", async () => {
+  const { frames } = await boot([workspace({ agents: [architect, builder] })]);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  const content = "@Builder install @roamhq/wrtc";
+  fireEvent.change(input, { target: { value: content } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(frames("send_message")).toHaveLength(1));
+  expect(frames("send_message")[0].content).toBe(content);
+  expect(frames("send_message")[0].target).toBeUndefined();
+});
+
 it("completes a mention at the caret and clamps command selection after choices disappear", async () => {
   const { receive, frames } = await boot([workspace({ agents: [architect, builder] })]);
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
@@ -279,7 +291,9 @@ it("completes a mention at the caret and clamps command selection after choices 
     target: { value: "Ask @Bui about tests", selectionStart: 8, selectionEnd: 8 },
   });
   fireEvent.keyDown(input, { key: "Tab" });
-  expect(input.value).toBe("Ask @Builder about tests");
+  expect(input.value).toBe("Ask about tests");
+  fireEvent.click(screen.getByRole("button", { name: "Remove recipient Builder" }));
+  expect(input.value).toBe("Ask about tests");
   fireEvent.change(input, { target: { value: "/c" } });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   receive({

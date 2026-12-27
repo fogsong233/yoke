@@ -182,13 +182,12 @@ describe("default busy-time steer", () => {
       });
 
       await ws.sendMessage("change direction now");
-      await tick(20);
+      await vi.waitFor(() => expect(session.sent).toEqual(["first task", "change direction now"]));
 
       expect(session.interrupts).toBe(1);
       expect(session.aborts).toBe(0);
       expect(session.concurrentSends).toBe(0);
       expect(session.sessionId).toBe("sess-preserved");
-      expect(session.sent).toEqual(["first task", "change direction now"]);
 
       const replies = ws.messages.filter((m) => m.kind === "agent");
       expect(replies).toHaveLength(2);
@@ -391,24 +390,23 @@ describe("default busy-time steer", () => {
     expect(messageSession).toHaveBeenNthCalledWith(2, "proj-1", "ws-1", "urgent", "steer");
   });
 
-  it("routes @mentions per agent without interrupting an unrelated agent", async () => {
+  it("routes selected recipients without interrupting an unrelated agent", async () => {
     const { ws, host, session: alpha } = makeWorkspace("claude");
     const betaInfo = ws.addAgent("Beta", "agy/gemini-4-carbon", "b", "#09f", { backend: "agy" });
     const beta = host.sessions.get(betaInfo.id)!;
 
-    await ws.sendMessage("@Alpha long work");
-    await ws.sendMessage("@Beta quick check");
+    await ws.sendMessage("long work", "Alpha");
+    await ws.sendMessage("quick check", "Beta");
     await tick(20);
 
     expect(alpha.interrupts).toBe(0);
     expect(alpha.sent).toEqual(["long work"]);
     expect(beta.sent).toEqual(["quick check"]);
 
-    await ws.sendMessage("@Alpha stop and switch");
-    await tick(20);
+    await ws.sendMessage("stop and switch", "Alpha");
+    await vi.waitFor(() => expect(alpha.sent).toEqual(["long work", "stop and switch"]));
     expect(alpha.interrupts).toBe(1);
     expect(beta.interrupts).toBe(0);
-    expect(alpha.sent).toEqual(["long work", "stop and switch"]);
   });
 
   it("allows Codex default steer past an explicit queue via native turn/steer", async () => {

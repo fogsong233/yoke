@@ -83,6 +83,12 @@ internal class AppearanceStore(private val prefs: SharedPreferences) {
             }.apply()
         }
 
+    fun recipient(workspaceId: String): String? = prefs.getString("recipient_$workspaceId", null)
+
+    fun saveRecipient(workspaceId: String, id: String?) {
+        prefs.edit().putString("recipient_$workspaceId", id).apply()
+    }
+
     fun draft(workspaceId: String): String =
         prefs.getString(DRAFT_PREFIX + workspaceId, "").orEmpty()
 

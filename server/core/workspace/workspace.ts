@@ -51,6 +51,8 @@ export interface Message {
   forwardRef?: ForwardRef;
   // Sent by another session rather than typed by the user.
   from?: MessageOrigin;
+  // Explicit recipient of a user message, retained after delivery.
+  recipientId?: string;
   // Queued-message bookkeeping: which agent will run it and the fully built
   // prompt to dispatch (kept on the message so queues survive restarts).
   queuedFor?: string;
@@ -1147,8 +1149,10 @@ export class Workspace {
 
   resolveAgent(target?: string): AgentEntry | null {
     if (target) {
+      const byId = this.agents.get(target);
+      if (byId) return byId;
       for (const entry of this.agents.values()) {
-        if (entry.info.id === target || entry.info.name === target) {
+        if (entry.info.name === target) {
           return entry;
         }
       }
@@ -1370,17 +1374,11 @@ export class Workspace {
   ): Promise<void> {
     this.assertConversation();
     if (this.task && !this.online) throw Error("Conversation device unavailable");
-    let resolvedTarget = target;
+    // Recipient selection travels separately. Preserve literal @ text in prompts.
+    const agent = this.resolveAgent(target);
+    if (!agent) throw new Error(target ? `Agent not found: ${target}` : "No default agent");
+    const recipientId = target ? agent.info.id : undefined;
     let cleanContent = content;
-    const mentionMatch = content.match(/(?:^|\s)@(\S+)/);
-    if (mentionMatch && (!this.task || this.resolveAgent(mentionMatch[1]))) {
-      if (!resolvedTarget) resolvedTarget = mentionMatch[1];
-      cleanContent = content.replace(/(?:^|\s)@\S+\s*/, " ").trim();
-    }
-
-    const agent = this.resolveAgent(resolvedTarget);
-    if (!agent)
-      throw new Error(resolvedTarget ? `Agent not found: ${resolvedTarget}` : "No default agent");
 
     let cmdResult: CommandOutcome;
     this.preparingPrompts++;
@@ -1416,6 +1414,7 @@ export class Workspace {
       const userMsg: Message = {
         id: genId("msg"),
         kind: "user",
+        recipientId,
         images: msgImages?.length ? msgImages : undefined,
         forwardRef,
         agentId: null,
@@ -1481,6 +1480,7 @@ export class Workspace {
       content,
       timestamp: Date.now(),
       status: busy ? "queued" : "done",
+      recipientId,
       images: msgImages?.length ? msgImages : undefined,
       forwardRef,
       ...(busy && { queuedFor: agent.info.id, queuedPrompt: prompt }),

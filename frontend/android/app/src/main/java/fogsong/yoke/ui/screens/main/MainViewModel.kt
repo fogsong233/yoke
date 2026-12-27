@@ -110,6 +110,10 @@ internal class MainViewModel(
         return true
     }
 
+    fun recipientFor(workspaceId: String) = appearanceStore.recipient(workspaceId)
+
+    fun saveRecipient(workspaceId: String, id: String?) = appearanceStore.saveRecipient(workspaceId, id)
+
     fun draftFor(workspaceId: String?): String =
         workspaceId?.let(appearanceStore::draft).orEmpty()
 

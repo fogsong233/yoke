@@ -285,6 +285,7 @@ export interface Message {
   turnId?: string;
   images?: MessageImage[];
   forwardRef?: ForwardRef;
+  recipientId?: string;
   queuedFor?: string;
   // Handed to the agent's running turn (Codex steer): no taking it back.
   steering?: boolean;

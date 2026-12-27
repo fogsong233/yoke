@@ -159,8 +159,8 @@ export const MessageTurn = memo(function MessageTurn({
   );
 
   if (kind === "user") {
-    const mention = /^@(\S+)(?:\s+|$)/.exec(message.content);
-    const body = mention ? message.content.slice(mention[0].length) : message.content;
+    const recipient = agents.find((entry) => entry.id === message.recipientId);
+    const body = message.content;
     return (
       <article id={`msg-${id}`} className={className} onCopy={copySelectionAsMarkdown}>
         {(from || status === "queued" || status === "error") && (
@@ -201,7 +201,7 @@ export const MessageTurn = memo(function MessageTurn({
         {reference}
         {attachments}
         <div className="yoke-prose">
-          {mention && <span className="yoke-address">@{mention[1]}</span>}
+          {recipient && <span className="yoke-address">@{recipient.name}</span>}
           {body && <MdBlock>{body}</MdBlock>}
         </div>
       </article>

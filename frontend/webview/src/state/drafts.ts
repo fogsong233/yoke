@@ -3,12 +3,14 @@ import type { Message } from "./useServer";
 import { imageCandidate } from "./uploadImage";
 
 export type DraftExtras = {
+  recipientId?: string;
   images: Array<{ file: File; preview: string }>;
   quote: Pick<Message, "id" | "agentId" | "content" | "from"> | null;
 };
 
 const prefix = "agent-team.draft.";
 const key = (id: string) => prefix + id;
+const recipientKey = (id: string) => prefix + "recipient." + id;
 const quoteKey = (id: string) => prefix + "quote." + id;
 
 function read(k: string) {
@@ -235,7 +237,7 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
   const [loaded, setLoaded] = useState(() => new Set<string>());
   const replace = useCallback((id: string, draft: DraftExtras) => {
     const map = new Map(records.current);
-    if (draft.quote || draft.images.length) map.set(id, draft);
+    if (draft.recipientId || draft.quote || draft.images.length) map.set(id, draft);
     else map.delete(id);
     records.current = map;
     setSnapshot(map);
@@ -255,6 +257,7 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
         });
       inputMapRef.current.delete(id);
       saveQuote(id, null);
+      if (!write(recipientKey(id), "")) report();
       void saveImages(id, []).catch(report);
       if (records.current.has(id)) replace(id, empty);
     }
@@ -268,7 +271,9 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
   useLayoutEffect(() => {
     if (!active || !ids.has(active) || loaded.has(active) || restoring.current.has(active)) return;
     const quote = readQuote(active);
-    if (quote && !records.current.has(active)) replace(active, { quote, images: [] });
+    const recipientId = read(recipientKey(active)) || undefined;
+    if ((recipientId || quote) && !records.current.has(active))
+      replace(active, { recipientId, quote, images: [] });
     if (!("indexedDB" in window)) return;
     const token = Symbol();
     restoring.current.set(active, token);
@@ -310,6 +315,11 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
       if (!active || !membership.current.has(active)) return;
       const prev = records.current.get(active) ?? empty;
       const next = change(prev);
+      if (
+        next.recipientId !== prev.recipientId &&
+        !write(recipientKey(active), next.recipientId ?? "")
+      )
+        report();
       if (next.quote !== prev.quote && !saveQuote(active, next.quote)) report();
       if (
         next.images.length !== prev.images.length ||
@@ -327,18 +337,24 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
       const prev = records.current.get(active) ?? empty;
       const text = inputMapRef.current;
       const current = text.snapshot(active);
-      const cleared = current === draft ? text.clearSent(active) : undefined;
+      const cleared =
+        current === draft && prev.recipientId === sent.recipientId
+          ? text.clearSent(active)
+          : undefined;
       const matches = () => {
         const latest = text.snapshot(active);
         return (
           (read(key(active)) ?? "") === (latest === cleared ? current.text : latest.text) &&
+          (read(recipientKey(active)) ?? undefined) === prev.recipientId &&
           read(quoteKey(active)) === (prev.quote ? JSON.stringify(prev.quote) : null)
         );
       };
       const images = prev.images.filter((i) => !sent.images.includes(i));
+      const recipientId = cleared ? undefined : prev.recipientId;
       const quote = prev.quote === sent.quote ? null : prev.quote;
       const clear = () => {
         if (!matches()) return;
+        if (recipientId !== prev.recipientId && !write(recipientKey(active), "")) report();
         if (quote !== prev.quote && !saveQuote(active, quote)) report();
         if (text.snapshot(active) === cleared && !write(key(active), "")) report();
       };
@@ -354,18 +370,27 @@ export function useDraftStorage(active: string | null, ids: ReadonlySet<string>)
             });
         else clear();
       }
-      if (quote !== prev.quote || images.length !== prev.images.length)
-        replace(active, { images, quote });
+      if (
+        recipientId !== prev.recipientId ||
+        quote !== prev.quote ||
+        images.length !== prev.images.length
+      )
+        replace(active, { images, quote, recipientId });
       return !!cleared;
     },
     [active, replace, report],
   );
-  const { images: pendingImages, quote: quotedMsg } = snapshot.get(active ?? "") ?? empty;
+  const {
+    images: pendingImages,
+    quote: quotedMsg,
+    recipientId,
+  } = snapshot.get(active ?? "") ?? empty;
   return {
     inputMapRef,
     pendingImages,
     restoringImages,
     quotedMsg,
+    recipientId,
     updateExtras,
     confirmSend,
     failed,

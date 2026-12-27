@@ -222,6 +222,33 @@ describe("Workspace event aggregation", () => {
 });
 
 describe("message queue", () => {
+  it.each(["install @roamhq/wrtc", "@roamhq", "@B is literal", "cc @B\n@A"])(
+    "keeps ordinary @ text in the prompt: %s",
+    async (text) => {
+      const { ws, session } = makeWorkspace();
+      ws.addAgent("B", "claude-fable-5", "b", "#888", {});
+      await ws.sendMessage(text);
+      expect(session.sent).toEqual([text]);
+    },
+  );
+
+  it("keeps a selected ID distinct from a different agent's name", () => {
+    const { ws, agentInfo } = makeWorkspace();
+    const other = ws.addAgent("B", "claude-fable-5", "b", "#888", {});
+    ws.agents.get(agentInfo.id)!.info.name = other.id;
+    expect(ws.resolveAgent(other.id)?.info.id).toBe(other.id);
+  });
+
+  it("routes only a selected recipient, preserving the entire body", async () => {
+    const { ws, session, host } = makeWorkspace();
+    const member = ws.addAgent("B", "claude-fable-5", "b", "#888", {});
+    await ws.sendMessage("@A install @roamhq/wrtc", member.id);
+    expect(session.sent).toEqual([]);
+    expect(host.lastSession!.sent).toEqual(["@A install @roamhq/wrtc"]);
+    expect(ws.messages.find((m) => m.kind === "user")?.recipientId).toBe(member.id);
+    await expect(ws.sendMessage("private", "missing")).rejects.toThrow("Agent not found");
+  });
+
   const tick = () => new Promise((r) => setTimeout(r, 5));
 
   it("dispatches immediately when the agent is idle", async () => {
