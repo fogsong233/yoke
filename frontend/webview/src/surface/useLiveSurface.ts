@@ -303,7 +303,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         Number.isFinite(width) &&
         Number.isFinite(height) &&
         source.available &&
-        surfaceFrameFits({ width, height }, source)
+        surfaceFrameFits({ width, height }, source, true)
       ) {
         if (!media.ready || media.width !== width || media.height !== height)
           update({ snapshotError: undefined, media: { ...media, ready: true, width, height } });
@@ -324,7 +324,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
             media.generation !== generation ||
             !media.width ||
             !media.height ||
-            !surfaceFrameFits({ width: media.width, height: media.height }, source)
+            !surfaceFrameFits({ width: media.width, height: media.height }, source, true)
           )
             return false;
         } else {

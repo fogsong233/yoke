@@ -165,8 +165,11 @@ internal class RemoteSurface(
             "surface_lease_grant" -> runCatching {
                 val received = elapsed()
                 offer(active, CenterLeaseOffer.read(request, wallClock()), received, call.id == null, reply)
-            }.onFailure {
-                reply(null, "Android control requires confirmation on the phone")
+            }.onFailure { error ->
+                val reason = (error as? IllegalStateException)?.message
+                    ?: (error as? IllegalArgumentException)?.message
+                    ?: "Android control requires confirmation on the phone"
+                reply(null, reason)
                 if (call.id == null) center.resetControl()
             }
             "surface_lease_revoke" -> {
@@ -187,10 +190,13 @@ internal class RemoteSurface(
             return
         }
         val autoGrantHuman = offer.holder == LeaseHolder.HUMAN && trustCenterControl()
-        check(pending == null && approved == null && canOffer() &&
-            (autoGrantHuman || foreground()) &&
-            offer.id !in active.offers && active.offers.size < 1_024)
-        if (offer.holder == LeaseHolder.HUMAN) check(active.viewer.watch != null && sharing())
+        check(pending == null && approved == null) { "A control request is already active" }
+        check(canOffer()) { "Enable Android accessibility before granting control" }
+        check(autoGrantHuman || foreground()) { "Android control requires confirmation on the phone" }
+        check(offer.id !in active.offers && active.offers.size < 1_024) { "Invalid or expired Center control lease" }
+        if (offer.holder == LeaseHolder.HUMAN) {
+            check(active.viewer.watch != null && sharing()) { "Screen sharing must be active before taking control" }
+        }
         if (autoGrantHuman) {
             check(driver.interactive()) { "Enable Android accessibility before granting control" }
             val remaining = offer.ttl - (elapsed() - received)

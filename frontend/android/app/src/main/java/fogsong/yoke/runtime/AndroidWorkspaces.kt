@@ -62,6 +62,28 @@ internal class AndroidWorkspaces(
 
     fun cwd(path: String): File = directory(path).second
 
+    fun transferRoot(path: String): Pair<DocumentScope, File> {
+        val input = normalized(path)
+        val tasksRoot = privateScope().directory("tasks", true)
+        val tasksPrefix = tasksRoot.invariantSeparatorsPath + "/"
+        if (input.startsWith(tasksPrefix)) {
+            val rest = input.removePrefix(tasksPrefix).removeSuffix("/")
+            val parts = rest.split('/')
+            require(parts.size == 2 && HEX64.matches(parts[0]) && parts[1] == "workspace") {
+                "Private or linked workspace"
+            }
+            val dir = privateScope().directory("tasks/${parts[0]}/workspace", false)
+            return DocumentScope(dir) { true } to dir
+        }
+        return directory(input)
+    }
+
+    fun sharedRootOrNull(): Pair<DocumentScope, File>? {
+        if (!hasAccess()) return null
+        val dir = shared()?.takeIf { it.isDirectory }?.toPath()?.toRealPath()?.toFile() ?: return null
+        return DocumentScope(dir, hasAccess) to dir
+    }
+
     // Shared paths keep their storage-relative
     // meaning. A private project's root stays fixed even if permissions change.
     fun documents(workspace: File): ScopedDocuments {
@@ -254,6 +276,7 @@ internal class AndroidWorkspaces(
         private const val DIR_LIMIT = 2000
         private val IMAGES = setOf("png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico")
         private val TASK_ID = Regex("[A-Za-z0-9_-]{1,128}")
+        private val HEX64 = Regex("[a-f0-9]{64}")
         private val CODEX_MODEL = Regex("gpt-[a-zA-Z0-9_.-]+(\\[1m])?")
         private val EFFORTS = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
     }

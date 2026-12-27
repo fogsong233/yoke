@@ -24,11 +24,12 @@ const maximumClockSkewMs = 5 * 60_000;
 export function surfaceFrameFits(
   frame: Pick<SurfaceFrameMeta, "width" | "height">,
   source: Pick<SurfaceInfo, "width" | "height">,
+  video = false,
 ) {
-  return (
-    Math.abs(frame.width * source.height - frame.height * source.width) <=
-    2 * Math.max(source.width, source.height)
-  );
+  const tolerance = video
+    ? Math.max(16 * Math.max(source.width, source.height), 0.05 * frame.width * source.height)
+    : 2 * Math.max(source.width, source.height);
+  return Math.abs(frame.width * source.height - frame.height * source.width) <= tolerance;
 }
 
 function record(value: unknown): value is Record<string, unknown> {

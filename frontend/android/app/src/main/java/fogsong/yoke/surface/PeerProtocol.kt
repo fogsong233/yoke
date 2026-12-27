@@ -198,6 +198,13 @@ internal sealed interface PeerPoolCommand {
         val surfaceId: String? = null,
     ) : PeerPoolCommand
 
+    data class Answer(
+        override val link: String,
+        val route: PeerRoute,
+        val sdp: String,
+        val servers: List<PeerIceServer>,
+    ) : PeerPoolCommand
+
     data class Accept(
         override val link: String,
         val sdp: String,
@@ -222,6 +229,13 @@ internal sealed interface PeerPoolCommand {
                         require(PEER_SURFACE_ID_REGEX.matches(it)) { "Invalid surfaceId" }
                     }
                     Offer(link, route, servers, media, surfaceId)
+                }
+                "answer" -> {
+                    val route = PeerRoute.parse(json.requiredString("route", 16))
+                    val sdp = json.requiredString("sdp", 32_768)
+                    require(sdp.startsWith("v=0") && sdp.contains("a=fingerprint:sha-256 ")) { "Invalid SDP" }
+                    val servers = PeerIceServer.parseList(json.optJSONArray("servers"))
+                    Answer(link, route, sdp, servers)
                 }
                 "accept" -> {
                     val sdp = json.requiredString("sdp", 32_768)
@@ -359,6 +373,9 @@ internal interface PeerConnectionAdapter {
     fun createOffer(): CompletableFuture<String>
     fun setLocalDescriptionOffer(sdp: String): CompletableFuture<Unit>
     fun setRemoteDescriptionAnswer(sdp: String): CompletableFuture<Unit>
+    fun setRemoteDescriptionOffer(sdp: String): CompletableFuture<Unit>
+    fun createAnswer(): CompletableFuture<String>
+    fun setLocalDescriptionAnswer(sdp: String): CompletableFuture<Unit>
     fun applyVideoProfile(profile: PeerVideoProfile)
     fun close()
 }
@@ -387,6 +404,7 @@ internal class PeerBlockChannel(
     private val ended: () -> Unit,
     private val onBlock: ((PeerBlock) -> CompletableFuture<PeerBlock>)? = null,
     private val onNotify: ((PeerBlock) -> Unit)? = null,
+    private val ignoreEmptyZeroAck: Boolean = true,
 ) {
     private val closed = AtomicBoolean(false)
     private val sendLock = Any()
@@ -603,7 +621,7 @@ internal class PeerBlockChannel(
         }
 
         // Unsolicited empty offset-0 block is the ACK returned by receivePeerPacket for sendPacket().
-        if (completed.offset == 0L && completed.data.isEmpty() && completed.tag == null) {
+        if (ignoreEmptyZeroAck && completed.offset == 0L && completed.data.isEmpty() && completed.tag == null) {
             return
         }
 
@@ -659,6 +677,7 @@ internal class PeerMultiplexLink(
     private val control: PeerBlockChannel
     private val channels = ConcurrentHashMap<String, PeerBlockChannel>()
     private val bindings = ConcurrentHashMap<String, (PeerDataChannel) -> Unit>()
+    private val pendingBlockWaiters = ConcurrentHashMap<String, PendingBlockWaiter>()
     private val arriving = ConcurrentHashMap<String, Arriving>()
     private val used = ConcurrentHashMap.newKeySet<String>()
     private var gatheringDone: (() -> Unit)? = null
@@ -667,6 +686,7 @@ internal class PeerMultiplexLink(
     private var openingFuture: CompletableFuture<Unit>? = null
 
     private data class Arriving(val channel: PeerDataChannel, val timer: PeerCancellable)
+    private data class PendingBlockWaiter(val future: CompletableFuture<PeerBlockChannel>, val timer: PeerCancellable)
 
     val available: Boolean
         get() = !closed.get() && control.available
@@ -792,6 +812,34 @@ internal class PeerMultiplexLink(
         return future
     }
 
+    fun createAnswerAndGather(offerSdp: String): CompletableFuture<String> {
+        if (closed.get()) return failedFuture(IllegalStateException("Peer link lost"))
+        return pc.setRemoteDescriptionOffer(offerSdp)
+            .thenCompose {
+                if (closed.get()) failedFuture(IllegalStateException("Peer link lost"))
+                else pc.createAnswer()
+            }
+            .thenCompose { answerSdp ->
+                if (closed.get()) failedFuture(IllegalStateException("Peer link lost"))
+                else pc.setLocalDescriptionAnswer(answerSdp)
+            }
+            .thenCompose { waitForIceGathering() }
+            .thenApply {
+                val sdp = pc.localSdp
+                if (closed.get() || sdp.isNullOrBlank() || !PEER_CANDIDATE_REGEX.containsMatchIn(sdp)) {
+                    throw IllegalStateException("Peer ICE gathering failed")
+                }
+                if (route == PeerRoute.RELAY && !PEER_RELAY_REGEX.containsMatchIn(sdp)) {
+                    throw IllegalStateException("TURN relay candidate missing")
+                }
+                sdp
+            }
+    }
+
+    fun markConnected() {
+        clearSetupTimer()
+    }
+
     fun accept(answerSdp: String): CompletableFuture<Unit> {
         if (closed.get()) return failedFuture(IllegalStateException("Peer link lost"))
         return pc.setRemoteDescriptionAnswer(answerSdp)
@@ -885,11 +933,102 @@ internal class PeerMultiplexLink(
         return null
     }
 
+    fun openBlocks(
+        channelId: String,
+        onClosed: () -> Unit = {},
+    ): PeerBlockChannel {
+        val label = channelId.lowercase()
+        check(available) { "Peer link lost" }
+        require(PEER_UUID_REGEX.matches(label)) { "Invalid channel id" }
+        check(used.add(label)) { "Channel already used" }
+        check(channels.size < PEER_MAX_CHANNELS && used.size <= PEER_MAX_USED_CHANNELS) {
+            "Too many peer channels"
+        }
+        val dc = pc.createDataChannel(label, negotiated = false, id = -1, ordered = true)
+        val block = PeerBlockChannel(
+            dc = dc,
+            scheduler = scheduler,
+            ended = {
+                channels.remove(label)
+                onClosed()
+            },
+        )
+        channels[label] = block
+        return block
+    }
+
+    fun listenBlocks(
+        channelId: String,
+        onBlock: (PeerBlock) -> CompletableFuture<PeerBlock>,
+        onClosed: () -> Unit = {},
+    ): CompletableFuture<PeerBlockChannel> {
+        val label = channelId.lowercase()
+        if (!available) return failedFuture(IllegalStateException("Peer link lost"))
+        if (!PEER_UUID_REGEX.matches(label)) return failedFuture(IllegalArgumentException("Invalid channel id"))
+        if (!used.add(label)) return failedFuture(IllegalStateException("Channel already used"))
+        if (channels.size >= PEER_MAX_CHANNELS || used.size >= PEER_MAX_USED_CHANNELS) {
+            return failedFuture(IllegalStateException("Too many peer channels"))
+        }
+        fun attach(dc: PeerDataChannel): PeerBlockChannel {
+            val block = PeerBlockChannel(
+                dc = dc,
+                scheduler = scheduler,
+                ended = {
+                    channels.remove(label)
+                    bindings.remove(label)
+                    onClosed()
+                },
+                onBlock = onBlock,
+                ignoreEmptyZeroAck = false,
+            )
+            channels[label] = block
+            return block
+        }
+        val pending = arriving.remove(label)
+        if (pending != null) {
+            pending.timer.cancel()
+            pending.channel.setListener(null)
+            val block = attach(pending.channel)
+            return block.ready().thenApply { block }
+        }
+        val future = CompletableFuture<PeerBlockChannel>()
+        val timer = scheduler.schedule(PEER_CHANNEL_READY_TIMEOUT_MS) {
+            bindings.remove(label)
+            pendingBlockWaiters.remove(label)?.let { waiter ->
+                if (!waiter.future.isDone) {
+                    waiter.future.completeExceptionally(IllegalStateException("WebRTC channel lost"))
+                }
+            }
+        }
+        pendingBlockWaiters[label] = PendingBlockWaiter(future, timer)
+        bindings[label] = { dc ->
+            pendingBlockWaiters.remove(label)?.timer?.cancel()
+            if (closed.get() || future.isDone) {
+                runCatching { dc.close() }
+            } else {
+                val block = attach(dc)
+                block.ready().whenComplete { _, err ->
+                    if (err != null) {
+                        block.close()
+                        future.completeExceptionally(err)
+                    } else {
+                        future.complete(block)
+                    }
+                }
+            }
+        }
+        return future
+    }
+
     fun getChannel(channelId: String): PeerBlockChannel? = channels[channelId.lowercase()]
 
     fun unlisten(channelId: String) {
         val label = channelId.lowercase()
         bindings.remove(label)
+        pendingBlockWaiters.remove(label)?.let { waiter ->
+            waiter.timer.cancel()
+            waiter.future.completeExceptionally(IllegalStateException("Peer link lost"))
+        }
         channels.remove(label)?.close()
     }
 
@@ -900,6 +1039,12 @@ internal class PeerMultiplexLink(
         gatheringDone?.invoke()
         gatheringDone = null
         bindings.clear()
+        val pendingWaiters = pendingBlockWaiters.values.toList()
+        pendingBlockWaiters.clear()
+        pendingWaiters.forEach { waiter ->
+            waiter.timer.cancel()
+            waiter.future.completeExceptionally(IllegalStateException("Peer link lost"))
+        }
         val activeChannels = channels.values.toList()
         channels.clear()
         activeChannels.forEach { it.close() }
@@ -1000,8 +1145,64 @@ internal class AndroidPeerPool(
                         json("op" to "lost")
                     }
             }
+            is PeerPoolCommand.Answer -> {
+                if (command.route == PeerRoute.RELAY && command.servers.isEmpty()) {
+                    return failedFuture(IllegalStateException("Direct connection failed. TURN is not configured."))
+                }
+                if (links.containsKey(command.link)) {
+                    return failedFuture(IllegalArgumentException("Peer connection already exists"))
+                }
+                val ownerCount = links.values.count { it.owner == owner }
+                if (links.size >= PEER_MAX_LINKS || ownerCount >= PEER_MAX_LINKS_PER_OWNER) {
+                    return failedFuture(IllegalStateException("Too many peer connections"))
+                }
+                val pc = runCatching {
+                    factory.createConnection(command.route, command.servers, null, null, false)
+                }.getOrElse {
+                    return CompletableFuture.completedFuture(json("op" to "lost"))
+                }
+                val link = PeerMultiplexLink(
+                    pc = pc,
+                    id = command.link,
+                    owner = owner,
+                    route = command.route,
+                    media = null,
+                    surfaceId = null,
+                    scheduler = scheduler,
+                    ended = {
+                        if (links.remove(command.link) != null) {
+                            activeBindings.keys.removeIf { it.link == command.link }
+                            syncVideoProfile()
+                            onPeersChanged()
+                        }
+                    },
+                )
+                links[command.link] = link
+                onPeersChanged()
+                link.createAnswerAndGather(command.sdp)
+                    .thenApply { sdp ->
+                        link.ready().whenComplete { _, err ->
+                            if (err == null) link.markConnected() else link.close()
+                        }
+                        json("op" to "description", "sdp" to sdp)
+                    }
+                    .exceptionally {
+                        link.close()
+                        json("op" to "lost")
+                    }
+            }
         }
     }
+
+    val peerScheduler: PeerScheduler get() = scheduler
+
+    fun getLink(owner: String, linkId: String): PeerMultiplexLink? {
+        val link = links[linkId.lowercase()] ?: return null
+        return if (link.owner == owner && link.available) link else null
+    }
+
+    fun createSinglePeer(route: PeerRoute, servers: List<PeerIceServer>): PeerConnectionAdapter =
+        factory.createConnection(route, servers, null, null, false)
 
     fun drop(linkId: String, owner: String) {
         val id = linkId.lowercase()

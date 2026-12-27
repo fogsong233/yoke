@@ -377,6 +377,7 @@ export function SurfaceCanvas({
             playsInline
             muted={muted}
             aria-label={`${title} remote screen`}
+            onLoadedMetadata={({ currentTarget }) => reportVideo(currentTarget)}
             onLoadedData={({ currentTarget }) => reportVideo(currentTarget)}
             onPlaying={({ currentTarget }) => reportVideo(currentTarget)}
             onResize={({ currentTarget }) => reportVideo(currentTarget)}

@@ -334,7 +334,7 @@ private class WebRtcConnectionAdapter(
     override fun createDataChannel(label: String, negotiated: Boolean, id: Int, ordered: Boolean): PeerDataChannel {
         val init = DataChannel.Init().apply {
             this.negotiated = negotiated
-            this.id = id
+            if (negotiated) this.id = id
             this.ordered = ordered
         }
         return WebRtcDataChannelAdapter(requireNotNull(pc.createDataChannel(label, init)))
@@ -382,6 +382,53 @@ private class WebRtcConnectionAdapter(
             override fun onCreateFailure(error: String?) = Unit
             override fun onSetFailure(error: String?) {
                 future.completeExceptionally(IllegalStateException(error ?: "Failed to set remote answer"))
+            }
+        }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
+        return future
+    }
+
+    override fun setRemoteDescriptionOffer(sdp: String): CompletableFuture<Unit> {
+        val future = CompletableFuture<Unit>()
+        pc.setRemoteDescription(object : SdpObserver {
+            override fun onCreateSuccess(sdp: SessionDescription?) = Unit
+            override fun onSetSuccess() { future.complete(Unit) }
+            override fun onCreateFailure(error: String?) = Unit
+            override fun onSetFailure(error: String?) {
+                future.completeExceptionally(IllegalStateException(error ?: "Failed to set remote offer"))
+            }
+        }, SessionDescription(SessionDescription.Type.OFFER, sdp))
+        return future
+    }
+
+    override fun createAnswer(): CompletableFuture<String> {
+        val future = CompletableFuture<String>()
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+        }
+        pc.createAnswer(object : SdpObserver {
+            override fun onCreateSuccess(sdp: SessionDescription?) {
+                val text = sdp?.description
+                if (text != null) future.complete(text)
+                else future.completeExceptionally(IllegalStateException("Empty SDP answer"))
+            }
+            override fun onSetSuccess() = Unit
+            override fun onCreateFailure(error: String?) {
+                future.completeExceptionally(IllegalStateException(error ?: "Failed to create answer"))
+            }
+            override fun onSetFailure(error: String?) = Unit
+        }, constraints)
+        return future
+    }
+
+    override fun setLocalDescriptionAnswer(sdp: String): CompletableFuture<Unit> {
+        val future = CompletableFuture<Unit>()
+        pc.setLocalDescription(object : SdpObserver {
+            override fun onCreateSuccess(sdp: SessionDescription?) = Unit
+            override fun onSetSuccess() { future.complete(Unit) }
+            override fun onCreateFailure(error: String?) = Unit
+            override fun onSetFailure(error: String?) {
+                future.completeExceptionally(IllegalStateException(error ?: "Failed to set local answer"))
             }
         }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
         return future

@@ -109,6 +109,17 @@ class WebRtcIntegrationTest {
         override fun setRemoteDescriptionAnswer(sdp: String): CompletableFuture<Unit> =
             CompletableFuture.completedFuture(Unit)
 
+        override fun setRemoteDescriptionOffer(sdp: String): CompletableFuture<Unit> =
+            CompletableFuture.completedFuture(Unit)
+
+        override fun createAnswer(): CompletableFuture<String> =
+            CompletableFuture.completedFuture("v=0\r\na=fingerprint:sha-256 CC:DD\r\na=candidate:1 1 UDP 1 1.2.3.4 5000 typ host\r\n")
+
+        override fun setLocalDescriptionAnswer(sdp: String): CompletableFuture<Unit> {
+            localSdp = sdp
+            return CompletableFuture.completedFuture(Unit)
+        }
+
         override fun applyVideoProfile(profile: PeerVideoProfile) = Unit
         override fun close() { closed = true }
     }
@@ -554,6 +565,104 @@ class WebRtcIntegrationTest {
                 ReflectionHelpers.getField<Int>(keepAlive, "foregroundTypes"),
             )
             assertEquals(hostId, ReflectionHelpers.getField<String>(node, "hostId"))
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun nodeServiceDispatchesTransferAndPeerPoolRpcs() {
+        val factory = StubPeerFactory()
+        val controller = ServiceController.of(
+            AndroidNodeService(createPeerFactory = { _, _ -> factory }),
+            null,
+        ).create()
+        val node = controller.get()
+        val looper = shadowOf(Looper.getMainLooper())
+        val workspaces: fogsong.yoke.runtime.AndroidWorkspaces = ReflectionHelpers.getField(node, "workspaces")
+        val cwd = workspaces.cwd("~/").absolutePath
+        val inboxDir = ".agent-team/inbox/${UUID.randomUUID()}"
+
+        fun callRpc(method: String, payload: JSONObject): Pair<Any?, String?> {
+            var done = false
+            var value: Any? = null
+            var err: String? = null
+            val replyFn: (Any?, String?) -> Unit = { v, e ->
+                value = v
+                err = e
+                done = true
+            }
+            ReflectionHelpers.callInstanceMethod<Unit>(
+                node,
+                "centerCall",
+                ReflectionHelpers.ClassParameter.from(CenterCall::class.java, CenterCall(method, payload, UUID.randomUUID().toString())),
+                ReflectionHelpers.ClassParameter.from(Function2::class.java, replyFn),
+            )
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!done && System.nanoTime() < deadline) {
+                looper.idle()
+                Thread.sleep(10)
+            }
+            assertTrue("RPC $method timed out", done)
+            return value to err
+        }
+
+        try {
+            val (createdObj, createErr) = callRpc(
+                "transfer",
+                json(
+                    "cwd" to cwd,
+                    "request" to json("op" to "create", "dir" to inboxDir, "name" to "pack.zip", "size" to 5),
+                ),
+            )
+            assertNull(createErr)
+            val created = createdObj as JSONObject
+            assertEquals("create", created.getString("op"))
+            assertTrue(created.getBoolean("rtc"))
+            val transferId = created.getString("id")
+
+            val (writtenObj, writeErr) = callRpc(
+                "transfer",
+                json(
+                    "cwd" to cwd,
+                    "request" to json(
+                        "op" to "write",
+                        "id" to transferId,
+                        "offset" to 0,
+                        "data" to java.util.Base64.getEncoder().encodeToString("hello".toByteArray()),
+                    ),
+                ),
+            )
+            assertNull(writeErr)
+            assertEquals(5, (writtenObj as JSONObject).getInt("offset"))
+
+            val (commitObj, commitErr) = callRpc(
+                "transfer",
+                json(
+                    "cwd" to cwd,
+                    "request" to json("op" to "commit", "id" to transferId),
+                ),
+            )
+            assertNull(commitErr)
+            val committed = commitObj as JSONObject
+            assertEquals("$inboxDir/pack.zip", committed.getString("path"))
+            assertEquals(5, committed.getInt("size"))
+            assertEquals("hello", java.io.File(cwd, "$inboxDir/pack.zip").readText())
+
+            // peer_pool offer negotiates cleanly through AndroidNodeService too.
+            val (poolObj, poolErr) = callRpc(
+                "peer_pool",
+                json(
+                    "owner" to ("device:" + "e".repeat(64)),
+                    "command" to json(
+                        "op" to "offer",
+                        "link" to UUID.randomUUID().toString(),
+                        "route" to "direct",
+                        "servers" to JSONArray(),
+                    ),
+                ),
+            )
+            assertNull(poolErr)
+            assertEquals("description", (poolObj as JSONObject).getString("op"))
         } finally {
             controller.destroy()
         }

@@ -664,3 +664,107 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
   });
   expect(snapshots).toBe(3);
 });
+
+it("accepts H.264 16px macroblock-aligned WebRTC video frames for Take control while still rejecting rotations", async () => {
+  let receiveCenter: ((packet: unknown) => void) | undefined;
+  let onMedia: ((stream: MediaStream | null) => void) | undefined;
+  const peerInputs: object[] = [];
+  const tallPhone: SurfaceInfo = { ...phone, width: 1080, height: 2340, geometryEpoch: 1 };
+
+  const center: SurfaceCenter = {
+    connected: () => true,
+    disconnect: vi.fn(),
+    send: () => true,
+    request(packet, reply) {
+      if (packet.type === "surface_list") {
+        reply({ type: "surface_list", surfaces: [tallPhone] });
+        return true;
+      }
+      return false;
+    },
+    subscribe(listener) {
+      receiveCenter = listener;
+      return () => {
+        receiveCenter = undefined;
+      };
+    },
+  };
+
+  const connectPeer: ConnectSurfacePeer = () =>
+    Promise.resolve({
+      route: "relay",
+      onMedia(listener) {
+        onMedia = listener;
+        return () => {
+          onMedia = undefined;
+        };
+      },
+      sendInput(packet) {
+        peerInputs.push(packet);
+        return true;
+      },
+      close() {},
+    });
+
+  const transport = createSurfaceTransport({ center, connectPeer, localNode: null });
+  const view = render(
+    <LiveViewport
+      surface={tallPhone}
+      transport={transport}
+      workspaceId="ws-1"
+      canControl
+      defaultOpen
+    />,
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  const stream = new FakeMediaStream();
+  stream.addTrack(new FakeTrack("v1", "video"));
+  act(() => {
+    onMedia?.(stream as unknown as MediaStream);
+  });
+
+  // 1080x2340 scaled to 1280 long side is 590x1280; hardware H.264 aligns width to 576x1280.
+  const video = view.container.querySelector("video")!;
+  Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
+  Object.defineProperty(video, "videoWidth", { configurable: true, value: 576 });
+  Object.defineProperty(video, "videoHeight", { configurable: true, value: 1280 });
+  fireEvent.loadedMetadata(video);
+
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+  act(() => {
+    receiveCenter?.({
+      type: "surface_state",
+      geometryEpoch: 1,
+      surface: { ...tallPhone, controlMode: "human", lease: makeLease() },
+    });
+  });
+
+  const stage = screen.getByRole("group", { name: "Android screen" });
+  expect(stage.getAttribute("data-interactive")).toBe("true");
+  expect(screen.queryByText("Waiting for layout confirmation")).toBeNull();
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 288,
+    bottom: 640,
+    width: 288,
+    height: 640,
+    toJSON: () => ({}),
+  });
+  tap(stage, 144, 320, 1);
+  expect(peerInputs).toHaveLength(1);
+  expect(peerInputs[0]).toMatchObject({ input: { type: "click", x: 540, y: 1170 } });
+
+  // An actual rotation mismatch (landscape 1280x576 vs portrait 1080x2340) is still blocked.
+  Object.defineProperty(video, "videoWidth", { configurable: true, value: 1280 });
+  Object.defineProperty(video, "videoHeight", { configurable: true, value: 576 });
+  fireEvent.resize(video);
+  expect(stage.getAttribute("data-interactive")).toBeNull();
+  tap(stage, 144, 320, 2);
+  expect(peerInputs).toHaveLength(1);
+});

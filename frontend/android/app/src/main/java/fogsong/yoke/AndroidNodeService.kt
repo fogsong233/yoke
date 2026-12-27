@@ -38,6 +38,7 @@ import fogsong.yoke.core.json
 import fogsong.yoke.core.jsonArray
 import fogsong.yoke.core.requiredString
 import fogsong.yoke.core.string
+import fogsong.yoke.runtime.AndroidTransfers
 import fogsong.yoke.runtime.AndroidWorkspaces
 import fogsong.yoke.runtime.CodexSelection
 import fogsong.yoke.runtime.LoginMode
@@ -178,6 +179,7 @@ internal class AndroidNodeService(
     private val main = Handler(Looper.getMainLooper())
     private val ipc = Messenger(Handler(main.looper, ::receive))
     private val queryWorker = idleThreadPool(2)
+    private val transferWorker = idleThreadPool(4)
     private val clients = mutableMapOf<IBinder, Client>()
     private val uiObservers = mutableMapOf<IBinder, UiObserver>()
     private lateinit var store: NodeStore
@@ -198,6 +200,7 @@ internal class AndroidNodeService(
     private lateinit var keepAlive: KeepAliveController
     private lateinit var sessions: NodeSessions
     private lateinit var workspaces: AndroidWorkspaces
+    private lateinit var transfers: AndroidTransfers
     private lateinit var execution: RemoteNodeSessions
     private val busy get() = sessions.busy || execution.busy
     private var trustCenterControl = false
@@ -391,6 +394,7 @@ internal class AndroidNodeService(
             }
         }
         workspaces = AndroidWorkspaces(this, store) { sessions.accounts.status.catalog }
+        transfers = AndroidTransfers(workspaces, peerPool, ioExecutor = transferWorker)
         center = CenterConnection(
             main, { centerCapabilities(defaultSelection(), quota) }, ::centerChanged, ::centerCall,
             onLinkLost = { if (::remote.isInitialized) remote.markDisconnected() },
@@ -402,8 +406,17 @@ internal class AndroidNodeService(
             { consent == null && !aiControl.waitingForConsent && ArteamAccessibilityService.instance != null },
             capture, driver, overlay, leases,
             { token, offer ->
-                (offer.holder != LeaseHolder.AI || Settings.canDrawOverlays(this)) &&
+                val shown = (offer.holder != LeaseHolder.AI || Settings.canDrawOverlays(this)) &&
                     controlNotice.show(token, offer, centerConfig.address?.origin.orEmpty())
+                if (shown && screenUnlocked()) {
+                    val visibleClient = clients.values.firstOrNull { it.connected && it.visible }
+                    if (visibleClient != null) {
+                        runCatching {
+                            startActivity(controlReview(this, token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }
+                }
+                shown
             },
             { controlNotice.dismiss() }, ::frameDelivery,
             onWatchChanged = { watching ->
@@ -866,6 +879,7 @@ internal class AndroidNodeService(
         } else if (wasOnline) {
             execution.disconnect()
             remote.disconnect()
+            transfers.closeAll()
             peerPool.closeAll()
         }
         keepAlive.connection(status.phase)
@@ -914,6 +928,54 @@ internal class AndroidNodeService(
             "restore", "restore_task", "action", "destroy" -> {
                 if (request.string("action") == "send") check(sessions.accounts.status.login == null) { "Codex login in progress" }
                 execution.handle(call.method, request, reply)
+            }
+            "peer_pool" -> {
+                transfers.handlePeerPool(request).whenComplete { result, error ->
+                    main.post {
+                        if (destroyed || !call.live()) return@post
+                        if (result != null) reply(result, null)
+                        else {
+                            val cause = (error as? java.util.concurrent.CompletionException)?.cause ?: error
+                            reply(null, when (cause) {
+                                is IllegalArgumentException, is IllegalStateException -> cause.message ?: "Peer pool error"
+                                else -> "Peer pool unavailable"
+                            })
+                        }
+                    }
+                }
+            }
+            "rtc" -> {
+                transfers.handleRtc(request).whenComplete { result, error ->
+                    main.post {
+                        if (destroyed || !call.live()) return@post
+                        if (result != null) reply(result, null)
+                        else {
+                            val cause = (error as? java.util.concurrent.CompletionException)?.cause ?: error
+                            reply(null, when (cause) {
+                                is IllegalArgumentException, is IllegalStateException -> cause.message ?: "Transfer RTC error"
+                                else -> "Transfer RTC unavailable"
+                            })
+                        }
+                    }
+                }
+            }
+            "transfer" -> {
+                require(call.id != null) { "Invalid Android transfer request" }
+                transferWorker.execute {
+                    val result = runCatching {
+                        check(call.live())
+                        transfers.handleTransfer(request)
+                    }
+                    main.post {
+                        if (destroyed || !call.live()) return@post
+                        val error = result.exceptionOrNull()
+                        reply(result.getOrNull(), when (error) {
+                            null -> null
+                            is IllegalArgumentException, is IllegalStateException -> error.message ?: "Invalid transfer request"
+                            else -> "File transfer failed"
+                        })
+                    }
+                }
             }
             "dirs", "resolve", "git", "pr", "trees", "head", "since", "file", "settings" -> {
                 require(call.id != null && centerQueries < 24) { "Too many Android workspace requests" }
@@ -1457,6 +1519,7 @@ internal class AndroidNodeService(
         clients.values.toList().forEach { disconnect(it) }
         execution.disconnect()
         remote.disconnect()
+        if (::transfers.isInitialized) transfers.close()
         if (::peerPool.isInitialized) peerPool.close()
         leases.revoke()
         driver.close()
@@ -1467,6 +1530,7 @@ internal class AndroidNodeService(
         keepAlive.close()
         sessions.close()
         queryWorker.shutdown()
+        transferWorker.shutdown()
         thread(name = "node-store-close", isDaemon = true) {
             sessions.awaitClose()
             if (queryWorker.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS)) store.close()

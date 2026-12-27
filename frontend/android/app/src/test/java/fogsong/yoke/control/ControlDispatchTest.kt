@@ -104,15 +104,44 @@ class ControlDispatchTest {
         assertTrue(shadowOf(field).performedActions.isEmpty())
     }
 
-    @Test fun rechecksConnectionAfterResolvingTheWindowBeforeAGlobalKey() = withDriver { driver, shadow, permit ->
+    @Test fun rechecksConnectionAfterResolvingTheWindowBeforeContentAction() = withAiDriver { driver, _, shadow, call, _ ->
         var connected = true
         shadow.onRoot = { connected = false }
-        val result = driver.act(permit, ScreenAction.Key("home")) { connected }
+        shadow.setCanDispatchGestures(true)
+        val result = driver.act(ScreenAction.Click(null, ScreenPoint(100f, 200f)), call.copy(allowed = { connected }))
         shadowOf(Looper.getMainLooper()).idle()
 
         assertFalse(result.get(1, TimeUnit.SECONDS))
-        assertTrue(shadow.globalActionsPerformed.isEmpty())
+        assertTrue(shadow.gesturesDispatched.isEmpty())
     }
+
+    @Test fun humanTakeControlOperatesEntireScreenIncludingYokeSystemUiAndSettings() =
+        withService(LeaseHolder.HUMAN, TestAiOverlay()) { driver, service, shadow, permit ->
+            val looper = shadowOf(Looper.getMainLooper())
+            shadow.setCanDispatchGestures(true)
+            for (pkg in listOf(
+                service.packageName,
+                "com.android.systemui",
+                "com.android.settings",
+                "com.google.android.permissioncontroller",
+            )) {
+                shadow.root!!.packageName = pkg
+                val beforeGestures = shadow.gesturesDispatched.size
+                val tap = driver.act(permit, ScreenAction.Click(null, ScreenPoint(120f, 220f))) { true }
+                looper.idle()
+                val dispatched = shadow.gesturesDispatched.last()
+                assertEquals(beforeGestures + 1, shadow.gesturesDispatched.size)
+                dispatched.callback().onCompleted(dispatched.description())
+                assertTrue("Human tap must succeed on $pkg", tap.get(1, TimeUnit.SECONDS))
+
+                val beforeKeys = shadow.globalActionsPerformed.size
+                val home = driver.act(permit, ScreenAction.Key("home")) { true }
+                looper.idle()
+                assertTrue("Human Home key must succeed on $pkg", home.get(1, TimeUnit.SECONDS))
+                assertEquals(beforeKeys + 1, shadow.globalActionsPerformed.size)
+                assertEquals(AccessibilityService.GLOBAL_ACTION_HOME, shadow.globalActionsPerformed.last())
+            }
+        }
 
     @Test fun skipsSelectionIfControlIsRevokedDuringTextDispatch() = withDriver { driver, shadow, permit ->
         val field = AccessibilityNodeInfo.obtain().apply {

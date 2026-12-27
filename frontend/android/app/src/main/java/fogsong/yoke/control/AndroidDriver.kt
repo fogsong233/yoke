@@ -148,7 +148,7 @@ internal open class AndroidDriver(
         fun baseAllowed(): Boolean = service != null && service === ArteamAccessibilityService.instance &&
             !result.isDone && unlocked() && !controlBlocked() && allowed() && leases.permits(permit) &&
             (!ai || (Settings.canDrawOverlays(context) && overlay.ready()))
-        val content = !ai || (action !is ScreenAction.Wait && (action !is ScreenAction.Key || !action.navigation))
+        val content = ai && action !is ScreenAction.Wait && (action !is ScreenAction.Key || !action.navigation)
         fun valid(): Boolean = baseAllowed() && (!content || service?.controlWindowAllowed() == true) && baseAllowed()
         if (service == null || !valid()) {
             result.complete(false)
@@ -179,7 +179,7 @@ internal open class AndroidDriver(
                 val protectedArea = if (ai) overlay.interactionRegion() ?: return false else null
                 return display == size() && rotation == rotation() &&
                     (protectedArea == null || plan.fingers.none { it.intersects(protectedArea) }) &&
-                    service.controlWindowAllowed(plan.fingers) && allowed()
+                    (!ai || service.controlWindowAllowed(plan.fingers)) && allowed()
             }
             if (!safe()) return CompletableFuture.completedFuture(false)
             cue(target ?: if (first.from == first.to) AiVisualTarget.Point(first.from)

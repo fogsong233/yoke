@@ -93,9 +93,11 @@ class PeerProtocolTest {
         var controlId = -1
         var controlOrdered = false
         var acceptedAnswer: String? = null
+        var acceptedOffer: String? = null
         var lastProfile: PeerVideoProfile? = null
         var closed = false
         var offerSdp = "v=0\r\na=fingerprint:sha-256 AA:BB\r\n"
+        var answerSdp = "v=0\r\na=fingerprint:sha-256 EE:FF\r\n"
 
         override fun setListener(listener: PeerConnectionAdapter.Listener?) {
             this.currentListener = listener
@@ -121,6 +123,18 @@ class PeerProtocolTest {
 
         override fun setRemoteDescriptionAnswer(sdp: String): CompletableFuture<Unit> {
             acceptedAnswer = sdp
+            return CompletableFuture.completedFuture(Unit)
+        }
+
+        override fun setRemoteDescriptionOffer(sdp: String): CompletableFuture<Unit> {
+            acceptedOffer = sdp
+            return CompletableFuture.completedFuture(Unit)
+        }
+
+        override fun createAnswer(): CompletableFuture<String> = CompletableFuture.completedFuture(answerSdp)
+
+        override fun setLocalDescriptionAnswer(sdp: String): CompletableFuture<Unit> {
+            localSdp = sdp
             return CompletableFuture.completedFuture(Unit)
         }
 
@@ -537,5 +551,54 @@ class PeerProtocolTest {
                 "link" to validUuid, "channel" to validUuid,
             )))
         }
+    }
+
+    @Test fun poolSupportsDeviceAnswerAndBlockChannelsWithoutSwallowingOffsetZeroReads() {
+        val scheduler = ManualScheduler()
+        val factory = FakePeerFactory()
+        val pool = AndroidPeerPool(factory, scheduler)
+        val owner = "device:" + "d".repeat(64)
+        val linkId = UUID.randomUUID().toString()
+        val channelId = UUID.randomUUID().toString()
+
+        val answerFuture = pool.handleCommand(
+            owner,
+            json(
+                "op" to "answer",
+                "link" to linkId,
+                "route" to "direct",
+                "sdp" to "v=0\r\na=fingerprint:sha-256 11:22\r\n",
+                "servers" to JSONArray(),
+            ),
+        )
+        val pc = factory.created.single()
+        assertEquals("v=0\r\na=fingerprint:sha-256 11:22\r\n", pc.acceptedOffer)
+        pc.emitCandidate("a=candidate:1 1 UDP 1 1.2.3.4 5000 typ host")
+        pc.setGathering(PeerConnectionAdapter.IceGatheringState.COMPLETE)
+        assertEquals("description", answerFuture.get().getString("op"))
+        pc.createdControl!!.open()
+
+        val link = requireNotNull(pool.getLink(owner, linkId))
+        val requestedOffsets = mutableListOf<Long>()
+        val boundFuture = link.listenBlocks(channelId, onBlock = { block ->
+            requestedOffsets.add(block.offset)
+            CompletableFuture.completedFuture(PeerBlock(block.offset, byteArrayOf(42, 43), "a".repeat(64)))
+        })
+        assertFalse(boundFuture.isDone)
+        val incoming = FakeDataChannel(channelId, PeerDataChannel.State.OPEN)
+        pc.currentListener!!.onDataChannel(incoming)
+        assertTrue(boundFuture.isDone)
+
+        // Offset-0 empty read request MUST reach onBlock (not be swallowed as a surface ACK!).
+        incoming.deliver(blockHeader(0L, 0))
+        assertEquals(listOf(0L), requestedOffsets)
+        assertEquals(2, incoming.sentFrames.size)
+        assertEquals(72, incoming.sentFrames[0].size)
+        assertArrayEquals(byteArrayOf(42, 43), incoming.sentFrames[1])
+
+        // Reusing the same channel id must fail.
+        val duplicate = link.listenBlocks(channelId, onBlock = { CompletableFuture.completedFuture(it) })
+        assertTrue(duplicate.isCompletedExceptionally)
+        pool.close()
     }
 }
