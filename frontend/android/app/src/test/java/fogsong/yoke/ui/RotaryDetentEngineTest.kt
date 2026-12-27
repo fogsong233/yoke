@@ -1,9 +1,11 @@
 package fogsong.yoke.ui
 
+import android.view.HapticFeedbackConstants
 import fogsong.yoke.ui.screens.drawer.DrawerMode
 import fogsong.yoke.ui.screens.drawer.RightEdgeGestureAxis
 import fogsong.yoke.ui.screens.drawer.RotaryDetentEngine
 import fogsong.yoke.ui.screens.drawer.classifyRightEdgeGesture
+import fogsong.yoke.ui.screens.drawer.rotaryHaptic
 import fogsong.yoke.ui.screens.drawer.shortestCycleDelta
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +15,45 @@ import kotlin.math.abs
 import kotlin.math.pow
 
 class RotaryDetentEngineTest {
+
+    @Test
+    fun sessionsUsesAHeavierSystemHapticThanTheOtherSlots() {
+        for (sdk in listOf(26, 33, 34, 35)) {
+            assertEquals(HapticFeedbackConstants.LONG_PRESS, rotaryHaptic(DrawerMode.SESSIONS, sdk))
+            val tick = if (sdk >= 34) HapticFeedbackConstants.SEGMENT_TICK else HapticFeedbackConstants.CLOCK_TICK
+            for (mode in DrawerMode.entries.filterNot { it == DrawerMode.SESSIONS }) {
+                assertEquals(tick, rotaryHaptic(mode, sdk))
+            }
+        }
+    }
+
+    @Test
+    fun sessionsCatchesReleaseMomentumInBothDirectionsButDoesNotTrapTheNextGesture() {
+        for (dir in listOf(-1, 1)) {
+            val engine = RotaryDetentEngine(initialSlot = DrawerMode.fromIndex(-dir).index)
+            val landing = engine.onDragDelta(17f * dir)
+            assertEquals(DrawerMode.SESSIONS.index, landing.activeIndex)
+            assertEquals(0, engine.endDrag(900f * dir).flickStepDelta)
+
+            assertEquals(dir, engine.onDragDelta(9f * dir).stepDelta)
+            assertEquals(dir, engine.onDragDelta(20f * dir).stepDelta)
+            engine.onDragDelta(8f * dir)
+            assertEquals(dir, engine.endDrag(900f * dir).flickStepDelta)
+        }
+    }
+
+    @Test
+    fun continuousDragHasOneFirmerNotchAndFlicksCanStillLandOnSessions() {
+        for (dir in listOf(-1, 1)) {
+            val engine = RotaryDetentEngine(initialSlot = DrawerMode.fromIndex(-dir).index)
+            engine.onDragDelta(5f * dir)
+            assertEquals(DrawerMode.SESSIONS.index, engine.endDrag(600f * dir).activeIndex)
+            engine.onDragDelta(9f * dir)
+            assertEquals(DrawerMode.SESSIONS.index, engine.onDragDelta(-12f * dir).activeIndex)
+            assertEquals(0, engine.onDragDelta(-20f * dir).stepDelta)
+            assertEquals(-dir, engine.onDragDelta(-4f * dir).stepDelta)
+        }
+    }
 
     @Test
     fun shortTravelBreakawayAndResponsiveWellPreviewMatchSpec() {

@@ -63,6 +63,8 @@ import fogsong.yoke.ui.components.MarkdownView
 import fogsong.yoke.ui.screens.chat.components.ChatComposer
 import fogsong.yoke.ui.screens.chat.components.ManageAgentsSheet
 import fogsong.yoke.ui.screens.drawer.WorkspaceDrawerSheet
+import fogsong.yoke.ui.screens.drawer.DrawerMode
+import fogsong.yoke.ui.screens.drawer.RotaryDrawerController
 import fogsong.yoke.ui.screens.drawer.drawerWidthDp
 import fogsong.yoke.ui.theme.BloomExpressiveTheme
 import fogsong.yoke.ui.theme.LocalBloomColors
@@ -1100,6 +1102,34 @@ class BloomRenderTest {
         }) {
             BloomDrawer(drawer, !blocked.value, {}) {
                 chatFixture(thread, older = { assertEquals(12345L, it); pages++ }, block = { blocked.value = it })
+            }
+        }
+    }
+
+    @Test fun rotaryDrawerSignalsOnlyTheModeThatActuallyLands() {
+        val feedback = mutableListOf<DrawerMode>()
+        lateinit var rotary: RotaryDrawerController
+        draw(null, after = { view ->
+            rotary.startWheelDrag()
+            rotary.onWheelDragDelta(10f)
+            rotary.endWheelDrag(0f)
+            rotary.startWheelDrag()
+            rotary.onWheelDragDelta(-5f)
+            assertEquals(listOf(DrawerMode.DOWNLOADS), feedback)
+            rotary.endWheelDrag(-600f)
+            rotary.startWheelDrag()
+            rotary.onWheelDragDelta(2f)
+            rotary.cancelWheelDrag()
+            rotary.selectMode(DrawerMode.FILES, withHaptic = false)
+            rotary.startWheelDrag()
+            rotary.onWheelDragDelta(17f)
+            rotary.endWheelDrag(900f)
+            settleLayout(view)
+            assertEquals(listOf(DrawerMode.DOWNLOADS, DrawerMode.SESSIONS, DrawerMode.SESSIONS), feedback)
+        }) {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            rotary = androidx.compose.runtime.remember {
+                RotaryDrawerController(scope, onDetentHaptic = { feedback.add(it) })
             }
         }
     }

@@ -28,14 +28,15 @@ internal val RotarySnapSpring = spring<Float>(
     visibilityThreshold = 0.0005f,
 )
 
-internal fun performRotaryDetentHaptic(view: View?) {
-    if (view == null) return
-    val primary = if (Build.VERSION.SDK_INT >= 34) {
-        HapticFeedbackConstants.SEGMENT_TICK
-    } else {
-        HapticFeedbackConstants.CLOCK_TICK
-    }
-    if (!view.performHapticFeedback(primary)) {
+internal fun rotaryHaptic(mode: DrawerMode, sdk: Int): Int = when {
+    mode == DrawerMode.SESSIONS -> HapticFeedbackConstants.LONG_PRESS
+    sdk >= 34 -> HapticFeedbackConstants.SEGMENT_TICK
+    else -> HapticFeedbackConstants.CLOCK_TICK
+}
+
+private fun performRotaryDetentHaptic(view: View, mode: DrawerMode) {
+    val primary = rotaryHaptic(mode, Build.VERSION.SDK_INT)
+    if (!view.performHapticFeedback(primary) && primary != HapticFeedbackConstants.CLOCK_TICK) {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 }
@@ -52,7 +53,7 @@ internal fun performRotaryDetentHaptic(view: View?) {
 @Stable
 internal class RotaryDrawerController(
     private val scope: CoroutineScope,
-    private val onDetentHaptic: () -> Unit = {},
+    private val onDetentHaptic: (DrawerMode) -> Unit = {},
     initialMode: DrawerMode = DrawerMode.SESSIONS,
 ) {
     val engine = RotaryDetentEngine(initialSlot = initialMode.index)
@@ -103,7 +104,6 @@ internal class RotaryDrawerController(
             wellReturnJob?.cancel()
             liveWellOffset = update.previewOffset
             val startSettled = beforeVisual - liveWellOffset
-            onDetentHaptic()
             triggerImpact()
             animateSettled(from = startSettled, to = update.unwrappedIndex.toFloat())
         } else {
@@ -122,7 +122,6 @@ internal class RotaryDrawerController(
             lastDirection = if (result.flickStepDelta > 0) 1 else -1
             wellReturnJob?.cancel()
             liveWellOffset = 0f
-            onDetentHaptic()
             triggerImpact()
             animateSettled(from = beforeVisual, to = result.targetVisualPos)
         } else {
@@ -149,8 +148,7 @@ internal class RotaryDrawerController(
         liveWellOffset = 0f
         if (delta != 0) {
             lastDirection = if (delta > 0) 1 else -1
-            if (withHaptic) onDetentHaptic()
-            triggerImpact()
+            triggerImpact(withHaptic)
         }
         animateSettled(from = beforeVisual, to = engine.targetVisualPosition())
     }
@@ -177,7 +175,8 @@ internal class RotaryDrawerController(
         }
     }
 
-    private fun triggerImpact() {
+    private fun triggerImpact(withHaptic: Boolean = true) {
+        if (withHaptic) onDetentHaptic(activeMode)
         impactJob?.cancel()
         impactJob = scope.launch {
             impactAnim.snapTo(1f)
@@ -196,7 +195,7 @@ internal fun rememberRotaryDrawerController(
     return remember(scope, view) {
         RotaryDrawerController(
             scope = scope,
-            onDetentHaptic = { performRotaryDetentHaptic(view) },
+            onDetentHaptic = { performRotaryDetentHaptic(view, it) },
             initialMode = initialMode,
         )
     }

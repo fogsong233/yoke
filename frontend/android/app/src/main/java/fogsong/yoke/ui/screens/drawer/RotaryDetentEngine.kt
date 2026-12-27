@@ -98,8 +98,8 @@ internal data class RotaryContentSwipe(
  * - Crossing breakaway immediately advances [unwrappedIndex] by `±1` (with reverse hysteresis
  *   to prevent boundary chatter) so the UI spring snaps abruptly into the next notch with a
  *   crisp haptic tick.
- * - Continuous dragging without lifting steps cleanly every `detentTravelDp`.
- * - Crisp high-velocity flicks on release carry one extra step into the next detent.
+ * - After landing on Sessions, continuing the same drag takes a little more travel.
+ *   Release velocity alone cannot carry the wheel past that landing.
  */
 internal class RotaryDetentEngine(
     val slotCount: Int = DrawerMode.SLOT_COUNT,
@@ -194,7 +194,7 @@ internal class RotaryDetentEngine(
                     unwrappedIndex += vDir
                     flickStep = vDir
                 }
-            } else {
+            } else if (activeIndex != DrawerMode.SESSIONS.index) {
                 val alignedRemainder = accumulatedDp * vDir
                 if (absV >= flickVelocityDpPerSec * 1.35f && alignedRemainder >= detentTravelDp * 0.30f) {
                     unwrappedIndex += vDir
@@ -260,6 +260,7 @@ internal class RotaryDetentEngine(
 
     private fun currentThresholdDp(direction: Int): Float = when {
         !hasSteppedInGesture -> breakawayDp
+        direction == lastStepDirection && activeIndex == DrawerMode.SESSIONS.index -> detentTravelDp * 1.2f
         direction == lastStepDirection -> detentTravelDp
         else -> detentTravelDp * (breakawayFraction + hysteresisFraction)
     }
