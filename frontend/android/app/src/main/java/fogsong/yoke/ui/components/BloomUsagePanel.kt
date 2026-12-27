@@ -15,7 +15,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import fogsong.yoke.ui.theme.BloomShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,12 +38,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
@@ -58,6 +52,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.alpha
 import fogsong.yoke.ui.theme.BloomUnrollEase
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,7 +68,6 @@ import fogsong.yoke.ui.theme.BloomEase
 import fogsong.yoke.ui.theme.LocalBloomColors
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -197,12 +193,7 @@ internal fun BloomUnrollingUsageGauge(
     }
 }
 
-/**
- * Usage in the Android drawer.
- * - Collapsed: compact horizontal row of live rings (CPU, Mem, Peak Quota) + expand chevron
- * - Expanded: rings smoothly UNROLL outwards into full-width bars (`BloomUnrollingUsageGauge`),
- *   showing Mem GB/GB, Peak Quota + reset time, ALL remaining Quota bars, and Account switcher!
- */
+/** Compact rings share their tracks with the expanded, scrollable usage list. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BloomUsagePanel(
@@ -247,7 +238,6 @@ internal fun BloomUsagePanel(
     val quota = hostQuota.ifEmpty { status?.quota.orEmpty() }
     val limits = remember(quota) { orderedQuotaLimits(quota) }
     val peak = limits.firstOrNull()
-    val remaining = remember(limits) { limits.drop(1) }
     val cpuUsage = activeMetrics?.cpuUsage ?: status?.cpuUsage ?: 0.0
     val memUsed = activeMetrics?.memUsed ?: status?.memUsed ?: 0L
     val memTotal = activeMetrics?.memTotal ?: status?.memTotal ?: 0L
@@ -256,132 +246,84 @@ internal fun BloomUsagePanel(
 
     if (!hasMetrics && peak == null && accounts.isEmpty()) return
 
-    Surface(
-        shape = BloomShape(24.dp),
-        color = bloom.mix(bloom.pane, bloom.bg, unroll),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        // The surface grows upwards during release. Draw across its live bounds,
-        // including the account section, with only the outer Bloom shape clipping it.
-        Column(modifier = Modifier.fillMaxWidth().drawWithContent {
-            drawContent()
-            if (opacity.value > 0f) {
-                val start = if (origin.x.isFinite() && origin.y.isFinite()) origin else center
-                val point = start + (center - start) * spread.value
-                drawCircle(bloom.ink, size.maxDimension * spread.value, point, opacity.value)
-            }
-        }) {
-            val stats = buildList {
-                if (hasMetrics) {
-                    add(GaugeStat("CPU", cpuUsage.roundToInt()))
-                    add(GaugeStat(UiText.mem, memPct, formatGiB(memUsed) + " / " + formatGiB(memTotal)))
-                }
-                if (peak != null) add(GaugeStat(peak.account, (peak.utilization * 100).roundToInt(),
-                    listOfNotNull(peak.period, formatQuotaDetail(peak)).joinToString(" · ")))
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth().clickable(interactionSource = presses, indication = null) { expanded = !expanded }
-                .padding(horizontal = 8.dp).height(lerp(52.dp, (stats.size.coerceAtLeast(1) * 46 + 8).dp, unroll))) {
-                val plotWidth = maxWidth - 38.dp
-                val slot = plotWidth / stats.size.coerceAtLeast(1)
-                if (stats.isEmpty()) Text(UiText.accounts, color = bloom.ink, modifier = Modifier.align(Alignment.CenterStart))
-                stats.forEachIndexed { index, stat ->
-                    val x = slot * index
-                    val y = (6 + 46 * index).dp
-                    BloomUnrollingUsageGauge(stat.percent.toFloat(), unroll, Modifier
-                        .offset(lerp(x, 0.dp, unroll), lerp(12.dp, y + 15.dp, unroll))
-                        .width(lerp(26.dp, plotWidth, unroll)))
-                    Text(stat.label, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
-                        color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.offset(lerp(x + 30.dp, 3.dp, unroll), lerp(8.dp, y, unroll))
-                            .width(lerp((slot - 32.dp).coerceAtLeast(1.dp), plotWidth * .45f, unroll)))
-                    if (!stat.detail.isNullOrBlank() && unroll > .55f) {
-                        Text(stat.detail, fontSize = 11.sp, lineHeight = 16.sp,
-                            color = bloom.dim.copy(alpha = ((unroll - .55f) / .45f).coerceIn(0f, 1f)),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                            modifier = Modifier.offset(plotWidth * .38f, y).width((plotWidth * .62f - 46.dp).coerceAtLeast(1.dp)))
+    val stats = buildList {
+        if (hasMetrics) {
+            add(GaugeStat("CPU", cpuUsage.roundToInt()))
+            add(GaugeStat(UiText.mem, memPct, "${formatGiB(memUsed)} / ${formatGiB(memTotal)}"))
+        }
+        limits.forEach { limit ->
+            add(GaugeStat(
+                label = if (limit.creditsTotal != null) limit.account else "${limit.account} ${limit.period}",
+                percent = (limit.utilization * 100).roundToInt(),
+                detail = formatQuotaDetail(limit),
+                compactLabel = limit.account,
+            ))
+        }
+    }
+    val summaryCount = (if (hasMetrics) 2 else 0) + (if (peak != null) 1 else 0)
+    val scroll = rememberScrollState()
+    LaunchedEffect(expanded) {
+        if (!expanded) scroll.scrollTo(0)
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val heightLimit = (maxHeight * .55f).coerceAtLeast(100.dp)
+        Surface(
+            shape = BloomShape(22.dp),
+            color = bloom.mix(bloom.pane, bloom.bg, unroll),
+            modifier = Modifier.fillMaxWidth().heightIn(max = heightLimit),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().drawWithContent {
+                    drawContent()
+                    if (opacity.value > 0f) {
+                        val start = if (origin.x.isFinite() && origin.y.isFinite()) origin else center
+                        val point = start + (center - start) * spread.value
+                        drawCircle(bloom.ink, size.maxDimension * spread.value, point, opacity.value)
                     }
-                    Text(stat.percent.toString() + "%", fontSize = 14.sp, lineHeight = 17.sp,
-                        fontWeight = FontWeight.SemiBold, color = quotaColor(stat.percent, bloom), maxLines = 1,
-                        modifier = Modifier.offset(lerp(x + 30.dp, plotWidth - 42.dp, unroll), lerp(25.dp, y, unroll)))
-                }
-                Box(
-                    Modifier.align(Alignment.BottomEnd).padding(bottom = 10.dp)
-                        .size(32.dp).background(bloom.sel, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BloomArtIcon("expand_more", size = 24.dp, tint = bloom.selink,
-                        modifier = Modifier.rotate(180f * (1f - unroll)))
-                }
-            }
-
-            // Remaining quota bars & account selector
-            AnimatedVisibility(
-                visible = expanded && (remaining.isNotEmpty() || accounts.isNotEmpty()),
-                enter = expandVertically(tween(460, easing = BloomUnrollEase)) + fadeIn(tween(200)),
-                exit = shrinkVertically(tween(200)) + fadeOut(tween(140)),
+                }.clickable(interactionSource = presses, indication = null) { expanded = !expanded },
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp).verticalScroll(rememberScrollState())
-                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    remaining.forEach { lim ->
-                        val pct = (lim.utilization * 100f).roundToInt()
-                        val barColor = quotaColor(pct, bloom)
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "${lim.account} ${lim.period}",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = bloom.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                formatQuotaDetail(lim)?.let { d ->
-                                    Text(d, fontSize = 10.5.sp, color = bloom.mute, modifier = Modifier.padding(end = 6.dp))
-                                }
-                                Text(
-                                    text = "$pct%",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = barColor,
-                                )
-                            }
-                            Canvas(modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape)) {
-                                drawRoundRect(bloom.rule, cornerRadius = CornerRadius(size.height / 2f))
-                                drawRoundRect(
-                                    barColor,
-                                    size = Size(size.width * lim.utilization.coerceIn(0f, 1f), size.height),
-                                    cornerRadius = CornerRadius(size.height / 2f),
-                                )
+                // Keep the collapse affordance visible even after scrolling through many accounts.
+                Box(Modifier.fillMaxWidth().height(30.dp * unroll), contentAlignment = Alignment.Center) {
+                    BloomArtIcon("expand_more", size = 22.dp, tint = bloom.dim, modifier = Modifier.alpha(unroll))
+                }
+                Column(Modifier.verticalScroll(scroll).padding(horizontal = 14.dp)) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        if (stats.isNotEmpty()) {
+                            UsageGauges(stats, summaryCount, unroll)
+                        } else {
+                            Box(Modifier.fillMaxWidth().height(52.dp * (1f - unroll)), contentAlignment = Alignment.CenterStart) {
+                                Text(UiText.accounts, color = bloom.ink, modifier = Modifier.alpha(1f - unroll))
                             }
                         }
+                        if (unroll < 1f) {
+                            BloomArtIcon("expand_more", size = 20.dp, tint = bloom.dim,
+                                modifier = Modifier.rotate(180f).alpha(1f - unroll))
+                        }
                     }
-
-                    if (accounts.isNotEmpty()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(UiText.default_account, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = bloom.accent)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val opts = listOf<String?>(null) + accounts
-                            opts.forEach { acc ->
-                                val selected = defaultAccount == acc
-                                Surface(
-                                    onClick = { onSetDefaultAccount(acc) },
-                                    shape = CircleShape,
-                                    color = if (selected) bloom.sel else bloom.soft,
-                                ) {
-                                    Text(
-                                        text = acc ?: "local",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) bloom.selink else bloom.dim,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    )
+                    AnimatedVisibility(
+                        visible = expanded && accounts.isNotEmpty(),
+                        enter = expandVertically(tween(460, easing = BloomUnrollEase)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(200)) + fadeOut(tween(140)),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(UiText.default_account, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = bloom.accent)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val opts = listOf<String?>(null) + accounts
+                                opts.forEach { acc ->
+                                    val selected = defaultAccount == acc
+                                    Surface(
+                                        onClick = { onSetDefaultAccount(acc) },
+                                        shape = CircleShape,
+                                        color = if (selected) bloom.sel else bloom.soft,
+                                    ) {
+                                        Text(
+                                            text = acc ?: "local",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) bloom.selink else bloom.dim,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -392,7 +334,75 @@ internal fun BloomUsagePanel(
     }
 }
 
-private data class GaugeStat(val label: String, val percent: Int, val detail: String? = null)
+private data class GaugeStat(
+    val label: String,
+    val percent: Int,
+    val detail: String? = null,
+    val compactLabel: String = label,
+)
+
+@Composable
+private fun UsageGauges(stats: List<GaugeStat>, summaryCount: Int, unroll: Float) {
+    val bloom = LocalBloomColors.current
+    val line = with(LocalDensity.current) { 18.sp.toDp() }
+    val rowHeight = line + 24.dp
+    val compactHeight = (line * 2 + 14.dp).coerceAtLeast(52.dp)
+    val reveal = ((unroll - .5f) * 2f).coerceIn(0f, 1f)
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().height(lerp(compactHeight, rowHeight * stats.size, unroll)),
+    ) {
+        val detailWidth = maxWidth * .46f
+        val slot = ((maxWidth - 24.dp) / summaryCount).coerceAtLeast(1.dp)
+        stats.forEachIndexed { index, stat ->
+            val primary = index < summaryCount
+            if (!primary && reveal == 0f) return@forEachIndexed
+            val x = slot * index
+            val y = rowHeight * index
+            val color = quotaColor(stat.percent, bloom)
+            val percent = "${stat.percent}%"
+            if (primary && unroll < .5f) {
+                Column(
+                    Modifier.offset(x + 30.dp, (compactHeight - line * 2) / 2)
+                        .width((slot - 32.dp).coerceAtLeast(1.dp)).alpha(1f - unroll * 2f),
+                ) {
+                    Text(stat.compactLabel, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium,
+                        color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(percent, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+                        color = color, maxLines = 1)
+                }
+            }
+            if (reveal > 0f) {
+                Row(
+                    modifier = Modifier.offset(y = y * unroll).fillMaxWidth().height(line).alpha(reveal),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stat.label, fontSize = 12.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium,
+                        color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    stat.detail?.let { detail ->
+                        Text(
+                            detail, fontSize = 11.5.sp, lineHeight = 18.sp, color = bloom.dim, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = detailWidth),
+                        )
+                    }
+                    Text(percent, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+                        color = color, maxLines = 1)
+                }
+            }
+            val trackY = (y + line - 6.dp) * unroll
+            BloomUnrollingUsageGauge(
+                stat.percent.toFloat(), if (primary) unroll else 1f,
+                Modifier.offset(
+                    x = if (primary) lerp(x, 0.dp, unroll) else 0.dp,
+                    y = if (primary) lerp((compactHeight - 28.dp) / 2, y + line - 6.dp, unroll) else trackY,
+                ).width(if (primary) lerp(26.dp, maxWidth, unroll) else maxWidth)
+                    .alpha(if (primary) 1f else reveal),
+            )
+        }
+    }
+}
 
 private fun formatGiB(bytes: Long): String {
     if (bytes <= 0L) return "0G"
@@ -403,7 +413,7 @@ private fun formatGiB(bytes: Long): String {
 private fun formatQuotaDetail(lim: OrderedQuotaLimit): String? {
     val parts = ArrayList<String>(2)
     if (lim.creditsRemaining != null && lim.creditsTotal != null) {
-        parts.add("${lim.creditsRemaining}/${lim.creditsTotal}")
+        parts.add("${UiText.credits} · ${lim.creditsRemaining}/${lim.creditsTotal}")
     }
     lim.resetAt?.let { ts ->
         val diffMin = ((ts - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)

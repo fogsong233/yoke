@@ -386,11 +386,9 @@ internal fun WorkspaceDrawerSheet(
                                 DrawerMode.DEVICES -> {
                                     DrawerDevicesPanel(
                                         state = state,
-                                        activeWorkspaceId = activeWorkspaceId,
                                         listState = devicesListState,
                                         client = centerClient,
                                         isActive = isActivePanel,
-                                        onSelectWorkspace = onSelectWorkspace,
                                         onOpenScreen = onOpenStageScreen,
                                         onOpenDeviceRoot = onOpenStageDeviceRoot,
                                     )
@@ -449,7 +447,6 @@ internal fun WorkspaceDrawerSheet(
             }
 
             // 3. Persistent Unrolling Ring-to-Bar CPU / Mem / Quota `BloomUsagePanel`
-            HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = bloom.rule)
             BloomUsagePanel(
                 hostQuota = state.hostById(activeWs?.hostId)?.quota.orEmpty(),
                 status = state.systemStatus,
@@ -457,7 +454,7 @@ internal fun WorkspaceDrawerSheet(
                 accounts = state.accounts,
                 defaultAccount = state.defaultAccount,
                 onSetDefaultAccount = onSetDefaultAccount,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
     }

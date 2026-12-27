@@ -4,14 +4,11 @@ import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,7 +38,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -70,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,7 +93,6 @@ import fogsong.yoke.ui.theme.BloomEase
 import fogsong.yoke.ui.theme.BloomShape
 import fogsong.yoke.ui.theme.LocalBloomColors
 import fogsong.yoke.ui.theme.LocalSemanticColors
-import fogsong.yoke.ui.theme.StatusPill
 import fogsong.yoke.ui.theme.bloomPressScale
 import fogsong.yoke.ui.theme.bloomSplicedShape
 import java.text.SimpleDateFormat
@@ -225,8 +221,8 @@ internal class DrawerChangesTreeState {
 
 internal enum class DrawerDownloadFilter(private val display: () -> String) {
     ALL({ UiText.all_label }),
-    ACTIVE({ UiText.downloading }),
-    DONE({ UiText.completed }),
+    ACTIVE({ UiText.downloads_active }),
+    DONE({ UiText.downloads_done }),
     PENDING({ UiText.pending_label });
 
     val label: String get() = display()
@@ -260,25 +256,18 @@ private fun flattenDrawerFileTree(
     return out
 }
 
-/**
- * Panel 1: Embedded Devices panel (online/offline devices, CPU/Mem metrics, workspace switcher,
- * Live Screen -> Stage tab, Device Files -> Stage tab).
- */
-@OptIn(ExperimentalLayoutApi::class)
+private val panelPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+
 @Composable
 internal fun DrawerDevicesPanel(
     state: CenterUiState,
-    activeWorkspaceId: String?,
     listState: LazyListState,
     client: CenterClient?,
     isActive: Boolean = true,
-    onSelectWorkspace: (String) -> Unit,
     onOpenScreen: (RemoteSurfaceInfo) -> Unit,
     onOpenDeviceRoot: (DeviceRoot) -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    val semantic = LocalSemanticColors.current
-
     LaunchedEffect(isActive, state.connected, client) {
         if (isActive && state.connected) client?.listSurfaces()
     }
@@ -291,192 +280,69 @@ internal fun DrawerDevicesPanel(
                 { client.listSurfaces() }
             } else null,
         )
+        if (state.hosts.isEmpty()) {
+            DrawerEmptyState("devices", UiText.no_devices_connected_to_this_center)
+            return@Column
+        }
 
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 12.dp, end = 18.dp, top = 4.dp, bottom = 12.dp),
+            contentPadding = panelPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (state.hosts.isEmpty()) {
-                item(key = "no_devices") {
-                    Text(
-                        text = UiText.no_devices_connected_to_this_center,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = bloom.dim,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
-                    )
+            items(state.hosts, key = { it.id }) { host ->
+                val online = state.connected && host.connected
+                val screens = remember(state.surfaces, host.id) { state.surfaces.filter { it.hostId == host.id } }
+                val root = remember(state.projects, state.workspaces, online, host.id) {
+                    state.deviceRoots(host.id).firstOrNull()
                 }
-            } else {
-                items(state.hosts, key = { "dev_${it.id}" }) { host ->
-                    val online = state.connected && host.connected
-                    val hostWorkspaces = remember(state.workspaces, host.id) {
-                        state.workspaces
-                            .filter { !it.isArchived && it.hostId == host.id }
-                            .sortedByDescending { it.sortTimestamp }
-                    }
-                    val hostSurfaces = remember(state.surfaces, host.id) {
-                        state.surfaces.filter { it.hostId == host.id }
-                    }
-                    val roots = remember(state, host.id) { state.deviceRoots(host.id) }
-                    val primaryFileRoot = roots.firstOrNull { it.device } ?: roots.firstOrNull()
-
-                    Surface(
-                        shape = BloomShape(14.dp),
-                        color = bloom.pane,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, bloom.rule, BloomShape(14.dp)),
+                Column(
+                    modifier = Modifier.fillMaxWidth().background(bloom.pane, BloomShape(22.dp)).padding(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(11.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(BloomShape(13.dp))
-                                        .background(if (online) bloom.sel else bloom.soft),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (host.codexOnly) Icons.Rounded.PhoneAndroid else Icons.Rounded.Computer,
-                                        contentDescription = null,
-                                        tint = if (online) bloom.selink else bloom.dim,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = host.label,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = bloom.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val meta = buildList {
-                                        add(host.id)
-                                        host.metrics?.let { m ->
-                                            add("CPU ${m.cpuUsage.toInt()}%")
-                                            if (m.memTotal > 0L) {
-                                                val usedGb = m.memUsed / (1024.0 * 1024.0 * 1024.0)
-                                                val totGb = m.memTotal / (1024.0 * 1024.0 * 1024.0)
-                                                add(String.format(Locale.US, "%.1f/%.1fG", usedGb, totGb))
-                                            }
-                                        }
-                                    }.joinToString(" · ")
-                                    Text(
-                                        text = meta,
-                                        fontSize = 11.5.sp,
-                                        color = bloom.dim,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                StatusPill(
-                                    label = if (online) UiText.online_label else UiText.offline,
-                                    containerColor = if (online) semantic.successContainer else bloom.soft,
-                                    contentColor = if (online) bloom.ok else bloom.dim,
-                                )
-                            }
-
-                            // Action chips: Live Screens + Device Files
-                            if (online && (hostSurfaces.isNotEmpty() || primaryFileRoot != null)) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    hostSurfaces.forEach { surf ->
-                                        Surface(
-                                            onClick = { onOpenScreen(surf) },
-                                            shape = BloomShape(14.dp),
-                                            color = bloom.sel,
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Visibility,
-                                                    contentDescription = null,
-                                                    tint = bloom.selink,
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                                Text(
-                                                    text = surf.title.ifBlank { UiText.live_screen },
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = bloom.selink,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (primaryFileRoot != null) {
-                                        Surface(
-                                            onClick = { onOpenDeviceRoot(primaryFileRoot) },
-                                            shape = BloomShape(14.dp),
-                                            color = bloom.soft,
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                BloomArtIcon("folder_open", size = 14.dp, tint = bloom.strong)
-                                                Text(
-                                                    text = UiText.browse_files,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = bloom.strong,
-                                                )
-                                            }
-                                        }
-                                    }
+                        Icon(
+                            imageVector = if (host.codexOnly) Icons.Rounded.PhoneAndroid else Icons.Rounded.Computer,
+                            contentDescription = null,
+                            tint = if (online) bloom.strong else bloom.mute,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                host.label, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+                                color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = buildList {
+                                if (host.id != host.label) add(host.id)
+                                if (online) host.metrics?.let { m ->
+                                    add("CPU ${m.cpuUsage.toInt()}%")
+                                    if (m.memTotal > 0L) add("${UiText.mem} ${(100.0 * m.memUsed / m.memTotal).toInt()}%")
                                 }
                             }
-
-                            // Workspaces hosted on this device
-                            if (hostWorkspaces.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    hostWorkspaces.take(6).forEachIndexed { idx, ws ->
-                                        val selected = ws.id == activeWorkspaceId
-                                        Surface(
-                                            onClick = { onSelectWorkspace(ws.id) },
-                                            shape = bloomSplicedShape(idx, hostWorkspaces.take(6).size, outer = 14.dp, inner = 4.dp),
-                                            color = if (selected) bloom.sel else bloom.soft,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                            ) {
-                                                BloomArtIcon(
-                                                    name = if (ws.view != null) "view_quilt" else if (ws.projectLink != null) "view_kanban" else "folder_open",
-                                                    size = 15.dp,
-                                                    tint = if (selected) bloom.selink else bloom.strong,
-                                                )
-                                                Text(
-                                                    text = ws.name,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = if (selected) bloom.selink else bloom.ink,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                            if (meta.isNotEmpty()) Text(
+                                meta.joinToString(" · "), fontSize = 12.sp, lineHeight = 17.sp,
+                                color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.size(7.dp).background(if (online) bloom.ok else bloom.mute, CircleShape))
+                            Text(if (online) UiText.online_label else UiText.offline, color = bloom.dim, fontSize = 12.sp)
+                        }
+                    }
+                    if (online) {
+                        val count = screens.size + if (root != null) 1 else 0
+                        screens.forEachIndexed { index, screen ->
+                            DeviceAction(screen.title.ifBlank { UiText.live_screen }, index, count, { onOpenScreen(screen) }) {
+                                Icon(Icons.Rounded.Visibility, null, tint = bloom.strong, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (root != null) {
+                            DeviceAction(UiText.browse_files, screens.size, count, { onOpenDeviceRoot(root) }) {
+                                BloomArtIcon("folder_open", size = 18.dp, tint = bloom.strong)
                             }
                         }
                     }
@@ -484,6 +350,61 @@ internal fun DrawerDevicesPanel(
             }
         }
     }
+}
+
+@Composable
+private fun DeviceAction(
+    title: String,
+    index: Int,
+    count: Int,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    val bloom = LocalBloomColors.current
+    Spacer(Modifier.height(3.dp))
+    Surface(
+        onClick = onClick,
+        shape = bloomSplicedShape(index, count, outer = 17.dp, inner = 4.dp),
+        color = bloom.soft,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            icon()
+            Text(
+                title, modifier = Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            BloomArtIcon("drawer_arrow", size = 14.dp, tint = bloom.mute)
+        }
+    }
+}
+
+@Composable
+private fun drawerTreeRow(
+    depth: Int,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+): Modifier {
+    val bloom = LocalBloomColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val levels = depth.coerceAtMost(5)
+    val step = 14.dp
+    return Modifier.fillMaxWidth()
+        .heightIn(min = 44.dp)
+        .bloomPressScale(interaction, 0.97f)
+        .clip(BloomShape(16.dp))
+        .background(if (selected) bloom.sel else Color.Transparent)
+        .drawBehind {
+            repeat(levels) { level ->
+                val x = (16.5.dp + step * level).toPx()
+                drawLine(bloom.rule, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+            }
+        }
+        .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+        .padding(start = 10.dp + step * levels, end = 14.dp)
 }
 
 /**
@@ -576,88 +497,57 @@ internal fun DrawerFilesPanel(
                 DrawerInlineError(treeState.rootError.orEmpty()) { treeState.refresh() }
             }
             rows.isEmpty() -> {
-                Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
-                    Text(UiText.empty_folder, color = bloom.dim, style = MaterialTheme.typography.bodyMedium)
-                }
+                DrawerEmptyState("folder_open", UiText.empty_folder)
             }
             else -> {
-                val guideColor = bloom.rule.copy(alpha = 0.7f)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 14.dp),
+                    contentPadding = panelPadding,
                     verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     itemsIndexed(rows, key = { _, r -> r.path }) { _, row ->
-                        val interaction = remember { MutableInteractionSource() }
                         val expanded = expandedDirs[row.path] == true
                         val loadingDir = treeState.loadingDirs[row.path] == true
                         val selected = !row.isDir && activeFilePath != null && activeFilePath == row.path
-                        val stepDp = 14.dp
-                        val clampedDepth = row.depth.coerceAtMost(5)
-                        val indent = stepDp * clampedDepth
                         val caretRot by animateFloatAsState(
                             targetValue = if (expanded) 90f else 0f,
                             animationSpec = tween(180, easing = BloomEase),
                             label = "drawer_file_caret",
                         )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 36.dp)
-                                .clip(BloomShape(8.dp))
-                                .background(if (selected) bloom.sel else Color.Transparent)
-                                .drawBehind {
-                                    if (clampedDepth > 0) {
-                                        val stepPx = stepDp.toPx()
-                                        val baseOffsetPx = 15.dp.toPx()
-                                        for (level in 0 until clampedDepth) {
-                                            val x = baseOffsetPx + level * stepPx
-                                            drawLine(
-                                                color = guideColor,
-                                                start = Offset(x, 0f),
-                                                end = Offset(x, size.height),
-                                                strokeWidth = 1.dp.toPx(),
-                                            )
+                            modifier = drawerTreeRow(row.depth, selected) {
+                                if (row.isDir) {
+                                    val next = !expanded
+                                    expandedDirs[row.path] = next
+                                    if (next && client != null) {
+                                        val cachedSub = client.peekCachedFile(activeWorkspace.id, row.path)
+                                        if (cachedSub != null && cachedSub.error == null) {
+                                            treeState.dirEntries[row.path] = cachedSub.entries
                                         }
-                                    }
-                                }
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null,
-                                ) {
-                                    if (row.isDir) {
-                                        val next = !expanded
-                                        expandedDirs[row.path] = next
-                                        if (next && client != null) {
-                                            val cachedSub = client.peekCachedFile(activeWorkspace.id, row.path)
-                                            if (cachedSub != null && cachedSub.error == null) {
-                                                treeState.dirEntries[row.path] = cachedSub.entries
-                                            }
-                                            val needsFetch = connected && (
-                                                !treeState.dirEntries.containsKey(row.path) ||
-                                                    !client.isCachedFileFresh(activeWorkspace.id, row.path)
-                                                )
-                                            if (needsFetch) {
-                                                scope.launch {
-                                                    if (!treeState.dirEntries.containsKey(row.path)) {
-                                                        treeState.loadingDirs[row.path] = true
-                                                    }
-                                                    val res = client.fetchFile(activeWorkspace.id, row.path)
-                                                    treeState.loadingDirs.remove(row.path)
-                                                    if (res.error == null) {
-                                                        treeState.dirEntries[row.path] = res.entries
-                                                    }
+                                        val needsFetch = connected && (
+                                            !treeState.dirEntries.containsKey(row.path) ||
+                                                !client.isCachedFileFresh(activeWorkspace.id, row.path)
+                                            )
+                                        if (needsFetch) {
+                                            scope.launch {
+                                                if (!treeState.dirEntries.containsKey(row.path)) {
+                                                    treeState.loadingDirs[row.path] = true
+                                                }
+                                                val res = client.fetchFile(activeWorkspace.id, row.path)
+                                                treeState.loadingDirs.remove(row.path)
+                                                if (res.error == null) {
+                                                    treeState.dirEntries[row.path] = res.entries
                                                 }
                                             }
                                         }
-                                    } else {
-                                        onOpenFile(activeWorkspace.id, activeWorkspace.name, row.path)
                                     }
+                                } else {
+                                    onOpenFile(activeWorkspace.id, activeWorkspace.name, row.path)
                                 }
-                                .padding(start = 8.dp + indent, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                            },
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             if (row.isDir) {
                                 if (loadingDir) {
@@ -680,7 +570,7 @@ internal fun DrawerFilesPanel(
                             BloomFileIcon(name = row.name, isDir = row.isDir)
                             Text(
                                 text = row.name,
-                                fontSize = 13.5.sp,
+                                fontSize = 14.5.sp,
                                 fontWeight = when {
                                     selected -> FontWeight.SemiBold
                                     row.isDir -> FontWeight.Medium
@@ -695,7 +585,7 @@ internal fun DrawerFilesPanel(
                                 Text(
                                     text = DownloadFileHelper.formatBytes(row.size),
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.5.sp,
                                     color = if (selected) bloom.selink.copy(alpha = 0.72f) else bloom.mute,
                                 )
                             }
@@ -819,23 +709,16 @@ internal fun DrawerChangesPanel(
                 DrawerInlineError(changesState.error.orEmpty()) { changesState.refresh() }
             }
             changesState.files.isEmpty() -> {
-                Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
-                    Text(UiText.no_changes, color = bloom.dim, style = MaterialTheme.typography.bodyMedium)
-                }
+                DrawerEmptyState("changes", UiText.no_changes)
             }
             else -> {
-                val guideColor = bloom.rule.copy(alpha = 0.7f)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 14.dp),
+                    contentPadding = panelPadding,
                     verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     itemsIndexed(visibleRows, key = { _, row -> row.key }) { _, row ->
-                        val stepDp = 14.dp
-                        val clampedDepth = row.depth.coerceAtMost(4)
-                        val indent = stepDp * clampedDepth
-                        val interaction = remember { MutableInteractionSource() }
                         when (row) {
                             is ChangeTreeRow.Folder -> {
                                 val isClosed = row.dir.path in closedSet
@@ -845,40 +728,20 @@ internal fun DrawerChangesPanel(
                                     label = "drawer_chg_caret",
                                 )
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 34.dp)
-                                        .clip(BloomShape(8.dp))
-                                        .drawBehind {
-                                            if (clampedDepth > 0) {
-                                                val stepPx = stepDp.toPx()
-                                                val baseOffsetPx = 15.dp.toPx()
-                                                for (level in 0 until clampedDepth) {
-                                                    val x = baseOffsetPx + level * stepPx
-                                                    drawLine(
-                                                        color = guideColor,
-                                                        start = Offset(x, 0f),
-                                                        end = Offset(x, size.height),
-                                                        strokeWidth = 1.dp.toPx(),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        .clickable(interactionSource = interaction, indication = null) {
-                                            if (isClosed) closedFolders.remove(row.dir.path)
-                                            else closedFolders[row.dir.path] = true
-                                        }
-                                        .padding(start = 8.dp + indent, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                                    modifier = drawerTreeRow(row.depth) {
+                                        if (isClosed) closedFolders.remove(row.dir.path)
+                                        else closedFolders[row.dir.path] = true
+                                    },
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
                                     BloomArtIcon("drawer_arrow", size = 13.dp, tint = bloom.dim, modifier = Modifier.rotate(caretRot))
                                     BloomFileIcon(name = row.dir.name, isDir = true)
                                     Text(
                                         text = row.dir.name,
-                                        fontSize = 13.sp,
+                                        fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                        color = bloom.dim,
+                                        color = bloom.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -894,38 +757,17 @@ internal fun DrawerChangesPanel(
                                     else -> bloom.accent
                                 }
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 36.dp)
-                                        .clip(BloomShape(8.dp))
-                                        .background(if (selected) bloom.sel else Color.Transparent)
-                                        .drawBehind {
-                                            if (clampedDepth > 0) {
-                                                val stepPx = stepDp.toPx()
-                                                val baseOffsetPx = 15.dp.toPx()
-                                                for (level in 0 until clampedDepth) {
-                                                    val x = baseOffsetPx + level * stepPx
-                                                    drawLine(
-                                                        color = guideColor,
-                                                        start = Offset(x, 0f),
-                                                        end = Offset(x, size.height),
-                                                        strokeWidth = 1.dp.toPx(),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        .clickable(interactionSource = interaction, indication = null) {
-                                            onOpenDiff(activeWorkspace.id, f, changesState.against)
-                                        }
-                                        .padding(start = 8.dp + indent, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                    modifier = drawerTreeRow(row.depth, selected) {
+                                        onOpenDiff(activeWorkspace.id, f, changesState.against)
+                                    },
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
-                                    if (clampedDepth > 0) Spacer(Modifier.width(13.dp))
+                                    Spacer(Modifier.width(13.dp))
                                     BloomFileIcon(name = row.displayName, isDir = f.path.endsWith("/"))
                                     Text(
                                         text = row.displayName,
-                                        fontSize = 13.5.sp,
+                                        fontSize = 14.5.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (selected) bloom.selink else bloom.ink,
                                         maxLines = 1,
@@ -937,7 +779,7 @@ internal fun DrawerChangesPanel(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         if (f.added == null && f.removed == null) {
-                                            Text(UiText.binary, fontSize = 10.5.sp, color = bloom.mute)
+                                            Text(UiText.binary, fontSize = 11.5.sp, color = bloom.mute)
                                         } else {
                                             f.added?.takeIf { it > 0 }?.let {
                                                 Text("+$it", color = semantic.diffAddText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -1004,20 +846,20 @@ internal fun DrawerDownloadsPanel(
             title = UiText.downloads,
             subtitle = UiText.entries(downloads.size) +
                 (if (activeCount > 0) UiText.active(activeCount) else "") +
-                " · ${DownloadFileHelper.formatBytes(completedBytes)}",
+                (if (completedBytes > 0) " · ${DownloadFileHelper.formatBytes(completedBytes)}" else ""),
             trailing = if (hasFinished && downloadStore != null) {
                 {
                     Surface(
                         onClick = { confirmClear = true },
                         shape = CircleShape,
-                        color = bloom.soft,
+                        color = bloom.pane,
                     ) {
                         Text(
                             text = UiText.clear,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = bloom.dim,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         )
                     }
                 }
@@ -1025,7 +867,8 @@ internal fun DrawerDownloadsPanel(
         )
 
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 12.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(DrawerDownloadFilter.entries) { item ->
@@ -1040,46 +883,35 @@ internal fun DrawerDownloadsPanel(
                         fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (selected) bloom.selink else bloom.dim,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
         }
 
         if (filtered.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BloomArtIcon("download", size = 34.dp, tint = bloom.mute)
-                    Text(
-                        text = if (downloads.isEmpty()) UiText.no_downloads_yet else UiText.no_entries_match_this_filter,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = bloom.dim,
-                    )
-                }
-            }
+            DrawerEmptyState("download", if (downloads.isEmpty()) UiText.no_downloads_yet else UiText.no_entries_match_this_filter)
         } else {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 12.dp, end = 18.dp, top = 4.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = panelPadding,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(filtered, key = { it.id }) { entry ->
-                    val (pillBg, pillFg) = when (entry.status) {
-                        DownloadStatus.COMPLETED -> semantic.successContainer to semantic.success
-                        DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> bloom.sel to bloom.selink
-                        DownloadStatus.PAUSED -> semantic.warningBg to semantic.warningAccent
-                        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> bloom.mix(bloom.error, bloom.pane, 0.16f) to bloom.error
+                    val statusColor = when (entry.status) {
+                        DownloadStatus.COMPLETED -> semantic.success
+                        DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> bloom.strong
+                        DownloadStatus.PAUSED -> semantic.warningAccent
+                        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> bloom.error
                     }
                     Surface(
-                        shape = BloomShape(12.dp),
+                        shape = BloomShape(22.dp),
                         color = bloom.pane,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, bloom.rule, BloomShape(12.dp)),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Row(
@@ -1090,7 +922,7 @@ internal fun DrawerDownloadsPanel(
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
                                         text = entry.fileName,
-                                        fontSize = 13.5.sp,
+                                        fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = bloom.ink,
                                         maxLines = 1,
@@ -1107,13 +939,13 @@ internal fun DrawerDownloadsPanel(
                                     }.joinToString(" · ")
                                     Text(
                                         text = meta,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp, lineHeight = 16.sp,
                                         color = bloom.dim,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                StatusPill(entry.status.label, pillBg, pillFg)
+                                Text(entry.status.label, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
 
                             if (entry.isActive) {
@@ -1146,35 +978,35 @@ internal fun DrawerDownloadsPanel(
                                 ) {
                                     when (entry.status) {
                                         DownloadStatus.DOWNLOADING -> {
-                                            IconButton(onClick = { downloadStore.pause(entry.id) }, modifier = Modifier.size(34.dp)) {
+                                            IconButton(onClick = { downloadStore.pause(entry.id) }, modifier = Modifier.size(42.dp)) {
                                                 Icon(Icons.Rounded.Pause, contentDescription = UiText.pause, tint = bloom.dim, modifier = Modifier.size(18.dp))
                                             }
-                                            IconButton(onClick = { downloadStore.cancel(entry.id) }, modifier = Modifier.size(34.dp)) {
+                                            IconButton(onClick = { downloadStore.cancel(entry.id) }, modifier = Modifier.size(42.dp)) {
                                                 Icon(Icons.Rounded.Close, contentDescription = UiText.cancel, tint = bloom.dim, modifier = Modifier.size(18.dp))
                                             }
                                         }
                                         DownloadStatus.QUEUED -> {
-                                            IconButton(onClick = { downloadStore.cancel(entry.id) }, modifier = Modifier.size(34.dp)) {
+                                            IconButton(onClick = { downloadStore.cancel(entry.id) }, modifier = Modifier.size(42.dp)) {
                                                 Icon(Icons.Rounded.Close, contentDescription = UiText.cancel, tint = bloom.dim, modifier = Modifier.size(18.dp))
                                             }
                                         }
                                         DownloadStatus.PAUSED -> {
                                             if (!entry.url.startsWith("local://")) {
-                                                IconButton(onClick = { downloadStore.retry(entry.id) }, modifier = Modifier.size(34.dp)) {
+                                                IconButton(onClick = { downloadStore.retry(entry.id) }, modifier = Modifier.size(42.dp)) {
                                                     Icon(Icons.Rounded.PlayArrow, contentDescription = UiText.resume, tint = bloom.accent, modifier = Modifier.size(18.dp))
                                                 }
                                             }
-                                            IconButton(onClick = { pendingDelete = entry }, modifier = Modifier.size(34.dp)) {
+                                            IconButton(onClick = { pendingDelete = entry }, modifier = Modifier.size(42.dp)) {
                                                 Icon(Icons.Rounded.Delete, contentDescription = UiText.delete, tint = bloom.dim, modifier = Modifier.size(18.dp))
                                             }
                                         }
                                         DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
                                             if (!entry.url.startsWith("local://")) {
-                                                IconButton(onClick = { downloadStore.retry(entry.id) }, modifier = Modifier.size(34.dp)) {
+                                                IconButton(onClick = { downloadStore.retry(entry.id) }, modifier = Modifier.size(42.dp)) {
                                                     Icon(Icons.Rounded.Refresh, contentDescription = UiText.retry, tint = bloom.accent, modifier = Modifier.size(18.dp))
                                                 }
                                             }
-                                            IconButton(onClick = { pendingDelete = entry }, modifier = Modifier.size(34.dp)) {
+                                            IconButton(onClick = { pendingDelete = entry }, modifier = Modifier.size(42.dp)) {
                                                 Icon(Icons.Rounded.Delete, contentDescription = UiText.delete, tint = bloom.dim, modifier = Modifier.size(18.dp))
                                             }
                                         }
@@ -1190,7 +1022,7 @@ internal fun DrawerDownloadsPanel(
                                                         Toast.makeText(context, UiText.file_missing_or_moved, Toast.LENGTH_SHORT).show()
                                                     }
                                                 },
-                                                modifier = Modifier.size(34.dp),
+                                                modifier = Modifier.size(42.dp),
                                             ) {
                                                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = UiText.label_open, tint = bloom.strong, modifier = Modifier.size(18.dp))
                                             }
@@ -1199,11 +1031,11 @@ internal fun DrawerDownloadsPanel(
                                                     val intent = downloadStore.buildShareIntent(entry)
                                                     if (intent != null) runCatching { context.startActivity(intent) }
                                                 },
-                                                modifier = Modifier.size(34.dp),
+                                                modifier = Modifier.size(42.dp),
                                             ) {
                                                 Icon(Icons.Rounded.Share, contentDescription = UiText.share, tint = bloom.dim, modifier = Modifier.size(18.dp))
                                             }
-                                            IconButton(onClick = { pendingDelete = entry }, modifier = Modifier.size(34.dp)) {
+                                            IconButton(onClick = { pendingDelete = entry }, modifier = Modifier.size(42.dp)) {
                                                 Icon(Icons.Rounded.Delete, contentDescription = UiText.delete, tint = bloom.dim, modifier = Modifier.size(18.dp))
                                             }
                                         }
@@ -1270,52 +1102,40 @@ private fun DrawerSubpanelHeader(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 26.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
             Text(
-                text = title,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = bloom.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                title, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
+                color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (subtitle.isNotBlank()) {
-                Text(
-                    text = subtitle,
-                    fontSize = 11.5.sp,
-                    color = bloom.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            trailing?.invoke()
-            if (onRefresh != null) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onRefresh),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BloomArtIcon("refresh", size = 15.dp, tint = bloom.dim)
-                }
+            if (subtitle.isNotBlank()) Text(
+                subtitle, fontSize = 12.5.sp, lineHeight = 17.sp,
+                color = bloom.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        trailing?.invoke()
+        if (onRefresh != null) {
+            IconButton(onClick = onRefresh, modifier = Modifier.background(bloom.pane, BloomShape(16.dp))) {
+                Icon(Icons.Rounded.Refresh, contentDescription = UiText.refresh, tint = bloom.strong, modifier = Modifier.size(20.dp))
             }
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            thickness = 1.dp,
-            color = bloom.rule.copy(alpha = 0.7f),
-        )
+    }
+}
+
+@Composable
+private fun DrawerEmptyState(icon: String, message: String) {
+    val bloom = LocalBloomColors.current
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        BloomArtIcon(icon, size = 32.dp, tint = bloom.mute)
+        Text(message, color = bloom.dim, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
     }
 }
 
@@ -1344,7 +1164,8 @@ private fun DrawerNoWorkspaceEmptyState(
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
                 color = bloom.dim,
             )
             if (onBindFolder != null) {

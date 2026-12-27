@@ -51,6 +51,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.semantics.getOrNull
@@ -476,6 +477,136 @@ class BloomRenderTest {
         })
         val issues = IssueModuleInfo("app", "App", issues = List(13) { IssueInfo(it.toString(), "open") })
         fogsong.yoke.ui.screens.board.BoardScreen(project, listOf(issues), {}, {}, {}, { error("unexpected") })
+    }
+
+    private fun drawerTextNodes(view: View): Map<String, Rect> {
+        val root = (view as ComposeView).getChildAt(0)
+        val owner = root.javaClass.getMethod("getSemanticsOwner").invoke(root) as androidx.compose.ui.semantics.SemanticsOwner
+        val bounds = mutableMapOf<String, Rect>()
+        fun walk(node: androidx.compose.ui.semantics.SemanticsNode) {
+            node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.forEach {
+                bounds[it.text] = node.boundsInRoot
+            }
+            node.children.forEach(::walk)
+        }
+        walk(owner.unmergedRootSemanticsNode)
+        return bounds
+    }
+
+    @Test fun drawerDevicesKeepsActionsWithoutListingWorkspaces() {
+        var screen = ""
+        var root = ""
+        val devices = state.copy(
+            hosts = listOf(state.hosts.single().copy(label = "Studio"), HostInfo("mobile", "Phone", "remote", false, codexOnly = true)),
+            surfaces = listOf(RemoteSurfaceInfo("screen", "pc", "screen", "Desktop", 1920, 1080, true, "view")),
+        )
+        draw("drawerDevices", after = { view ->
+            val nodes = drawerTextNodes(view)
+            assertTrue(nodes.keys.containsAll(listOf("Studio", "Phone", UiText.offline)))
+            assertFalse(state.workspaces.any { it.name in nodes })
+            for (label in listOf("Desktop", UiText.browse_files)) {
+                val center = nodes.getValue(label).center
+                press(view, center.x, center.y)
+                settleLayout(view)
+            }
+            assertEquals("screen", screen)
+            assertEquals("~", root)
+        }) {
+            BloomExpressiveTheme(AppearancePrefs(tone = BloomTone.MONO), false) {
+                Box(Modifier.wrapContentSize(Alignment.TopStart).width(drawerWidthDp(360f).dp).fillMaxHeight().background(LocalBloomColors.current.bg)) {
+                    fogsong.yoke.ui.screens.drawer.DrawerDevicesPanel(
+                        state = devices, listState = androidx.compose.foundation.lazy.rememberLazyListState(),
+                        client = null, onOpenScreen = { screen = it.id }, onOpenDeviceRoot = { root = it.path },
+                    )
+                }
+            }
+        }
+    }
+
+    @Test fun drawerTreesAlignAndKeepTheirActions() {
+        val files = fogsong.yoke.ui.screens.drawer.DrawerFilesTreeState().apply {
+            workspaceId = ws.id
+            dirEntries["."] = listOf(DirEntryItem("src", true), DirEntryItem("README.md", false, 8064))
+            dirEntries["src"] = listOf(DirEntryItem("Main.kt", false, 1024))
+        }
+        val changes = fogsong.yoke.ui.screens.drawer.DrawerChangesTreeState().apply {
+            workspaceId = ws.id
+            this.files = listOf(GitChangedFile("src/Main.kt", "added", added = 14),
+                GitChangedFile("README.md", "modified", added = 2, removed = 3))
+        }
+        var left = 0f
+        for (diff in listOf(false, true)) {
+            var opened = ""
+            draw(null, after = { view ->
+                fun tap(label: String) {
+                    val center = drawerTextNodes(view).getValue(label).center
+                    press(view, center.x, center.y)
+                    settleLayout(view)
+                }
+                if (!diff) tap("src")
+                capture(view, if (diff) "drawerChanges" else "drawerFiles")
+                val x = drawerTextNodes(view).getValue("Main.kt").left
+                if (diff) assertEquals(left, x, 1f) else left = x
+                tap("Main.kt")
+                assertEquals("src/Main.kt", opened)
+                tap("src")
+                assertFalse("Main.kt" in drawerTextNodes(view))
+            }) {
+                Box(Modifier.wrapContentSize(Alignment.TopStart).width(drawerWidthDp(360f).dp).fillMaxHeight().background(LocalBloomColors.current.bg)) {
+                    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+                    val folders = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+                    if (diff) {
+                        fogsong.yoke.ui.screens.drawer.DrawerChangesPanel(
+                            ws, true, null, changes, folders, list, activeDiffPath = "src/Main.kt",
+                            onOpenDiff = { _, file, _ -> opened = file.path }, onGoToSessions = {},
+                        )
+                    } else {
+                        fogsong.yoke.ui.screens.drawer.DrawerFilesPanel(
+                            ws, true, null, files, folders, list, activeFilePath = "src/Main.kt",
+                            onOpenFile = { _, _, path -> opened = path }, onGoToSessions = {},
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun drawerQuotaTracksShareBothEdges() {
+        val host = state.hosts.single().copy(
+            metrics = DeviceMetrics(32.0, 34_000_000_000, 29_240_000_000),
+            quota = listOf(
+                QuotaEntry("Qoder CN", credits = QuotaCredits(0.0, 1651.0)),
+                QuotaEntry("agy Claude/GPT", sevenDay = QuotaWindow(.74, 0)),
+                QuotaEntry("Gemini", sevenDay = QuotaWindow(.31, 0)),
+                QuotaEntry("Codex", fiveHour = QuotaWindow(.10, 0), sevenDay = QuotaWindow(.20, 0)),
+            ),
+        )
+        draw(null, after = { view ->
+            press(view, 310f, 1530f)
+            settleLayout(view)
+            capture(view, "drawerQuota")
+            val nodes = drawerTextNodes(view)
+            val image = frame(view)
+            val edges = listOf("32%", "86%", "100%", "74%", "31%", "20%", "10%").map { label ->
+                val y = nodes.getValue(label).bottom.toInt() + 16
+                val background = image.getPixel(45, y)
+                val track = (46..610).filter { image.getPixel(it, y) != background }
+                assertTrue("Expected a full track below $label", track.size > 535)
+                track.first() to track.last()
+            }
+            assertEquals(1, edges.distinct().size)
+            press(view, 310f, 1230f)
+            settleLayout(view)
+            assertFalse("Expected compact rings", "74%" in drawerTextNodes(view))
+        }) {
+            BloomExpressiveTheme(AppearancePrefs(tone = BloomTone.MONO), false) {
+                BloomDrawer(androidx.compose.runtime.remember { BloomDrawerState().apply { drag(1f) } }, true, {
+                    WorkspaceDrawerSheet(state.copy(hosts = listOf(host)), "w", emptyList(),
+                        onSelectWorkspace = {}, onNewChat = {}, onNewProject = {}, onNewFolder = {},
+                        onOpenSettings = {}, onOpenBoard = {}, onPurgeArchived = {})
+                }) { Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) }
+            }
+        }
     }
 
     @Test fun busyComposerAndQuota() = draw("busy", after = { view ->
@@ -1018,7 +1149,11 @@ class BloomRenderTest {
                 rotary.selectMode(mode, withHaptic = false)
                 settleLayout(view)
                 assertEquals(mode, rotary.activeMode)
-                frame(view)
+                if (mode == fogsong.yoke.ui.screens.drawer.DrawerMode.DOWNLOADS) {
+                    capture(view, "drawerDownloads")
+                    val pending = drawerTextNodes(view).getValue(UiText.pending_label)
+                    assertTrue("Last download filter clipped", pending.right < (drawerWidthDp(360f) - 12) * 2)
+                } else frame(view)
             }
 
             // Tap exposed right scrim -> closes drawer (original behavior preserved!).
