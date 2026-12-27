@@ -187,12 +187,6 @@ jobs:
           echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
           echo "elf_sha256=$PACKAGED_ELF" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yoke-android-${{ steps.version.outputs.name }}
-          path: dist-android/
-          if-no-files-found: error
-
       - name: Publish GitHub Release
         if: steps.version.outputs.publish == 'true'
         env:
@@ -235,3 +229,12 @@ jobs:
               --generate-notes \
               "${EXTRA_FLAGS[@]}"
           fi
+
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.publish != 'true'
+        continue-on-error: true
+        with:
+          name: yoke-android-${{ steps.version.outputs.name }}
+          path: dist-android/
+          retention-days: 7
+          if-no-files-found: error
