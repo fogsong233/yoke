@@ -45,7 +45,7 @@ body {
   overflow: hidden;
   max-width: 100%;
   color: var(--text-primary);
-  font-size: var(--fs-ui);
+  font-size: var(--fs-body);
   font-weight: 600;
   text-overflow: ellipsis;
 }

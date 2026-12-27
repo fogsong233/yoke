@@ -400,7 +400,9 @@ function typography() {
     const style = getComputedStyle(parent);
     const px = parseFloat(style.fontSize);
     if (
-      ![11, 12, 13, 14].includes(px) ||
+      (![11, 12, 13, 14].includes(px) &&
+        !(px === 16 && parent.closest(".yoke-prose")) &&
+        !(px === 18 && parent.closest(".yoke-prose :is(h1,h2)"))) ||
       (/\p{Script=Han}/u.test(text) && px < 12) ||
       !["400", "500", "600", "700"].includes(style.fontWeight)
     )
@@ -440,6 +442,13 @@ for (const name of ["Edge", "Firefox"]) {
       await click(browser, '[aria-label="Theme"]');
     await until(browser, shown, ".trajectory-summary", "Worked for");
     await until(browser, shown, ".katex");
+    assert.equal(
+      await evaluate(
+        browser,
+        () => getComputedStyle(document.querySelector(".yoke-prose")).fontSize,
+      ),
+      "16px",
+    );
     await click(browser, ".trajectory-summary");
     await click(browser, ".trajectory-toggle", "Thought");
     await click(browser, ".trajectory-toggle", "Ran");

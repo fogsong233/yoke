@@ -137,9 +137,11 @@ function Group({
   return (
     <details className="explorer-group" open={!folded}>
       <summary>
-        <ShellIcon name="chevron" size={12} />
-        {icon && <ShellIcon name={icon} size={14} />}
-        <span className="explorer-label">{title}</span>
+        <ShellIcon name="chevron" size={13} />
+        {icon && <ShellIcon name={icon} size={15} />}
+        <span className="explorer-label" title={title}>
+          {title}
+        </span>
         {size !== undefined && <span className="explorer-count">{size}</span>}
       </summary>
       <div className="explorer-group-body">{children}</div>
@@ -158,7 +160,7 @@ function WorkspaceRow({
   device,
   onOpen,
   onClose,
-  rich,
+  subtitle,
 }: {
   workspace: Workspace;
   current: boolean;
@@ -166,34 +168,42 @@ function WorkspaceRow({
   device?: string;
   onOpen: () => void;
   onClose?: () => void;
-  rich?: boolean;
+  subtitle?: string;
 }) {
   const { name, git, archivedAt, unread, agents, view } = workspace;
   const busy = agents.some(isAgentActive);
-  const sub = [git?.branch, device, archivedAt != null && "Archived"].filter(Boolean).join(" · ");
+  const sub = [subtitle, archivedAt != null && "Archived"].filter(Boolean).join(" · ");
+  const description = [name, [device, git?.branch].filter(Boolean).join(" · "), workspace.cwd]
+    .filter(Boolean)
+    .join("\n");
   const icon = view?.mode === "standalone" ? "view" : "chat";
   return (
     <div className="explorer-workspace" data-current={current}>
       <button
         className="explorer-workspace-action"
         type="button"
-        title={workspace.cwd || name}
+        title={description}
         aria-current={current ? "page" : undefined}
         onClick={onOpen}
       >
-        <ShellIcon name={icon} size={14} />
+        <span className="explorer-row-icon">
+          <ShellIcon name={icon} size={15} />
+          {opened && <span className="explorer-open-dot" aria-label="Open" title="Open" />}
+        </span>
         <span className="explorer-label">
-          <span>{name}</span>
+          <span className="explorer-name">{name}</span>
           {sub && <small>{sub}</small>}
         </span>
-        {rich && (busy || !!unread) && (
+        {busy && <span className="explorer-working" aria-label="Working" title="Working" />}
+        {!!unread && (
           <span
-            className="explorer-dot"
-            data-online={busy}
-            title={busy ? "Working" : `${unread} unread`}
-          />
+            className="explorer-unread"
+            aria-label={`${unread} unread`}
+            title={`${unread} unread`}
+          >
+            {unread > 99 ? "99+" : unread}
+          </span>
         )}
-        {opened && <span className="explorer-open-dot" aria-label="Open" title="Open" />}
       </button>
       {onClose && (
         <button
@@ -212,7 +222,7 @@ function WorkspaceRow({
 
 type Rows = (
   workspace: Workspace,
-  options?: { close?: boolean; dot?: boolean; device?: boolean },
+  options?: { close?: boolean; dot?: boolean; subtitle?: string },
 ) => ReactNode;
 
 function groupBy<T, K>(items: readonly T[], key: (item: T) => K) {
@@ -253,14 +263,26 @@ function Projects({
     return [...groups].map(([id, entries]) => {
       const host = hosts.find((item) => item.id === id);
       const connected = online && !!host?.connected;
+      const branch = entries[0].git?.branch;
+      const shared =
+        entries.length > 1 && branch && entries.every((ws) => ws.git?.branch === branch);
+      const label = host ? deviceLabel(host, hosts) : id;
       return (
         <div className="explorer-device-group" key={id}>
-          <div className="explorer-device-sub">
+          <div
+            className="explorer-device-sub"
+            title={[label, shared && branch, connected ? "Online" : "Offline"]
+              .filter(Boolean)
+              .join(" · ")}
+          >
             <StatusDot online={connected} />
-            <span className="explorer-label">{host ? deviceLabel(host, hosts) : id}</span>
-            <small>{connected ? "online" : "offline"}</small>
+            <span className="explorer-label">{label}</span>
+            {shared && <small>{branch}</small>}
+            {!connected && <small>Offline</small>}
           </div>
-          {entries.map((ws) => row(ws, { dot: true }))}
+          {entries.map((ws) =>
+            row(ws, { dot: true, subtitle: shared ? undefined : (ws.git?.branch ?? undefined) }),
+          )}
         </div>
       );
     });
@@ -281,7 +303,7 @@ function Projects({
             size={all.length}
             key={project.id}
             folded={project.archivedAt != null}
-            icon="projectTree"
+            icon="folder"
           >
             {byDevice(live)}
             {!all.length && (
@@ -364,18 +386,32 @@ export function Explorer({
     <WorkspaceRow
       key={ws.id}
       workspace={ws}
-      device={
-        options?.device
-          ? hosts.find((host) => host.id === ws.hostId)?.label || ws.hostId
-          : undefined
-      }
+      device={hostLabel(ws)}
       current={activeWsId === ws.id}
       opened={options?.dot && openSet.has(ws.id)}
       onOpen={() => open(ws.id)}
       onClose={options?.close ? () => close(ws.id) : undefined}
-      rich={panel === "Open" || panel === "Chats"}
+      subtitle={options?.subtitle}
     />
   );
+
+  function hostLabel(ws: Workspace) {
+    const host = hosts.find((host) => host.id === ws.hostId);
+    return host ? deviceLabel(host, hosts) : ws.hostId;
+  }
+
+  function conversationRows(entries: Workspace[]) {
+    const names = groupBy(entries, (ws) => ws.name);
+    return entries.map((ws) => {
+      const duplicate = names.get(ws.name)!.length > 1;
+      return row(ws, {
+        close: panel === "Open",
+        subtitle: duplicate
+          ? [hostLabel(ws), ws.git?.branch].filter(Boolean).join(" · ")
+          : undefined,
+      });
+    });
+  }
 
   function body() {
     if (scoped && !workspace) {
@@ -430,8 +466,9 @@ export function Explorer({
             key={key}
             title={key === "chats" ? "Chats" : (projects.get(key.slice(8))?.name ?? "Workspaces")}
             size={members.length}
+            icon={key.startsWith("project:") ? "folder" : undefined}
           >
-            {members.map((ws) => row(ws, { close: true, device: !isTemporary(ws) }))}
+            {conversationRows(members)}
           </Group>
         ))
       ) : (
@@ -458,7 +495,7 @@ export function Explorer({
           const entries = buckets.get(day);
           return entries?.length ? (
             <Group key={day} title={day} size={entries.length}>
-              {entries.map((ws) => row(ws))}
+              {conversationRows(entries)}
             </Group>
           ) : null;
         })
@@ -488,9 +525,6 @@ export function Explorer({
                   <strong className="explorer-label">{title}</strong>
                   <small>{online || screen ? "Online" : "Offline"}</small>
                 </div>
-                {sortedWorkspaces
-                  .filter((ws) => ws.hostId === id && !isTemporary(ws) && ws.archivedAt == null)
-                  .map((ws) => row(ws, { dot: true }))}
                 {screen && (
                   <button
                     type="button"
@@ -609,7 +643,7 @@ export function Explorer({
           <span className="explorer-label">
             {isTemporary(activeWs)
               ? "Temporary chat"
-              : (activeWs.git?.branch ?? deviceName ?? activeWs.name)}
+              : [activeWs.git?.branch, deviceName].filter(Boolean).join(" · ") || activeWs.name}
           </span>
           <StatusDot
             online={connected && !session.missingDevice && session.device?.connected !== false}

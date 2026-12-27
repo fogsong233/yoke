@@ -227,7 +227,7 @@
 }
 
 .yoke-root .yoke-agent-turn-name {
-  font-size: 13px;
+  font-size: var(--fs-body);
   font-weight: 600;
   color: var(--text-strong);
 }
@@ -414,8 +414,8 @@
 .yoke-root .yoke-prose {
   min-width: 0;
   color: var(--text-primary);
-  font-size: var(--fs-body);
-  line-height: 1.72;
+  font-size: var(--fs-reading);
+  line-height: 1.75;
 }
 
 .yoke-root .yoke-turn p {
@@ -423,18 +423,19 @@
 }
 
 .yoke-root .yoke-turn p + p {
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
 .yoke-root .yoke-turn :is(h1, h2, h3, h4, h5, h6) {
-  margin: 18px 0 6px;
+  margin: 22px 0 8px;
   color: var(--text-strong);
-  font-size: var(--fs-body);
+  font-size: var(--fs-reading);
+  line-height: 1.5;
   font-weight: 600;
 }
 
 .yoke-root .yoke-turn :is(h1, h2) {
-  font-size: var(--fs-body);
+  font-size: var(--fs-heading);
 }
 
 .yoke-root .yoke-turn :is(ul, ol) {
@@ -461,12 +462,13 @@
   border-radius: 4px;
   background: var(--bg-hover);
   color: var(--text-strong);
-  font: var(--fs-ui) var(--font-mono);
+  font: var(--fs-body) var(--font-mono);
 }
 
 .yoke-root .yoke-turn a,
 .yoke-root .yoke-turn .file-ref {
-  color: var(--accent);
+  color: var(--info);
+  text-underline-offset: 3px;
 }
 
 .yoke-root .yoke-turn .file-ref {
@@ -499,7 +501,7 @@
   margin: 0;
   padding: 12px 14px;
   overflow: auto;
-  font: 12px/1.6 var(--font-mono);
+  font: var(--fs-ui)/1.65 var(--font-mono);
   tab-size: 4;
 }
 

@@ -154,6 +154,30 @@ it("uses one list for Open rows, the rail badge and project dots, with scoped te
   expect(explorer().getAllByLabelText("Open")).toHaveLength(1);
 });
 
+it("keeps Open compact, disambiguates names, and separates device actions from workspaces", () => {
+  localStorage.setItem(
+    "agent-team.openConversations",
+    JSON.stringify(["lead", "worker", "second"]),
+  );
+  boot([
+    workspaces[0],
+    { ...workspaces[1], name: "Review", unread: 6 },
+    { ...workspaces[0], id: "second", name: "Review" },
+  ]);
+  const current = explorer().getByRole("button", { name: "实现会话" });
+  expect(current.title).toContain("Windows · feature/very-long-workspace-branch");
+  expect(current.querySelector("small")).toBeNull();
+  expect(explorer().getByRole("button", { name: /Review Windows/ })).toBeTruthy();
+  const remote = explorer().getByRole("button", { name: /Review Build host/ });
+  expect(within(remote).getByLabelText("6 unread").textContent).toBe("6");
+
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(explorer().getAllByText("feature/very-long-workspace-branch")).toHaveLength(1);
+  fireEvent.click(rail().getByRole("button", { name: "Devices" }));
+  expect(explorer().queryByText("Review")).toBeNull();
+  expect(explorer().getByRole("button", { name: "Browse device files" })).toBeTruthy();
+});
+
 it("opens real file previews from Quick open and keeps a conversation's direction across tab switches", async () => {
   const { unmount } = boot();
   fireEvent.keyDown(document.body, { ctrlKey: true, key: "k" });

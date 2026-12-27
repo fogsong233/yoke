@@ -70,7 +70,7 @@ export function useStageSide(conversationId?: string) {
   };
 }
 
-export const sidebarLimits = { min: 200, max: 400, fallback: 260 };
+export const sidebarLimits = { min: 200, max: 400, fallback: 288 };
 export const ratioLimits = { min: 28, max: 72, fallback: 50 };
 
 type Limits = typeof sidebarLimits;

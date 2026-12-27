@@ -14,7 +14,7 @@ Install dependencies at the repository root. Run `npm run dev:frontend -- --host
 
 Settings → Appearance controls the Dark and Light palettes, the default stage side and agent command visibility. The side chosen with **Swap panes** or **Alt+S** is saved per conversation. The Explorer width and split ratio are shared. Below 900px, the rail and Explorer open in a drawer and Chat and Stage each take the full width.
 
-The neutral theme uses a system UI font and integer size tokens of 11, 12, 13 and 14 pixels. The smallest size is for English metadata and durations. Use at least 12 pixels for text that can contain Chinese. Native code previews have Sarasa Mono SC available as a monospace fallback.
+The neutral theme uses a system UI font with 11–14 px controls, 16 px conversation text and 18 px main Markdown headings. The smallest size is for English metadata and durations. Use at least 12 pixels for text that can contain Chinese. Native code previews have Sarasa Mono SC available as a monospace fallback.
 
 ## Navigation
 

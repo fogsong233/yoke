@@ -1,16 +1,18 @@
 :root {
   --font-ui:
-    "Segoe UI Variable", "Segoe UI", -apple-system, system-ui, "PingFang SC", "Microsoft YaHei UI",
-    sans-serif;
+    "Segoe UI Variable", "Segoe UI", -apple-system, "PingFang SC", "Microsoft YaHei UI",
+    "Microsoft YaHei", system-ui, sans-serif;
   --font-mono:
     "Cascadia Code", "Cascadia Mono", Consolas, "Sarasa Mono SC", "Microsoft YaHei UI", monospace;
   --fs-micro: 11px;
   --fs-meta: 12px;
   --fs-ui: 13px;
   --fs-body: 14px;
+  --fs-reading: 16px;
+  --fs-heading: 18px;
   --font-size: var(--fs-ui);
   --rail-width: 48px;
-  --shell-head: 42px;
+  --shell-head: 46px;
   --radius-xs: 3px;
   --radius-sm: 5px;
   --radius-md: 8px;

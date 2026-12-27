@@ -51,7 +51,7 @@ describe("Web appearance and stage preferences", () => {
     act(() => result.current.sidebar.change(310));
     expect(result.current.sidebar.value).toBe(310);
     act(() => result.current.sidebar.change(undefined));
-    expect(result.current.sidebar.value).toBe(260);
+    expect(result.current.sidebar.value).toBe(288);
     act(() => {
       result.current.sidebar.change(900, true);
       result.current.ratio.change(38, true);
