@@ -1636,8 +1636,8 @@ export function useServer() {
       [handleServerMessage],
     ),
     createWorkspace: useCallback(
-      (name: string, path: string, hostId?: string, projectName?: string) =>
-        send({ type: "create_workspace", name, path, hostId, projectName }),
+      (name: string, path: string, hostId?: string, projectName?: string, projectId?: string) =>
+        send({ type: "create_workspace", name, path, hostId, projectName, projectId }),
       [send],
     ),
     createProject: useCallback(

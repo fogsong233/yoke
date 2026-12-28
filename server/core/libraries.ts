@@ -370,7 +370,11 @@ export class Libraries {
           : undefined;
     if (!o) return;
     const body = record.parse(raw);
-    if (type === "create_task" && projectId && this.owner(projectId, true) !== o)
+    if (
+      (type === "create_task" || type === "create_workspace") &&
+      projectId &&
+      this.owner(projectId, true) !== o
+    )
       throw Error("Project belongs to another device");
     if (creating) body.hostId = "local";
     return this.execute(o, body, send);

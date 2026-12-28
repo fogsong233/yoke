@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
@@ -229,4 +229,99 @@ it("refuses center relay fallback if permissions were revoked during WebRTC nego
   };
   await expect(send(worker, peer)).rejects.toThrow(/unavailable/i);
   expect(ops).toEqual(["src:open", "dst:create", "src:cancel", "dst:cancel"]);
+});
+
+it("lists directories on another device and fetches files directly into the lead inbox without spawning a worker", async () => {
+  const { lead, call, host, base, workers } = setup();
+  const externalDir = join(base, "external-packages");
+  mkdirSync(join(externalDir, "sub"), { recursive: true });
+  writeFileSync(join(externalDir, "exam.zip"), "zip-payload-bytes");
+
+  host.devices = () => [
+    { id: "local", label: "Phone", type: "local", connected: true },
+    { id: "win", label: "Windows PC", type: "remote", connected: true },
+    { id: "offline", label: "Laptop", type: "remote", connected: false },
+  ];
+
+  // Offline device produces a clear error listing online devices
+  await expect(call(lead, "list_device_dir", { host_id: "offline", path: "~/" })).rejects.toThrow(
+    /Online devices:.*win \(Windows PC\)/,
+  );
+
+  // List directory directly on the other device
+  const listing = await call(lead, "list_device_dir", { host_id: "win", path: externalDir });
+  expect(listing).toContain("Device win (Windows PC)");
+  expect(listing).toContain("[dir]  sub/");
+  expect(listing).toContain("[file] exam.zip");
+
+  // Fetch file directly into lead's inbox (including WebRTC -> Center relay fallback)
+  const baseDeviceEndpoint = host.deviceTransferEndpoint!.bind(host);
+  const baseTargetEndpoint = host.transferEndpoint.bind(host);
+  const srcDev = { id: "win-device" };
+  const dstDev = { id: "phone-device" };
+  host.deviceTransferEndpoint = (hostId, cwd, ownerId, principal) => {
+    const inner = baseDeviceEndpoint(hostId, cwd, ownerId, principal);
+    const wrapped: TransferEndpoint = async (req) => {
+      const reply = await inner(req);
+      if (reply.op === "open") return { ...reply, rtc: true };
+      return reply;
+    };
+    wrapped.peer = {
+      device: srcDev,
+      ice: () => Promise.resolve([]),
+      command: () => Promise.resolve({ op: "lost" }),
+      pool: () => Promise.resolve({ op: "lost" }),
+    };
+    return wrapped;
+  };
+  host.transferEndpoint = (w, principal) => {
+    const inner = baseTargetEndpoint(w, principal);
+    const wrapped: TransferEndpoint = async (req) => {
+      const reply = await inner(req);
+      if (reply.op === "create") return { ...reply, rtc: true };
+      return reply;
+    };
+    wrapped.peer = {
+      device: dstDev,
+      ice: () => Promise.resolve([]),
+      command: () => Promise.resolve({ op: "lost" }),
+      pool: () => Promise.resolve({ op: "lost" }),
+    };
+    return wrapped;
+  };
+
+  const countBefore = workers().length;
+  const fetched = JSON.parse(
+    await call(lead, "fetch_device_file", {
+      host_id: "win",
+      path: join(externalDir, "exam.zip"),
+    }),
+  ) as { fromHost: string; path: string; size: number; sha256: string };
+  expect(fetched.fromHost).toBe("win");
+  expect(fetched.size).toBe(17);
+  expect(readFileSync(join(lead.cwd, fetched.path), "utf8")).toBe("zip-payload-bytes");
+  expect(workers().length).toBe(countBefore);
+});
+
+it("refuses vague cross-device or root cwd in start_session without creating an orphan worker", async () => {
+  const { lead, call, host, workers } = setup();
+  host.devices = () => [
+    { id: "local", label: "Phone", type: "local", connected: true },
+    { id: "win", label: "Windows PC", type: "remote", connected: true },
+  ];
+  const before = workers().length;
+  for (const bad of ["~", "~/", ".", "/", "relative/dir"]) {
+    await expect(
+      call(lead, "start_session", {
+        title: "Probe",
+        host_id: "win",
+        cwd: bad,
+        task: "Find files",
+      }),
+    ).rejects.toThrow(/list_device_dir/i);
+  }
+  await expect(
+    call(lead, "start_session", { title: "Root", cwd: "~/", task: "Bad root" }),
+  ).rejects.toThrow(/Refusing root\/home cwd/i);
+  expect(workers().length).toBe(before);
 });

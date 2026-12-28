@@ -983,3 +983,60 @@ void test("binds a folder to a task project and supports folder on promote_task 
   assert.deepEqual(objectives, ["core/init"]);
   assert.equal(reopened.resource(direct.id, false)?.cwd, "/projects/direct");
 });
+
+void test("create_workspace with explicit projectId attaches to that project even for a non-git subfolder or other device", async (t) => {
+  const { state } = database(t);
+  const desktop = new RemoteHost("desktop", "Desktop", undefined, () => {});
+  const phone = new RemoteHost("phone", "Phone", undefined, () => {});
+  Object.defineProperty(desktop, "connected", { value: true });
+  Object.defineProperty(phone, "connected", { value: true });
+  for (const host of [desktop, phone]) {
+    t.mock.method(host, "request", (method: string, data: unknown) => {
+      assert.equal(method, "resolve");
+      const { cwd } = data as { cwd: string };
+      // Non-git folder: root equals the exact subfolder, different from project.root!
+      return Promise.resolve({ cwd, root: cwd });
+    });
+  }
+  const hosts = new Map([
+    [desktop.id, desktop],
+    [phone.id, phone],
+  ]);
+  const panel = new Panel(hosts, new Store(state));
+  const { manager } = panel.projects;
+
+  await panel.projects.handle(
+    { type: "create_project", name: "Study", path: "/study", hostId: "desktop" },
+    () => true,
+  );
+  assert.equal(manager.list().length, 1);
+  const project = manager.list()[0];
+
+  // Adding a workspace in a non-git subfolder with projectId must NOT create a second project
+  await panel.projects.handle(
+    {
+      type: "create_workspace",
+      name: "Chapter 1",
+      path: "/study/ch1",
+      hostId: "desktop",
+      projectId: project.id,
+    },
+    () => true,
+  );
+  // Adding a workspace on another device with projectId must ALSO stay inside the same project
+  await panel.projects.handle(
+    {
+      type: "create_workspace",
+      name: "Phone Notes",
+      path: "/storage/notes",
+      hostId: "phone",
+      projectId: project.id,
+    },
+    () => true,
+  );
+  assert.equal(manager.list().length, 1);
+  const members = [...panel.projects.manager.list()];
+  assert.equal(members.length, 1);
+  const created = panel.projects.get(project.id);
+  assert.deepEqual(created, { root: "/study", hostId: "desktop" });
+});

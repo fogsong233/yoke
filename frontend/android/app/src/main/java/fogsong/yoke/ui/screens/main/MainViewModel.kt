@@ -19,7 +19,8 @@ internal data class CreationTarget(
     val name: String, val host: String, val task: Boolean, val project: String? = null,
 ) {
     fun matches(ws: WorkspaceInfo) = !ws.isArchived && ws.hostId == host && ws.task == task &&
-        (name.isBlank() || ws.name == name) && (!task || ws.projectLink?.projectId == project)
+        (name.isBlank() || ws.name == name) &&
+        (if (task) ws.projectLink?.projectId == project else (project == null || ws.projectLink?.projectId == project))
 }
 
 internal data class MainUiState(
@@ -60,7 +61,7 @@ internal class MainViewModel(
     fun expectCreation(target: CreationTarget, sent: Boolean): Boolean {
         creation = target.takeIf { sent }
         previousIds = centerState.value.workspaces.mapTo(hashSetOf()) { it.id }
-        priorError = centerState.value.lastError
+        priorError = centerState.value.lastErro
         creationDeadline = android.os.SystemClock.elapsedRealtime() + 30_000L
         return sent
     }

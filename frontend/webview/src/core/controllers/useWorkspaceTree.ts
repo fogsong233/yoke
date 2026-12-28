@@ -148,7 +148,15 @@ export function useWorkspaceTree(
 
   const [createHost, setCreateHost] = useState<string>();
   const [createInPath, setCreateInPath] = useState<string>();
-  const setShowCreate = useFlag(nav, "create");
+  const [createProjectId, setCreateProjectId] = useState<string>();
+  const setShowCreateFlag = useFlag(nav, "create");
+  const setShowCreate = useCallback(
+    (open: boolean) => {
+      if (!open) setCreateProjectId(undefined);
+      setShowCreateFlag(open);
+    },
+    [setShowCreateFlag],
+  );
   const start = nav.route.start;
   const workerProject = nav.route.workerProject;
   const startHost = nav.route.startHost;
@@ -173,16 +181,17 @@ export function useWorkspaceTree(
     [nav],
   );
   const onCreateWorkspaceIn = useCallback(
-    (cwd: string, hostId?: string, taskProjectId?: string) => {
+    (cwd: string, hostId?: string, projectId?: string) => {
       if (cwd === "") {
-        nav.patch({ start: "conversation", workerProject: taskProjectId });
+        nav.patch({ start: "conversation", workerProject: projectId });
         return;
       }
       setCreateHost(hostId);
       setCreateInPath(cwd);
-      setShowCreate(true);
+      setCreateProjectId(projectId);
+      setShowCreateFlag(true);
     },
-    [setShowCreate, nav],
+    [setShowCreateFlag, nav],
   );
   const projectFolders = useMemo(
     () => [
@@ -280,6 +289,7 @@ export function useWorkspaceTree(
     setShowCreate,
     createHost,
     createInPath,
+    createProjectId,
     projectFolders,
     workerTargets,
     canCreateConversation: hosts.some((host) => host.taskChat),

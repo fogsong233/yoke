@@ -9,8 +9,8 @@ import fogsong.yoke.data.remote.CenterApiClient
 
 import android.content.Context
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
+import android.os.Handle
+import android.os.Loope
 import fogsong.yoke.core.CenterAddress
 import java.io.IOException
 import java.util.UUID
@@ -33,12 +33,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
+import okhttp3.WebSocketListene
 import org.json.JSONArray
 import org.json.JSONObject
 import fogsong.yoke.data.model.AgentInfo
 import fogsong.yoke.data.model.AgentPreset
-import fogsong.yoke.data.auth.CenterCookieJar
+import fogsong.yoke.data.auth.CenterCookieJa
 import fogsong.yoke.data.auth.PanelPasswords
 import fogsong.yoke.data.model.PluginWorkspaceState
 import fogsong.yoke.data.model.applyPluginPatch
@@ -548,7 +548,7 @@ internal class CenterClient(
                 pluginRepliesFlow.tryEmit(msg)
                 val id = msg.optString("workspaceId")
                 mutableState.update { cur ->
-                    val page = cur.pluginStates[id] ?: return@update cur
+                    val page = cur.pluginStates[id] ?: return@update cu
                     cur.copy(pluginStates = cur.pluginStates + (id to page.copy(actionReply = msg)))
                 }
             }
@@ -594,7 +594,7 @@ internal class CenterClient(
             "workspace_created" -> {
                 val info = WorkspaceInfo.parse(msg.optJSONObject("workspace")) ?: return
                 mutableState.update { cur ->
-                    if (cur.workspaces.any { it.id == info.id }) cur
+                    if (cur.workspaces.any { it.id == info.id }) cu
                     else cur.copy(workspaces = cur.workspaces + info)
                 }
             }
@@ -980,8 +980,8 @@ internal class CenterClient(
                 mutableState.update { it.copy(surfaceError = err, lastError = err) }
             }
             "task_search_status", "task_pdf_status" -> mutableState.update { cur ->
-                val search = cur.taskSearch ?: return@update cur
-                if (search.requestId != msg.optLong("requestId")) return@update cur
+                val search = cur.taskSearch ?: return@update cu
+                if (search.requestId != msg.optLong("requestId")) return@update cu
                 val err = if (msg.optString("state") == "failed") {
                     msg.optStringOrNull("error") ?: UiText.fileFailure
                 } else null
@@ -1294,14 +1294,23 @@ internal class CenterClient(
                 .put("hostId", hostId),
         )
 
-    fun createWorkspace(name: String, path: String, hostId: String, projectName: String? = null) =
+    fun createWorkspace(
+        name: String,
+        path: String,
+        hostId: String,
+        projectName: String? = null,
+        projectId: String? = null,
+    ) =
         sendJson(
             JSONObject()
                 .put("type", "create_workspace")
                 .put("name", name)
                 .put("path", path)
                 .put("hostId", hostId)
-                .apply { if (!projectName.isNullOrBlank()) put("projectName", projectName) },
+                .apply {
+                    if (!projectName.isNullOrBlank()) put("projectName", projectName)
+                    if (!projectId.isNullOrBlank()) put("projectId", projectId)
+                },
         )
 
     fun renameProject(projectId: String, name: String) =
@@ -1499,7 +1508,7 @@ internal class CenterClient(
             cur.activeSurfaceHostId != hostId || cur.activeSurfaceId != surfaceId) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (pendingSnapshot != null && now - snapshotStarted < 12_000L) return
-        val request = "snap-" + ++surfaceRequestCounter
+        val request = "snap-" + ++surfaceRequestCounte
         if (sendJson(JSONObject().put("type", "surface_snapshot").put("requestId", request)
                 .put("hostId", hostId).put("surfaceId", surfaceId))) {
             pendingSnapshot = request

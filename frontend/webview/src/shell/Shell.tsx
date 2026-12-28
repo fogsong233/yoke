@@ -292,7 +292,7 @@ export function Shell(props: ShellProps) {
     tree.onCreateWorkspaceIn(
       activeProject.taskProject ? "" : activeProject.root,
       activeProject.hostId ?? ws?.hostId,
-      activeProject.taskProject ? activeProject.id : undefined,
+      activeProject.id,
     );
   }
 

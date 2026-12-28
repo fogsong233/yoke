@@ -5,6 +5,8 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach } from "vitest";
 import { localProjects } from "../local/project/local";
+import { resolveWorkspacePath } from "../local/repo/dirs";
+import { readFileView } from "../local/repo/files";
 import { localEndpoint } from "../../scripts/device-runtime";
 import type { ProjectManager, ProjectHost } from "../core/project/manager";
 import type { Objective } from "../core/project/objectives";
@@ -69,6 +71,14 @@ export function setupProjects() {
   let n = 0;
   const host: ProjectHost = {
     transferEndpoint: (w) => localEndpoint(base, w.cwd),
+    deviceTransferEndpoint: (_hostId, cwd) => localEndpoint(base, cwd),
+    listDeviceDir: async (_hostId, dirPath) => {
+      const resolved = resolveWorkspacePath(dirPath);
+      if (!resolved) throw Error(`Not a directory: ${dirPath}`);
+      const view = await readFileView(resolved);
+      if (view.kind !== "dir") throw Error(`Not a directory: ${dirPath}`);
+      return { path: view.path, entries: view.entries, truncated: view.truncated };
+    },
     workspaces: () => workspaces.values(),
     workspace: (id) => workspaces.get(id),
     createWorkspace: (name, cwd, link) => {

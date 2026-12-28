@@ -7,16 +7,16 @@ import androidx.compose.ui.graphics.asAndroidPath
 import fogsong.yoke.ui.components.BloomArtPaths
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
-import android.os.Handler
-import android.os.Looper
+import android.os.Handle
+import android.os.Loope
 import fogsong.yoke.logic.CenterClient
-import fogsong.yoke.data.auth.CenterCookieJar
+import fogsong.yoke.data.auth.CenterCookieJa
 import fogsong.yoke.data.download.DownloadStatus
 import fogsong.yoke.data.download.DownloadStore
 import fogsong.yoke.data.media.ImageFetchPolicy
-import fogsong.yoke.data.media.ImageLoader
+import fogsong.yoke.data.media.ImageLoade
 import fogsong.yoke.logic.LoginResult
-import fogsong.yoke.data.auth.SessionCipher
+import fogsong.yoke.data.auth.SessionCiphe
 import fogsong.yoke.data.media.classifyImageUrl
 import fogsong.yoke.data.media.readBoundedBytes
 import fogsong.yoke.ui.screens.surface.isNormalizedOverlay
@@ -29,12 +29,12 @@ import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicIntege
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import okhttp3.Cookie
-import okhttp3.CookieJar
+import okhttp3.CookieJa
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -42,10 +42,10 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
+import okhttp3.WebSocketListene
+import okhttp3.mockwebserver.Dispatche
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.MockWebServe
 import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,7 +56,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
+import org.robolectric.RobolectricTestRunne
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -374,6 +374,43 @@ class AuditRegressionTest {
             assertEquals("agent", frames[9].getString("agentId"))
             assertFalse(frames[12].getBoolean("archived"))
             assertEquals(25, frames[27].getInt("limit"))
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun createWorkspaceForExistingProjectIncludesProjectId() {
+        val server = MockWebServer()
+        val received = CopyOnWriteArrayList<JSONObject>()
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(baseInitJson())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                received.add(JSONObject(text))
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }))
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        try {
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.initialized }
+            assertTrue(client.createWorkspace("Sub", "/repo/sub", "h", projectId = "proj-1"))
+            awaitCondition { received.any { it.optString("type") == "create_workspace" } }
+            val frame = received.first { it.optString("type") == "create_workspace" }
+            assertEquals("Sub", frame.getString("name"))
+            assertEquals("/repo/sub", frame.getString("path"))
+            assertEquals("h", frame.getString("hostId"))
+            assertEquals("proj-1", frame.getString("projectId"))
+            assertFalse(frame.has("projectName"))
         } finally {
             client.close()
             shadowOf(Looper.getMainLooper()).idle()

@@ -120,6 +120,8 @@ export function CreateWorkspaceDialog({
   initialPath,
   projectFolders = [],
   initialHost,
+  targetProjectId,
+  targetProjectName,
   projectOnly = false,
   workspaces = [],
 }: {
@@ -133,6 +135,8 @@ export function CreateWorkspaceDialog({
   // outside them all starts a project, which can be named here.
   projectFolders?: (string | { hostId: string; cwd: string })[];
   initialHost?: string;
+  targetProjectId?: string;
+  targetProjectName?: string;
   projectOnly?: boolean;
   workspaces?: readonly FolderSession[];
 }) {
@@ -222,7 +226,8 @@ export function CreateWorkspaceDialog({
     return folder === f || folder.startsWith(f + "/");
   });
 
-  const newProject = defaultName !== "" && defaultName !== "~" && !projectFolder;
+  const newProject =
+    !targetProjectId && defaultName !== "" && defaultName !== "~" && !projectFolder;
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
@@ -240,7 +245,15 @@ export function CreateWorkspaceDialog({
         onSubmit={handleSubmit}
       >
         <div className="dialog-title">
-          {projectOnly ? "New project" : projectFolder ? "New Worker task" : "New Workspace"}
+          {projectOnly
+            ? "New project"
+            : targetProjectId
+              ? targetProjectName
+                ? `New workspace · ${targetProjectName}`
+                : "New Worker task"
+              : projectFolder
+                ? "New Worker task"
+                : "New Workspace"}
         </div>
         <label className="dialog-field">
           <span>Name</span>

@@ -97,6 +97,29 @@ export class Projects {
           principal,
         );
       },
+      deviceTransferEndpoint: (hostId, cwd, ownerId, principal) => {
+        const node = this.target(id.parse(hostId));
+        return remoteEndpoint(
+          node,
+          cwd,
+          node.settings.peerPool === 1 ? ownerId : undefined,
+          principal,
+        );
+      },
+      listDeviceDir: async (hostId, dirPath) => {
+        const node = this.target(id.parse(hostId));
+        const { cwd } = await node.request<{ cwd: string }>("resolve", { cwd: dirPath });
+        if (!cwd) throw Error(`Not a directory: ${dirPath}`);
+        const view = await node.request<{
+          kind?: string;
+          path?: string;
+          entries?: Array<{ name: string; dir: boolean; size?: number }>;
+          truncated?: boolean;
+        }>("file", { op: "/api/file", cwd, query: { path: "" } });
+        if (view?.kind !== "dir" || !Array.isArray(view.entries))
+          throw Error(`Not a directory: ${dirPath}`);
+        return { path: view.path || cwd, entries: view.entries, truncated: view.truncated };
+      },
       devices: () => Array.from(hosts.values(), (h) => h.getInfo()),
       projectDefaults: (device) => hosts.get(device ?? "")?.settings.projects ?? {},
       addAgent: (...args) => this.add(...args),
@@ -334,6 +357,10 @@ export class Projects {
   }
   private async resolve(m: z.infer<typeof action>, live: () => boolean) {
     const host = this.target(m.hostId);
+    const targetProject =
+      m.type === "create_workspace" && m.projectId
+        ? this.manager.targetForWorkspace(m.projectId)
+        : undefined;
     const { cwd, root } = await host.request<{ cwd: string; root: string }>("resolve", {
       cwd: m.path ?? "",
       ...(m.type === "create_project" && { createIfMissing: true }),
@@ -342,7 +369,9 @@ export class Projects {
     const name = m.name?.trim() || cwd.split(/[\\/]/).at(-1) || cwd;
     if (m.type === "create_project") this.manager.create(name, cwd, m.model || undefined, host.id);
     else {
-      const project = this.manager.ensureFor(cwd, m.projectName, host.id, root || cwd);
+      const project = targetProject
+        ? this.manager.targetForWorkspace(targetProject.id)
+        : this.manager.ensureFor(cwd, m.projectName, host.id, root || cwd);
       this.create(name, cwd, { projectId: project.id, role: "worker", unreported: true }, host.id);
     }
     return true;

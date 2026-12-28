@@ -48,6 +48,7 @@ import type { CommandInfo, StreamEvent } from "agent-team-wire/protocol/session"
 import type { GitInfo } from "agent-team-wire/protocol/git";
 import { Host, HostRegistry } from "agent-team-wire/protocol/host";
 import { resolveWorkspacePath } from "../repo/dirs";
+import { readFileView } from "../repo/files";
 import { gitStatus, gitWorktrees, repositoryRoot } from "../repo/git";
 import { GitScanner } from "../repo/scanner";
 import { WorkspaceCwdTracker } from "../../core/workspace/cwd-tracker";
@@ -341,6 +342,7 @@ export abstract class LocalWorkspaces {
             msg.path as string,
             msg.hostId as string | undefined,
             msg.projectName as string | undefined,
+            msg.projectId as string | undefined,
           ),
         );
 
@@ -637,8 +639,10 @@ export abstract class LocalWorkspaces {
     pathInput: string,
     hostId?: string,
     projectName?: string,
+    projectId?: string,
   ): Promise<void> {
     hostId = this.target(hostId).id;
+    const targetProject = projectId ? this.projects.targetForWorkspace(projectId) : undefined;
     const remote = this.remote(hostId);
     const resolved = remote
       ? await remote.request<{ cwd: string; root: string }>("resolve", { cwd: pathInput })
@@ -648,10 +652,12 @@ export abstract class LocalWorkspaces {
       ws({ type: "error", message: `Not a directory: ${pathInput}` });
       return;
     }
-    // A workspace is a session of its folder's project (made, with its lead,
-    // if the folder has none yet).
+    // When opened from a specific project, always attach directly to that
+    // project instead of creating a separate project for a subfolder or host.
     this.projectAction(ws, () => {
-      const project = this.projects.ensureFor(cwd, projectName, hostId, resolved?.root);
+      const project = targetProject
+        ? this.projects.targetForWorkspace(targetProject.id)
+        : this.projects.ensureFor(cwd, projectName, hostId, resolved?.root);
       this.makeWorkspace(name, cwd, hostId, {
         projectId: project.id,
         role: "worker",
@@ -1271,6 +1277,42 @@ export abstract class LocalWorkspaces {
           remote.settings.peerPool === 1 ? w.id : undefined,
           principal,
         );
+      },
+      deviceTransferEndpoint: (hostId, cwd, ownerId, principal) => {
+        const device = this.hostRegistry.get(hostId);
+        if (device?.type === "local" && this.localFiles)
+          return this.localFiles(cwd, ownerId, principal);
+        const remote = this.remote(hostId);
+        if (!remote?.connected) throw Error("Device unavailable");
+        return remoteEndpoint(
+          remote,
+          cwd,
+          remote.settings.peerPool === 1 ? ownerId : undefined,
+          principal,
+        );
+      },
+      listDeviceDir: async (hostId, dirPath) => {
+        const resolvedHost = this.target(hostId);
+        const remote = this.remote(resolvedHost.id);
+        if (remote) {
+          if (!remote.connected) throw Error("Device unavailable");
+          const { cwd } = await remote.request<{ cwd: string }>("resolve", { cwd: dirPath });
+          if (!cwd) throw Error(`Not a directory: ${dirPath}`);
+          const view = await remote.request<{
+            kind?: string;
+            path?: string;
+            entries?: Array<{ name: string; dir: boolean; size?: number }>;
+            truncated?: boolean;
+          }>("file", { op: "/api/file", cwd, query: { path: "" } });
+          if (view?.kind !== "dir" || !Array.isArray(view.entries))
+            throw Error(`Not a directory: ${dirPath}`);
+          return { path: view.path || cwd, entries: view.entries, truncated: view.truncated };
+        }
+        const cwd = resolveWorkspacePath(dirPath);
+        if (!cwd) throw Error(`Not a directory: ${dirPath}`);
+        const view = await readFileView(cwd);
+        if (view.kind !== "dir") throw Error(`Not a directory: ${dirPath}`);
+        return { path: view.path, entries: view.entries, truncated: view.truncated };
       },
       devices: () => this.hostRegistry.getAllInfo(),
       addAgent: (w, name, model, avatar, color, effort) =>

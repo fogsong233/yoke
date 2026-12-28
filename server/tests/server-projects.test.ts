@@ -834,6 +834,8 @@ describe("server restart with projects", () => {
         "read_entry",
         "query_history",
         "send_file",
+        "list_device_dir",
+        "fetch_device_file",
         "set_working_dir",
       ]);
       await until(

@@ -586,9 +586,21 @@ export function WorkspaceDialogs({
   }
   const projectOnly = initialized && start === "project";
   if (projectOnly || showCreate) {
-    const hosts = connected
-      ? tree.hosts
-      : tree.hosts.map((host) => ({ ...host, connected: false }));
+    const targetProject =
+      !projectOnly && tree.createProjectId
+        ? tree.projects.find(
+            (p) => p.id === tree.createProjectId && !p.taskProject && p.archivedAt == null,
+          )
+        : undefined;
+    const targetLead = targetProject
+      ? tree.workspaces.find((w) => w.id === targetProject.leadWorkspaceId)
+      : undefined;
+    const baseHosts = targetProject
+      ? targetLead?.portable
+        ? tree.hosts.filter((h) => h.id === targetLead.hostId)
+        : tree.hosts.filter((h) => !tree.workspaces.some((w) => w.portable && w.hostId === h.id))
+      : tree.hosts;
+    const hosts = connected ? baseHosts : baseHosts.map((host) => ({ ...host, connected: false }));
     return (
       <section
         role="dialog"
@@ -596,22 +608,26 @@ export function WorkspaceDialogs({
         aria-label={projectOnly ? "New project" : "New workspace"}
       >
         <CreateWorkspaceDialog
-          key={projectOnly ? "project" : "workspace"}
+          key={projectOnly ? "project" : `workspace:${targetProject?.id ?? ""}`}
           workspaces={tree.workspaces}
           hosts={hosts}
           projectOnly={projectOnly}
+          targetProjectId={targetProject?.id}
+          targetProjectName={targetProject?.name}
           onClose={projectOnly ? closeStart : () => tree.setShowCreate(false)}
           onCreate={(name, path, hostId, projectName) =>
             openCreated(
               projectOnly
                 ? tree.createProject(name, path, hostId)
-                : tree.createWorkspace(name, path, hostId, projectName),
+                : tree.createWorkspace(name, path, hostId, projectName, targetProject?.id),
               (w, projects) =>
                 !w.task &&
                 (!hostId || w.hostId === hostId) &&
                 (projectOnly
                   ? projects.some((p) => p.leadWorkspaceId === w.id && p.name === name)
-                  : w.projectLink?.role !== "lead" && w.name === name),
+                  : w.projectLink?.role !== "lead" &&
+                    w.name === name &&
+                    (!targetProject || w.projectLink?.projectId === targetProject.id)),
             )
           }
           onListDirs={tree.listDirs}

@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import fogsong.yoke.data.model.taskModels
 import fogsong.yoke.data.model.taskHosts
 import fogsong.yoke.data.model.parentFolder
+import fogsong.yoke.data.model.workspaceHosts
 import fogsong.yoke.data.model.FolderStart
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -414,15 +415,27 @@ internal fun NewProjectDialog(
     state: CenterUiState,
     folder: FolderStart?,
     onListDirs: (prefix: String, hostId: String) -> Unit,
-    onCreate: (name: String, path: String, hostId: String, projectName: String?) -> Boolean,
+    onCreate: (name: String, path: String, hostId: String, projectName: String?, projectId: String?) -> Boolean,
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    val onlineHosts = remember(state.hosts) { state.hosts.filter { it.connected } }
-    var name by remember { mutableStateOf("") }
-    var path by remember { mutableStateOf(folder?.path ?: "~/") }
-    var projectName by remember { mutableStateOf("") }
-    var hostId by remember { mutableStateOf(folder?.hostId ?: onlineHosts.firstOrNull()?.id.orEmpty()) }
+    val targetProjectId = folder?.projectId
+    val onlineHosts = remember(state.hosts, state.projects, state.workspaces, targetProjectId) {
+        state.workspaceHosts(targetProjectId)
+    }
+    var name by remember(folder) { mutableStateOf("") }
+    var path by remember(folder) { mutableStateOf(folder?.path ?: "~/") }
+    var projectName by remember(folder) { mutableStateOf("") }
+    var hostId by remember(folder, onlineHosts) {
+        val preferred = folder?.hostId
+        mutableStateOf(
+            when {
+                preferred != null && onlineHosts.any { it.id == preferred } -> preferred
+                preferred != null && targetProjectId != null -> preferred
+                else -> onlineHosts.firstOrNull()?.id.orEmpty()
+            },
+        )
+    }
 
     val online = state.connected && onlineHosts.any { it.id == hostId }
     LaunchedEffect(path, hostId, online) {
@@ -446,7 +459,16 @@ internal fun NewProjectDialog(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(if (folder == null) UiText.new_project else UiText.new_workspace, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = bloom.ink)
+            Text(
+                text = when {
+                    folder == null -> UiText.new_project
+                    !folder.projectName.isNullOrBlank() -> "${UiText.new_workspace} · ${folder.projectName}"
+                    else -> UiText.new_workspace
+                },
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = bloom.ink,
+            )
             Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                     if (name.isEmpty()) Text(if (folder == null) UiText.project_name else UiText.workspace_name_optional, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
@@ -489,7 +511,7 @@ internal fun NewProjectDialog(
                 val root = path.replace('\\', '/').trimEnd('/')
                 return root.isNotEmpty() && host == hostId && (normalized == root || normalized.startsWith("$root/"))
             }
-            val newProject = folder != null && normalized !in listOf("", "~") &&
+            val newProject = folder != null && targetProjectId == null && normalized !in listOf("", "~") &&
                 state.projects.none { contains(it.hostId ?: "local", it.root) } &&
                 state.workspaces.none { it.projectLink != null && contains(it.hostId, it.cwd) }
             if (newProject) {
@@ -558,7 +580,7 @@ internal fun NewProjectDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                     onClick = {
                         val title = name.trim().ifBlank { normalized.substringAfterLast('/').ifBlank { "workspace" } }
-                        if (onCreate(title, path.trim(), hostId, projectName.trim().takeIf { newProject })) onDismiss()
+                        if (onCreate(title, path.trim(), hostId, projectName.trim().takeIf { newProject }, targetProjectId)) onDismiss()
                     },
                     modifier = Modifier.weight(1.4f).height(48.dp),
                 ) { Text(if (folder == null) UiText.create_project else UiText.create_workspace, fontWeight = FontWeight.SemiBold) }

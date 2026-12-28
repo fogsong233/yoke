@@ -1,11 +1,30 @@
 package fogsong.yoke.data.model
 
-internal data class FolderStart(val path: String = "~/", val hostId: String? = null)
+internal data class FolderStart(
+    val path: String = "~/",
+    val hostId: String? = null,
+    val projectId: String? = null,
+    val projectName: String? = null,
+)
 
 internal fun ProjectInfo.workerFolder(workspaces: List<WorkspaceInfo>): FolderStart? {
     if (taskProject || isArchived) return null
     val lead = workspaces.find { it.id == leadWorkspaceId }
-    return FolderStart(root, hostId ?: lead?.hostId ?: "local")
+    return FolderStart(
+        path = root,
+        hostId = hostId ?: lead?.hostId ?: "local",
+        projectId = id,
+        projectName = name,
+    )
+}
+
+internal fun CenterUiState.workspaceHosts(projectId: String?): List<HostInfo> {
+    val online = hosts.filter { it.connected }
+    if (projectId == null) return online
+    val project = projects.find { it.id == projectId && !it.taskProject && !it.isArchived } ?: return emptyList()
+    val lead = workspaces.find { it.id == project.leadWorkspaceId }
+    return if (lead?.portable == true) online.filter { it.id == lead.hostId }
+    else online.filter { host -> workspaces.none { it.portable && it.hostId == host.id } }
 }
 
 internal fun CenterUiState.taskHosts(projectId: String?): List<HostInfo> {

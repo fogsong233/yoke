@@ -1,6 +1,6 @@
 package fogsong.yoke
 
-import fogsong.yoke.control.LeaseHolder
+import fogsong.yoke.control.LeaseHolde
 import fogsong.yoke.control.ScreenPrompt
 import fogsong.yoke.control.ScreenPromptCard
 import fogsong.yoke.core.CenterAddress
@@ -17,22 +17,22 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Bundle
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
+import android.os.Handle
+import android.os.IBinde
+import android.os.Loope
 import android.os.Message
-import android.os.Messenger
-import android.os.ParcelFileDescriptor
+import android.os.Messenge
+import android.os.ParcelFileDescripto
 import android.os.RemoteException
 import android.os.SystemClock
-import android.view.WindowManager
+import android.view.WindowManage
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Space
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,7 +50,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import fogsong.yoke.ui.screens.drawer.BloomDrawerState
 import fogsong.yoke.ui.screens.drawer.DrawerMode
-import fogsong.yoke.ui.screens.drawer.rememberRotaryDrawerController
+import fogsong.yoke.ui.screens.drawer.rememberRotaryDrawerControlle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import fogsong.yoke.ui.screens.main.DualStageWorkspaceLayout
@@ -58,7 +58,7 @@ import fogsong.yoke.ui.screens.stage.DualStageFace
 import fogsong.yoke.ui.screens.stage.SharedPrefsStageSideStore
 import fogsong.yoke.ui.screens.stage.StagePane
 import fogsong.yoke.ui.screens.stage.StageSide
-import fogsong.yoke.ui.screens.stage.StageStateController
+import fogsong.yoke.ui.screens.stage.StageStateControlle
 import fogsong.yoke.ui.screens.stage.StageTab
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
@@ -70,15 +70,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.remembe
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.Modifie
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider
-import fogsong.yoke.app.NativeAppContainer
+import androidx.lifecycle.ViewModelProvide
+import fogsong.yoke.app.NativeAppContaine
 import fogsong.yoke.app.singleViewModelFactory
 import fogsong.yoke.data.model.MessageImage
 import fogsong.yoke.data.model.resolveViewTitle
@@ -112,7 +112,7 @@ internal class MainActivity : ComponentActivity() {
     private val appearanceStore get() = app.appearanceStore
     private val centerClient get() = app.centerClient
     private val downloadStore get() = app.downloadStore
-    private val imageLoader get() = app.imageLoader
+    private val imageLoader get() = app.imageLoade
 
     private var connection: NodeConnection? = null
     private var closing = false
@@ -196,7 +196,7 @@ internal class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Surface errors in snackbar
+            // Surface errors in snackba
             LaunchedEffect(centerState.lastError) {
                 centerState.lastError?.let { err ->
                     snackbarHost.showSnackbar(err)
@@ -634,10 +634,12 @@ internal class MainActivity : ComponentActivity() {
                         state = centerState,
                         folder = uiState.folderStart,
                         onListDirs = { prefix, hId -> centerClient.listDirs(prefix, hId) },
-                        onCreate = { name, path, hId, projectName ->
+                        onCreate = { name, path, hId, projectName, projectId ->
                             if (uiState.folderStart == null) centerClient.createProject(name, path, hId)
-                            else viewModel.expectCreation(CreationTarget(name, hId, false),
-                                centerClient.createWorkspace(name, path, hId, projectName))
+                            else viewModel.expectCreation(
+                                CreationTarget(name, hId, false, projectId),
+                                centerClient.createWorkspace(name, path, hId, projectName, projectId),
+                            )
                         },
                         onDismiss = viewModel::dismissNewProject,
                     )
@@ -737,7 +739,7 @@ internal class MainActivity : ComponentActivity() {
         val (reader, writer) = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull() ?: return
         val id = UUID.randomUUID().toString()
         activePageId = id
-        pageLifetime = writer
+        pageLifetime = write
         val sent = try {
             send(NodeIpc.CONNECT) {
                 putString("page", id)
@@ -857,7 +859,7 @@ private fun NativeSetupScreen(
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
-            modifier = Modifier
+            modifier = Modifie
                 .fillMaxSize()
                 .systemBarsPadding()
                 .verticalScroll(rememberScrollState())

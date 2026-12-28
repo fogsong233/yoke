@@ -51,7 +51,9 @@ import {
 import { locate, type IssueModule, type ModuleEntry } from "./issues";
 import { IssueBoard } from "./issue-board";
 import {
+  fetchDeviceFileTool,
   leadToolset,
+  listDeviceDirTool,
   sendFileTool,
   setWorkingDirTool,
   workerToolset,
@@ -109,10 +111,60 @@ function usesFolder(w: Workspace, hostId: string, cwd: string) {
     devicePath(cwd).relative(cwd, w.cwd) === ""
   );
 }
+function sameDir(a: string, b: string) {
+  if (!a || !b) return false;
+  return devicePath(a).relative(a, b) === "";
+}
 function insideFolder(root: string, cwd: string) {
   const p = devicePath(root),
     r = p.relative(root, cwd);
   return r !== ".." && !r.startsWith(".." + p.sep) && !p.isAbsolute(r);
+}
+function isBareRootOrHome(raw: string) {
+  const s = raw.trim();
+  return (
+    !s ||
+    s === "." ||
+    s === ".." ||
+    s === "./" ||
+    s === "../" ||
+    s === "/" ||
+    s === "\\" ||
+    s === "~" ||
+    s === "~/" ||
+    s === "~\\" ||
+    /^[A-Za-z]:[\\/]*$/.test(s)
+  );
+}
+function isExplicitRemotePath(raw: string) {
+  const s = raw.trim();
+  return (
+    s.startsWith("/") ||
+    /^[A-Za-z]:[\\/]/.test(s) ||
+    ((s.startsWith("~/") || s.startsWith("~\\")) && s.length > 2)
+  );
+}
+function splitDeviceFilePath(raw: string): { dir: string; name: string } {
+  const trimmed = raw.trim().replace(/[\\/]+$/, "");
+  if (!trimmed || trimmed === "~" || trimmed === "/" || /^[A-Za-z]:$/.test(trimmed)) {
+    throw new Error("Give a full file path including the filename");
+  }
+  const posix = trimmed.startsWith("/") || trimmed.startsWith("~/");
+  const sepIdx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (sepIdx < 0) throw new Error("Give a full path including directory and filename");
+  let dir = trimmed.slice(0, sepIdx);
+  const name = trimmed.slice(sepIdx + 1);
+  if (!name || name === "." || name === "..") throw new Error("Invalid filename");
+  if (!dir) dir = posix ? "/" : "\\";
+  else if (/^[A-Za-z]:$/.test(dir)) dir += "\\";
+  return { dir, name };
+}
+function formatDeviceSize(bytes?: number) {
+  if (bytes === undefined || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export type TaskFolderTarget = { workspaceId: string; name: string } | { projectId: string };
@@ -121,6 +173,20 @@ export type TaskFolderTarget = { workspaceId: string; name: string } | { project
 export interface ProjectHost {
   plugins?: ProjectPlugins;
   transferEndpoint(workspace: Workspace, principal?: string): TransferEndpoint;
+  deviceTransferEndpoint?(
+    hostId: string,
+    cwd: string,
+    ownerId: string,
+    principal: string,
+  ): TransferEndpoint;
+  listDeviceDir?(
+    hostId: string,
+    dirPath: string,
+  ): Promise<{
+    path: string;
+    entries: Array<{ name: string; dir: boolean; size?: number }>;
+    truncated?: boolean;
+  }>;
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
   createTask?(name: string, hostId: string, selection: TaskModel, link?: ProjectLink): Workspace;
@@ -647,14 +713,27 @@ export class ProjectManager {
     return project;
   }
 
+  // Resolves an existing folder-backed project that a user explicitly chose
+  // to add a workspace to (never silently creates a second project).
+  targetForWorkspace(projectId: string): Project {
+    const project = this.require(projectId);
+    if (project.taskProject) throw new Error("Bind a folder to this project first");
+    if (project.archivedAt) throw new Error("Restore this project first");
+    return project;
+  }
+
   // Every folder is part of a project, the one of its repository (a git
   // worktree's is the checkout it was added to); the first workspace there
   // brings the project and its lead into being, named `name` or after the
   // folder. The lead runs nothing until it is written to.
   ensureFor(cwd: string, name?: string, hostId = "local", resolved?: string): Project {
     const root = resolved ?? this.local.repositoryRoot(cwd);
+    const sameHost = this.store
+      .list()
+      .filter((p) => !p.taskProject && (p.hostId ?? "local") === hostId);
     const project =
-      this.store.list().find((p) => p.root === root && (p.hostId ?? "local") === hostId) ??
+      sameHost.find((p) => sameDir(p.root, cwd)) ??
+      sameHost.find((p) => sameDir(p.root, root)) ??
       this.create(name?.trim() || path.win32.basename(root) || root, root, undefined, hostId);
     // Work there again brings an archived project back.
     if (project.archivedAt) this.setArchived(project.id, false);
@@ -1036,6 +1115,8 @@ export class ProjectManager {
             !w.task &&
             tool.name !== "start_session" &&
             tool.name !== "send_file" &&
+            tool.name !== "list_device_dir" &&
+            tool.name !== "fetch_device_file" &&
             tool.name !== "set_working_dir" &&
             !isPluginTool(tool.name)
           )
@@ -1135,6 +1216,12 @@ export class ProjectManager {
     if (!link.isolated && !link.unreported) {
       tools.tools.push(
         sendFileTool((id, file) => this.sendFile(workspace, link, project, id, file)),
+        listDeviceDirTool((hostId, dirPath) =>
+          this.listDeviceDir(workspace, link, project, hostId, dirPath),
+        ),
+        fetchDeviceFileTool((hostId, filePath) =>
+          this.fetchDeviceFile(workspace, link, project, hostId, filePath),
+        ),
       );
     }
     if (!link.isolated && workspace.view?.mode !== "standalone") {
@@ -1274,6 +1361,162 @@ export class ProjectManager {
     target.postSystemMessage("File received " + result);
     this.host.persistWorkspace(target);
     return result;
+  }
+
+  private assertDeviceToolAccess(
+    caller: Workspace,
+    link: ProjectLink,
+    project: Project,
+    lead: Workspace | undefined,
+  ) {
+    const { hostId, cwd } = caller;
+    const remote = this.host.remote?.(hostId);
+    return () => {
+      checkToolAccess();
+      if (
+        this.closed ||
+        !lead ||
+        this.store.get(project.id) !== project ||
+        project.archivedAt ||
+        this.leadOf(project.id) !== lead ||
+        lead.isArchived ||
+        lead.projectLink?.projectId !== project.id ||
+        lead.projectLink.role !== "lead" ||
+        link.isolated ||
+        link.unreported ||
+        this.host.workspace(caller.id) !== caller ||
+        caller.projectLink !== link ||
+        link.projectId !== project.id ||
+        caller.isArchived ||
+        caller.task ||
+        caller.agents.size === 0 ||
+        caller.hostId !== hostId ||
+        caller.cwd !== cwd ||
+        this.host.remote?.(hostId) !== remote ||
+        (remote && !remote.connected)
+      )
+        throw Error("Device access unavailable");
+    };
+  }
+
+  private describeOnlineDevices() {
+    const online = (this.host.devices?.() ?? []).filter((h) => h.connected);
+    return online.length ? online.map((h) => `${h.id} (${h.label})`).join(", ") : "none online";
+  }
+
+  private async listDeviceDir(
+    caller: Workspace,
+    link: ProjectLink,
+    project: Project,
+    hostId: string,
+    pathInput?: string,
+  ): Promise<string> {
+    const lead = this.leadOf(project.id);
+    const check = this.assertDeviceToolAccess(caller, link, project, lead);
+    check();
+    const devices = this.host.devices?.();
+    const device = devices?.find((h) => h.id === hostId);
+    if (devices && (!device || !device.connected)) {
+      throw new Error(
+        `Device unavailable: ${hostId}. Online devices: ${this.describeOnlineDevices()}.`,
+      );
+    }
+    const targetPath = pathInput?.trim() || "~/";
+    let listing: {
+      path: string;
+      entries: Array<{ name: string; dir: boolean; size?: number }>;
+      truncated?: boolean;
+    };
+    if (this.host.listDeviceDir) {
+      listing = await this.host.listDeviceDir(hostId, targetPath);
+    } else {
+      const remote = this.host.remote?.(hostId);
+      if (remote) {
+        if (!remote.connected) throw new Error(`Device unavailable: ${hostId}`);
+        const { cwd } = await remote.request<{ cwd: string }>("resolve", { cwd: targetPath });
+        if (!cwd) throw new Error(`Not a directory: ${targetPath}`);
+        const view = await remote.request<{
+          kind?: string;
+          path?: string;
+          entries?: Array<{ name: string; dir: boolean; size?: number }>;
+          truncated?: boolean;
+        }>("file", { op: "/api/file", cwd, query: { path: "" } });
+        if (view?.kind !== "dir" || !Array.isArray(view.entries))
+          throw new Error(`Not a directory: ${targetPath}`);
+        listing = { path: view.path || cwd, entries: view.entries, truncated: view.truncated };
+      } else {
+        throw new Error("Device directory browsing is unavailable on this host");
+      }
+    }
+    check();
+    const sorted = [...listing.entries].sort(
+      (a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name),
+    );
+    const label = device ? `${hostId} (${device.label})` : hostId;
+    const lines = [`Device ${label} · ${listing.path}`];
+    if (sorted.length === 0) {
+      lines.push("(empty directory)");
+    } else {
+      const shown = sorted.slice(0, 200);
+      for (const entry of shown) {
+        if (entry.dir) lines.push(`[dir]  ${entry.name}/`);
+        else {
+          const sz = formatDeviceSize(entry.size);
+          lines.push(`[file] ${entry.name}${sz ? ` (${sz})` : ""}`);
+        }
+      }
+      if (sorted.length > shown.length || listing.truncated) {
+        lines.push(`(truncated — pass a more specific subdirectory path)`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  private async fetchDeviceFile(
+    target: Workspace,
+    link: ProjectLink,
+    project: Project,
+    hostId: string,
+    filePath: string,
+  ): Promise<string> {
+    const lead = this.leadOf(project.id);
+    const baseCheck = this.assertDeviceToolAccess(target, link, project, lead);
+    const sourceRemote = this.host.remote?.(hostId);
+    const check = () => {
+      baseCheck();
+      if (this.host.remote?.(hostId) !== sourceRemote || (sourceRemote && !sourceRemote.connected))
+        throw Error("Source device unavailable");
+    };
+    check();
+    const devices = this.host.devices?.();
+    const device = devices?.find((h) => h.id === hostId);
+    if (devices && (!device || !device.connected)) {
+      throw new Error(
+        `Device unavailable: ${hostId}. Online devices: ${this.describeOnlineDevices()}.`,
+      );
+    }
+    if (!this.host.deviceTransferEndpoint)
+      throw new Error("Direct device file transfer is unavailable on this host");
+    const { dir, name } = splitDeviceFilePath(filePath);
+    const resolvedDir = sourceRemote
+      ? (await sourceRemote.request<{ cwd: string }>("resolve", { cwd: dir })).cwd
+      : this.local.resolve(dir);
+    check();
+    if (!resolvedDir) throw new Error(`Not a directory: ${dir}`);
+    const principal = randomBytes(32).toString("hex");
+    const receipt = await copyFile(
+      this.host.deviceTransferEndpoint(hostId, resolvedDir, target.id, principal),
+      this.host.transferEndpoint(target, principal),
+      name,
+      check,
+    );
+    check();
+    return JSON.stringify({
+      fromHost: hostId,
+      fromPath: devicePath(resolvedDir).join(resolvedDir, name),
+      to: target.id,
+      ...receipt,
+    });
   }
 
   // The user switches whether a worker session reports to the lead. One
@@ -1729,6 +1972,18 @@ export class ProjectManager {
     const project = this.require(projectId);
     const hostId = a.hostId ?? project.hostId ?? "local";
     const same = hostId === (project.hostId ?? "local");
+    const rawCwd = a.cwd.trim();
+    if (!rawCwd) throw new Error("cwd is required");
+    if (!same && (!isExplicitRemotePath(rawCwd) || isBareRootOrHome(rawCwd))) {
+      throw new Error(
+        `Refusing vague cwd "${rawCwd}" on device ${hostId}. Call list_device_dir(host_id="${hostId}") first and pass a concrete absolute directory path.`,
+      );
+    }
+    if (same && isBareRootOrHome(rawCwd) && rawCwd !== "." && !sameDir(project.root, rawCwd)) {
+      throw new Error(
+        `Refusing root/home cwd "${rawCwd}" for project "${project.name}". Pass ${project.root}, a worktree, or a verified subdirectory.`,
+      );
+    }
     if (this.host.devices && !this.host.devices().some((h) => h.id === hostId && h.connected))
       throw Error("Device unavailable: " + hostId);
     const remote = this.host.remote?.(hostId);
@@ -1736,11 +1991,11 @@ export class ProjectManager {
     const cwd = remote
       ? (
           await remote.request<{ cwd: string }>("resolve", {
-            cwd: a.cwd,
+            cwd: rawCwd,
             root: same ? project.root : undefined,
           })
         ).cwd
-      : this.local.resolve(a.cwd, same ? project.root : undefined);
+      : this.local.resolve(rawCwd, same ? project.root : undefined);
     if (remote) {
       checkToolAccess();
       const current = this.require(projectId);
@@ -1796,6 +2051,7 @@ export class ProjectManager {
       },
       hostId,
     );
+    let delay = 0;
     try {
       this.host.addAgent(w, preset.name, model, preset.avatar, preset.color, effort);
       if (objective) {
@@ -1809,12 +2065,12 @@ export class ProjectManager {
           ),
         });
       }
+      delay = this.spaceStart(w);
+      this.deliver(w, a.task, ...this.fromLead(projectId, a.task));
     } catch (e) {
       this.host.removeWorkspace(w.id);
       throw e;
     }
-    const delay = this.spaceStart(w);
-    this.deliver(w, a.task, ...this.fromLead(projectId, a.task));
     const active = this.members(projectId).filter(
       (other) => other !== w && usesFolder(other, hostId, cwd) && !other.isIdle,
     );

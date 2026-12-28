@@ -26,16 +26,28 @@ class WorkspaceCreationTest {
         val worker = created.copy(projectLink = ProjectLink("t", "worker"))
         assertFalse(target.matches(worker))
         assertTrue(target.copy(project = "t").matches(worker))
+        val folderTarget = fogsong.yoke.ui.screens.main.CreationTarget("sub", "h", false, "p")
+        val folderWorker = lead.copy(id = "fw", name = "sub", task = false, projectLink = ProjectLink("p", "worker"))
+        assertTrue(folderTarget.matches(folderWorker))
+        assertFalse(folderTarget.matches(folderWorker.copy(projectLink = ProjectLink("other", "worker"))))
     }
 
     @Test fun projectGroupsKeepTaskProjectsAndOnlyFoldersUseWorkspaceCreation() {
         val state = CenterUiState(projects = listOf(folder, task, task.copy(id = "old", archivedAt = 1L)))
         assertEquals(listOf("p", "t"), state.drawerProjects(false).map { it.id })
         assertEquals("old", state.drawerProjects(true).single().id)
-        assertEquals(FolderStart("D:\\wintest", "h"), folder.workerFolder(emptyList()))
+        assertEquals(FolderStart("D:\\wintest", "h", "p", "wintest"), folder.workerFolder(emptyList()))
         assertEquals("h", folder.copy(hostId = null).workerFolder(listOf(lead))?.hostId)
         assertNull(task.workerFolder(listOf(lead)))
         assertTrue(state.copy(hosts = listOf(host)).taskHosts("p").isEmpty())
+        val other = host.copy(id = "other")
+        val wsState = state.copy(hosts = listOf(host, other), workspaces = listOf(lead))
+        assertEquals(listOf(host, other), wsState.workspaceHosts("p"))
+        assertEquals(listOf(host), wsState.copy(workspaces = listOf(lead.copy(portable = true))).workspaceHosts("p"))
+        assertEquals(
+            listOf(host),
+            wsState.copy(workspaces = listOf(lead, lead.copy(id = "foreign", hostId = "other", portable = true))).workspaceHosts("p"),
+        )
         assertEquals("D:\\", parentFolder("D:\\wintest\\"))
         assertEquals("~/", parentFolder("~/app"))
         assertEquals("/", parentFolder("/"))

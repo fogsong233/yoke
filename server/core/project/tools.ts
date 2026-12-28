@@ -198,6 +198,66 @@ export function setWorkingDirTool(setDir: (path: string) => Promise<string>): Pa
   };
 }
 
+export function listDeviceDirTool(
+  list: (hostId: string, path?: string) => Promise<string>,
+): PanelTool {
+  const input = z.strictObject({
+    host_id: z
+      .string()
+      .min(1)
+      .max(4096)
+      .describe("Online device ID from project_status (or 'local')"),
+    path: z
+      .string()
+      .max(4096)
+      .optional()
+      .describe(
+        "Directory path on that device, e.g. '~/', 'D:\\\\projects', '/storage/emulated/0/Download' (defaults to '~/')",
+      ),
+  });
+  return {
+    name: "list_device_dir",
+    description:
+      "List subdirectories and files in a directory on any online device (including another device). Use this to verify paths before start_session or to locate files for fetch_device_file without spawning another agent.",
+    shape: input.shape,
+    subagentRefusal: "Only the session's own agent can inspect device directories.",
+    async handler(args) {
+      const { host_id, path } = input.parse(args);
+      return list(host_id, path);
+    },
+  };
+}
+
+export function fetchDeviceFileTool(
+  fetchFile: (hostId: string, path: string) => Promise<string>,
+): PanelTool {
+  const input = z.strictObject({
+    host_id: z
+      .string()
+      .min(1)
+      .max(4096)
+      .describe("Source device ID from project_status (or 'local')"),
+    path: z
+      .string()
+      .min(1)
+      .max(4096)
+      .describe(
+        "Full path to the source file on that device (or ~/... relative to that device's home)",
+      ),
+  });
+  return {
+    name: "fetch_device_file",
+    description:
+      "Copy one file directly from any online device into your own workspace inbox (uses long-lived P2P / TURN with automatic Center chunked relay fallback and SHA-256 verification). Use list_device_dir first to find the exact path instead of spawning a worker on the other device.",
+    shape: input.shape,
+    subagentRefusal: "Only the session's own agent can transfer files from another device.",
+    async handler(args) {
+      const { host_id, path } = input.parse(args);
+      return fetchFile(host_id, path);
+    },
+  };
+}
+
 // UTC unless the time says otherwise, as the history prints them.
 function time(name: string, value: string): number {
   const t = Date.parse(/T\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(value) ? `${value}Z` : value);
@@ -253,7 +313,7 @@ export function leadToolset(
       projectStatusTool(api, id),
       {
         name: "start_session",
-        description: `Start a worker: a session in cwd whose first message is task. cwd is the repository or a worktree, reused: one whose sessions are idle or archived (project_status), clean, its branch merged or pushed; archive its idle session, then git -C <worktree> switch -c <branch> origin/main. A new worktree only when all are taken, at most four unless the user wants more. Models: ${models.join(", ")}.`,
+        description: `Start a worker: a session in cwd whose first message is task. cwd must be an existing concrete directory: for this project's device, the repository or a worktree, reused: one whose sessions are idle or archived (project_status), clean, its branch merged or pushed; archive its idle session, then git -C <worktree> switch -c <branch> origin/main. For another device, inspect with list_device_dir first and pass a verified absolute cwd — never spawn a worker just to locate or transfer a file when list_device_dir + fetch_device_file can do it directly. A new worktree only when all are taken, at most four unless the user wants more. Models: ${models.join(", ")}.`,
         shape: {
           title: z.string(),
           cwd: z.string(),
@@ -261,7 +321,7 @@ export function leadToolset(
             .string()
             .optional()
             .describe(
-              "Device from project_status, defaults to this project. Give an absolute cwd on another device.",
+              "Device from project_status, defaults to this project. Verify the directory with list_device_dir first and give an absolute cwd on another device.",
             ),
           task: z.string(),
           model: z

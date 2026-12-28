@@ -275,8 +275,15 @@ export class Library extends LocalWorkspaces {
     else if (type === "promote_task") {
       required("workspaceId", "name");
       if (body.path !== undefined && typeof body.path !== "string") throw Error("Invalid path");
-    } else if (type === "create_project" || type === "create_workspace") required("name", "path");
-    else if (projectActions.has(type)) {
+    } else if (type === "create_project" || type === "create_workspace") {
+      required("name", "path");
+      if (
+        type === "create_workspace" &&
+        body.projectId !== undefined &&
+        typeof body.projectId !== "string"
+      )
+        throw Error("Invalid projectId");
+    } else if (projectActions.has(type)) {
       required("projectId");
       if (type === "rename_project") required("name");
       if (type === "bind_project_folder") required("path");
