@@ -142,6 +142,7 @@ export async function copyFile(
   target: TransferEndpoint,
   path: string,
   check: () => void,
+  route: "auto" | "peer-only" = "auto",
 ) {
   if (
     !path ||
@@ -169,13 +170,15 @@ export async function copyFile(
       source.peer &&
       target.peer &&
       opened.size > 0 &&
-      (sameDevice || !inPeerCooldown(source.peer.device, target.peer.device));
+      (route === "peer-only" ||
+        sameDevice ||
+        !inPeerCooldown(source.peer.device, target.peer.device));
     if (tryPeer && source.peer && target.peer) {
       try {
         sha256 = await peerCopy(source.peer, target.peer, opened.id, writer, opened.size, check);
         if (!sameDevice) clearPeerCooldown(source.peer.device, target.peer.device);
       } catch (error) {
-        if (sameDevice || !isRetryablePeerFailure(error)) throw error;
+        if (route === "peer-only" || sameDevice || !isRetryablePeerFailure(error)) throw error;
         check();
         markPeerCooldown(source.peer.device, target.peer.device);
         const failedReader = opened.id;
@@ -197,6 +200,7 @@ export async function copyFile(
         });
       }
     } else {
+      if (route === "peer-only") throw Error("A peer connection is required");
       sha256 = await relayCopy(source, target, opened.id, writer, opened.size, check, () => {
         reader = false;
       });

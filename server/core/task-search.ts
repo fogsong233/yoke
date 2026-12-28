@@ -33,7 +33,7 @@ type Grant = {
   cancel: () => void;
   parent?: RemoteHost;
   use: (filter: SearchFilter) => Promise<string>;
-  disconnect: (host: RemoteHost) => void;
+  changed: (host: RemoteHost) => void;
 };
 export type ShareSearch = {
   list(): ShareInfo[];
@@ -73,8 +73,8 @@ export class TaskSearches {
     };
   }
   changed(host: RemoteHost) {
-    this.pdf.changed(host);
-    if (!host.connected) for (const job of this.active.values()) job.disconnect(host);
+    this.pdf.changed();
+    for (const job of this.active.values()) job.changed(host);
   }
   route(socket: object, raw: unknown, send: (event: Ready | PdfProgress) => void) {
     if (!raw || typeof raw !== "object" || !("type" in raw)) return false;
@@ -101,6 +101,43 @@ export class TaskSearches {
     const w = tasks.get(workspaceId);
     const portable = library()?.resource(workspaceId, false);
     const parent = portable && remote(portable.hostId);
+    const libraryId = parent?.libraryId;
+    const owner = w?.agents.get(agentId);
+    const session = owner?.session;
+    const hostId = w?.hostId;
+    const link = w?.projectLink;
+    // A PDF may be selected after the tool has finished. Keep the identity
+    // of the granting conversation, including its original project boundary.
+    const ownerLive = () => {
+      if (w)
+        return (
+          tasks.get(workspaceId) === w &&
+          w.task === true &&
+          !w.isArchived &&
+          w.hostId === hostId &&
+          w.projectLink === link &&
+          !!owner &&
+          w.agents.get(agentId) === owner &&
+          owner.session === session
+        );
+      return !!(
+        parent?.connected &&
+        remote(parent.id) === parent &&
+        libraryId &&
+        parent.libraryId === libraryId &&
+        library()
+          ?.view()
+          .workspaces.some(
+            (t) =>
+              t.id === workspaceId &&
+              t.hostId === parent.id &&
+              t.task === true &&
+              !t.archivedAt &&
+              t.projectLink?.projectId === portable?.projectId &&
+              t.agents.some((a) => a.id === agentId),
+          )
+      );
+    };
     const grant = randomUUID();
     const expires = Date.now() + 300000;
     const binding = { grant, expires, workspaceId, agentId };
@@ -109,7 +146,9 @@ export class TaskSearches {
       const host = remote(device);
       const shares = host ? undefined : local?.(device);
       const available = () =>
-        (host ? host.connected && host.getInfo().shares : shares?.list()) || [];
+        (host
+          ? remote(device) === host && host.connected && host.settings.shares
+          : shares?.list()) || [];
       const live = () => available().some((s) => s.id === share && s.version === version);
       return {
         device,
@@ -120,7 +159,7 @@ export class TaskSearches {
         connection: new AbortController(),
       };
     });
-    if (devices.some((d) => !d.live()) || (!w && !parent?.connected)) {
+    if (devices.some((d) => !d.live()) || !ownerLive()) {
       status("failed", { error: "Device or folder unavailable. Choose again." });
       return true;
     }
@@ -137,7 +176,7 @@ export class TaskSearches {
       status("closed");
     };
     const use = async (filter: SearchFilter) => {
-      if (used || scope.signal.aborted || Date.now() >= expires)
+      if (used || scope.signal.aborted || Date.now() >= expires || !ownerLive())
         throw Error("Search permission expired");
       used = true;
       status("searching", { runs: targets.map((t) => ({ device: t.device, status: "running" })) });
@@ -179,7 +218,8 @@ export class TaskSearches {
           };
         },
         () => {
-          if (--pending && !scope.signal.aborted) status("searching", { runs: snapshot() });
+          if (!ownerLive()) cancel();
+          else if (--pending && !scope.signal.aborted) status("searching", { runs: snapshot() });
         },
       );
       function snapshot(): SearchRun[] {
@@ -193,9 +233,9 @@ export class TaskSearches {
         });
       }
       await jobs.start();
+      if (!ownerLive()) cancel();
       scope.signal.throwIfAborted();
       const runs = snapshot();
-      const owner = w?.agents.get(agentId);
       this.pdf.remember(socket, {
         requestId,
         workspaceId,
@@ -203,28 +243,7 @@ export class TaskSearches {
         targets,
         runs,
         expires: Date.now() + 300000,
-        live: () => {
-          if (w)
-            return (
-              tasks.get(workspaceId) === w &&
-              !!owner &&
-              w.agents.get(agentId) === owner &&
-              !w.isArchived
-            );
-          return (
-            !!parent?.connected &&
-            !!library()
-              ?.view()
-              .workspaces.some(
-                (t) =>
-                  t.id === workspaceId &&
-                  t.hostId === parent.id &&
-                  t.task &&
-                  !t.archivedAt &&
-                  t.agents.some((a) => a.id === agentId),
-              )
-          );
-        },
+        live: ownerLive,
       });
       status("done", { runs });
       return JSON.stringify(
@@ -238,9 +257,9 @@ export class TaskSearches {
       cancel,
       parent,
       use,
-      disconnect: (host) => {
-        if (host === parent || host.id === w?.hostId) cancel();
-        else for (const d of devices) if (d.host === host) d.connection.abort();
+      changed: (host) => {
+        if (!ownerLive() || (host.id === hostId && !host.connected)) cancel();
+        else for (const d of devices) if (d.device === host.id && !d.live()) d.connection.abort();
       },
     });
     const failed = () => {

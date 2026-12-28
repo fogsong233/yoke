@@ -1,6 +1,6 @@
 import { ExtractImagesDialog } from "./ExtractImagesDialog";
 import type { ShareTarget } from "agent-team-wire/protocol/shares";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { deviceLabel } from "../core/device-label";
 import { formatSize } from "../format";
 import { DeviceBrowser } from "../panels/DeviceBrowser";
@@ -36,7 +36,7 @@ export function TaskSearchPanel({
   }>();
   const { pdf } = search;
   const busy = pdf?.state === "sending" || pdf?.state === "extracting";
-  const candidates = hosts.filter((h) => h.type === "remote" && h.pdfImages);
+  const candidates = hosts.filter((h) => h.type === "remote" && h.pdfImages && h.peerPool === 1);
   const [file, open] = useState<{ target: ShareTarget; path: string }>();
   const [retry, setRetry] = useState(false);
   const done = search.state === "done";
@@ -61,6 +61,13 @@ export function TaskSearchPanel({
       label: `${host ? deviceLabel(host, hosts) : target.device} · ${folder ? deviceLabel(folder, host?.shares ?? []) : target.share}`,
     };
   });
+  const sourceLive = scopes.some(
+    (s) => s.target.device === extract?.device && s.live && s.host?.peerPool === 1,
+  );
+  useEffect(() => {
+    if (extract && !sourceLive) select(undefined);
+  }, [extract, sourceLive]);
+  const destination = hosts.find((h) => h.id === pdf?.destination);
   return (
     <>
       <section className="task-access" aria-label="File search">
@@ -111,6 +118,7 @@ export function TaskSearchPanel({
                       </button>
                       {done &&
                         host?.type === "remote" &&
+                        host.peerPool === 1 &&
                         f.size > 0 &&
                         f.size <= 64 * 1024 * 1024 &&
                         /\.pdf$/i.test(f.path) &&
@@ -134,7 +142,11 @@ export function TaskSearchPanel({
             })}
             {pdf && (
               <div className="task-output" role="status">
-                {hosts.find((h) => h.id === pdf.destination)?.label ?? pdf.destination} ·{" "}
+                <span>
+                  {scopes.find((s) => s.target.device === pdf.device)?.label ?? pdf.device}
+                  {" · "}
+                  {pdf.path} → {destination ? deviceLabel(destination, hosts) : pdf.destination}
+                </span>
                 {pdf.state === "sending"
                   ? "Transferring PDF…"
                   : pdf.state === "extracting"
@@ -160,7 +172,7 @@ export function TaskSearchPanel({
           </div>
         )}
       </section>
-      {extract && (
+      {extract && sourceLive && (
         <ExtractImagesDialog
           file={extract.path}
           size={extract.size}

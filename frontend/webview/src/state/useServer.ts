@@ -11,6 +11,7 @@ import {
 } from "agent-team-wire/protocol/plugin";
 import type { z } from "zod";
 import type { SearchGrant, SearchRun } from "agent-team-wire/protocol/task-search";
+import type { PdfResult } from "agent-team-wire/protocol/task-pdf";
 import { Outbox, isExpired } from "./outbox";
 import { Delivery, type MessageDelivery } from "./delivery";
 export type { MessageDelivery } from "./delivery";
@@ -475,8 +476,12 @@ export type TaskSearch = {
   pdf?: {
     state: "sending" | "extracting" | "done" | "failed";
     destination: string;
-    result?: import("agent-team-wire/protocol/task-pdf").PdfResult;
+    device: string;
+    path: string;
+    result?: PdfResult;
   };
+  hostId: string;
+  projectId?: string;
   workspaceId: string;
   agentId: string;
   requestId: number;
@@ -607,18 +612,20 @@ export function useServer() {
     (msg: Record<string, unknown>) => {
       switch (msg.type) {
         case "task_pdf_status": {
-          if (
-            msg.state === "failed" ||
-            msg.state === "sending" ||
-            msg.state === "extracting" ||
-            msg.state === "done"
-          ) {
-            setTaskSearch((prev) =>
-              prev && prev.requestId === msg.requestId && prev.pdf?.destination === msg.destination
-                ? { ...prev, pdf: msg as TaskSearch["pdf"] }
-                : prev,
-            );
-          }
+          const state = msg.state;
+          if (state !== "failed" && state !== "extracting" && state !== "done") break;
+          setTaskSearch((prev) => {
+            if (
+              !prev?.pdf ||
+              prev.requestId !== msg.requestId ||
+              prev.pdf.destination !== msg.destination ||
+              prev.pdf.state === "failed" ||
+              prev.pdf.state === "done"
+            )
+              return prev;
+            const result = state === "done" ? (msg.result as PdfResult) : undefined;
+            return { ...prev, pdf: { ...prev.pdf, state, result } };
+          });
           break;
         }
         case "task_search_status": {
@@ -1641,6 +1648,10 @@ export function useServer() {
     extractImages: useCallback(
       (search: TaskSearch, device: string, revision: string, destination: string) => {
         const { workspaceId, agentId, requestId } = search;
+        const run = search.runs.find((r) => r.device === device);
+        if (requestId !== nextSearch.current || run?.status !== "done" || run.retained) return;
+        const file = run.result.files.find((f) => f.revision === revision);
+        if (!file) return;
         if (
           send({
             type: "extract_images",
@@ -1656,7 +1667,7 @@ export function useServer() {
         ) {
           setTaskSearch((prev) =>
             prev?.requestId === requestId
-              ? { ...prev, pdf: { state: "sending", destination } }
+              ? { ...prev, pdf: { state: "sending", destination, device, path: file.path } }
               : prev,
           );
         }
@@ -1665,6 +1676,8 @@ export function useServer() {
     ),
     grantTaskSearch: useCallback(
       (workspaceId: string, agentId: string, targets: SearchGrant["targets"], retry = false) => {
+        const task = workspacesRef.current.find((w) => w.id === workspaceId);
+        if (!task?.task || task.archivedAt || !task.agents.some((a) => a.id === agentId)) return;
         const requestId = ++nextSearch.current;
         if (send({ type: "grant_task_search", workspaceId, agentId, targets, requestId }))
           setTaskSearch((prev) => {
@@ -1679,6 +1692,8 @@ export function useServer() {
               prev?.targets.filter((t) => keep.some((r) => r.device === t.device)) ?? [];
             return {
               workspaceId,
+              hostId: task.hostId,
+              projectId: task.projectLink?.projectId,
               agentId,
               requestId,
               targets: [...saved, ...targets],

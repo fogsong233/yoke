@@ -39,17 +39,13 @@ export type PdfProgress = {
 
 export class TaskPdfs {
   private receipts = new WeakMap<object, Receipt & { completed: Set<string> }>();
-  private running = new Map<
-    object,
-    { stop: () => void; devices: RemoteHost[]; fail: () => void }
-  >();
+  private running = new Map<object, { stop: () => void; revalidate: () => void }>();
   constructor(private remote: (id: string) => RemoteHost | undefined) {}
   remember(socket: object, receipt: Receipt) {
     this.receipts.set(socket, { ...receipt, completed: new Set() });
   }
-  changed(host: RemoteHost) {
-    if (!host.connected)
-      for (const job of this.running.values()) if (job.devices.includes(host)) job.fail();
+  changed() {
+    for (const job of this.running.values()) job.revalidate();
   }
   close(socket?: object) {
     if (socket) {
@@ -97,17 +93,16 @@ export class TaskPdfs {
     const id = randomUUID();
     const expires = Math.min(receipt.expires, Date.now() + 300000);
     const devices = [source, target];
+    const live = () =>
+      Date.now() < expires &&
+      receipt.live() &&
+      target.settings.pdfImages &&
+      devices.every((h) => this.remote(h.id) === h && h.connected && h.settings.peerPool === 1) &&
+      source.settings.shares?.some(
+        (s) => s.id === selection?.share && s.version === selection.version,
+      );
     const check = () => {
-      if (
-        this.running.get(socket) !== job ||
-        !receipt.live() ||
-        Date.now() >= expires ||
-        devices.some((h) => !h.connected || h.settings.peerPool !== 1) ||
-        !source.settings.shares?.some(
-          (s) => s.id === selection?.share && s.version === selection.version,
-        )
-      )
-        throw Error("PDF grant expired");
+      if (this.running.get(socket) !== job || !live()) throw Error("PDF grant expired");
     };
     const stop = () => {
       if (this.running.get(socket) !== job) return;
@@ -117,8 +112,8 @@ export class TaskPdfs {
     };
     const job = {
       stop,
-      devices,
-      fail: () => {
+      revalidate: () => {
+        if (live()) return;
         stop();
         status("failed");
       },
@@ -132,7 +127,13 @@ export class TaskPdfs {
           source.request("pdf_job", { id, op: "prepare", expires, source: selected.data }),
           target.request("pdf_job", { id, op: "prepare", expires }),
         ]);
-        await copyFile(endpoint(source, id), endpoint(target, id), selected.data.path, check);
+        await copyFile(
+          endpoint(source, id),
+          endpoint(target, id),
+          selected.data.path,
+          check,
+          "peer-only",
+        );
         check();
         status("extracting");
         const result = pdfResult.parse(await target.request("pdf_job", { id, op: "extract" }));

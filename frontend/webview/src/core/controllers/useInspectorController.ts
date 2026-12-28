@@ -116,10 +116,6 @@ export function useInspectorController({
   const [searchFor, setSearchFor] = useState<string>();
   const activeId = activeWs?.id;
   const selectedId = nav.route.workspace;
-  useEffect(() => {
-    if (taskSearch && taskSearch.workspaceId !== selectedId) cancelTaskSearch();
-    if (searchFor && searchFor !== selectedId) setSearchFor(undefined);
-  }, [selectedId, taskSearch, searchFor, cancelTaskSearch]);
   const searchable = !!(
     activeWs?.task &&
     !activeWs.archivedAt &&
@@ -127,6 +123,20 @@ export function useInspectorController({
     server.connected &&
     device?.connected
   );
+  const ownsSearch = !!(
+    taskSearch &&
+    activeWs?.task &&
+    !activeWs.archivedAt &&
+    activeWs.id === taskSearch.workspaceId &&
+    activeWs.id === selectedId &&
+    activeWs.hostId === taskSearch.hostId &&
+    activeWs.projectLink?.projectId === taskSearch.projectId &&
+    activeWs.agents.some((a) => a.id === taskSearch.agentId)
+  );
+  useEffect(() => {
+    if (taskSearch && !ownsSearch) cancelTaskSearch();
+    if (searchFor && (searchFor !== selectedId || !searchable)) setSearchFor(undefined);
+  }, [selectedId, taskSearch, ownsSearch, searchFor, searchable, cancelTaskSearch]);
   const toggleSearch = useCallback(() => {
     if (taskSearch) cancelTaskSearch();
     else if (searchable) setSearchFor(activeId);
@@ -181,7 +191,7 @@ export function useInspectorController({
     openDeviceConversation,
     searchable,
     searchPromptOpen: !!searchFor && searchFor === activeId,
-    taskSearch: taskSearch?.workspaceId === activeId ? taskSearch : undefined,
+    taskSearch: ownsSearch ? taskSearch : undefined,
     toggleSearch,
     searchFromDevices,
     closeSearch,

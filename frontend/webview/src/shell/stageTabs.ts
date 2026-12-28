@@ -50,8 +50,6 @@ export function stageId(tab: StageContent): string {
       return JSON.stringify([tab.kind, tab.hostId]);
     case "trace":
       return JSON.stringify([tab.kind, tab.trace.id]);
-    case "search":
-      return JSON.stringify([tab.kind, tab.requestId]);
     default:
       return tab.kind;
   }

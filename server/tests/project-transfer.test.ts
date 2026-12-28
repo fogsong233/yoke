@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
+import { copyFile } from "../core/workspace/transfer";
 import { setupProjects } from "./projectHarness";
 
 function setup() {
@@ -182,6 +183,22 @@ it("falls back to chunked center relay when cross-device WebRTC negotiation lose
   const parsedSecond = JSON.parse(second) as { path: string; size: number; sha256: string };
   expect(readFileSync(join(peer.cwd, parsedSecond.path), "utf8")).toBe("private data");
   expect(ops).toEqual(["src:open", "dst:create", "src:read", "dst:write", "dst:commit"]);
+
+  // An unrelated file's cooldown must never send a peer-only document to the center.
+  ops.length = 0;
+  const source = host.transferEndpoint(worker);
+  const target = host.transferEndpoint(peer);
+  const negotiate = vi.spyOn(source.peer!, "pool");
+  await expect(copyFile(source, target, "report.txt", () => {}, "peer-only")).rejects.toThrow();
+  expect(negotiate).toHaveBeenCalled();
+  expect(ops).toEqual(["src:open", "dst:create", "src:cancel", "dst:cancel"]);
+
+  ops.length = 0;
+  delete source.peer;
+  await expect(copyFile(source, target, "report.txt", () => {}, "peer-only")).rejects.toThrow(
+    "A peer connection is required",
+  );
+  expect(ops).toEqual(["src:open", "dst:create", "src:cancel", "dst:cancel"]);
 });
 
 it("refuses center relay fallback if permissions were revoked during WebRTC negotiation", async () => {
