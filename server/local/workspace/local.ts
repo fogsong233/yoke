@@ -1463,7 +1463,7 @@ export abstract class LocalWorkspaces {
   // Agents limited in the same window share its reset: their retries take
   // start slots like any start. The pause is saved with the agent, so a
   // restart schedules the retry again.
-  private scheduleRetry(wsId: string, agentId: string, delay: number): void {
+  private scheduleRetry(wsId: string, agentId: string, delay: number, takeSlot = true): void {
     const key = `${wsId}:${agentId}`;
     clearTimeout(this.retryTimers.get(key));
     this.retryTimers.set(
@@ -1481,14 +1481,16 @@ export abstract class LocalWorkspaces {
           const entry = w.agents.get(agentId);
           const remaining = (entry?.pausedUntil ?? 0) - Date.now();
           if (entry?.retryPending && remaining > 0) {
-            this.scheduleRetry(wsId, agentId, remaining);
+            // A timer that wakes slightly early still owns its current start slot;
+            // only claim a new future slot if pausedUntil genuinely moved further out.
+            this.scheduleRetry(wsId, agentId, remaining, remaining > 1000);
             return;
           }
           if (!w.retryLast(agentId)) w.dequeueNext(agentId);
           this.persistWorkspace(wsId);
           this.projects.workerIdle(w);
         },
-        this.projects.takeStartSlot(Math.max(delay, 1000)),
+        takeSlot ? this.projects.takeStartSlot(Math.max(delay, 1000)) : delay,
       ),
     );
   }
