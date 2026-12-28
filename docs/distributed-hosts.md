@@ -32,6 +32,8 @@
 
 运行 `npm run build:node` 后，可以用 `scripts\yoke-node.cmd` 管理由它启动的独立节点。配置目录按 `-BaseDir`、`AGENT_TEAM_BASE_DIR`、源码根目录的顺序确定。
 
+`start` 和 `restart` 优先使用源码根目录的 `.pixi\envs\default\node.exe`，再按 PATH 顺序查找可用的 Node.js。启动前会检查版本是否达到 26 并验证能否加载 `node:sqlite`。找不到合适的运行时时，`restart` 会保留当前进程。可在源码根目录运行 `pixi install` 准备环境，无需修改系统 PATH。用 `status` 的 `Runtime` 行确认实际使用的可执行文件。
+
 ```powershell
 .\scripts\yoke-node.cmd start -BaseDir 'D:\yoke-device'
 .\scripts\yoke-node.cmd status -BaseDir 'D:\yoke-device'

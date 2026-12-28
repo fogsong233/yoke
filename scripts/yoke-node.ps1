@@ -79,6 +79,7 @@ function Show-NodeStatus {
             Write-Output 'State: Running'
             Write-Output "PID: $($managed.Process.Id)"
             Write-Output "RSS (bytes): $($managed.Process.WorkingSet64)"
+            Write-Output "Runtime: $($managed.Record.executable)"
             Write-Output "Entry: $($managed.Record.entry)"
         } finally {
             $managed.Process.Dispose()
@@ -101,6 +102,24 @@ function Show-NodeStatus {
     }
 }
 
+function Resolve-NodeRuntime {
+    $pixi = Join-Path $checkout '.pixi\envs\default\node.exe'
+    $candidates = @($pixi) + @(Get-Command node.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty Source)
+    $checked = @()
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            $result = & $candidate --no-warnings -p "parseInt(process.versions.node, 10) >= 26 && typeof require('node:sqlite').DatabaseSync === 'function' ? 'ok' : process.version" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $result -eq 'ok') { return $candidate }
+            $checked += "$candidate ($result)"
+        } catch {
+            $checked += "$candidate (probe failed)"
+        }
+    }
+    throw "Node.js 26+ with node:sqlite is required. Run 'pixi install' in $checkout or update PATH. Checked: $($checked -join ', ')"
+}
+
 function Start-ManagedNode([switch] $Restart) {
     $managed = Get-ManagedNode
     if ($managed) {
@@ -114,7 +133,7 @@ function Start-ManagedNode([switch] $Restart) {
         throw "Configuration missing: $config"
     }
 
-    $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+    $node = Resolve-NodeRuntime
     $launcher = Join-Path $PSScriptRoot 'yoke-node-launch.mjs'
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
         throw "Node launcher missing: $launcher"

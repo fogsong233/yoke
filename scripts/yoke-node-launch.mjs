@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, openSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { delimiter, dirname } from "node:path";
 
 const [entry, owner, config, log, receipt] = process.argv.slice(2);
 const base = dirname(config);
+process.env.PATH = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter);
 const stdout = openSync(log + ".stdout.log", "wx");
 let stderr;
 try {
