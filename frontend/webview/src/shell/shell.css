@@ -31,6 +31,16 @@ body {
   border-bottom: 1px solid var(--border-hairline);
 }
 
+.chat-pane > .folder-activity {
+  flex: none;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-breadcrumbs {
   display: flex;
   flex: 1;

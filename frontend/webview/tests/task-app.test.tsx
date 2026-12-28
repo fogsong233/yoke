@@ -85,6 +85,170 @@ afterEach(() => {
 });
 
 describe("temporary conversations", () => {
+  function pdfSearch() {
+    const share = { id: "books", label: "Books", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
+    const source = { ...hosts[1], shares: [share], peerPool: 1 };
+    const destination = { ...hosts[1], id: "m2", pdfImages: true, peerPool: 1 };
+    const devices = [hosts[0], source, destination];
+    const agent = {
+      id: "a",
+      name: "Reader",
+      avatar: "glyph:diamond",
+      color: "#999",
+      model: "gpt-6.2-sol",
+      isDefault: true,
+    };
+    const conversation = task("t1", { agents: [agent] });
+    const { sock, recv } = boot([conversation], [], "t1", devices);
+    fireEvent.click(screen.getByLabelText("Allow file search"));
+    fireEvent.change(screen.getByLabelText("Mac (m1)"), { target: { value: "books" } });
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    const requestId = sock.frames().find((f) => f.type === "grant_task_search")!.requestId;
+    const file = { path: "books/course.pdf", revision: "a".repeat(64), size: 300, modified: 1 };
+    recv({
+      type: "task_search_status",
+      requestId,
+      workspaceId: "t1",
+      agentId: "a",
+      state: "done",
+      runs: [{ device: "m1", status: "done", result: { files: [file], partial: false } }],
+    });
+    fireEvent.click(screen.getByText(/Books · 1 match/));
+    const open = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Extract images" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Extract images" }));
+      fireEvent.click(dialog.getByRole("radio"));
+      for (const grant of dialog.getAllByRole("checkbox")) fireEvent.click(grant);
+      return dialog.getByRole("button", { name: "Extract images" });
+    };
+    return { recv, sock, requestId, devices, conversation, open, file };
+  }
+
+  it("drops an open PDF confirmation if the selected shared folder disappears", () => {
+    const { recv, sock, devices, open } = pdfSearch();
+    open();
+    recv({
+      type: "hosts_update",
+      hosts: devices.map((h) => (h.id === "m1" ? { ...h, shares: [] } : h)),
+    });
+    expect(screen.queryByRole("dialog", { name: "Extract images" })).toBeNull();
+    recv({ type: "hosts_update", hosts: devices });
+    expect(screen.queryByRole("dialog", { name: "Extract images" })).toBeNull();
+    expect(sock.frames().some((f) => f.type === "extract_images")).toBe(false);
+  });
+
+  it("keeps the PDF source and receiving device visible and ignores late progress", () => {
+    const { recv, sock, requestId, open, file } = pdfSearch();
+    fireEvent.click(open());
+    expect(sock.frames().filter((f) => f.type === "extract_images")).toEqual([
+      {
+        type: "extract_images",
+        workspaceId: "t1",
+        agentId: "a",
+        requestId,
+        device: "m1",
+        destination: "m2",
+        revision: file.revision,
+        allowRead: true,
+        allowExtract: true,
+      },
+    ]);
+    const progress = { type: "task_pdf_status", requestId, destination: "m2" };
+    recv({ ...progress, state: "extracting" });
+    recv({ ...progress, state: "done", result: { images: ["iVBORw0KGgo="], partial: false } });
+    recv({ ...progress, state: "sending" });
+    const result = screen.getByText(/Images ready/).closest('[role="status"]')!;
+    expect(result.textContent).toContain("Mac (m1)");
+    expect(result.textContent).toContain(file.path);
+    expect(result.textContent).toContain("Mac (m2)");
+    expect(screen.getByText("Save image 1").getAttribute("download")).toBe("image-1.png");
+  });
+
+  it("closes a conversation search after promotion, even when the workspace ID stays the same", () => {
+    const { recv, sock, conversation } = pdfSearch();
+    recv({ type: "project_updated", project: taskProject({ leadWorkspaceId: "t1" }) });
+    recv({
+      type: "workspace_updated",
+      workspace: { ...conversation, projectLink: { projectId: "tp1", role: "lead" } },
+    });
+    expect(sock.frames().filter((f) => f.type === "cancel_task_search")).toHaveLength(1);
+    expect(screen.queryByLabelText("File search")).toBeNull();
+  });
+
+  it("keeps unselected devices and completed results when retrying a partial search", () => {
+    const share = { id: "books", label: "Books", version: "593a87e1-7208-40bc-ab1c-ef95f878cde6" };
+    const devices = [...hosts, { ...hosts[1], id: "m2", label: "Laptop" }].map((host) => ({
+      ...host,
+      shares: [share],
+    }));
+    const agent = {
+      id: "a",
+      name: "Architect",
+      avatar: "glyph:diamond",
+      color: "#999",
+      model: "gpt-6.2-sol",
+      isDefault: true,
+    };
+    const { sock, recv } = boot([task("t1", { agents: [agent] })], [], "t1", devices);
+    const click = (name: string) => fireEvent.click(screen.getByText(name, { selector: "button" }));
+    const grant = () =>
+      sock
+        .frames()
+        .filter((f) => f.type === "grant_task_search")
+        .at(-1)!;
+    const status = (requestId: unknown, state: string, runs: unknown[]) =>
+      recv({ type: "task_search_status", workspaceId: "t1", agentId: "a", requestId, state, runs });
+    const finished = (device: string) => ({
+      device,
+      status: "done",
+      result: { files: [], partial: false },
+    });
+    fireEvent.click(screen.getByLabelText("Allow file search"));
+    for (const host of devices)
+      fireEvent.change(screen.getByLabelText(host.label), { target: { value: "books" } });
+    click("Allow once");
+    const first = grant().requestId;
+    status(first, "done", [
+      finished("local"),
+      { device: "m1", status: "failed" },
+      { device: "m2", status: "offline" },
+    ]);
+    click("Retry missing devices");
+    fireEvent.change(screen.getByLabelText("Laptop"), { target: { value: "" } });
+    click("Allow once");
+    const second = grant();
+    expect(second.targets).toEqual([{ device: "m1", share: "books", version: share.version }]);
+    expect(second.requestId).not.toBe(first);
+    status(
+      first,
+      "done",
+      devices.map(({ id }) => finished(id)),
+    );
+    status(second.requestId, "searching", [finished("m2"), { device: "m1", status: "running" }]);
+    status(second.requestId, "done", [finished("m1")]);
+    const results = () => within(screen.getByLabelText("File search"));
+    expect(results().getByText(/Partial results/)).toBeTruthy();
+    expect(results().getByText(/Laptop · Books · offline/)).toBeTruthy();
+    expect(results().getByText(/Local · Books · 0 matches/)).toBeTruthy();
+    const tabs = screen.getAllByLabelText("Search results", { selector: '[role="tab"]' });
+    expect(tabs).toHaveLength(1);
+    status(first, "failed", []);
+    expect(screen.queryByText("Search permission unavailable")).toBeNull();
+    click("Retry missing devices");
+    click("Allow once");
+    expect(grant().targets).toEqual([{ device: "m2", share: "books", version: share.version }]);
+    const third = grant().requestId;
+    status(third, "done", []);
+    expect(results().getByText(/Partial results/)).toBeTruthy();
+    expect(results().getByText(/Laptop · Books · failed/)).toBeTruthy();
+    click("Retry missing devices");
+    click("Allow once");
+    status(grant().requestId, "done", [finished("m2")]);
+    expect(results().getByText(/Search complete/)).toBeTruthy();
+    expect(results().getAllByText(/Books · 0 matches/)).toHaveLength(3);
+    expect(results().queryByText("Retry missing devices")).toBeNull();
+  });
+
   it("cancels an upgrade without sending and upgrades without renaming", () => {
     const t = task("t1");
     const { sock } = boot([t], [], "t1");
@@ -102,15 +266,25 @@ describe("temporary conversations", () => {
 
   it("includes an optional workspace folder when provided during upgrade", () => {
     const t = task("chord");
-    const { sock } = boot([t], [], "chord");
+    const { sock, recv } = boot([t], [], "chord");
     fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
     const dialog = within(
       document.querySelector('[aria-label="Upgrade to project"]') as HTMLElement,
     );
-    fireEvent.change(dialog.getByLabelText("Workspace folder (optional)"), {
+    expect(dialog.queryByText(/fresh sessions/i)).toBeNull();
+    const folder = dialog.getByLabelText("Workspace folder (optional)");
+    fireEvent.change(folder, {
       target: { value: "  D:\\projects\\chord  " },
     });
-    fireEvent.click(dialog.getByRole("button", { name: "Upgrade" }));
+    expect(dialog.getByText(/fresh sessions.*folder access/i)).toBeTruthy();
+    const upgrade = dialog.getByRole<HTMLButtonElement>("button", { name: "Upgrade" });
+    recv({ type: "hosts_update", hosts: [hosts[1]] });
+    expect(upgrade.disabled).toBe(true);
+    fireEvent.submit(folder.closest("form")!);
+    expect(sock.frames().some((f) => f.type === "promote_task")).toBe(false);
+    recv({ type: "hosts_update", hosts });
+    expect(upgrade.disabled).toBe(false);
+    fireEvent.click(upgrade);
     expect(sock.frames()).toContainEqual({
       type: "promote_task",
       workspaceId: "chord",
@@ -131,6 +305,46 @@ describe("temporary conversations", () => {
       type: "promote_task",
       workspaceId: "Study",
       name: "Study",
+    });
+  });
+
+  it("requires a new folder review when another agent joins the conversation", () => {
+    const lead = task("Study");
+    const { sock, recv } = boot([lead], [], lead.id);
+    fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Upgrade to project" }));
+    fireEvent.change(dialog.getByLabelText("Workspace folder (optional)"), {
+      target: { value: "/study" },
+    });
+    recv({
+      type: "workspace_updated",
+      workspace: {
+        ...lead,
+        agents: [
+          {
+            id: "a",
+            name: "Alice",
+            model: "gpt-6.2-sol",
+            avatar: "",
+            color: "#999",
+            isDefault: true,
+          },
+        ],
+      },
+    });
+    const submit = dialog.getByRole<HTMLButtonElement>("button", { name: "Upgrade" });
+    expect(submit.disabled).toBe(true);
+    expect(dialog.getByText(/Alice/)).toBeTruthy();
+    fireEvent.submit(submit.closest("form")!);
+    expect(sock.frames().some((f) => f.type === "promote_task")).toBe(false);
+    fireEvent.click(dialog.getByRole("button", { name: "Confirm updated access" }));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    expect(sock.frames()).toContainEqual({
+      type: "promote_task",
+      workspaceId: "Study",
+      name: "Study",
+      path: "/study",
     });
   });
 
@@ -200,6 +414,66 @@ describe("temporary conversations", () => {
 });
 
 describe("task projects", () => {
+  const editor = {
+    id: "a",
+    name: "Builder",
+    avatar: "B",
+    color: "#999",
+    model: "gpt-6.2-sol",
+    isDefault: true,
+    busy: true,
+  };
+
+  it("updates the live folder warning on activity, directory changes and archive", () => {
+    const cwd = "D:/Projects/Study";
+    const other = ws("other", { name: "Docs", cwd: "d:\\projects\\study\\", agents: [editor] });
+    const { recv } = boot(
+      [
+        ws("current", { cwd, agents: [editor] }),
+        ws("remote", { hostId: "m1", cwd, agents: [editor] }),
+        ws("worktree", { cwd: cwd + "-copy", agents: [editor] }),
+        other,
+      ],
+      [],
+      "current",
+    );
+    const warning = () => document.querySelector(".chat-pane .folder-activity bdi")?.textContent;
+    expect(warning()).toBe("Docs");
+    const state = (state: string) =>
+      recv({ type: "agent_state", workspaceId: "other", agentId: "a", state });
+    state("idle");
+    expect(warning()).toBeUndefined();
+    state("waiting");
+    expect(warning()).toBe("Docs");
+    recv({ type: "workspace_updated", workspace: { ...other, cwd: cwd + "/nested" } });
+    expect(warning()).toBeUndefined();
+    recv({ type: "workspace_updated", workspace: other });
+    expect(warning()).toBe("Docs");
+    recv({ type: "workspace_archived", workspaceId: "other", archivedAt: NOW });
+    expect(warning()).toBeUndefined();
+    recv({
+      type: "workspace_updated",
+      workspace: ws("current", {
+        cwd,
+        agents: [editor, { ...editor, id: "b", name: "Reviewer", isDefault: false }],
+      }),
+    });
+    expect(warning()).toBe("Builder, Reviewer");
+  });
+
+  it("shows active folders before upgrading, respecting case on a POSIX device", () => {
+    boot([task("reader"), ws("Docs", { cwd: "/home/kit", agents: [editor] })], [], "reader");
+    fireEvent.click(screen.getByLabelText("Move to project"));
+    const folder = screen.getByLabelText("Workspace folder (optional)");
+    const hint = () => document.querySelector(".dialog .folder-activity")?.textContent;
+    fireEvent.change(folder, { target: { value: "/home/KIT" } });
+    expect(hint()).toBeUndefined();
+    fireEvent.change(folder, { target: { value: "/home/kit/" } });
+    expect(hint()).toContain("Docs");
+    fireEvent.change(folder, { target: { value: "" } });
+    expect(hint()).toBeUndefined();
+  });
+
   it("restores the project and its device when a worker form is opened from a link", () => {
     const original = location.href;
     history.replaceState(null, "", "#/project/tp1/new-worker");
@@ -232,8 +506,8 @@ describe("task projects", () => {
       hostId: "local",
       projectLink: { projectId: "tp1", role: "lead" },
     });
-    const { sock } = boot(
-      [lead],
+    const { sock, recv } = boot(
+      [lead, ws("Current work", { cwd: "D:/projects/chord", agents: [editor] })],
       [taskProject({ id: "tp1", name: "chord", hostId: "local" })],
       lead.id,
     );
@@ -245,14 +519,58 @@ describe("task projects", () => {
     fireEvent.click(explorer.getByRole("button", { name: "Bind folder" }));
 
     const dialog = within(screen.getByRole("dialog", { name: "Bind folder · chord" }));
+    expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Bind folder" }).disabled).toBe(
+      true,
+    );
+    expect(dialog.getByText(/workers.*fresh sessions.*folder access/i)).toBeTruthy();
     fireEvent.change(dialog.getByLabelText("Folder path"), {
       target: { value: "D:\\projects\\chord" },
     });
-    fireEvent.click(dialog.getByRole("button", { name: "Bind folder" }));
+    expect(dialog.getByText("Current work")).toBeTruthy();
+    const bind = dialog.getByRole<HTMLButtonElement>("button", { name: "Bind folder" });
+    recv({ type: "hosts_update", hosts: [hosts[1]] });
+    expect(bind.disabled).toBe(true);
+    fireEvent.submit(bind.closest("form")!);
+    expect(sock.frames().some((f) => f.type === "bind_project_folder")).toBe(false);
+    recv({ type: "hosts_update", hosts });
+    expect(bind.disabled).toBe(false);
+    fireEvent.click(bind);
     expect(sock.frames()).toContainEqual({
       type: "bind_project_folder",
       projectId: "tp1",
       path: "D:\\projects\\chord",
+    });
+  });
+
+  it("explains which conversations will gain folder access or leave the project", () => {
+    const lead = task("Leader", { projectLink: { projectId: "tp1", role: "lead" } });
+    const worker = task("Design", { projectLink: { projectId: "tp1", role: "worker" } });
+    const remote = task("Research", {
+      hostId: "m1",
+      projectLink: { projectId: "tp1", role: "worker" },
+    });
+    const project = taskProject({ leadWorkspaceId: lead.id });
+    const { sock, recv } = boot([lead, worker, remote], [project], lead.id);
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
+    const explorer = within(screen.getByRole("complementary", { name: "Explorer" }));
+    fireEvent.click(explorer.getByRole("button", { name: "Bind folder" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Bind folder · TaskP" }));
+    fireEvent.change(dialog.getByLabelText("Folder path"), { target: { value: "/study" } });
+    const submit = dialog.getByRole<HTMLButtonElement>("button", { name: "Bind folder" });
+    expect(submit.disabled).toBe(true);
+    expect(dialog.getByText(/Design/)).toBeTruthy();
+    expect(dialog.getByText(/Archive.*Research.*Mac/)).toBeTruthy();
+    fireEvent.submit(submit.closest("form")!);
+    expect(sock.frames().some((f) => f.type === "bind_project_folder")).toBe(false);
+    recv({ type: "workspace_archived", workspaceId: remote.id, archivedAt: NOW });
+    expect(dialog.getByText(/Research.*Mac.*leave the project/)).toBeTruthy();
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(dialog.getByRole("button", { name: "Confirm updated access" }));
+    fireEvent.click(submit);
+    expect(sock.frames()).toContainEqual({
+      type: "bind_project_folder",
+      projectId: project.id,
+      path: "/study",
     });
   });
 });

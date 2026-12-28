@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { Store } from "./store";
 import { z } from "zod";
 import { MODEL_OPTIONS, backendForModel, effortLevelsForModel } from "agent-team-wire/presets";
-import { ProjectManager, type ProjectHost } from "../core/project/manager";
+import { ProjectManager, type ProjectHost, type TaskFolderTarget } from "../core/project/manager";
 import { RemoteHost } from "../core/remote";
 import { remoteEndpoint } from "../core/workspace/transfer";
 import { Workspace, type WorkspaceCallbacks, type ProjectLink } from "../core/workspace/workspace";
@@ -269,12 +269,12 @@ export class Projects {
         const wsId = id.parse(m.workspaceId);
         const name = id.parse(m.name);
         const folder = m.path?.trim();
-        if (folder) return this.promoteWithFolder(wsId, name, folder, live);
+        if (folder) return this.bindTaskFolder({ workspaceId: wsId, name }, folder, live);
         this.manager.promoteTask(wsId, name);
         break;
       }
       case "bind_project_folder":
-        return this.bindFolder(id.parse(m.projectId), id.parse(m.path), live);
+        return this.bindTaskFolder({ projectId: id.parse(m.projectId) }, id.parse(m.path), live);
       case "set_workspace_cwd":
         return this.manager
           .setWorkingDir(id.parse(m.workspaceId), id.parse(m.path), false)
@@ -347,33 +347,19 @@ export class Projects {
     }
     return true;
   }
-  private async bindFolder(projectId: string, pathInput: string, live: () => boolean) {
-    const trimmed = pathInput.trim();
-    if (!trimmed) throw Error("Directory path is required");
-    const { hostId } = this.manager.checkBindFolder(projectId);
-    const host = this.target(hostId);
-    const { cwd } = await host.request<{ cwd: string; root: string }>("resolve", {
-      cwd: trimmed,
-      createIfMissing: true,
-    });
-    if (!cwd || !host.connected || !live()) throw Error("Device or browser disconnected");
-    this.manager.bindFolder(projectId, cwd);
-    return true;
-  }
-  private async promoteWithFolder(
-    workspaceId: string,
-    name: string,
-    pathInput: string,
-    live: () => boolean,
-  ) {
-    const { workspace } = this.manager.checkPromoteTask(workspaceId, name);
-    const host = this.target(workspace.hostId);
-    const { cwd } = await host.request<{ cwd: string; root: string }>("resolve", {
-      cwd: pathInput,
-      createIfMissing: true,
-    });
-    if (!cwd || !host.connected || !live()) throw Error("Device or browser disconnected");
-    this.manager.promoteTask(workspaceId, name, cwd);
+  private async bindTaskFolder(target: TaskFolderTarget, pathInput: string, live: () => boolean) {
+    await this.manager.resolveTaskFolder(
+      target,
+      pathInput,
+      async (hostId, path) => {
+        const { cwd } = await this.target(hostId).request<{ cwd: string }>("resolve", {
+          cwd: path,
+          createIfMissing: true,
+        });
+        return cwd;
+      },
+      live,
+    );
     return true;
   }
 }

@@ -513,9 +513,9 @@ export class LocalCenter extends LocalWorkspaces {
           return;
         }
         const reply: Reply = (body) => this.sendJson(ws, body);
+        const authorized = () =>
+          this.uiClients.has(ws) && ws.readyState === WebSocket.OPEN && session.allowed();
         if (typeof msg.type === "string" && pluginClientTypes.has(msg.type)) {
-          const authorized = () =>
-            this.uiClients.has(ws) && ws.readyState === WebSocket.OPEN && session.allowed();
           const canConfirm = () => !session.shared && authorized();
           void this.route(
             reply,
@@ -538,14 +538,12 @@ export class LocalCenter extends LocalWorkspaces {
         ) {
           const w = this.workspaces.get(String(msg.workspaceId));
           const cmd = msg.content;
-          const allowed = () =>
-            this.uiClients.has(ws) && ws.readyState === WebSocket.OPEN && session.allowed();
           void this.route(reply, async () => {
-            if (!allowed()) return;
-            if (!w || !(await this.plugins.slash(w, cmd, undefined, allowed)))
-              await this.handleMessage(reply, msg);
+            if (!authorized()) return;
+            if (!w || !(await this.plugins.slash(w, cmd, undefined, authorized)))
+              await this.handleMessage(reply, msg, authorized);
           });
-        } else void this.handleMessage(reply, msg);
+        } else void this.handleMessage(reply, msg, authorized);
       } catch (e) {
         this.sendJson(ws, { type: "error", message: `Invalid message: ${String(e)}` });
       }
@@ -579,7 +577,7 @@ export class LocalCenter extends LocalWorkspaces {
     if (this.uiClients.size === 1) this.startClientPolling();
   }
 
-  private handleMessage(ws: Reply, msg: Record<string, unknown>) {
+  private handleMessage(ws: Reply, msg: Record<string, unknown>, authorized: () => boolean) {
     switch (msg.type) {
       case "list_dirs":
         void this.route(ws, async () => {
@@ -658,7 +656,7 @@ export class LocalCenter extends LocalWorkspaces {
         return;
 
       default:
-        return this.handleWorkspaceMessage(ws, msg);
+        return this.handleWorkspaceMessage(ws, msg, authorized);
     }
   }
   private setDefaultAccount(ws: Reply, account: string | null): void {

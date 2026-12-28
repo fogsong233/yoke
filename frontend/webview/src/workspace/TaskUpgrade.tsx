@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import type { AgentInfo } from "../state/useServer";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
+import { FolderActivity, type FolderSession } from "./FolderActivity";
 
 export function UpgradeTaskDialog({
   currentName,
+  agents = [],
+  workspaces,
   hostId,
   hostConnected = true,
   onListDirs,
@@ -11,6 +15,8 @@ export function UpgradeTaskDialog({
   onClose,
 }: {
   currentName: string;
+  agents?: readonly Pick<AgentInfo, "id" | "name">[];
+  workspaces: readonly FolderSession[];
   hostId?: string;
   hostConnected?: boolean;
   onListDirs?: (prefix: string, hostId?: string) => void;
@@ -22,6 +28,11 @@ export function UpgradeTaskDialog({
   const [dirPath, setDirPath] = useState("");
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [suggestIdx, setSuggestIdx] = useState(0);
+  const accessKey = [...agents]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((a) => `${a.id}:${a.name}`)
+    .join("\0");
+  const [reviewedKey, setReviewedKey] = useState(accessKey);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
@@ -81,6 +92,8 @@ export function UpgradeTaskDialog({
   );
   const overlay = useOverlayDismiss(onClose);
   const trimmedPath = dirPath.trim();
+  const needsReview = trimmedPath.length > 0 && accessKey !== reviewedKey;
+  const canSubmit = hostConnected && !needsReview;
 
   return (
     <div className="dialog-overlay" {...overlay}>
@@ -92,14 +105,15 @@ export function UpgradeTaskDialog({
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();
+          if (!canSubmit) return;
           onUpgrade(inputRef.current?.value.trim() || currentName, trimmedPath || undefined);
         }}
       >
         <div className="dialog-title">Upgrade to project</div>
-        <p className="dialog-body">
+        <p className="dialog-body" aria-live="polite">
           {trimmedPath
-            ? "This conversation becomes the project leader bound to the folder below. Your chat history stays intact and unlocks Files, Git changes, worktrees, and plugins."
-            : "This conversation becomes the project leader. New workers can use the shared board and notes. Leave folder blank to keep it folderless, or bind one now."}
+            ? "This chat becomes the project leader. Agents start fresh sessions with folder access, Git and plugins. Project tools can expose earlier messages to workers."
+            : "This chat becomes the project leader. Leave the folder blank to keep your current sessions. Workers can use the shared board and notes."}
         </p>
         <label className="dialog-field">
           <span>Project name</span>
@@ -140,11 +154,36 @@ export function UpgradeTaskDialog({
             </div>
           )}
         </label>
+        {trimmedPath && agents.length > 0 && (
+          <p className="dialog-body">
+            Folder access will be granted to: {agents.map((a) => a.name).join(", ")}.
+          </p>
+        )}
+        {needsReview && (
+          <p className="dialog-body" role="status">
+            Conversation members changed while this dialog was open.{" "}
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setReviewedKey(accessKey)}
+            >
+              Confirm updated access
+            </button>
+          </p>
+        )}
+        {hostConnected && hostId && (
+          <FolderActivity workspaces={workspaces} hostId={hostId} cwd={trimmedPath} />
+        )}
+        {!hostConnected && (
+          <p className="dialog-body" role="status">
+            Waiting for this device to reconnect.
+          </p>
+        )}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn-primary">
+          <button type="submit" className="btn-primary" disabled={!canSubmit}>
             Upgrade
           </button>
         </div>

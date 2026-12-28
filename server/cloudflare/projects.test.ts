@@ -878,6 +878,46 @@ void test("project records stay bounded, roll back in full and delete only their
   assert.equal(await reopened.notes(q.id, false).handler({ file: "sub/test.md" }), "kept");
 });
 
+for (const change of ["project", "worker", "agent", "device"]) {
+  void test("discards a pending folder grant after a change of " + change, async (t) => {
+    const { state } = database(t);
+    const device = () => {
+      const host = new RemoteHost("desktop", "Desktop", undefined, () => {});
+      Object.defineProperty(host, "connected", { value: true });
+      host.settings.taskChat = true;
+      return host;
+    };
+    const host = device();
+    const hosts = new Map([[host.id, host]]);
+    t.mock.method(host, "request", () => Promise.resolve({ cwd: "/books" }));
+    const { projects } = new Panel(hosts, new Store(state));
+    const { manager } = projects;
+    const create = { name: "Study", model: "claude-opus-5-5", hostId: host.id };
+    const task = manager.createTask(create);
+    const project = change === "worker" ? manager.promoteTask(task.id, "Study") : undefined;
+    const action = project
+      ? { type: "bind_project_folder", projectId: project.id, path: "/books" }
+      : { type: "promote_task", workspaceId: task.id, name: "Study", path: "/books" };
+    const pending = projects.handle(action, () => true);
+    if (change === "project") manager.promoteTask(task.id, "Another group");
+    if (change === "agent") task.addAgent("Other", create.model, "", "", {});
+    if (change === "device") hosts.set(host.id, device());
+    if (project) manager.createTask({ ...create, projectId: project.id });
+    await assert.rejects(Promise.resolve(pending), /changed|disconnected/i);
+    assert.equal(task.task, true);
+    assert.equal(task.cwd, "");
+    assert.equal(
+      manager.list().some((p) => p.root === "/books"),
+      false,
+    );
+    const restored = new Panel(hosts, new Store(state));
+    assert.equal(
+      restored.projects.manager.list().some((p) => p.root === "/books"),
+      false,
+    );
+  });
+}
+
 void test("binds a folder to a task project and supports folder on promote_task atomically across restart", async (t) => {
   const { state } = database(t);
   const host = new RemoteHost("desktop", "Desktop", undefined, () => {});

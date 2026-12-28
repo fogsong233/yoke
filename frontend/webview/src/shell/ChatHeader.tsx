@@ -5,6 +5,7 @@ import { workCount } from "../panels/SessionTasks";
 import { ShellIcon } from "./icons";
 import { toggleAgentPopover } from "./AgentPopover";
 import { AgentGlyph } from "../workspace/avatar";
+import { FolderActivity } from "../workspace/FolderActivity";
 import { isTemporary } from "./openConversations";
 import type { ShellProps } from "./types";
 
@@ -238,6 +239,14 @@ export function ChatHeader({
           )}
         </div>
       </header>
+      {ws && !ws.task && !offline && ws.archivedAt == null && (
+        <FolderActivity
+          workspaces={tree.workspaces}
+          hostId={ws.hostId}
+          cwd={ws.cwd}
+          currentId={ws.id}
+        />
+      )}
       {ws?.archivedAt != null && (
         <div className="yoke-archived-notice">
           <span>Archived {formatRelative(ws.archivedAt)}. Sending a message restores it.</span>

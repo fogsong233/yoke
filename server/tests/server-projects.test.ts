@@ -834,6 +834,7 @@ describe("server restart with projects", () => {
         "read_entry",
         "query_history",
         "send_file",
+        "set_working_dir",
       ]);
       await until(
         () => frames.some((f) => f.type === "new_message" && f.workspaceId === "ws-w"),

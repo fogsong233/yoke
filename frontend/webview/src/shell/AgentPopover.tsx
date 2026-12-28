@@ -50,6 +50,8 @@ export function AgentPopover(props: ShellProps) {
       <div className="yoke-stream-dialogs">
         <UpgradeTaskDialog
           currentName={ws.name}
+          agents={ws.agents}
+          workspaces={tree.workspaces}
           hostId={ws.hostId}
           hostConnected={
             server.connected && !session.missingDevice && session.device?.connected !== false

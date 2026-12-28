@@ -115,6 +115,8 @@ function insideFolder(root: string, cwd: string) {
   return r !== ".." && !r.startsWith(".." + p.sep) && !p.isAbsolute(r);
 }
 
+export type TaskFolderTarget = { workspaceId: string; name: string } | { projectId: string };
+
 // What the manager needs from the server that owns the workspaces.
 export interface ProjectHost {
   plugins?: ProjectPlugins;
@@ -328,7 +330,65 @@ export class ProjectManager {
     return this.host.createTask(name, hostId, { model, effort }, link);
   }
 
-  checkPromoteTask(id: string, name: string): { workspace: Workspace; title: string } {
+  // Resolving a directory can take a network round trip. Only the conversations
+  // and agents present when the user requested it may receive folder access.
+  async resolveTaskFolder(
+    target: TaskFolderTarget,
+    path: string,
+    resolve: (hostId: string, path: string) => Promise<string | null>,
+    live: () => boolean,
+  ) {
+    const folder = path.trim();
+    if (!folder) throw Error("Directory path is required");
+    const lead =
+      "workspaceId" in target
+        ? this.checkPromoteTask(target.workspaceId, target.name).workspace
+        : this.checkBindFolder(target.projectId).lead;
+    const project = lead.projectLink && this.require(lead.projectLink.projectId);
+    const hostId = project?.hostId ?? lead.hostId;
+    const host = this.host.remote?.(hostId);
+    const library = host?.libraryId;
+    const members = project ? this.members(project.id) : [lead];
+    const unchanged = members.map((w) => {
+      const { hostId, projectLink, archivedAt } = w;
+      const agents = [...w.agents].map(([id, entry]) => {
+        const { session } = entry;
+        return () => w.agents.get(id) === entry && entry.session === session;
+      });
+      return () =>
+        this.host.workspace(w.id) === w &&
+        w.task &&
+        w.hostId === hostId &&
+        w.projectLink === projectLink &&
+        w.archivedAt === archivedAt &&
+        w.agents.size === agents.length &&
+        agents.every((current) => current());
+    });
+    const connected = () =>
+      !this.closed &&
+      live() &&
+      this.host.remote?.(hostId) === host &&
+      (!host || (host.connected && host.libraryId === library));
+    if (!connected()) throw Error("Device or browser disconnected");
+    const root = await resolve(hostId, folder);
+    if (!connected()) throw Error("Device or browser disconnected");
+    if (!root) throw Error(`Not a directory: ${folder}`);
+    if (
+      (project &&
+        (this.store.get(project.id) !== project ||
+          this.taskLead(project) !== lead ||
+          this.members(project.id).length !== members.length)) ||
+      !unchanged.every((current) => current())
+    )
+      throw Error(
+        "Conversation or project members changed. Review the folder access and try again.",
+      );
+    if ("workspaceId" in target) this.promoteTask(lead.id, target.name, root);
+    else this.bindFolder(target.projectId, root);
+    return hostId;
+  }
+
+  private checkPromoteTask(id: string, name: string): { workspace: Workspace; title: string } {
     const w = this.host.workspace(id);
     if (!w?.task || w.isArchived || !w.isQuiet || !w.agents.size)
       throw Error("Select an active, idle conversation");
@@ -422,7 +482,7 @@ export class ProjectManager {
     return project;
   }
 
-  checkBindFolder(projectId: string): { project: Project; hostId: string } {
+  private checkBindFolder(projectId: string) {
     const project = this.require(projectId);
     if (!project.taskProject) throw new Error("This project already has a directory");
     if (project.archivedAt) throw new Error("Restore this project before binding a folder");
@@ -445,11 +505,11 @@ export class ProjectManager {
         `Archive or remove task session(s) on another device first: ${remoteActive.map((w) => `"${w.name}"`).join(", ")}`,
       );
     }
-    return { project, hostId };
+    return { project, hostId, lead };
   }
 
   bindFolder(projectId: string, root: string): Project {
-    const { project, hostId } = this.checkBindFolder(projectId);
+    const { project, hostId, lead } = this.checkBindFolder(projectId);
     const trimmedRoot = root.trim();
     if (!trimmedRoot) throw new Error("Directory path is required");
     const taken = this.store
@@ -458,7 +518,6 @@ export class ProjectManager {
         (p) => p.id !== project.id && p.root === trimmedRoot && (p.hostId ?? "local") === hostId,
       );
     if (taken) throw new Error(`${trimmedRoot} is already the project "${taken.name}"`);
-    const lead = this.taskLead(project)!;
     const members = this.members(project.id);
     const sameHostTasks = members.filter((w) => w.id !== lead.id && w.task && w.hostId === hostId);
     const otherHostArchived = members.filter(

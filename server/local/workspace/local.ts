@@ -57,7 +57,7 @@ import { summarizeMessages } from "../../core/workspace/summary";
 import { localProjects } from "../project/local";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
 import { remoteEndpoint } from "../../core/workspace/transfer";
-import type { ProjectManager, ProjectHost } from "../../core/project/manager";
+import type { ProjectManager, ProjectHost, TaskFolderTarget } from "../../core/project/manager";
 import { mergeLocalCommands } from "../../core/workspace/commands";
 
 function stripEventsInnerEvents(events: StreamEvent[]): StreamEvent[] {
@@ -240,7 +240,11 @@ export abstract class LocalWorkspaces {
     saveSettings(this.baseDir, { ...loadSettings(this.baseDir), ...patch });
   }
 
-  protected handleWorkspaceMessage(ws: Reply, msg: Record<string, unknown>): void | Promise<void> {
+  protected handleWorkspaceMessage(
+    ws: Reply,
+    msg: Record<string, unknown>,
+    live: () => boolean,
+  ): void | Promise<void> {
     switch (msg.type) {
       case "load_messages": {
         const workspace = this.workspaces.get(msg.workspaceId as string);
@@ -298,11 +302,10 @@ export abstract class LocalWorkspaces {
       case "promote_task":
         if (typeof msg.path === "string" && msg.path.trim()) {
           return this.route(ws, () =>
-            this.promoteTaskWithFolder(
-              ws,
-              msg.workspaceId as string,
-              msg.name as string,
+            this.bindTaskFolder(
+              { workspaceId: msg.workspaceId as string, name: msg.name as string },
               msg.path as string,
+              live,
             ),
           );
         }
@@ -312,7 +315,7 @@ export abstract class LocalWorkspaces {
         return;
       case "bind_project_folder":
         return this.route(ws, () =>
-          this.bindProjectFolder(ws, msg.projectId as string, msg.path as string),
+          this.bindTaskFolder({ projectId: msg.projectId as string }, msg.path as string, live),
         );
       case "set_workspace_cwd":
         return this.route(ws, () =>
@@ -1214,42 +1217,18 @@ export abstract class LocalWorkspaces {
       : resolveWorkspacePath(pathInput ?? "", { createIfMissing: true });
   }
 
-  private async bindProjectFolder(ws: Reply, projectId: string, pathInput: string): Promise<void> {
-    const trimmed = (pathInput ?? "").trim();
-    if (!trimmed) {
-      ws({ type: "error", message: "Directory path is required" });
-      return;
-    }
-    const { hostId } = this.projects.checkBindFolder(projectId);
-    const root = await this.resolveProjectRoot(hostId, trimmed);
-    if (!root) {
-      ws({ type: "error", message: `Not a directory: ${pathInput}` });
-      return;
-    }
-    this.projectAction(ws, () => {
-      this.projects.bindFolder(projectId, root);
-      if (this.branchTimer && !this.remote(hostId)) void this.git.scan();
-    });
-  }
-
-  private async promoteTaskWithFolder(
-    ws: Reply,
-    workspaceId: string,
-    name: string,
+  private async bindTaskFolder(
+    target: TaskFolderTarget,
     pathInput: string,
+    live: () => boolean,
   ): Promise<void> {
-    const trimmed = (pathInput ?? "").trim();
-    const { workspace } = this.projects.checkPromoteTask(workspaceId, name);
-    const hostId = workspace.hostId;
-    const root = await this.resolveProjectRoot(hostId, trimmed);
-    if (!root) {
-      ws({ type: "error", message: `Not a directory: ${pathInput}` });
-      return;
-    }
-    this.projectAction(ws, () => {
-      this.projects.promoteTask(workspaceId, name, root);
-      if (this.branchTimer && !this.remote(hostId)) void this.git.scan();
-    });
+    const hostId = await this.projects.resolveTaskFolder(
+      target,
+      pathInput,
+      (host, path) => this.resolveProjectRoot(host, path),
+      live,
+    );
+    if (this.branchTimer && !this.remote(hostId)) void this.git.scan();
   }
 
   private projectAction(ws: Reply, action: () => unknown): void {

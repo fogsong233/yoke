@@ -168,7 +168,7 @@ export class Library extends LocalWorkspaces {
       if (body.type === "error") throw Error(String(body.message));
       response = body;
     };
-    await this.handleWorkspaceMessage(reply, msg);
+    await this.handleWorkspaceMessage(reply, msg, () => !this.closed);
     return response;
   }
 

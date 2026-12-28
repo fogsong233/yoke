@@ -5,6 +5,7 @@ import type { HostInfo, Project, Workspace } from "../state/useServer";
 import { deviceLabel } from "../core/device-label";
 import { CreateWorkspaceDialog, useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
 import { TaskDialog } from "../workspace/TaskDialog";
+import { FolderActivity } from "../workspace/FolderActivity";
 import { ShellIcon } from "./icons";
 
 export type WorkspaceOperation = {
@@ -192,6 +193,7 @@ function RenameProject({
 function BindProjectFolder({
   project,
   hosts,
+  workspaces,
   connected,
   onListDirs,
   dirSuggestions,
@@ -200,6 +202,7 @@ function BindProjectFolder({
 }: {
   project: Project;
   hosts: HostInfo[];
+  workspaces: readonly Workspace[];
   connected: boolean;
   onListDirs: (prefix: string, hostId?: string) => void;
   dirSuggestions: { hostId?: string; prefix: string; dirs: string[] };
@@ -209,10 +212,31 @@ function BindProjectFolder({
   const hostId = project.hostId ?? "local";
   const host = hosts.find((h) => h.id === hostId);
   const hostLabel = host ? deviceLabel(host, hosts) : hostId;
-  const online = connected && (!host || host.connected);
-  const [dirPath, setDirPath] = useState("~/");
+  const online = connected && !!host?.connected;
+  const [dirPath, setDirPath] = useState("");
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [suggestIdx, setSuggestIdx] = useState(0);
+  const members = workspaces.filter((w) => w.projectLink?.projectId === project.id && w.task);
+  const sameHostWorkers = members.filter(
+    (w) => w.hostId === hostId && w.projectLink?.role !== "lead",
+  );
+  const remoteActive = members.filter((w) => w.hostId !== hostId && w.archivedAt == null);
+  const remoteArchived = members.filter((w) => w.hostId !== hostId && w.archivedAt != null);
+  const formatRemote = (w: Workspace) => {
+    const device = hosts.find((h) => h.id === w.hostId);
+    return `${w.name} (${device ? deviceLabel(device, hosts) : w.hostId})`;
+  };
+  const accessKey = [...members]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((w) => {
+      const agents = [...w.agents]
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map((a) => `${a.id}:${a.name}`)
+        .join(",");
+      return `${w.id}:${w.hostId}:${w.archivedAt != null ? "1" : "0"}:${agents}`;
+    })
+    .join("\0");
+  const [reviewedKey, setReviewedKey] = useState(accessKey);
   const focus = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -273,7 +297,8 @@ function BindProjectFolder({
   };
 
   const trimmed = dirPath.trim();
-  const valid = online && trimmed.length > 0;
+  const needsReview = accessKey !== reviewedKey;
+  const valid = online && trimmed.length > 0 && remoteActive.length === 0 && !needsReview;
 
   return (
     <Dialog
@@ -292,9 +317,9 @@ function BindProjectFolder({
         }}
       >
         <p className="dialog-body">
-          Binds a folder on {hostLabel} to “{project.name}”. Your chat history, board, and notes
-          stay intact; the agent starts a fresh session in this directory with Files, Git changes,
-          and plugins enabled.
+          The leader and workers on {hostLabel} start fresh sessions with folder access, Git and
+          plugins. Your chat history, board and notes stay available. Project tools can expose
+          earlier messages to workers.
         </p>
         <label className="dialog-field path-field">
           <span>Folder path</span>
@@ -332,6 +357,36 @@ function BindProjectFolder({
             </div>
           )}
         </label>
+        {sameHostWorkers.length > 0 && (
+          <p className="dialog-body">
+            Workers gaining folder access on {hostLabel}:{" "}
+            {sameHostWorkers.map((w) => w.name).join(", ")}.
+          </p>
+        )}
+        {remoteActive.length > 0 && (
+          <p className="dialog-body" role="alert">
+            Archive or remove conversations on other devices first:{" "}
+            {remoteActive.map(formatRemote).join(", ")}.
+          </p>
+        )}
+        {remoteArchived.length > 0 && (
+          <p className="dialog-body">
+            {remoteArchived.map(formatRemote).join(", ")} will leave the project.
+          </p>
+        )}
+        {needsReview && remoteActive.length === 0 && (
+          <p className="dialog-body" role="status">
+            Project members changed while this dialog was open.{" "}
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setReviewedKey(accessKey)}
+            >
+              Confirm updated access
+            </button>
+          </p>
+        )}
+        {online && <FolderActivity workspaces={workspaces} hostId={hostId} cwd={trimmed} />}
         {!online && (
           <p className="dialog-body" role="status">
             {connected ? "Device offline" : "Disconnected"}
@@ -462,6 +517,7 @@ export function WorkspaceDialogs({
         key={bindProject.id}
         project={bindProject}
         hosts={tree.hosts}
+        workspaces={tree.workspaces}
         connected={connected}
         onListDirs={tree.listDirs}
         dirSuggestions={tree.dirSuggestions}

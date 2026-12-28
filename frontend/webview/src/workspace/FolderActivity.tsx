@@ -4,7 +4,7 @@ import { isAgentActive } from "./agents";
 
 export type FolderSession = Pick<
   Workspace,
-  "id" | "name" | "cwd" | "hostId" | "agents" | "archivedAt"
+  "id" | "name" | "cwd" | "hostId" | "agents" | "archivedAt" | "task"
 >;
 
 function key(cwd: string) {
@@ -31,6 +31,7 @@ export function FolderActivity({
   for (const w of workspaces) {
     if (
       w.hostId !== hostId ||
+      w.task ||
       w.archivedAt != null ||
       !w.agents.some(isAgentActive) ||
       key(w.cwd) !== folder

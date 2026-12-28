@@ -11,6 +11,7 @@ import os from "node:os";
 import fs from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
 import { Channel } from "agent-team-wire/protocol/channel";
+import { LinkLost } from "agent-team-wire/transport/route";
 import { randomUUID } from "node:crypto";
 import { Server } from "../../../scripts/local-center";
 import { ExecutionNode } from "../../../scripts/device-runtime";
@@ -566,6 +567,65 @@ it("allows creation only on a project resolve request sent to the execution node
   expect(fs.statSync(cwd).isDirectory()).toBe(true);
 });
 
+it.each(["project", "worker", "agent", "browser"])(
+  "discards a pending folder grant when the %s changes during remote resolution",
+  async (change) => {
+    const { server, projects, host, node, remote, repo, wait, url } = await rig();
+    vi.spyOn(host, "getInfo").mockReturnValue({ ...host.getInfo(), taskChat: true });
+    node["publish"]();
+    await wait(() => !!remote.settings.taskChat);
+    const create = { name: "Reader", hostId: remote.id, model: "claude-opus-5-5" };
+    const task = projects.createTask(create);
+    const session = task.resolveAgent()!.session;
+    const project = change === "worker" ? projects.promoteTask(task.id, "Group") : undefined;
+    const request = project
+      ? { type: "bind_project_folder", projectId: project.id, path: repo }
+      : { type: "promote_task", workspaceId: task.id, name: "Folder", path: repo };
+    const login = await fetch("http://" + url + "/login", {
+      method: "POST",
+      body: "username=tester&password=test",
+      redirect: "manual",
+    });
+    const ui = new WebSocket("ws://" + url, {
+      headers: { Cookie: login.headers.get("set-cookie")!.split(";")[0] },
+    });
+    const errors: string[] = [];
+    ui.on("message", (frame: Buffer) => {
+      const event = JSON.parse(frame.toString("utf8")) as { type: string; message: string };
+      if (event.type === "error") errors.push(event.message);
+    });
+    onTestFinished(() => ui.terminate());
+    await once(ui, "open");
+    let resolve!: (value: unknown) => void;
+    const pending = new Promise<unknown>((done) => {
+      resolve = done;
+    });
+    const rpc = vi.spyOn(remote, "request").mockReturnValueOnce(pending);
+    const routed = vi.spyOn(server["projects"], "promoteTask");
+    ui.send(JSON.stringify(request));
+    await wait(() => rpc.mock.calls.some(([method]) => method === "resolve"));
+    if (change === "project") projects.promoteTask(task.id, "Another group");
+    if (change === "agent") task.addAgent("New", create.model, "", "", {});
+    const worker = project ? projects.createTask({ ...create, projectId: project.id }) : undefined;
+    if (change === "browser") {
+      ui.close();
+      await once(ui, "close");
+      await wait(() => server["uiClients"].size === 0);
+    }
+    routed.mockClear();
+    resolve({ cwd: repo, root: repo });
+    if (change !== "browser") await wait(() => errors.length > 0 || !task.task);
+    else await new Promise((done) => setImmediate(done));
+    expect(task.task).toBe(true);
+    expect(task.cwd).toBe("");
+    expect(task.resolveAgent()!.session).toBe(session);
+    expect(routed).not.toHaveBeenCalled();
+    if (change !== "browser") expect(errors).toEqual([expect.stringMatching(/changed/i)]);
+    if (worker) expect(worker.task).toBe(true);
+    if (change === "browser") expect(projects.list()).toHaveLength(0);
+  },
+);
+
 it("keeps the portable task but revokes its search grant when the node changes centers", async () => {
   const first = await rig(true, undefined, true);
   const { root, base, repo, server, node, host, remote, wait } = first;
@@ -854,6 +914,37 @@ it("delivers only a confirmed PDF by peer and clears temporary files", async () 
   pdfs.run(requester, { ...params, revision: "0".repeat(64) }, (e) => denied.push(e.state));
   expect(denied).toEqual(["failed", "failed"]);
   expect(() => pdfs.run(requester, { ...params, allowRead: false }, () => {})).toThrow();
+  const sourceRequests = vi.spyOn(source, "request");
+  const targetRequests = vi.spyOn(remote, "request");
+  const ice = remote.ice;
+  const routes: string[] = [];
+  remote.ice = (route) => {
+    routes.push(route);
+    return Promise.reject(new LinkLost());
+  };
+  const failed: string[] = [];
+  try {
+    pdfs.run(requester, params, (e) => failed.push(e.state));
+    await wait(() => failed.includes("failed"));
+    for (const [spy, first] of [
+      [sourceRequests, "open"],
+      [targetRequests, "create"],
+    ] as const) {
+      const ops = spy.mock.calls.flatMap(([method, payload]) => {
+        if (method !== "pdf_job") return [];
+        const job = payload as { op: string; request?: { op: string } };
+        return job.op === "transfer" ? [job.request?.op] : [];
+      });
+      expect.soft(ops).toEqual([first, "cancel"]);
+    }
+  } finally {
+    remote.ice = ice;
+    sourceRequests.mockRestore();
+    targetRequests.mockRestore();
+  }
+  expect(routes).toEqual(["direct", "relay"]);
+  expect(failed).toEqual(["sending", "failed"]);
+  expect(used).toHaveLength(0);
   const updates: string[] = [];
   let images: string[] = [];
   pdfs.run(requester, params, (e) => {
@@ -870,31 +961,40 @@ it("delivers only a confirmed PDF by peer and clears temporary files", async () 
   if (!fake) expect(Buffer.from(images[0], "base64").readUInt32BE(16)).toBe(2);
   pdfs.run(requester, params, (e) => denied.push(e.state));
   expect(denied).toEqual(["failed", "failed", "failed"]);
-  const second = {};
-  pdfs.remember(second, {
-    ...job,
-    runs,
-    targets: [{ device: "peer", ...ref }],
-    expires: Date.now() + 60000,
-    live: () => true,
-  });
-  processPdf.mockImplementationOnce(
-    (_read, _exe, dir, _input, signal) =>
-      new Promise((resolve) => {
-        used.push(dir);
-        signal.addEventListener(
-          "abort",
-          () => resolve({ images: ["iVBORw0KGgo="], partial: false }),
-          { once: true },
-        );
-      }),
-  );
-  const late: string[] = [];
-  pdfs.run(second, params, (e) => late.push(e.state));
-  await vi.waitFor(() => expect(used).toHaveLength(2), { timeout: 3500 });
-  pdfs.close(second);
-  await vi.waitFor(() => expect(fs.existsSync(used[1])).toBe(false), { timeout: 3000 });
-  expect(late).toEqual(["sending", "extracting"]);
+  for (const action of ["cancel", "revoke"]) {
+    const client = {};
+    const index = used.length;
+    pdfs.remember(client, {
+      ...job,
+      runs,
+      targets: [{ device: "peer", ...ref }],
+      expires: Date.now() + 60000,
+      live: () => true,
+    });
+    processPdf.mockImplementationOnce(
+      (_read, _exe, dir, _input, signal) =>
+        new Promise((resolve) => {
+          used.push(dir);
+          signal.addEventListener(
+            "abort",
+            () => resolve({ images: ["iVBORw0KGgo="], partial: false }),
+            { once: true },
+          );
+        }),
+    );
+    const late: string[] = [];
+    pdfs.run(client, params, (e) => late.push(e.state));
+    await vi.waitFor(() => expect(used).toHaveLength(index + 1), { timeout: 3500 });
+    if (action === "cancel") pdfs.close(client);
+    else {
+      source.settings.shares = [];
+      server["searches"].changed(source);
+    }
+    await vi.waitFor(() => expect(fs.existsSync(used[index])).toBe(false), { timeout: 3000 });
+    expect(late).toEqual(
+      action === "cancel" ? ["sending", "extracting"] : ["sending", "extracting", "failed"],
+    );
+  }
   expect(fs.readFileSync(path.join(folder, "one.pdf"), "utf8")).toBe(tinyPdf());
 }, 25000);
 it.each(["pooled", "legacy"])(

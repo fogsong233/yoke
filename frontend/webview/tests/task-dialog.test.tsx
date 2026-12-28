@@ -87,6 +87,14 @@ describe("TaskDialog", () => {
       />,
     );
 
+  it.each([false, true])("explains local tool access before starting (worker=%s)", (worker) => {
+    dialog(choices, worker);
+    expect(screen.queryByText(/terminal access is off/i)).toBeNull();
+    expect(screen.getByText(/run commands and access files on the selected device/i)).toBeTruthy();
+    expect(screen.getByText(/cross-device search requires permission/i)).toBeTruthy();
+    if (worker) expect(screen.getByText(/reporting to the leader starts off/i)).toBeTruthy();
+  });
+
   it("remembers only submitted choices per device across remounts, including duplicate labels", () => {
     const store = setup();
     const create = vi.fn();

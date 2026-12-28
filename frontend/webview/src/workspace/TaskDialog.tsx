@@ -126,7 +126,9 @@ export function TaskDialog({
         <p className="dialog-body">
           {worker
             ? "This worker can read the shared board and notes. Reporting to the leader starts off."
-            : "No folder required. File search needs your permission. Terminal access is off."}
+            : "No folder required."}{" "}
+          Agents may run commands and access files on the selected device. Cross-device search
+          requires permission.
         </p>
         <label className="dialog-field">
           <span>Title</span>

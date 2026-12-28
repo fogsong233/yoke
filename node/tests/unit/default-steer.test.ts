@@ -539,7 +539,7 @@ describe("center protocol parity for delivery", () => {
         this.workspaces.set(w.id, w);
       }
       dispatch(reply: (v: unknown) => void, msg: Record<string, unknown>) {
-        return this.handleWorkspaceMessage(reply, msg);
+        return this.handleWorkspaceMessage(reply, msg, () => true);
       }
     }
 
