@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState, type MouseEventHandler, type ReactNode } from "react";
 import { deviceLabel } from "../core/device-label";
+import { readSetting, writeSetting } from "../core/settings";
 import { fileQuery } from "../panels/file-target";
 import { gitUrl, useResource } from "../panels/fileResources";
 import type { ChangedFile, Changes } from "../panels/ChangesView";
@@ -18,6 +19,39 @@ import "./explorer.css";
 const globalPanels = { Open: "open", Projects: "projectTree", Chats: "chat", Devices: "device" };
 const scopedPanels = { Files: "folder", Changes: "branch" };
 export type ExplorerPanel = keyof typeof globalPanels | keyof typeof scopedPanels;
+
+const groupsKey = "agent-team.explorerGroups";
+
+function readGroupStates(): Record<string, boolean> {
+  try {
+    const raw: unknown = JSON.parse(readSetting(groupsKey) ?? "null");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const states: Record<string, boolean> = {};
+    for (const [id, value] of Object.entries(raw)) {
+      if (typeof value === "boolean") states[id] = value;
+    }
+    return states;
+  } catch {
+    return {};
+  }
+}
+
+function useExplorerGroups() {
+  const [states, setStates] = useState<Record<string, boolean>>(readGroupStates);
+  return {
+    isOpen: (id: string, defaultOpen: boolean) => states[id] ?? defaultOpen,
+    setOpen: (id: string, open: boolean) => {
+      setStates((prev) => {
+        if (prev[id] === open) return prev;
+        const next = { ...prev, [id]: open };
+        writeSetting(groupsKey, JSON.stringify(next));
+        return next;
+      });
+    },
+  };
+}
+
+type ExplorerGroups = ReturnType<typeof useExplorerGroups>;
 
 export function Rail({
   panel,
@@ -125,18 +159,25 @@ function Group({
   title,
   children,
   size,
-  folded = false,
+  open,
+  onToggle,
   icon,
 }: {
   title: string;
   children: ReactNode;
   size?: number;
-  folded?: boolean;
+  open: boolean;
+  onToggle: (open: boolean) => void;
   icon?: string;
 }) {
   return (
-    <details className="explorer-group" open={!folded}>
-      <summary>
+    <details className="explorer-group" open={open}>
+      <summary
+        onClick={(event) => {
+          event.preventDefault();
+          onToggle(!open);
+        }}
+      >
         <ShellIcon name="chevron" size={13} />
         {icon && <ShellIcon name={icon} size={15} />}
         <span className="explorer-label" title={title}>
@@ -250,6 +291,7 @@ function Projects({
   online,
   row,
   openBoard,
+  groups,
 }: {
   workspaces: Workspace[];
   projects: Project[];
@@ -257,6 +299,7 @@ function Projects({
   online: boolean;
   row: Rows;
   openBoard: (id: string) => void;
+  groups: ExplorerGroups;
 }) {
   function byDevice(entries: Workspace[]) {
     const groups = groupBy(entries, (ws) => ws.hostId);
@@ -297,12 +340,15 @@ function Projects({
         const all = workspaces.filter((ws) => ws.projectLink?.projectId === project.id);
         const live = all.filter((ws) => ws.archivedAt == null);
         const archived = all.filter((ws) => ws.archivedAt != null);
+        const groupId = `projects:project:${project.id}`;
+        const archivedGroupId = `projects:archived:${project.id}`;
         return (
           <Group
             title={project.name}
             size={all.length}
             key={project.id}
-            folded={project.archivedAt != null}
+            open={groups.isOpen(groupId, false)}
+            onToggle={(open) => groups.setOpen(groupId, open)}
             icon="folder"
           >
             {byDevice(live)}
@@ -312,7 +358,12 @@ function Projects({
               </button>
             )}
             {!!archived.length && (
-              <Group title="Archived" size={archived.length} folded>
+              <Group
+                title="Archived"
+                size={archived.length}
+                open={groups.isOpen(archivedGroupId, false)}
+                onToggle={(open) => groups.setOpen(archivedGroupId, open)}
+              >
                 {byDevice(archived)}
               </Group>
             )}
@@ -320,7 +371,12 @@ function Projects({
         );
       })}
       {!!loose.length && (
-        <Group title="Workspaces" size={loose.length}>
+        <Group
+          title="Workspaces"
+          size={loose.length}
+          open={groups.isOpen("projects:loose", false)}
+          onToggle={(open) => groups.setOpen("projects:loose", open)}
+        >
           {byDevice(loose)}
         </Group>
       )}
@@ -519,6 +575,7 @@ export function Explorer({
   const workspace =
     activeWs && !activeWs.task && activeWs.view?.mode !== "standalone" ? activeWs : undefined;
   const mode = useChangesView();
+  const groupStates = useExplorerGroups();
   const [revision, refresh] = useState(0);
   const version = `${server.connectionGeneration}:${workspace?.cwd ?? ""}:${workspace?.git?.branch ?? ""}:${workspace?.git?.dirty ?? ""}:${workspace?.lastMessageAt ?? 0}:${revision}`;
   const result = useResource<Changes>(
@@ -610,16 +667,21 @@ export function Explorer({
             : "workspaces",
       );
       return entries.length ? (
-        [...groups].map(([key, members]) => (
-          <Group
-            key={key}
-            title={key === "chats" ? "Chats" : (projects.get(key.slice(8))?.name ?? "Workspaces")}
-            size={members.length}
-            icon={key.startsWith("project:") ? "folder" : undefined}
-          >
-            {conversationRows(members)}
-          </Group>
-        ))
+        [...groups].map(([key, members]) => {
+          const groupId = `open:${key}`;
+          return (
+            <Group
+              key={key}
+              title={key === "chats" ? "Chats" : (projects.get(key.slice(8))?.name ?? "Workspaces")}
+              size={members.length}
+              open={groupStates.isOpen(groupId, true)}
+              onToggle={(open) => groupStates.setOpen(groupId, open)}
+              icon={key.startsWith("project:") ? "folder" : undefined}
+            >
+              {conversationRows(members)}
+            </Group>
+          );
+        })
       ) : (
         <p className="explorer-note">No open workspaces or chats</p>
       );
@@ -633,6 +695,7 @@ export function Explorer({
           online={connected}
           row={row}
           openBoard={onOpenBoard}
+          groups={groupStates}
         />
       );
     if (panel === "Chats") {
@@ -642,8 +705,15 @@ export function Explorer({
       return buckets.size ? (
         (["Today", "Yesterday", "Earlier"] as const).map((day) => {
           const entries = buckets.get(day);
+          const groupId = `chats:${day}`;
           return entries?.length ? (
-            <Group key={day} title={day} size={entries.length}>
+            <Group
+              key={day}
+              title={day}
+              size={entries.length}
+              open={groupStates.isOpen(groupId, true)}
+              onToggle={(open) => groupStates.setOpen(groupId, open)}
+            >
               {conversationRows(entries)}
             </Group>
           ) : null;

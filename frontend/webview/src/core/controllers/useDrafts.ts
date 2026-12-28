@@ -17,6 +17,7 @@ export function useDrafts(workspaces: Workspace[], nav: Navigation) {
           ...route,
           workspace: id ?? undefined,
           add: undefined,
+          panel: undefined,
           file: undefined,
           agents: undefined,
           drawer: undefined,

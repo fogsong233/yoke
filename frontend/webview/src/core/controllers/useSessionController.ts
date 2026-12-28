@@ -101,6 +101,7 @@ export function useSessionController(
           agents: undefined,
           sent: undefined,
           message: undefined,
+          panel: undefined,
           file: undefined,
           maximized: undefined,
         },

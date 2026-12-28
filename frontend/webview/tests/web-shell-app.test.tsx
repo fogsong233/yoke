@@ -131,6 +131,10 @@ it("uses one list for Open rows, the rail badge and project dots, with scoped te
   expect(open.textContent).toBe("1");
   expect(explorer().getByRole("button", { name: "Close 实现会话" })).toBeTruthy();
   fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  const projectGroup = explorer().getByText("Yoke project").closest("details")!;
+  expect(projectGroup.open).toBe(false);
+  fireEvent.click(explorer().getByText("Yoke project"));
+  expect(projectGroup.open).toBe(true);
   expect(explorer().getAllByLabelText("Open")).toHaveLength(1);
   expect(explorer().getAllByText("feature/very-long-workspace-branch").length).toBeGreaterThan(0);
   fireEvent.click(explorer().getByRole("button", { name: /Remote workspace/ }));
@@ -151,6 +155,7 @@ it("uses one list for Open rows, the rail badge and project dots, with scoped te
   fireEvent.click(explorer().getByRole("button", { name: "Close Remote workspace" }));
   expect(open.textContent).toBe("2");
   fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(explorer().getByText("Yoke project").closest("details")!.open).toBe(true);
   expect(explorer().getAllByLabelText("Open")).toHaveLength(1);
 });
 
@@ -172,6 +177,7 @@ it("keeps Open compact, disambiguates names, and separates device actions from w
   expect(within(remote).getByLabelText("6 unread").textContent).toBe("6");
 
   fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  fireEvent.click(explorer().getByText("Yoke project"));
   expect(explorer().getAllByText("feature/very-long-workspace-branch")).toHaveLength(1);
   fireEvent.click(rail().getByRole("button", { name: "Devices" }));
   expect(explorer().queryByText("Review")).toBeNull();
@@ -298,6 +304,7 @@ it("keeps launcher views in the stage and isolates pure views and Lead approvals
   expect(await screen.findByText("Live operations")).toBeTruthy();
   expect(chat().getByRole("textbox", { name: "Message" })).toBeTruthy();
   fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  fireEvent.click(explorer().getByText("Yoke project"));
   fireEvent.click(explorer().getByRole("button", { name: "Only view" }));
   receive(pluginState("view"));
   expect(screen.getByText("Live operations")).toBeTruthy();
@@ -431,4 +438,165 @@ it("lists worktrees, switches active cwd and triggers git refresh from Explorer"
     workspaceId: "lead",
     path: "/worktrees/ui",
   });
+});
+
+it("keeps Explorer panel and collapse state when opening chat file links and switching workspaces", async () => {
+  const message: Message = {
+    id: "file-msg",
+    kind: "agent",
+    agentId: "a",
+    content: "Check [test.ts](test.ts) first.",
+    timestamp: Date.now(),
+    status: "done",
+  };
+  boot([{ ...workspaces[0], messages: [message] }, ...workspaces.slice(1)]);
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  fireEvent.click(explorer().getByText("Yoke project"));
+
+  fireEvent.click(chat().getByRole("button", { name: "test.ts" }));
+  const stage = within(screen.getByRole("region", { name: "Content Stage" }));
+  expect(await stage.findByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
+  expect(explorer().getByRole("heading", { name: "Projects" })).toBeTruthy();
+  expect(rail().getByRole("button", { name: "Projects" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+
+  fireEvent.click(explorer().getByRole("button", { name: /Remote workspace/ }));
+  expect(location.hash).toBe("#/workspace/worker");
+  expect(explorer().getByRole("heading", { name: "Projects" })).toBeTruthy();
+  expect(rail().getByRole("button", { name: "Projects" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+
+  fireEvent.click(explorer().getByRole("button", { name: /实现会话/ }));
+  fireEvent.click(explorer().getByRole("button", { name: "Hide Explorer" }));
+  expect(screen.queryByRole("complementary", { name: "Explorer" })).toBeNull();
+  fireEvent.click(chat().getByRole("button", { name: "test.ts" }));
+  expect(screen.queryByRole("complementary", { name: "Explorer" })).toBeNull();
+
+  fireEvent.keyDown(document.body, { ctrlKey: true, key: "k" });
+  const palette = within(screen.getByRole("dialog", { name: "Quick open" }));
+  fireEvent.click(palette.getByRole("option", { name: /Remote workspace/ }));
+  expect(location.hash).toBe("#/workspace/worker");
+  expect(screen.queryByRole("complementary", { name: "Explorer" })).toBeNull();
+});
+
+it("keeps deep links for directory panels working without hijacking file deep links or later switches", async () => {
+  const first = boot(workspaces, "#/workspace/lead/files");
+  expect(explorer().getByRole("heading", { name: "Files" })).toBeTruthy();
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  fireEvent.click(explorer().getByText("Yoke project"));
+  fireEvent.click(explorer().getByRole("button", { name: /Remote workspace/ }));
+  expect(location.hash).toBe("#/workspace/worker");
+  expect(explorer().getByRole("heading", { name: "Projects" })).toBeTruthy();
+  first.unmount();
+
+  const second = boot(workspaces, "#/workspace/lead/changes");
+  expect(explorer().getByRole("heading", { name: "Changes" })).toBeTruthy();
+  second.unmount();
+
+  boot(workspaces, "#/workspace/lead/files/test.ts");
+  const stage = within(screen.getByRole("region", { name: "Content Stage" }));
+  expect(await stage.findByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
+  expect(explorer().getByRole("heading", { name: "Open" })).toBeTruthy();
+});
+
+it("collapses all Projects groups by default and persists Explorer group toggles across switches and reloads", () => {
+  const secondProject: Project = {
+    id: "p2",
+    name: "Second project",
+    root: "/repo-2",
+    createdAt: 2,
+    leadWorkspaceId: "",
+    objectives: [],
+  };
+  const customWorkspaces: Workspace[] = [
+    ...workspaces,
+    workspace("arch", {
+      name: "Archived worker",
+      archivedAt: Date.now() - 1000,
+      projectLink: { projectId: "p", role: "worker" },
+    }),
+    workspace("loose-ws", { name: "Loose workspace", project: "Other" }),
+  ];
+  const bootWithProjects = () => {
+    history.replaceState(null, "", "#/workspace/lead");
+    const view = render(<App />);
+    const socket = FakeSocket.instances.at(-1)!;
+    act(() => socket.open());
+    act(() =>
+      socket.receive({
+        type: "init",
+        workspaces: customWorkspaces,
+        projects: [project, secondProject],
+        hosts,
+        config: {
+          capabilities: { projectPlugins: true },
+          presets: [],
+          models: [],
+          commands: [],
+        },
+      }),
+    );
+    return view;
+  };
+  const groupDetails = (label: string) =>
+    explorer().getByText(label, { selector: "summary .explorer-label" }).closest("details")!;
+
+  const first = bootWithProjects();
+  expect(groupDetails("Yoke project").open).toBe(true);
+  fireEvent.click(explorer().getByText("Yoke project"));
+  expect(groupDetails("Yoke project").open).toBe(false);
+
+  fireEvent.click(rail().getByRole("button", { name: "Chats" }));
+  expect(groupDetails("Today").open).toBe(true);
+  fireEvent.click(explorer().getByText("Today"));
+  expect(groupDetails("Today").open).toBe(false);
+
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(groupDetails("Yoke project").open).toBe(false);
+  expect(groupDetails("Second project").open).toBe(false);
+  expect(groupDetails("Archived").open).toBe(false);
+  expect(groupDetails("Workspaces").open).toBe(false);
+
+  fireEvent.click(explorer().getByText("Yoke project"));
+  expect(groupDetails("Yoke project").open).toBe(true);
+  expect(groupDetails("Second project").open).toBe(false);
+  expect(groupDetails("Archived").open).toBe(false);
+  expect(groupDetails("Workspaces").open).toBe(false);
+
+  // Survives panel switches and opening another workspace
+  fireEvent.click(rail().getByRole("button", { name: "Devices" }));
+  fireEvent.click(rail().getByRole("button", { name: "Files" }));
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(groupDetails("Yoke project").open).toBe(true);
+  expect(groupDetails("Second project").open).toBe(false);
+  fireEvent.click(explorer().getByRole("button", { name: /Remote workspace/ }));
+  expect(groupDetails("Yoke project").open).toBe(true);
+  expect(groupDetails("Second project").open).toBe(false);
+
+  // Survives full remount / reload via localStorage
+  first.unmount();
+  const second = bootWithProjects();
+  expect(groupDetails("Yoke project").open).toBe(false);
+  fireEvent.click(rail().getByRole("button", { name: "Chats" }));
+  expect(groupDetails("Today").open).toBe(false);
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(groupDetails("Yoke project").open).toBe(true);
+  expect(groupDetails("Second project").open).toBe(false);
+  expect(groupDetails("Archived").open).toBe(false);
+  expect(groupDetails("Workspaces").open).toBe(false);
+
+  // Collapsing persists and never auto-re-expands
+  fireEvent.click(explorer().getByText("Yoke project"));
+  expect(groupDetails("Yoke project").open).toBe(false);
+  fireEvent.click(rail().getByRole("button", { name: "Open" }));
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(groupDetails("Yoke project").open).toBe(false);
+  second.unmount();
+
+  const third = bootWithProjects();
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  expect(groupDetails("Yoke project").open).toBe(false);
+  third.unmount();
 });

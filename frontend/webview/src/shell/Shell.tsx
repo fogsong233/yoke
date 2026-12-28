@@ -58,7 +58,7 @@ export function Shell(props: ShellProps) {
       ? "Devices"
       : nav.route.panel === "changes"
         ? "Changes"
-        : nav.route.panel === "files"
+        : nav.route.panel === "files" && (!nav.route.file || nav.route.file.path === ".")
           ? "Files"
           : "Open",
   );
@@ -198,7 +198,7 @@ export function Shell(props: ShellProps) {
       tabs.open({ kind: "file", owner, ref });
       if (route.maximized) tabs.maximize(true);
       setMobileStage(scope);
-    } else if (route.panel && directory) {
+    } else if (route.panel && (!route.file || route.file.path === ".") && directory) {
       setPanel(route.panel === "files" ? "Files" : "Changes");
       setExpanded(true);
     }
