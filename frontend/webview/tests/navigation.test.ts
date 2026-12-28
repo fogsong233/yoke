@@ -3,6 +3,7 @@ import { Navigation, parseRoute, routeHash, type Route } from "../src/core/navig
 
 const cases: Route[] = [
   {},
+  { settings: "Node" },
   { settings: "Appearance" },
   { create: true },
   { start: "conversation", startHost: "Desk + 手机/1" },

@@ -1,8 +1,14 @@
-import { run, baseDir, port, webDir } from "./runtime";
+import { run, baseDir, resolveServerPort, resolveServerWebDir } from "./runtime";
 import { LocalCenter } from "./center";
 
 run((config, ice) => {
   if (!config.serverEnabled || config.node.enabled)
     throw Error("start:server requires server.enabled=true and node.enabled=false in config.toml");
-  return new LocalCenter(port, baseDir, webDir, undefined, ice);
+  return new LocalCenter(
+    resolveServerPort(config),
+    baseDir,
+    resolveServerWebDir(config, baseDir),
+    undefined,
+    ice,
+  );
 });

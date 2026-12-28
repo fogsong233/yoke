@@ -20,16 +20,20 @@ const outputLimit = 140_000;
 const stderrLimit = 4_096;
 const defaultNoProxy = ["127.0.0.1", "localhost", "::1"];
 
-export function mergeNoProxy(existing?: string): string {
+export type PluginProxyConfig = string | false | { url: string; noProxy?: readonly string[] };
+
+export function mergeNoProxy(existing?: string | readonly string[]): string {
   const entries = new Set(defaultNoProxy);
-  for (const raw of (existing ?? "").split(",")) {
+  const list = typeof existing === "string" ? existing.split(",") : (existing ?? []);
+  for (const raw of list) {
     const item = raw.trim();
     if (item) entries.add(item);
   }
   return [...entries].join(",");
 }
 
-export function resolvePluginProxy(configured?: string): string | undefined {
+export function resolvePluginProxy(configured?: string | false): string | undefined {
+  if (configured === false) return undefined;
   if (configured !== undefined && configured.trim() !== "") {
     return nodeProxy(configured);
   }
@@ -44,6 +48,18 @@ export function resolvePluginProxy(configured?: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+export function resolvePluginProxyConfig(configured?: PluginProxyConfig): {
+  proxy?: string;
+  noProxy?: readonly string[];
+} {
+  if (configured === false) return { proxy: undefined };
+  if (typeof configured === "object" && configured !== null) {
+    const url = configured.url.trim() ? nodeProxy(configured.url) : undefined;
+    return { proxy: url, noProxy: configured.noProxy };
+  }
+  return { proxy: resolvePluginProxy(configured) };
 }
 
 export function proxySecrets(proxy?: string): string[] {
@@ -130,8 +146,14 @@ function scriptCommand(dir: string, script: PluginScript, network = true) {
   ];
 }
 
-function environment(pkg: Package, network = true, proxy?: string) {
-  const resolvedProxy = network ? resolvePluginProxy(proxy) : undefined;
+function environment(
+  pkg: Package,
+  network = true,
+  proxy?: PluginProxyConfig,
+  envAllowlist?: readonly string[],
+) {
+  const resolved = network ? resolvePluginProxyConfig(proxy) : { proxy: undefined };
+  const resolvedProxy = resolved.proxy;
   return {
     ...(process.platform === "win32" && process.env.SystemRoot
       ? { SystemRoot: process.env.SystemRoot }
@@ -140,11 +162,13 @@ function environment(pkg: Package, network = true, proxy?: string) {
       ? {
           HTTP_PROXY: resolvedProxy,
           HTTPS_PROXY: resolvedProxy,
-          NO_PROXY: mergeNoProxy(process.env.NO_PROXY || process.env.no_proxy),
+          NO_PROXY: mergeNoProxy(
+            resolved.noProxy ?? (process.env.NO_PROXY || process.env.no_proxy),
+          ),
           NODE_USE_ENV_PROXY: "1",
         }
       : {}),
-    ...pluginEnv(pkg.manifest.env_refs ?? {}),
+    ...pluginEnv(pkg.manifest.env_refs ?? {}, envAllowlist),
   };
 }
 
@@ -163,14 +187,15 @@ export function serverSpec(
   dir: string,
   script: PluginScript,
   pkg: Package,
-  proxy?: string,
+  proxy?: PluginProxyConfig,
+  envAllowlist?: readonly string[],
 ): McpServerSpec {
   return {
     transport: "stdio",
     command: process.execPath,
     args: scriptCommand(dir, script, true),
     cwd: dir,
-    env: environment(pkg, true, proxy),
+    env: environment(pkg, true, proxy, envAllowlist),
     inheritEnv: false,
   };
 }
@@ -181,16 +206,31 @@ export function runScript(
   pkg: Package,
   input: unknown,
   ignoreOutput = false,
-  limits?: { signal?: AbortSignal; network?: boolean; proxy?: string },
+  limits?: {
+    signal?: AbortSignal;
+    network?: boolean;
+    proxy?: PluginProxyConfig;
+    envAllowlist?: readonly string[];
+  },
 ) {
   return new Promise<unknown>((resolve, reject) => {
     const allowNet = limits?.network !== false;
-    const effectiveProxy = allowNet ? resolvePluginProxy(limits?.proxy) : undefined;
+    const resolvedProxy = allowNet ? resolvePluginProxyConfig(limits?.proxy) : { proxy: undefined };
+    const effectiveProxy = resolvedProxy.proxy;
     const extraSecrets = proxySecrets(effectiveProxy);
     const timeoutMs = script.timeout_ms ?? 6000;
     const child = spawn(process.execPath, scriptCommand(dir, script, allowNet), {
       cwd: dir,
-      env: environment(pkg, allowNet, effectiveProxy),
+      env: environment(
+        pkg,
+        allowNet,
+        allowNet
+          ? effectiveProxy
+            ? { url: effectiveProxy, noProxy: resolvedProxy.noProxy }
+            : false
+          : undefined,
+        limits?.envAllowlist,
+      ),
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
       signal: limits?.signal,
@@ -243,11 +283,11 @@ export function runScript(
       }
       if (ignoreOutput) return resolve(null);
       const text = Buffer.concat(output).toString();
-      if (containsSecrets(text, extraSecrets))
+      if (containsSecrets(text, extraSecrets, limits?.envAllowlist))
         return reject(Error("Plugin output contains an environment secret"));
       try {
         const result: unknown = JSON.parse(text);
-        if (containsSecrets(JSON.stringify(result), extraSecrets))
+        if (containsSecrets(JSON.stringify(result), extraSecrets, limits?.envAllowlist))
           return reject(Error("Plugin output contains an environment secret"));
         resolve(result);
       } catch {
@@ -259,10 +299,16 @@ export function runScript(
   });
 }
 
-function proxiedHttpProbe(target: URL, proxy: string): Promise<boolean> {
+function proxiedHttpProbe(
+  target: URL,
+  proxy: string,
+  configuredNoProxy?: readonly string[],
+): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const isHttps = target.protocol === "https:";
-    const noProxy = mergeNoProxy(process.env.NO_PROXY || process.env.no_proxy);
+    const noProxy = mergeNoProxy(
+      configuredNoProxy ?? (process.env.NO_PROXY || process.env.no_proxy),
+    );
     const agent = isHttps
       ? new https.Agent({ proxyEnv: { HTTPS_PROXY: proxy, NO_PROXY: noProxy } })
       : new http.Agent({ proxyEnv: { HTTP_PROXY: proxy, NO_PROXY: noProxy } });
@@ -295,20 +341,27 @@ function proxiedHttpProbe(target: URL, proxy: string): Promise<boolean> {
   });
 }
 
-export async function testProbe(p: PluginProbe, pkg: Package, dir: () => string, proxy?: string) {
+export async function testProbe(
+  p: PluginProbe,
+  pkg: Package,
+  dir: () => string,
+  proxy?: PluginProxyConfig,
+  envAllowlist?: readonly string[],
+) {
   if (p.type === "command") {
     await runScript(dir(), p.run, pkg, { type: "probe", config: pkg.manifest.config ?? {} }, true, {
       proxy,
+      envAllowlist,
     });
     return true;
   }
   if (p.type === "http") {
     const target = new URL(p.url);
-    const effectiveProxy = isLoopbackHostname(target.hostname)
-      ? undefined
-      : resolvePluginProxy(proxy);
-    if (effectiveProxy) {
-      return proxiedHttpProbe(target, effectiveProxy);
+    const resolved = isLoopbackHostname(target.hostname)
+      ? { proxy: undefined }
+      : resolvePluginProxyConfig(proxy);
+    if (resolved.proxy) {
+      return proxiedHttpProbe(target, resolved.proxy, resolved.noProxy);
     }
     const response = await fetch(p.url, {
       method: "GET",

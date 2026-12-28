@@ -18,6 +18,18 @@ import {
 
 export interface ServerConfig {
   remote_uploads_url?: string;
+  port?: number;
+  host?: string;
+  web_dir?: string;
+  debug?: boolean;
+}
+
+export interface RtcConfig {
+  stun?: string;
+  turn_urls?: string;
+  turn_secret?: string;
+  turn_key_id?: string;
+  turn_key_api_token?: string;
 }
 
 export interface WorkspaceConfig {
@@ -81,11 +93,29 @@ function harnessProxyOptions(input: unknown): ProxyOptions {
   };
 }
 
+const nonEmptyNoNul = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((s) => !s.includes("\0"));
+const envVarName = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
+const rtcConfig = z.strictObject({
+  stun: nonEmptyNoNul.optional(),
+  turn_urls: nonEmptyNoNul.optional(),
+  turn_secret: nonEmptyNoNul.optional(),
+  turn_key_id: nonEmptyNoNul.optional(),
+  turn_key_api_token: nonEmptyNoNul.optional(),
+});
+
 export interface AppConfig extends DeviceConfig {
   node: NodeConfig & { idle_reap_sec: number };
   serverEnabled: boolean;
   nodes: Record<string, { label: string; tokenHash: string }>;
   server: ServerConfig;
+  rtc?: RtcConfig;
   workspace: WorkspaceConfig;
   auth: AuthConfig | null;
   hosts: Record<string, HostConfig>;
@@ -108,6 +138,16 @@ export function parseConfig(raw: string): AppConfig {
   const serverSection = parsed.server as Record<string, unknown> | undefined;
   const server: ServerConfig = {
     remote_uploads_url: (serverSection?.remote_uploads_url as string) || undefined,
+    ...(serverSection?.port !== undefined
+      ? { port: z.int().min(1).max(65535).parse(serverSection.port) }
+      : {}),
+    ...(serverSection?.host !== undefined ? { host: nonEmptyNoNul.parse(serverSection.host) } : {}),
+    ...(serverSection?.web_dir !== undefined
+      ? { web_dir: nonEmptyNoNul.parse(serverSection.web_dir) }
+      : {}),
+    ...(serverSection?.debug !== undefined
+      ? { debug: z.boolean().parse(serverSection.debug) }
+      : {}),
   };
 
   const wsSection = parsed.workspace as Record<string, unknown> | undefined;
@@ -234,11 +274,17 @@ export function parseConfig(raw: string): AppConfig {
   };
   const serverEnabled = flag(serverSection?.enabled);
   const n = parsed.node as Record<string, unknown> | undefined;
-  const node = {
+  const node: AppConfig["node"] = {
     enabled: flag(n?.enabled),
     idle_reap_sec: z.int().min(0).max(2_147_483).default(0).parse(n?.idle_reap_sec),
     portable: n?.portable !== undefined && flag(n.portable),
     proxy: nodeProxy(n?.proxy),
+    ...(n?.codex_home !== undefined ? { codex_home: nonEmptyNoNul.parse(n.codex_home) } : {}),
+    ...(n?.pdfimages !== undefined ? { pdfimages: nonEmptyNoNul.parse(n.pdfimages) } : {}),
+    ...(n?.plugin_env_allowlist !== undefined
+      ? { plugin_env_allowlist: z.array(envVarName).parse(n.plugin_env_allowlist) }
+      : {}),
+    ...(n?.debug !== undefined ? { debug: z.boolean().parse(n.debug) } : {}),
     ...(n?.shares !== undefined ? { shares: configuredShares.parse(n.shares) } : {}),
     id: typeof n?.id === "string" ? n.id : "local",
     url: typeof n?.url === "string" ? n.url : "",
@@ -288,6 +334,7 @@ export function parseConfig(raw: string): AppConfig {
     node,
     nodes,
     server,
+    ...(parsed.rtc !== undefined ? { rtc: rtcConfig.parse(parsed.rtc) } : {}),
     workspace,
     auth,
     hosts,

@@ -14,6 +14,7 @@ internal enum class SettingsPage(private val display: () -> String) {
     CENTER_GENERAL({ UiText.center_and_workspaces }),
     LOCAL_NODE({ UiText.local_node_and_codex }),
     DEVICES({ UiText.device_management }),
+    P2P({ UiText.p2p_status }),
     PERMISSIONS({ UiText.screen_sharing_and_permissions }),
     DOWNLOADS({ UiText.downloads }),
     ADVANCED({ UiText.diagnostics_and_advanced_settings });

@@ -30,6 +30,7 @@ import { spawn } from "child_process";
 import { WebSocketServer, WebSocket } from "ws";
 import { Workspace } from "../core/workspace/workspace";
 import { loadConfig } from "./config/config";
+import { resolveServerHost } from "./runtime";
 import { completeDirs } from "./repo/dirs";
 import { type SearchHit } from "../core/workspace/history";
 import { Auth } from "./auth";
@@ -253,7 +254,7 @@ export class LocalCenter extends LocalWorkspaces {
     for (const id of Object.keys(this.config.nodes)) this.attachLibrary(this.remote(id)!);
     this.startMaintenance();
 
-    const host = process.env.AGENT_TEAM_HOST || "0.0.0.0";
+    const host = resolveServerHost(this.config);
     this.listening = new Promise((resolve) =>
       this.httpServer.listen(port, host, () => {
         const bound = (this.httpServer.address() as AddressInfo).port;

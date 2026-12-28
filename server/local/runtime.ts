@@ -1,10 +1,52 @@
 import type { IceOptions } from "agent-team-wire/transport/ice";
 import * as path from "path";
-import { loadConfig } from "./config/config";
+import { loadConfig, type AppConfig } from "./config/config";
 
-export const port = parseInt(process.env.AGENT_TEAM_PORT ?? "9800", 10);
+export let port = parseInt(process.env.AGENT_TEAM_PORT ?? "9800", 10);
 export const baseDir = process.env.AGENT_TEAM_BASE_DIR ?? process.cwd();
-export const webDir = process.env.AGENT_TEAM_WEB_DIR ?? path.join(__dirname, "webview");
+export let webDir = process.env.AGENT_TEAM_WEB_DIR ?? path.join(__dirname, "webview");
+
+export function resolveServerPort(
+  config: Pick<AppConfig, "server">,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  if (config.server.port !== undefined) return config.server.port;
+  return parseInt(env.AGENT_TEAM_PORT ?? "9800", 10);
+}
+
+export function resolveServerHost(
+  config: Pick<AppConfig, "server">,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return config.server.host ?? (env.AGENT_TEAM_HOST || "0.0.0.0");
+}
+
+export function resolveServerWebDir(
+  config: Pick<AppConfig, "server">,
+  configBaseDir = baseDir,
+  env: NodeJS.ProcessEnv = process.env,
+  fallback = path.join(__dirname, "webview"),
+): string {
+  if (config.server.web_dir !== undefined) {
+    return path.isAbsolute(config.server.web_dir)
+      ? config.server.web_dir
+      : path.resolve(configBaseDir, config.server.web_dir);
+  }
+  return env.AGENT_TEAM_WEB_DIR ?? fallback;
+}
+
+export function resolveIceOptions(
+  config: Pick<AppConfig, "rtc">,
+  env: NodeJS.ProcessEnv = process.env,
+): IceOptions {
+  return {
+    AGENT_TEAM_STUN: config.rtc?.stun ?? env.AGENT_TEAM_STUN,
+    TURN_KEY_ID: config.rtc?.turn_key_id ?? env.TURN_KEY_ID,
+    TURN_KEY_API_TOKEN: config.rtc?.turn_key_api_token ?? env.TURN_KEY_API_TOKEN,
+    TURN_URLS: config.rtc?.turn_urls ?? env.TURN_URLS,
+    TURN_SECRET: config.rtc?.turn_secret ?? env.TURN_SECRET,
+  };
+}
 
 type Runtime = { close(): void };
 export function run(
@@ -13,18 +55,21 @@ export function run(
     ice: IceOptions,
   ) => Runtime | undefined | Promise<Runtime | undefined>,
 ) {
-  const { AGENT_TEAM_STUN, TURN_KEY_ID, TURN_KEY_API_TOKEN, TURN_URLS, TURN_SECRET } = process.env;
+  const iceEnv = {
+    AGENT_TEAM_STUN: process.env.AGENT_TEAM_STUN,
+    TURN_KEY_ID: process.env.TURN_KEY_ID,
+    TURN_KEY_API_TOKEN: process.env.TURN_KEY_API_TOKEN,
+    TURN_URLS: process.env.TURN_URLS,
+    TURN_SECRET: process.env.TURN_SECRET,
+  };
   delete process.env.TURN_KEY_API_TOKEN;
   delete process.env.TURN_SECRET;
   const config = loadConfig(baseDir);
+  port = resolveServerPort(config);
+  webDir = resolveServerWebDir(config, baseDir);
   let runtime: Runtime | undefined;
   async function boot() {
-    runtime = await start(
-      config,
-      config.serverEnabled
-        ? { AGENT_TEAM_STUN, TURN_KEY_ID, TURN_KEY_API_TOKEN, TURN_URLS, TURN_SECRET }
-        : {},
-    );
+    runtime = await start(config, config.serverEnabled ? resolveIceOptions(config, iceEnv) : {});
   }
   void boot();
   function shutdown() {

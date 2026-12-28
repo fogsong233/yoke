@@ -60,6 +60,7 @@ export class TriggerEngine {
   constructor(
     private readonly dir: string,
     private readonly publish: (event: PluginEvent) => Promise<boolean>,
+    private readonly envAllowlist?: () => readonly string[] | undefined,
   ) {
     this.file = join(dir, "triggers.json");
   }
@@ -258,12 +259,14 @@ export class TriggerEngine {
         source,
         config: pkg.manifest.config ?? {},
       };
+      const allowlist = this.envAllowlist?.();
       let gate: z.infer<typeof gateResult>;
       try {
         gate = gateResult.parse(
           await runScript(materialize(this.dir, snapshot), spec.gate, pkg, input, false, {
             network: false,
             signal: job.signal,
+            envAllowlist: allowlist,
           }),
         );
       } catch {
@@ -279,7 +282,7 @@ export class TriggerEngine {
       };
       this.save();
       if (manual || !gate.trigger) return;
-      const result = await runReadonly(pkg, spec.worker, { ...input, gate }, job.signal);
+      const result = await runReadonly(pkg, spec.worker, { ...input, gate }, job.signal, allowlist);
       if (!live()) return;
       const queue = this.load().deliveries;
       if (queue.length >= maxQueue) throw Error("Trigger delivery queue is full");

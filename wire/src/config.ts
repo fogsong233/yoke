@@ -54,6 +54,10 @@ export interface NodeConfig {
   enabled: boolean;
   portable?: boolean;
   proxy?: string;
+  codex_home?: string;
+  pdfimages?: string;
+  plugin_env_allowlist?: string[];
+  debug?: boolean;
   id: string;
   url: string;
   token: string;

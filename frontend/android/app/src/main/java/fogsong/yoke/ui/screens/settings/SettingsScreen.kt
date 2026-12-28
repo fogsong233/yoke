@@ -110,6 +110,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -266,6 +267,7 @@ internal fun SettingsRootScreen(
                 onSaveModel = onSaveModel,
             )
             SettingsPage.DEVICES -> DevicesSettingsPage(centerClient, onCopyText, onBack)
+            SettingsPage.P2P -> P2PSettingsPage(centerClient, onBack)
             SettingsPage.PERMISSIONS -> PermissionsSettingsPage(
                 state = nodeState,
                 developerHint = developerHint,
@@ -378,19 +380,36 @@ private fun RootSettingsPage(
                     onClick = { onNavigate(SettingsPage.LOCAL_NODE) },
                 )
                 SettingsDivider()
+                val onlineHosts = centerState.hosts.count { it.connected }
                 SettingsNavRow(
                     icon = Icons.Rounded.Hub,
                     title = UiText.center_and_workspaces,
-                    summary = centerState.centerOrigin ?: UiText.default_model_archiving_and_sign_in_sessions,
+                    summary = if (onlineHosts > 0) {
+                        UiText.configurable_nodes_online(onlineHosts) +
+                            (centerState.centerOrigin?.let { " · $it" } ?: "")
+                    } else {
+                        centerState.centerOrigin ?: UiText.default_model_archiving_and_sign_in_sessions
+                    },
                     onClick = { onNavigate(SettingsPage.CENTER_GENERAL) },
                 )
                 SettingsDivider()
-                val onlineHosts = centerState.hosts.count { it.connected }
                 SettingsNavRow(
                     icon = Icons.Rounded.Devices,
                     title = UiText.device_management,
                     summary = if (centerState.hosts.isNotEmpty()) UiText.devices_online_register_or_revoke(onlineHosts, centerState.hosts.size) else UiText.manage_device_tokens_and_p2p_status,
                     onClick = { onNavigate(SettingsPage.DEVICES) },
+                )
+                SettingsDivider()
+                val p2pReadyHosts = centerState.hosts.count { it.connected && it.peerPool }
+                SettingsNavRow(
+                    icon = Icons.Rounded.SwapHoriz,
+                    title = UiText.p2p_status,
+                    summary = when {
+                        !centerState.connected -> UiText.offline
+                        onlineHosts > 0 -> UiText.p2p_devices_summary(p2pReadyHosts, onlineHosts)
+                        else -> UiText.p2p_transfer_hint
+                    },
+                    onClick = { onNavigate(SettingsPage.P2P) },
                 )
             }
 
@@ -908,7 +927,14 @@ private fun DevicesSettingsPage(
                     SettingsNavRow(
                         icon = Icons.Rounded.Computer,
                         title = h.label,
-                        summary = h.id + (h.metrics?.let { " · CPU ${it.cpuUsage.toInt()}%" } ?: ""),
+                        summary = buildString {
+                            append(h.id)
+                            h.metrics?.let { append(" · CPU ${it.cpuUsage.toInt()}%") }
+                            if (h.connected) {
+                                append(" · ")
+                                append(if (h.peerPool) UiText.p2p_ready else UiText.p2p_relay_only)
+                            }
+                        },
                         trailingBadge = {
                             StatusPill(
                                 if (h.connected) UiText.online_label else UiText.offline,
@@ -1022,6 +1048,163 @@ private fun DevicesSettingsPage(
                 }) { Text(UiText.confirm_revocation, color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text(UiText.cancel) } },
+        )
+    }
+}
+
+@Composable
+private fun P2PSettingsPage(
+    centerClient: CenterClient,
+    onBack: () -> Unit,
+) {
+    val semantic = LocalSemanticColors.current
+    val centerState by centerClient.state.collectAsState()
+    val workspaces = remember(centerState.workspaces) {
+        centerState.workspaces.filter { !it.isArchived }
+    }
+    var selectedWorkspaceId by remember { mutableStateOf<String?>(null) }
+    var showWorkspacePicker by remember { mutableStateOf(false) }
+
+    val activeWorkspace = remember(workspaces, selectedWorkspaceId) {
+        workspaces.firstOrNull { it.id == selectedWorkspaceId } ?: workspaces.firstOrNull()
+    }
+    val workspaceHost = activeWorkspace?.let { centerState.hostById(it.hostId) }
+    val workspaceOnline = centerState.connected && workspaceHost?.connected == true
+
+    SettingsSubScaffold(UiText.p2p_status, onBack) {
+        SettingsSectionHeader(UiText.p2p_center_connection)
+        SettingsGroupCard {
+            SettingsNavRow(
+                icon = Icons.Rounded.Hub,
+                title = if (centerState.managedCenter) UiText.p2p_managed_center else UiText.p2p_self_hosted_center,
+                summary = (centerState.centerOrigin ?: UiText.not_configured) + " · " + UiText.p2p_webrtc_ready,
+                trailingBadge = {
+                    StatusPill(
+                        if (centerState.connected) UiText.online_label else UiText.offline,
+                        if (centerState.connected) semantic.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        if (centerState.connected) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                enabled = false,
+                onClick = {},
+            )
+        }
+
+        SettingsSectionHeader(UiText.p2p_active_workspace)
+        SettingsGroupCard {
+            if (activeWorkspace == null) {
+                Text(
+                    UiText.p2p_no_workspaces,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            } else {
+                val hostLabel = workspaceHost?.label ?: activeWorkspace.hostId
+                SettingsNavRow(
+                    icon = Icons.Rounded.Layers,
+                    title = activeWorkspace.name,
+                    summary = hostLabel,
+                    enabled = workspaces.size > 1,
+                    onClick = { showWorkspacePicker = true },
+                )
+                SettingsDivider()
+                val wsP2pSummary = buildString {
+                    append(
+                        when {
+                            !workspaceOnline -> UiText.p2p_node_offline
+                            workspaceHost?.peerPool == true -> UiText.p2p_ready
+                            else -> UiText.p2p_relay_only
+                        },
+                    )
+                    if (workspaceOnline && workspaceHost?.peerMedia == true) {
+                        append(" · ")
+                        append(UiText.p2p_media_ready)
+                    }
+                }
+                SettingsNavRow(
+                    icon = Icons.Rounded.SwapHoriz,
+                    title = hostLabel,
+                    summary = wsP2pSummary,
+                    trailingBadge = {
+                        StatusPill(
+                            if (workspaceOnline) UiText.p2p_node_online else UiText.p2p_node_offline,
+                            if (workspaceOnline) semantic.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            if (workspaceOnline) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    enabled = false,
+                    onClick = {},
+                )
+            }
+        }
+        Text(
+            UiText.p2p_transfer_hint,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        )
+
+        SettingsSectionHeader(UiText.p2p_devices_section)
+        SettingsGroupCard {
+            if (centerState.hosts.isEmpty()) {
+                Text(
+                    UiText.no_devices_connected_to_this_center,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            } else {
+                centerState.hosts.forEachIndexed { idx, h ->
+                    if (idx > 0) SettingsDivider()
+                    val statusSummary = buildString {
+                        append(h.id)
+                        if (h.connected) {
+                            append(" · ")
+                            append(if (h.peerPool) UiText.p2p_ready else UiText.p2p_relay_only)
+                            if (h.peerMedia) {
+                                append(" · ")
+                                append(UiText.p2p_media_ready)
+                            }
+                        } else {
+                            append(" · ")
+                            append(UiText.offline)
+                        }
+                    }
+                    SettingsNavRow(
+                        icon = Icons.Rounded.Computer,
+                        title = h.label,
+                        summary = statusSummary,
+                        trailingBadge = {
+                            val badgeReady = h.connected && h.peerPool
+                            StatusPill(
+                                when {
+                                    !h.connected -> UiText.offline
+                                    h.peerPool -> UiText.p2p_ready
+                                    else -> UiText.p2p_relay_only
+                                },
+                                if (badgeReady) semantic.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                if (badgeReady) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        enabled = false,
+                        onClick = {},
+                    )
+                }
+            }
+        }
+    }
+
+    if (showWorkspacePicker && activeWorkspace != null) {
+        SelectionBottomSheet(
+            title = UiText.p2p_active_workspace,
+            options = workspaces.map { ws ->
+                val hostLabel = centerState.hostById(ws.hostId)?.label ?: ws.hostId
+                SheetOption(ws.id, ws.name, hostLabel)
+            },
+            selected = activeWorkspace.id,
+            onSelect = { selectedWorkspaceId = it },
+            onDismiss = { showWorkspacePicker = false },
         )
     }
 }

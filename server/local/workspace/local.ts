@@ -534,7 +534,12 @@ export abstract class LocalWorkspaces {
       }
 
       case "debug_rate_limit": {
-        if (process.env.AGENT_TEAM_DEBUG !== "1") return;
+        if (!(
+          this.config.server.debug ??
+          this.config.node.debug ??
+          process.env.AGENT_TEAM_DEBUG === "1"
+        ))
+          return;
         const workspace = this.workspaces.get(msg.workspaceId as string);
         if (workspace && this.dormantHistories.has(workspace.id) && !this.ensureLoaded(workspace))
           return;

@@ -11,7 +11,12 @@ import {
   type WebAppFetchInit,
 } from "agent-team-wire/protocol/plugin";
 import { containsSecrets } from "./snapshot";
-import { mergeNoProxy, proxySecrets, resolvePluginProxy } from "./runner";
+import {
+  mergeNoProxy,
+  proxySecrets,
+  resolvePluginProxyConfig,
+  type PluginProxyConfig,
+} from "./runner";
 
 type WebAppViewManifest = Extract<
   NonNullable<PluginManifest["views"]>[number],
@@ -63,7 +68,8 @@ export type WebAppFetchInput = {
 };
 
 export type WebAppFetchOptions = {
-  proxy?: string;
+  proxy?: PluginProxyConfig;
+  envAllowlist?: readonly string[];
   signal?: AbortSignal;
   timeoutMs?: number;
   lookup?: (hostname: string) => Promise<LookupAddress[]>;
@@ -173,6 +179,7 @@ function requestOnce(
   body: Buffer | undefined,
   pinned: LookupAddress | undefined,
   proxy: string | undefined,
+  configuredNoProxy: readonly string[] | undefined,
   deadline: number,
   signal?: AbortSignal,
   ca?: string | Buffer,
@@ -188,7 +195,9 @@ function requestOnce(
     if (remaining <= 0) return reject(Error("Web app fetch timed out"));
     if (signal?.aborted) return reject(Error("Web app fetch was aborted"));
 
-    const noProxy = mergeNoProxy(process.env.NO_PROXY || process.env.no_proxy);
+    const noProxy = mergeNoProxy(
+      configuredNoProxy ?? (process.env.NO_PROXY || process.env.no_proxy),
+    );
     const agent = proxy
       ? new https.Agent({
           proxyEnv: { HTTPS_PROXY: proxy, NO_PROXY: noProxy },
@@ -321,7 +330,8 @@ export async function webAppFetch(
     }
   }
 
-  const effectiveProxy = resolvePluginProxy(options.proxy);
+  const resolvedProxy = resolvePluginProxyConfig(options.proxy);
+  const effectiveProxy = resolvedProxy.proxy;
   const extraSecrets = proxySecrets(effectiveProxy);
   const lookupFn =
     options.lookup ?? ((hostname: string) => dnsLookup(hostname, { all: true, verbatim: true }));
@@ -336,6 +346,7 @@ export async function webAppFetch(
       bodyBuffer,
       addresses[0],
       effectiveProxy,
+      resolvedProxy.noProxy,
       deadline,
       options.signal,
       options.ca,
@@ -369,8 +380,8 @@ export async function webAppFetch(
       ? response.body.toString("utf8")
       : response.body.toString("base64");
     if (
-      containsSecrets(encodedBody, extraSecrets) ||
-      containsSecrets(JSON.stringify(response.headers), extraSecrets)
+      containsSecrets(encodedBody, extraSecrets, options.envAllowlist) ||
+      containsSecrets(JSON.stringify(response.headers), extraSecrets, options.envAllowlist)
     ) {
       throw Error("Response contains a protected secret");
     }

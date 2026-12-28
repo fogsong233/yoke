@@ -9,6 +9,7 @@ export function runReadonly(
   spec: ReadonlyProgram,
   input: unknown,
   signal?: AbortSignal,
+  envAllowlist?: readonly string[],
 ) {
   const built = join(__dirname, "plugin-readonly-worker.js");
   const entry = existsSync(built) ? built : join(__dirname, "readonly-worker.ts");
@@ -35,12 +36,14 @@ export function runReadonly(
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
       await worker.terminate().catch(() => {});
-      if (typeof output === "string" && !containsSecrets(output)) resolve(output);
+      if (typeof output === "string" && !containsSecrets(output, undefined, envAllowlist))
+        resolve(output);
       else reject(Error("Read-only worker failed or exceeded its limits"));
     }
   }).then((output) => {
     const result = workerResult.parse(JSON.parse(output));
-    if (containsSecrets(JSON.stringify(result))) throw Error("Worker output contains a secret");
+    if (containsSecrets(JSON.stringify(result), undefined, envAllowlist))
+      throw Error("Worker output contains a secret");
     return result;
   });
 }

@@ -162,13 +162,16 @@ describe("the model list", () => {
       "agy/gemini-4-carbon",
       "agy/gemini-4-neon",
       "agy/gemini-4-hydrogen",
+      "agy/gemini-4-helium",
     ]);
     expect(backendForModel("agy/gemini-4-carbon")).toBe("agy");
+    expect(backendForModel("agy/gemini-4-helium")).toBe("agy");
     expect(backendForModel("agy/gemini-5")).toBe("agy");
     expect(agyModelId("agy/gemini-3.8-flash")).toBe("gemini-3.8-flash");
     expect(defaultEffortForModel("agy/gemini-4-carbon")).toBe("high");
     expect(defaultEffortForModel("agy/gemini-4-hydrogen")).toBe("high");
     expect(defaultEffortForModel("agy/gemini-4-neon")).toBe("high");
+    expect(defaultEffortForModel("agy/gemini-4-helium")).toBe("high");
     // Retired agy models move to LEGACY_MODELS so existing agents keep their levels.
     expect(defaultEffortForModel("agy/gemini-4-argon")).toBe("medium");
     expect(effortLevelsForModel("agy/gemini-4-argon")).toEqual(["low", "medium", "high"]);
@@ -180,10 +183,13 @@ describe("the model list", () => {
       "high",
       "xhigh",
     ]);
+    expect(effortLevelsForModel("agy/gemini-4-helium")).toEqual(["low", "medium", "high", "xhigh"]);
     // One the list lacks: which levels it takes, only agy's own list knows.
     expect(effortLevelsForModel("agy/gemini-5")).toEqual([]);
     expect(supportsFastMode("agy/gemini-4-carbon")).toBe(false);
     expect(supportsAdaptiveThinking("agy/gemini-4-carbon")).toBe(false);
+    expect(supportsFastMode("agy/gemini-4-helium")).toBe(false);
+    expect(supportsAdaptiveThinking("agy/gemini-4-helium")).toBe(false);
   });
 
   it("treats a Claude id in neither list as a newer Claude model", () => {

@@ -18,6 +18,27 @@ type Snapshot = { version: string; groups: Group[] };
 type Change = Omit<Group, "values"> & { values: Values | null };
 
 const id = (g: { section: string; name?: string }) => JSON.stringify([g.section, g.name]);
+const NAMED_SECTIONS = new Set(["accounts", "providers", "shares"]);
+const CLEARABLE_FIELDS = new Set([
+  "token",
+  "ws_endpoint",
+  "remote_uploads_url",
+  "api_key",
+  "proxy",
+  "turn_urls",
+  "turn_secret",
+  "turn_key_api_token",
+]);
+const HARNESS_PROXY_FIELDS = [
+  { key: "default", label: "Default" },
+  { key: "claude", label: "Claude" },
+  { key: "codex", label: "Codex" },
+  { key: "cursor", label: "Cursor" },
+  { key: "agy", label: "Agy" },
+  { key: "qoder", label: "Qoder" },
+] as const;
+const validShareId = (name: string) =>
+  /^[A-Za-z0-9_-]{1,64}$/.test(name) && !Object.hasOwn(Object.prototype, name);
 
 async function request(
   host: string,
@@ -103,6 +124,7 @@ export const SettingsDialog = memo(function SettingsDialog({
   const [saved, setSaved] = useState(false);
   const [revision, setRevision] = useState(0);
   const [names, setNames] = useState<Record<string, string>>({});
+  const [proxyUrlModes, setProxyUrlModes] = useState<Record<string, boolean>>({});
   const title = useRef<HTMLDivElement>(null);
   const dirty = changes.length > 0;
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved settings?"));
@@ -163,6 +185,7 @@ export const SettingsDialog = memo(function SettingsDialog({
       ]);
       setSnapshot(data);
       setChanges([]);
+      setProxyUrlModes({});
       setSaved(true);
     } catch (e) {
       if (host) {
@@ -181,6 +204,7 @@ export const SettingsDialog = memo(function SettingsDialog({
     const original = groups.find((g) => id(g) === id(group));
     const pending = changes.find((g) => id(g) === id(group));
     const values = { ...original?.values, ...pending?.values };
+    const autoCreate = !NAMED_SECTIONS.has(section) && section !== "browser";
     function replace(next: Values | null | undefined) {
       setSaved(false);
       if (!uncertain) setError("");
@@ -194,15 +218,21 @@ export const SettingsDialog = memo(function SettingsDialog({
       for (const [key, v] of Object.entries(next)) {
         if (v === (original?.values[key] ?? null)) delete next[key];
       }
-      replace(original && !Object.keys(next).length ? undefined : next);
+      replace(!Object.keys(next).length && (original || autoCreate) ? undefined : next);
     }
-    function field(key: string, label: string, type = "text", placeholder = "") {
+    function field(
+      key: string,
+      label: string,
+      type = "text",
+      placeholder = "",
+      bounds?: { min?: number; max?: number },
+    ) {
       const masked = type === "password" || original?.values[key] === true;
       const configured = masked && original?.values[key] === true;
       const clearing = configured && pending?.values?.[key] === null;
       const canClear =
-        ["token", "ws_endpoint", "remote_uploads_url", "api_key"].includes(key) &&
-        section !== "providers";
+        section !== "providers" &&
+        (CLEARABLE_FIELDS.has(key) || (section === "harness_proxy" && key !== "no_proxy"));
       const value = values[key];
       return (
         <div className="settings-field">
@@ -211,6 +241,8 @@ export const SettingsDialog = memo(function SettingsDialog({
             <input
               type={masked ? "password" : type}
               autoComplete={masked ? "new-password" : "off"}
+              min={type === "number" ? bounds?.min : undefined}
+              max={type === "number" ? bounds?.max : undefined}
               value={typeof value === "boolean" ? "" : (value ?? "")}
               disabled={clearing}
               placeholder={
@@ -232,6 +264,7 @@ export const SettingsDialog = memo(function SettingsDialog({
           </label>
           {configured && canClear && (
             <button
+              type="button"
               className="btn-secondary"
               onClick={() => update({ [key]: clearing ? true : null })}
             >
@@ -241,13 +274,21 @@ export const SettingsDialog = memo(function SettingsDialog({
         </div>
       );
     }
-    function check(key: string, label: string) {
+    function check(key: string, label: string, defaultValue = true) {
+      const checked = defaultValue ? values[key] !== false : values[key] === true;
       return (
         <label className="dialog-check">
           <input
             type="checkbox"
-            checked={values[key] !== false}
-            onChange={(e) => update({ [key]: e.target.checked })}
+            checked={checked}
+            onChange={(e) => {
+              const next = e.target.checked;
+              if (!Object.hasOwn(original?.values ?? {}, key) && next === defaultValue) {
+                const rest = { ...pending?.values };
+                delete rest[key];
+                replace(!Object.keys(rest).length && (original || autoCreate) ? undefined : rest);
+              } else update({ [key]: next });
+            }}
           />
           {label}
         </label>
@@ -256,6 +297,8 @@ export const SettingsDialog = memo(function SettingsDialog({
     return {
       field,
       check,
+      original,
+      pending,
       values,
       update,
       replace,
@@ -331,6 +374,185 @@ export const SettingsDialog = memo(function SettingsDialog({
   const refreshing = !!(targetHostId && refreshingModels?.[targetHostId]);
   const browser = editor("browser");
   const auth = editor("auth");
+  const server = editor("server");
+  const rtc = editor("rtc");
+  const node = editor("node");
+  const harnessProxy = editor("harness_proxy");
+  const liveBrowser = editor("live_browser");
+
+  function sharesSection() {
+    const list = [
+      ...new Set([...groups, ...changes].filter((g) => g.section === "shares").map((g) => g.name!)),
+    ];
+    const name = (names.shares ?? "").trim();
+    return (
+      <Surface className="settings-group">
+        <div className="settings-group-head">
+          <strong>Shared folders</strong>
+        </div>
+        <p className="dialog-body settings-note">
+          Expose local folders for remote browsing. IDs use 1–64 letters, digits, _ or -.
+        </p>
+        {list.map((n) => {
+          const g = editor("shares", n);
+          return (
+            <div key={n} className="settings-item">
+              <div className="settings-row">
+                <strong>{n}</strong>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => g.replace(g.active && g.exists ? null : undefined)}
+                >
+                  {g.active ? "Remove" : "Undo removal"}
+                </button>
+              </div>
+              {g.active && (
+                <>
+                  {g.field("label", "Label (optional)", "text", "Display name")}
+                  {g.field("path", "Absolute path", "text", "e.g. /data/docs or D:\\Docs")}
+                </>
+              )}
+            </div>
+          );
+        })}
+        <div className="settings-field">
+          <label className="dialog-field">
+            <span>New share ID</span>
+            <input
+              placeholder="e.g. docs"
+              value={names.shares ?? ""}
+              onChange={(e) => setNames({ ...names, shares: e.target.value })}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={!validShareId(name) || list.includes(name)}
+            onClick={() => {
+              editor("shares", name).replace({});
+              setNames({ ...names, shares: "" });
+            }}
+          >
+            Add
+          </button>
+        </div>
+      </Surface>
+    );
+  }
+
+  function harnessProxyRow(key: (typeof HARNESS_PROXY_FIELDS)[number]["key"], label: string) {
+    const origVal = harnessProxy.original?.values[key];
+    const rawVal = harnessProxy.values[key];
+    const configured = origVal === true;
+    const clearing = configured && harnessProxy.pending?.values?.[key] === null;
+    const mode = proxyUrlModes[key]
+      ? "url"
+      : rawVal === false
+        ? "direct"
+        : typeof rawVal === "string" || rawVal === true
+          ? "url"
+          : "inherit";
+    return (
+      <div key={key} className="settings-proxy-row">
+        <div className="settings-proxy-head">
+          <label htmlFor={`harness-proxy-mode-${key}`}>{label}</label>
+          <select
+            id={`harness-proxy-mode-${key}`}
+            aria-label={`${label} proxy mode`}
+            value={mode}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (next === "inherit") {
+                setProxyUrlModes((prev) => {
+                  const copy = { ...prev };
+                  delete copy[key];
+                  return copy;
+                });
+                harnessProxy.update({ [key]: null });
+              } else if (next === "direct") {
+                setProxyUrlModes((prev) => {
+                  const copy = { ...prev };
+                  delete copy[key];
+                  return copy;
+                });
+                harnessProxy.update({ [key]: false });
+              } else if (configured) {
+                setProxyUrlModes((prev) => {
+                  const copy = { ...prev };
+                  delete copy[key];
+                  return copy;
+                });
+                harnessProxy.update({ [key]: true });
+              } else if (typeof origVal === "string" && rawVal !== origVal) {
+                setProxyUrlModes((prev) => ({ ...prev, [key]: true }));
+                harnessProxy.update({ [key]: origVal });
+              } else {
+                setProxyUrlModes((prev) => ({ ...prev, [key]: true }));
+              }
+            }}
+          >
+            <option value="inherit">Inherit</option>
+            <option value="url">Proxy URL</option>
+            <option value="direct">Direct</option>
+          </select>
+        </div>
+        {mode === "url" && (
+          <div className="settings-field">
+            <label className="dialog-field">
+              <input
+                type={configured ? "password" : "url"}
+                autoComplete={configured ? "new-password" : "off"}
+                aria-label={`${label} proxy URL`}
+                value={typeof rawVal === "string" ? rawVal : ""}
+                disabled={clearing}
+                placeholder={
+                  clearing
+                    ? "Will be cleared"
+                    : configured
+                      ? "Configured · leave blank to keep"
+                      : "http://127.0.0.1:7897"
+                }
+                onChange={(e) => {
+                  const text = e.target.value;
+                  if (!text && configured) {
+                    harnessProxy.update({ [key]: true });
+                    return;
+                  }
+                  if (!text) {
+                    harnessProxy.update({ [key]: origVal ?? null });
+                    return;
+                  }
+                  harnessProxy.update({ [key]: text });
+                }}
+              />
+            </label>
+            {configured && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  if (clearing) {
+                    setProxyUrlModes((prev) => {
+                      const copy = { ...prev };
+                      delete copy[key];
+                      return copy;
+                    });
+                    harnessProxy.update({ [key]: true });
+                  } else {
+                    setProxyUrlModes((prev) => ({ ...prev, [key]: true }));
+                    harnessProxy.update({ [key]: null });
+                  }
+                }}
+              >
+                {clearing ? "Undo" : "Clear"}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="dialog-overlay" {...overlay}>
       <div
@@ -355,6 +577,7 @@ export const SettingsDialog = memo(function SettingsDialog({
                 setSaved(false);
                 setError("");
                 setNames({});
+                setProxyUrlModes({});
                 setSnapshot(undefined);
                 setTab("General");
                 setHost(e.target.value);
@@ -452,20 +675,128 @@ export const SettingsDialog = memo(function SettingsDialog({
                 </>
               )}
               {!host && (
-                <Surface className="settings-group">
-                  {editor("workspace").field(
-                    "archive_after_days",
-                    "Archive idle workspaces after (days, 0 disables)",
-                    "number",
-                  )}
-                  {editor("server").field(
-                    "remote_uploads_url",
-                    "Remote uploads URL",
-                    "url",
-                    "Optional",
-                  )}
-                </Surface>
+                <>
+                  <Surface className="settings-group">
+                    {editor("workspace").field(
+                      "archive_after_days",
+                      "Archive idle workspaces after (days, 0 disables)",
+                      "number",
+                      "",
+                      { min: 0 },
+                    )}
+                    {server.field("remote_uploads_url", "Remote uploads URL", "url", "Optional")}
+                    {server.field("host", "Bind host", "text", "0.0.0.0")}
+                    {server.field("port", "Port", "number", "9800", { min: 1, max: 65535 })}
+                    {server.field("web_dir", "Web directory", "text", "Optional")}
+                    {server.check("debug", "Enable debug endpoints", false)}
+                    <p className="dialog-body settings-note">
+                      Host, port, and web directory changes apply on restart.
+                    </p>
+                  </Surface>
+                  <Surface className="settings-group">
+                    <div className="settings-group-head">
+                      <strong>WebRTC / TURN</strong>
+                      {rtc.exists && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => rtc.replace(rtc.active ? null : undefined)}
+                        >
+                          {rtc.active ? "Remove" : "Undo removal"}
+                        </button>
+                      )}
+                    </div>
+                    {(rtc.active || !rtc.exists) && (
+                      <>
+                        <p className="dialog-body settings-note">
+                          Leave blank to fall back to environment variables.
+                        </p>
+                        {rtc.field("stun", "STUN server", "text", "stun:stun.example.com:3478")}
+                        {rtc.field("turn_urls", "TURN URLs", "text", "turns:turn.example.com:5349")}
+                        {rtc.field("turn_key_id", "TURN key ID", "text", "Optional")}
+                        {rtc.field("turn_key_api_token", "TURN key API token", "password")}
+                        {rtc.field("turn_secret", "TURN secret", "password")}
+                      </>
+                    )}
+                  </Surface>
+                </>
               )}
+            </>
+          )}
+          {snapshot && tab === "Node" && (
+            <>
+              <Surface className="settings-group">
+                <div className="settings-group-head">
+                  <strong>Node runtime</strong>
+                </div>
+                {node.check("portable", "Portable workspaces · takes effect on restart", false)}
+                {node.field(
+                  "idle_reap_sec",
+                  "Idle process reclaim (seconds, 0 disables)",
+                  "number",
+                  "0",
+                  { min: 0, max: 2147483 },
+                )}
+                {node.field("proxy", "HTTP(S) proxy", "text", "http://127.0.0.1:7897")}
+                {node.field(
+                  "codex_home",
+                  "Codex home directory",
+                  "text",
+                  "~/.codex (env CODEX_HOME fallback)",
+                )}
+                {node.field(
+                  "pdfimages",
+                  "pdfimages executable path",
+                  "text",
+                  "Auto / env AGENT_TEAM_PDFIMAGES fallback",
+                )}
+                {node.field(
+                  "plugin_env_allowlist",
+                  "Plugin env allowlist (comma-separated)",
+                  "text",
+                  "e.g. MY_API_KEY, OTHER_VAR",
+                )}
+                {node.check("debug", "Enable debug endpoints", false)}
+              </Surface>
+              <Surface className="settings-group">
+                <div className="settings-group-head">
+                  <strong>Harness proxy</strong>
+                  {harnessProxy.exists && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        if (harnessProxy.active) setProxyUrlModes({});
+                        harnessProxy.replace(harnessProxy.active ? null : undefined);
+                      }}
+                    >
+                      {harnessProxy.active ? "Remove" : "Undo removal"}
+                    </button>
+                  )}
+                </div>
+                {(harnessProxy.active || !harnessProxy.exists) && (
+                  <>
+                    <p className="dialog-body settings-note">
+                      Per-harness proxy overrides. Leave on Inherit to use the default or system
+                      proxy.
+                    </p>
+                    {HARNESS_PROXY_FIELDS.map(({ key, label }) => harnessProxyRow(key, label))}
+                    {harnessProxy.field(
+                      "no_proxy",
+                      "Bypass hosts (comma-separated)",
+                      "text",
+                      "localhost, internal.example.com",
+                    )}
+                  </>
+                )}
+              </Surface>
+              <Surface className="settings-group">
+                <div className="settings-group-head">
+                  <strong>Live browser</strong>
+                </div>
+                {liveBrowser.check("enabled", "Enable live browser streaming", false)}
+              </Surface>
+              {sharesSection()}
             </>
           )}
           {snapshot && tab === "Accounts" && (
@@ -559,6 +890,7 @@ export const SettingsDialog = memo(function SettingsDialog({
                 if (discard()) {
                   setSnapshot(undefined);
                   setChanges([]);
+                  setProxyUrlModes({});
                   setUncertain(false);
                   setError("");
                   setSaved(false);

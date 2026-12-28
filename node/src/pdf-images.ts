@@ -4,8 +4,8 @@ import path from "node:path";
 import { IMAGE_BYTES, pdfResult } from "agent-team-wire/protocol/task-pdf";
 import type { PrivateFiles } from "./platform/files";
 
-export function pdfProgram() {
-  const file = process.env.AGENT_TEAM_PDFIMAGES;
+export function pdfProgram(configured?: string) {
+  const file = configured ?? process.env.AGENT_TEAM_PDFIMAGES;
   if (!file || !path.isAbsolute(file) || !/^pdfimages(?:\.exe)?$/i.test(path.basename(file)))
     return;
   try {

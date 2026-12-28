@@ -184,20 +184,21 @@ export function readWidget(pkg: Package, filename: string): PluginUi {
   }
 }
 
-export function referenceNames() {
-  return [
-    ...new Set(
-      (process.env.ARTEAM_PLUGIN_ENV_ALLOWLIST ?? "")
-        .split(/[,\s]+/)
-        .filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)),
-    ),
-  ].sort();
+export function referenceNames(allowlist?: readonly string[]) {
+  const raw =
+    allowlist !== undefined
+      ? allowlist
+      : (process.env.ARTEAM_PLUGIN_ENV_ALLOWLIST ?? "").split(/[,\s]+/);
+  return [...new Set(raw.filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)))].sort();
 }
 
 const prohibitedEnv =
   /^(NODE_|LD_|DYLD_|BUN_|DENO_|PATH$|SYSTEMROOT$|SYSTEMDRIVE$|COMSPEC$|ELECTRON_|UV_|ARTEAM_)/i;
-export function pluginEnv(refs: NonNullable<PluginManifest["env_refs"]>): Record<string, string> {
-  const names = referenceNames();
+export function pluginEnv(
+  refs: NonNullable<PluginManifest["env_refs"]>,
+  allowlist?: readonly string[],
+): Record<string, string> {
+  const names = referenceNames(allowlist);
   return Object.fromEntries(
     Object.entries(refs).flatMap(([alias, name]) => {
       if (prohibitedEnv.test(alias) || !names.includes(name))
@@ -208,16 +209,23 @@ export function pluginEnv(refs: NonNullable<PluginManifest["env_refs"]>): Record
   );
 }
 
-export function containsSecrets(text: string, extraSecrets?: readonly (string | undefined)[]) {
-  const secrets = [...referenceNames().map((name) => process.env[name]), ...(extraSecrets ?? [])];
+export function containsSecrets(
+  text: string,
+  extraSecrets?: readonly (string | undefined)[],
+  allowlist?: readonly string[],
+) {
+  const secrets = [
+    ...referenceNames(allowlist).map((name) => process.env[name]),
+    ...(extraSecrets ?? []),
+  ];
   return secrets.some(
     (secret) =>
       secret && (text.includes(secret) || text.includes(JSON.stringify(secret).slice(1, -1))),
   );
 }
 
-function assertSafeOutput(value: unknown) {
-  if (containsSecrets(JSON.stringify(value)))
+function assertSafeOutput(value: unknown, allowlist?: readonly string[]) {
+  if (containsSecrets(JSON.stringify(value), undefined, allowlist))
     throw Error("Plugin content contains an environment secret");
 }
 
@@ -225,7 +233,12 @@ function uniqueIds(entries: readonly string[]) {
   if (new Set(entries).size !== entries.length) throw Error("Duplicate plugin entry ID");
 }
 
-export function checkWidget(pkg: Package, ui: PluginUi, allowChat: boolean) {
+export function checkWidget(
+  pkg: Package,
+  ui: PluginUi,
+  allowChat: boolean,
+  allowlist?: readonly string[],
+) {
   walkUi(ui.tree, (node) => {
     if (node.type === "chat_embed" && !allowChat)
       throw Error("chat_embed is available in a workspace view");
@@ -233,21 +246,21 @@ export function checkWidget(pkg: Package, ui: PluginUi, allowChat: boolean) {
       throw Error("Unknown widget action: " + node.action);
     }
   });
-  assertSafeOutput(ui);
+  assertSafeOutput(ui, allowlist);
 }
 
-function checkPackage(pkg: Package) {
+function checkPackage(pkg: Package, allowlist?: readonly string[]) {
   const { manifest: m } = pkg;
   for (const entries of [m.commands, m.actions, m.views, m.probes])
     uniqueIds(entries?.map(({ id }) => id) ?? []);
   uniqueIds(m.mcp?.map(({ name }) => name) ?? []);
-  pluginEnv(m.env_refs ?? {});
-  assertSafeOutput(m);
+  pluginEnv(m.env_refs ?? {}, allowlist);
+  assertSafeOutput(m, allowlist);
   for (const [name, bytes] of Object.entries(pkg.files)) {
     if (name.startsWith("widgets/") && !webAssetType(name))
       throw Error("Unsupported widget asset: " + name);
     const body = Buffer.from(bytes, "base64");
-    if (containsSecrets(body.toString())) {
+    if (containsSecrets(body.toString(), undefined, allowlist)) {
       throw Error("Plugin file contains an environment secret: " + name);
     }
     if (name.endsWith(".mjs")) {
@@ -299,10 +312,10 @@ function checkPackage(pkg: Package) {
     if ("widget" in item && item.widget) {
       const file = assetPath(item.widget);
       if (!file.startsWith("widgets/")) throw Error("Views must reference a file under widgets/");
-      checkWidget(pkg, readWidget(pkg, file), true);
+      checkWidget(pkg, readWidget(pkg, file), true, allowlist);
     }
-    if ("ui" in item && item.ui) checkWidget(pkg, item.ui, true);
-    if ("content" in item && item.content?.ui) checkWidget(pkg, item.content.ui, false);
+    if ("ui" in item && item.ui) checkWidget(pkg, item.ui, true, allowlist);
+    if ("content" in item && item.content?.ui) checkWidget(pkg, item.content.ui, false, allowlist);
     if ("type" in item && item.type === "http") {
       const url = new URL(item.url);
       if (url.username || url.password) throw Error("Probe URLs cannot carry credentials");
@@ -310,7 +323,11 @@ function checkPackage(pkg: Package) {
   }
 }
 
-export function loadSnapshot(scope: PluginScope, draft: Draft): Snapshot {
+export function loadSnapshot(
+  scope: PluginScope,
+  draft: Draft,
+  allowlist?: readonly string[],
+): Snapshot {
   const root = fs.realpathSync(scope.root);
   for (const file of Object.keys(draft)) stagePath(root, at + "/" + file);
   const files = collect(ordinaryPath(root, at), draft);
@@ -321,7 +338,7 @@ export function loadSnapshot(scope: PluginScope, draft: Draft): Snapshot {
           files,
         }
       : undefined;
-  if (plugin) checkPackage(plugin);
+  if (plugin) checkPackage(plugin, allowlist);
   return { plugin, hash: digest(plugin) };
 }
 function confirmations(pkg: Package) {
@@ -350,7 +367,11 @@ function displayFiles(snapshot?: Snapshot) {
   );
 }
 
-export function compareSnapshots(before: Snapshot | undefined, after: Snapshot) {
+export function compareSnapshots(
+  before: Snapshot | undefined,
+  after: Snapshot,
+  allowlist?: readonly string[],
+) {
   const reasons = new Set<string>();
   const a = before?.plugin;
   const b = after.plugin;
@@ -417,7 +438,10 @@ export function compareSnapshots(before: Snapshot | undefined, after: Snapshot) 
             .map((line) => "+ " + line)
             .join("\n")
         : "");
-    const visible = diff && diff.length <= Math.min(remaining, 32_000) && !containsSecrets(diff);
+    const visible =
+      diff &&
+      diff.length <= Math.min(remaining, 32_000) &&
+      !containsSecrets(diff, undefined, allowlist);
     if (visible) remaining -= diff.length;
     files.push({ path: key, before: a && hash(a), after: b && hash(b), ...(visible && { diff }) });
   }

@@ -521,7 +521,7 @@ export function parseCodexModelsCache(
 }
 
 export function codexModelsCachePath(codexHome?: string): string {
-  const home = codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
+  const home = codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
   return path.join(home, "models_cache.json");
 }
 
@@ -702,6 +702,7 @@ export function mergeModels(
 export interface ModelDiscoveryOptions {
   staticModels?: readonly ModelOption[];
   codexHome?: string;
+  getCodexHome?: () => string | undefined;
   probeAgy?: () => Promise<ModelOption[] | null>;
   readCodex?: () => { models: ModelOption[]; signature: string } | null;
   statCodex?: () => string | null;
@@ -755,12 +756,21 @@ export class ModelDiscovery {
                 this.activeTransport = t;
               },
             }));
+    const resolveCodexHome = () => opts.getCodexHome?.() ?? opts.codexHome;
     this.readCodexFn =
       opts.readCodex ??
-      (isTest && !opts.codexHome ? () => null : () => readCodexModels(opts.codexHome));
+      (() => {
+        const home = resolveCodexHome();
+        return isTest && !home ? null : readCodexModels(home);
+      });
     this.statCodexFn =
       opts.statCodex ??
-      (isTest && !opts.codexHome ? () => null : () => statCodexModelsCache(opts.codexHome));
+      (() => {
+        const home = resolveCodexHome();
+        if (isTest && !home) return null;
+        const sig = statCodexModelsCache(home);
+        return sig === null ? null : `${codexModelsCachePath(home)}:${sig}`;
+      });
     this.statAgyFn = opts.statAgy ?? (isTest ? () => null : statAgyBinary);
     this.readAgyVersionFn =
       opts.readAgyVersion ?? (isTest ? () => Promise.resolve(null) : readAgyVersion);
@@ -847,7 +857,6 @@ export class ModelDiscovery {
       const codex = this.readCodexFn();
       if (codex?.models.length) {
         this.discovered.codex = codex.models;
-        this.codexSignature = codex.signature;
       } else if (this.codexSignature === null) {
         delete this.discovered.codex;
       }

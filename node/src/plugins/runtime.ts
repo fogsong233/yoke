@@ -50,10 +50,11 @@ import {
 import {
   materialize,
   proxySecrets,
-  resolvePluginProxy,
+  resolvePluginProxyConfig,
   runScript,
   serverSpec,
   testProbe,
+  type PluginProxyConfig,
 } from "./runner";
 import { webAppFetch } from "./fetch";
 import { webAssets } from "./web-app";
@@ -71,14 +72,18 @@ type Stored = {
 type Probe = NonNullable<NonNullable<PluginSummary["plugin"]>["probes"]>[number];
 const empty = () => ({ draft: {} });
 
-function errorMessage(error: unknown, extraSecrets?: readonly (string | undefined)[]) {
+function errorMessage(
+  error: unknown,
+  extraSecrets?: readonly (string | undefined)[],
+  allowlist?: readonly string[],
+) {
   const message =
     error instanceof z.ZodError
       ? error.issues.map((i) => i.path.join(".") + " " + i.message).join("\n")
       : error instanceof Error
         ? error.message
         : "Plugin operation failed";
-  return containsSecrets(message, extraSecrets)
+  return containsSecrets(message, extraSecrets, allowlist)
     ? "Plugin content contains an environment secret"
     : message.slice(0, 3000);
 }
@@ -99,10 +104,11 @@ export class ProjectPlugin {
     readonly scope: PluginScope,
     private readonly dir: string,
     publish: (event: PluginEvent) => Promise<boolean>,
-    private readonly proxy?: () => string | undefined,
+    private readonly proxy?: () => PluginProxyConfig | undefined,
+    private readonly envAllowlist?: () => readonly string[] | undefined,
   ) {
     this.stateFile = path.join(dir, "approved.json");
-    this.triggers = new TriggerEngine(dir, publish);
+    this.triggers = new TriggerEngine(dir, publish, envAllowlist);
     try {
       const parsed = JSON.parse(fs.readFileSync(this.stateFile, "utf8")) as Stored;
       for (const snap of [parsed.active, parsed.previous, parsed.pending?.candidate]) {
@@ -144,12 +150,22 @@ export class ProjectPlugin {
     this.triggers.close();
   }
 
-  private currentProxy() {
+  private currentProxyConfig(): { proxy?: string; noProxy?: readonly string[] } {
     try {
-      return resolvePluginProxy(this.proxy?.());
+      return resolvePluginProxyConfig(this.proxy?.());
     } catch {
-      return undefined;
+      return {};
     }
+  }
+
+  private currentProxy(): PluginProxyConfig | undefined {
+    const resolved = this.currentProxyConfig();
+    if (!resolved.proxy) return false;
+    return resolved.noProxy ? { url: resolved.proxy, noProxy: resolved.noProxy } : resolved.proxy;
+  }
+
+  private currentAllowlist() {
+    return this.envAllowlist?.();
   }
 
   private probe(force: boolean) {
@@ -163,12 +179,17 @@ export class ProjectPlugin {
         (this.health.get(p.id)?.checkedAt ?? 0) + (p.interval_sec ?? 30) * 1000 <= Date.now(),
     );
     const proxy = this.currentProxy();
+    const allowlist = this.currentAllowlist();
     const running = Promise.all(
       work.map(async (p) => {
         const checkedAt = Date.now();
-        const up = await testProbe(p, pkg, () => materialize(this.dir, snapshot), proxy).catch(
-          () => false,
-        );
+        const up = await testProbe(
+          p,
+          pkg,
+          () => materialize(this.dir, snapshot),
+          proxy,
+          allowlist,
+        ).catch(() => false);
         if (!this.closed && this.stored.active === snapshot) {
           const status = up ? "up" : "down";
           const latencyMs = Date.now() - checkedAt;
@@ -261,8 +282,9 @@ export class ProjectPlugin {
       if (!pkg || snapshot?.hash !== request.hash || view?.kind !== "web_app") {
         throw Error("Approved web app is out of date");
       }
-      const proxy = this.currentProxy();
-      const extraSecrets = proxySecrets(proxy);
+      const resolvedProxy = this.currentProxyConfig();
+      const extraSecrets = proxySecrets(resolvedProxy.proxy);
+      const allowlist = this.currentAllowlist();
       this.activeFetches++;
       try {
         return await webAppFetch(
@@ -273,10 +295,15 @@ export class ProjectPlugin {
             headers: request.headers,
             body: request.body,
           },
-          { proxy },
+          {
+            proxy: resolvedProxy.proxy
+              ? { url: resolvedProxy.proxy, noProxy: resolvedProxy.noProxy }
+              : false,
+            envAllowlist: allowlist,
+          },
         );
       } catch (error) {
-        throw Error(errorMessage(error, extraSecrets));
+        throw Error(errorMessage(error, extraSecrets, allowlist));
       } finally {
         this.activeFetches--;
       }
@@ -313,7 +340,13 @@ export class ProjectPlugin {
           }
         }
       } catch (error) {
-        throw Error(errorMessage(error, proxySecrets(this.currentProxy())));
+        throw Error(
+          errorMessage(
+            error,
+            proxySecrets(this.currentProxyConfig().proxy),
+            this.currentAllowlist(),
+          ),
+        );
       }
     });
     this.order = work.catch(() => {});
@@ -330,24 +363,31 @@ export class ProjectPlugin {
     const query =
       queries && Object.hasOwn(queries, inquiry.query) ? queries[inquiry.query] : undefined;
     if (!sender || !query?.from.includes(sender)) throw Error("Role inquiry not allowed");
-    return runReadonly(pkg, query.run, {
-      type: "inquiry",
-      from: sender,
-      role: inquiry.role,
-      query: inquiry.query,
-      input: inquiry.input,
-      config: pkg.manifest.config ?? {},
-    });
+    return runReadonly(
+      pkg,
+      query.run,
+      {
+        type: "inquiry",
+        from: sender,
+        role: inquiry.role,
+        query: inquiry.query,
+        input: inquiry.input,
+        config: pkg.manifest.config ?? {},
+      },
+      undefined,
+      this.currentAllowlist(),
+    );
   }
 
   private validate() {
+    const allowlist = this.currentAllowlist();
     try {
-      const candidate = loadSnapshot(this.scope, this.stored.draft);
-      const diff = compareSnapshots(this.stored.active, candidate);
+      const candidate = loadSnapshot(this.scope, this.stored.draft, allowlist);
+      const diff = compareSnapshots(this.stored.active, candidate, allowlist);
       this.error = undefined;
       return { candidate, diff };
     } catch (error) {
-      this.error = errorMessage(error);
+      this.error = errorMessage(error, undefined, allowlist);
       throw error;
     }
   }
@@ -456,14 +496,18 @@ export class ProjectPlugin {
           },
         };
       case "plugin_inspect":
-        return { runtime: this.runtime(), result: { env_refs: referenceNames() } };
+        return {
+          runtime: this.runtime(),
+          result: { env_refs: referenceNames(this.currentAllowlist()) },
+        };
       case "plugin_stage_write": {
         const { files } = z.strictObject(pluginTools.plugin_stage_write.shape).parse(args);
         const staged = new Map(Object.entries(this.stored.draft));
         const root = fs.realpathSync(this.scope.root);
+        const allowlist = this.currentAllowlist();
         for (const { path: file, content } of files) {
           const relative = stagePath(root, file);
-          if (containsSecrets(content ?? ""))
+          if (containsSecrets(content ?? "", undefined, allowlist))
             throw Error("Plugin file contains an environment secret");
           staged.set(relative, content);
         }
@@ -560,7 +604,7 @@ export class ProjectPlugin {
             config: pkg.manifest.config ?? {},
           },
           false,
-          { proxy: this.currentProxy() },
+          { proxy: this.currentProxy(), envAllowlist: this.currentAllowlist() },
         ),
       );
     }
@@ -613,7 +657,7 @@ export class ProjectPlugin {
             config: pkg.manifest.config ?? {},
           },
           false,
-          { proxy: this.currentProxy() },
+          { proxy: this.currentProxy(), envAllowlist: this.currentAllowlist() },
         ),
       );
     }
@@ -622,7 +666,7 @@ export class ProjectPlugin {
   }
 
   private confirmations(pkg: Package, ui: z.infer<typeof pluginUi>, chat: boolean) {
-    checkWidget(pkg, ui, chat);
+    checkWidget(pkg, ui, chat, this.currentAllowlist());
     const next = structuredClone(ui);
     walkUi(next.tree, (node) => {
       if ("action" in node)
@@ -696,7 +740,7 @@ export class ProjectPlugin {
             config: pkg.manifest.config ?? {},
           },
           false,
-          { proxy: this.currentProxy() },
+          { proxy: this.currentProxy(), envAllowlist: this.currentAllowlist() },
         ),
       );
       writeAtomic(receipt, JSON.stringify({ fingerprint, result }));
@@ -729,7 +773,7 @@ export class ProjectPlugin {
           config: pkg.manifest.config ?? {},
         },
         false,
-        { proxy: this.currentProxy() },
+        { proxy: this.currentProxy(), envAllowlist: this.currentAllowlist() },
       ),
     );
     const secured = result.operations.map((operation) =>
@@ -760,12 +804,13 @@ export class ProjectPlugin {
     if (!snapshot || !pkg?.manifest.mcp?.length) return { servers: {} };
     const dir = materialize(this.dir, snapshot);
     const proxy = this.currentProxy();
+    const allowlist = this.currentAllowlist();
     return {
       hash: snapshot.hash,
       servers: Object.fromEntries(
         pkg.manifest.mcp.map(({ name, run }) => [
           "plugin:" + name,
-          serverSpec(dir, run, pkg, proxy),
+          serverSpec(dir, run, pkg, proxy, allowlist),
         ]),
       ),
     };
@@ -779,7 +824,8 @@ export class Plugins {
     private readonly base: string,
     private readonly publish: (scope: PluginScope, event: PluginEvent) => Promise<boolean> = () =>
       Promise.resolve(false),
-    private readonly proxy?: () => string | undefined,
+    private readonly proxy?: () => PluginProxyConfig | undefined,
+    private readonly envAllowlist?: () => readonly string[] | undefined,
   ) {}
 
   project(scope: PluginScope) {
@@ -791,6 +837,7 @@ export class Plugins {
         path.join(this.base, ".agent-team", "plugin-runtime", key),
         (event) => this.publish(scope, event),
         this.proxy,
+        this.envAllowlist,
       );
       this.projects.set(key, project);
     }

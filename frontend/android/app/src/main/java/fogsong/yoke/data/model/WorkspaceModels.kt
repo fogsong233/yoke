@@ -534,6 +534,8 @@ internal data class HostInfo(
     val taskChat: Boolean = false,
     val codexOnly: Boolean = false,
     val pdfImages: Boolean = false,
+    val peerPool: Boolean = false,
+    val peerMedia: Boolean = false,
     val shares: List<SharedFolder> = emptyList(),
 ) {
     fun availableModels(globalModels: List<ModelOption>): List<ModelOption> {
@@ -559,6 +561,8 @@ internal data class HostInfo(
                 taskChat = obj.optBoolean("taskChat", false),
                 codexOnly = obj.optBoolean("codexOnly", false),
                 pdfImages = obj.optBoolean("pdfImages", false),
+                peerPool = obj.optInt("peerPool", 0) == 1,
+                peerMedia = obj.optBoolean("peerMedia", false),
                 shares = obj.optJSONArray("shares")?.toObjects { share ->
                     share ?: return@toObjects null
                     val key = share.optStringOrNull("id") ?: return@toObjects null

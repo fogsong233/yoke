@@ -16,7 +16,12 @@ export class Server extends LocalCenter {
       webDir,
       ({ baseDir, scope, ice, config, modelsChanged, hasLocalAgents }) => {
         const shares = new DeviceShares(baseDir, localEndpoint);
-        const models = new ModelDiscovery({ onChange: modelsChanged });
+        const models = new ModelDiscovery({
+          getCodexHome: () => config().node.codex_home,
+          onChange: modelsChanged,
+        });
+        const pluginProxy = () => config().harnessProxy?.proxy ?? config().node.proxy;
+        const envAllowlist = () => config().node.plugin_env_allowlist;
         return {
           shares,
           models,
@@ -31,14 +36,20 @@ export class Server extends LocalCenter {
               baseDir,
               () => models.models,
               () => config().harnessProxy,
-              () => config().node.proxy,
+              pluginProxy,
+              envAllowlist,
             ),
           quota: new QuotaMonitor(
             () => config().accounts,
-            undefined,
+            () => config().node.codex_home,
             () => hasLocalAgents("agy"),
             undefined,
             () => hasLocalAgents("qoder"),
+            () => {
+              const common = config().harnessProxy?.proxy;
+              if (common === false) return false;
+              return common?.url ?? config().node.proxy;
+            },
           ),
           browser: new BrowserController(baseDir, nativeFiles, {
             skipGlobalSideEffects: Boolean(process.env.VITEST),

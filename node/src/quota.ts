@@ -239,13 +239,20 @@ export class QuotaMonitor {
   private refreshedAt = 0;
   constructor(
     private accounts: () => Record<string, AccountConfig>,
-    private codexHome = process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"),
+    private codexHome: string | (() => string | undefined) = process.env.CODEX_HOME ??
+      path.join(os.homedir(), ".codex"),
     agyAgents: () => boolean = () => false,
     agyRead: () => Promise<QuotaEntry[] | null> = readAgyQuota,
     qoderAgents: () => boolean = () => false,
+    private proxy?: () => string | false | undefined,
   ) {
     this.agy = new AgentQuota(agyAgents, agyRead, AGY_INTERVAL_MS);
     this.qoder = new AgentQuota(qoderAgents, readQoderQuota, QUOTA_INTERVAL_MS);
+  }
+
+  private resolveCodexHome(): string {
+    const configured = typeof this.codexHome === "function" ? this.codexHome() : this.codexHome;
+    return configured || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
   }
 
   get entries(): QuotaEntry[] {
@@ -290,10 +297,11 @@ export class QuotaMonitor {
     this.refreshedAt = Date.now();
     // A read costs no quota; sessions' updates spare even that.
     const fresh = this.codex && Date.now() - this.codex.fetchedAt < QUOTA_INTERVAL_MS;
-    if (!fresh && fs.existsSync(path.join(this.codexHome, "auth.json"))) {
+    const codexHome = this.resolveCodexHome();
+    if (!fresh && fs.existsSync(path.join(codexHome, "auth.json"))) {
       const before = this.codex;
       // A session's update while the read ran is the newer one.
-      void readCodexRateLimits().then((limits) => {
+      void readCodexRateLimits({ ...process.env, CODEX_HOME: codexHome }).then((limits) => {
         if (limits && this.codex === before) this.noteCodex(limits);
       });
     }
@@ -358,20 +366,32 @@ export class QuotaMonitor {
       });
     };
 
+    const configuredProxy = this.proxy?.();
     const proxy =
-      process.env.https_proxy ||
-      process.env.HTTPS_PROXY ||
-      process.env.http_proxy ||
-      process.env.HTTP_PROXY;
+      configuredProxy === false
+        ? undefined
+        : configuredProxy ||
+          process.env.https_proxy ||
+          process.env.HTTPS_PROXY ||
+          process.env.http_proxy ||
+          process.env.HTTP_PROXY;
 
     if (proxy) {
       try {
         const proxyUrl = new URL(proxy);
+        const headers: Record<string, string> = {};
+        if (proxyUrl.username || proxyUrl.password) {
+          const user = decodeURIComponent(proxyUrl.username);
+          const pass = decodeURIComponent(proxyUrl.password);
+          headers["Proxy-Authorization"] =
+            `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
+        }
         const proxyReq = http.request({
           hostname: proxyUrl.hostname,
-          port: proxyUrl.port,
+          port: proxyUrl.port || (proxyUrl.protocol === "https:" ? 443 : 80),
           method: "CONNECT",
           path: "api.anthropic.com:443",
+          headers,
           timeout: 10000,
         });
         proxyReq.on("connect", (_res, socket) => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SettingsDialog } from "../src/workspace/SettingsDialog";
 import { trimmedHtml } from "../src/dev/debugSnapshot";
 
@@ -111,7 +111,7 @@ it("keeps Android status and only offers supported settings for a Codex-only dev
   );
   await screen.findByRole("option", { name: "One" });
   expect(screen.queryByRole("option", { name: "Two" })).toBeNull();
-  for (const name of ["Providers", "Accounts", "Browser"])
+  for (const name of ["Node", "Providers", "Accounts", "Browser"])
     expect(screen.queryByRole("button", { name })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Check status" }));
   await screen.findByText("已连接 · Sharing");
@@ -190,4 +190,336 @@ it("keeps the loaded sheet out of unrelated conversation renders", async () => {
   readLabel.mockClear();
   rerender(view("Streaming the next chunk"));
   expect(readLabel).not.toHaveBeenCalled();
+});
+
+it("edits node runtime, shares, harness proxy 3-state values, and live browser in the Node tab", async () => {
+  const initial = {
+    version: "v1",
+    groups: [
+      {
+        section: "node",
+        values: {
+          portable: false,
+          idle_reap_sec: 60,
+          proxy: true,
+          codex_home: "/old/codex",
+          pdfimages: null,
+          plugin_env_allowlist: "OLD_VAR",
+          debug: false,
+        },
+      },
+      { section: "shares", name: "books", values: { label: "Books", path: "/data/books" } },
+      {
+        section: "harness_proxy",
+        values: {
+          default: true,
+          claude: "http://127.0.0.1:7899/",
+          agy: false,
+          no_proxy: "internal.local",
+        },
+      },
+      { section: "live_browser", values: { enabled: false } },
+    ],
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(initial))
+    .mockResolvedValueOnce(Response.json(initial));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <SettingsDialog
+      hosts={[{ id: "dev", type: "local", label: "Local", connected: true }]}
+      models={[]}
+      onClose={vi.fn()}
+    />,
+  );
+  await screen.findByLabelText(/Archive idle/);
+  fireEvent.click(screen.getByRole("button", { name: "Node" }));
+
+  // Boolean defaults are false (not true).
+  const portable = screen.getByLabelText<HTMLInputElement>(/Portable workspaces/);
+  const debug = screen.getByLabelText<HTMLInputElement>("Enable debug endpoints");
+  const liveBrowser = screen.getByLabelText<HTMLInputElement>("Enable live browser streaming");
+  expect(portable.checked).toBe(false);
+  expect(debug.checked).toBe(false);
+  expect(liveBrowser.checked).toBe(false);
+
+  fireEvent.click(portable);
+  fireEvent.click(debug);
+  fireEvent.change(screen.getByLabelText(/Idle process reclaim/), { target: { value: "0" } });
+  const nodeProxyInput = screen.getByLabelText<HTMLInputElement>("HTTP(S) proxy");
+  expect(nodeProxyInput.type).toBe("password");
+  expect(nodeProxyInput.placeholder).toContain("Configured");
+  const nodeProxyClear = within(nodeProxyInput.closest(".settings-field")!).getByRole("button", {
+    name: "Clear",
+  });
+  fireEvent.click(nodeProxyClear);
+  expect(nodeProxyInput.disabled).toBe(true);
+  expect(nodeProxyInput.placeholder).toBe("Will be cleared");
+  fireEvent.click(
+    within(nodeProxyInput.closest(".settings-field")!).getByRole("button", { name: "Undo" }),
+  );
+  expect(nodeProxyInput.disabled).toBe(false);
+  fireEvent.click(
+    within(nodeProxyInput.closest(".settings-field")!).getByRole("button", { name: "Clear" }),
+  );
+  fireEvent.change(screen.getByLabelText("Codex home directory"), {
+    target: { value: "/custom/codex" },
+  });
+  fireEvent.change(screen.getByLabelText("pdfimages executable path"), {
+    target: { value: "/usr/bin/pdfimages" },
+  });
+  fireEvent.change(screen.getByLabelText(/Plugin env allowlist/), {
+    target: { value: "ALPHA, BETA" },
+  });
+
+  // Harness proxy: masked clear, URL -> Direct, Direct -> Inherit, Inherit -> Proxy URL, no_proxy.
+  const defaultUrl = screen.getByLabelText<HTMLInputElement>("Default proxy URL");
+  expect(defaultUrl.type).toBe("password");
+  fireEvent.click(
+    within(defaultUrl.closest(".settings-field")!).getByRole("button", { name: "Clear" }),
+  );
+  expect(defaultUrl.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Claude proxy mode"), { target: { value: "direct" } });
+  expect(screen.queryByLabelText("Claude proxy URL")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Agy proxy mode"), { target: { value: "inherit" } });
+  fireEvent.change(screen.getByLabelText("Codex proxy mode"), { target: { value: "url" } });
+  fireEvent.change(screen.getByLabelText("Codex proxy URL"), {
+    target: { value: "http://127.0.0.1:8088" },
+  });
+  fireEvent.change(screen.getByLabelText(/Bypass hosts/), {
+    target: { value: "localhost, corp.local" },
+  });
+
+  // Live browser toggle on.
+  fireEvent.click(liveBrowser);
+
+  // Shares: invalid ID disables Add; valid ID adds share; remove existing share.
+  const newShareInput = screen.getByLabelText("New share ID");
+  const addShareBtn = screen.getByRole("button", { name: "Add" });
+  fireEvent.change(newShareInput, { target: { value: "bad/id" } });
+  expect((addShareBtn as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(newShareInput, { target: { value: "books" } });
+  expect((addShareBtn as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(newShareInput, { target: { value: "docs_1" } });
+  expect((addShareBtn as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(addShareBtn);
+
+  const docsItem = screen.getByText("docs_1").closest(".settings-item") as HTMLElement;
+  fireEvent.change(within(docsItem).getByLabelText("Label (optional)"), {
+    target: { value: "Docs" },
+  });
+  fireEvent.change(within(docsItem).getByLabelText("Absolute path"), {
+    target: { value: "/data/docs" },
+  });
+
+  const booksItem = screen.getByText("books").closest(".settings-item") as HTMLElement;
+  fireEvent.click(within(booksItem).getByRole("button", { name: "Remove" }));
+  expect(within(booksItem).getByRole("button", { name: "Undo removal" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByText("Saved");
+  const body = fetch.mock.calls[1][1]?.body;
+  if (typeof body !== "string") throw new Error("Expected JSON");
+  expect(JSON.parse(body)).toEqual({
+    version: "v1",
+    changes: [
+      {
+        section: "node",
+        values: {
+          portable: true,
+          debug: true,
+          idle_reap_sec: 0,
+          proxy: null,
+          codex_home: "/custom/codex",
+          pdfimages: "/usr/bin/pdfimages",
+          plugin_env_allowlist: "ALPHA, BETA",
+        },
+      },
+      {
+        section: "harness_proxy",
+        values: {
+          default: null,
+          claude: false,
+          agy: null,
+          codex: "http://127.0.0.1:8088",
+          no_proxy: "localhost, corp.local",
+        },
+      },
+      { section: "live_browser", values: { enabled: true } },
+      { section: "shares", name: "docs_1", values: { label: "Docs", path: "/data/docs" } },
+      { section: "shares", name: "books", values: null },
+    ],
+  });
+});
+
+it("drops transient drafts when reverting absent harness_proxy or live_browser sections", async () => {
+  const initial = { version: "v1", groups: [{ section: "node", values: { portable: false } }] };
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(initial));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <SettingsDialog
+      hosts={[{ id: "dev", type: "local", label: "Local", connected: true }]}
+      models={[]}
+      onClose={vi.fn()}
+    />,
+  );
+  await screen.findByLabelText(/Archive idle/);
+  fireEvent.click(screen.getByRole("button", { name: "Node" }));
+
+  const saveBtn = screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" });
+  expect(saveBtn.disabled).toBe(true);
+
+  const liveBrowser = screen.getByLabelText<HTMLInputElement>("Enable live browser streaming");
+  fireEvent.click(liveBrowser);
+  expect(saveBtn.disabled).toBe(false);
+  fireEvent.click(liveBrowser);
+  expect(saveBtn.disabled).toBe(true);
+
+  fireEvent.change(screen.getByLabelText("Codex proxy mode"), { target: { value: "direct" } });
+  expect(saveBtn.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("Codex proxy mode"), { target: { value: "inherit" } });
+  expect(saveBtn.disabled).toBe(true);
+});
+
+it("edits self-hosted center server and rtc settings including masked Clear", async () => {
+  const initial = {
+    version: "v2",
+    groups: [
+      { section: "workspace", values: { archive_after_days: 7 } },
+      {
+        section: "server",
+        values: { port: 9800, host: "0.0.0.0", web_dir: null, debug: false },
+      },
+      {
+        section: "rtc",
+        values: {
+          stun: "stun:old:3478",
+          turn_urls: true,
+          turn_key_id: "key-1",
+          turn_key_api_token: true,
+          turn_secret: true,
+        },
+      },
+    ],
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(initial))
+    .mockResolvedValueOnce(Response.json(initial));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <SettingsDialog
+      hosts={[{ id: "nodeA", type: "remote", label: "Node A", connected: true }]}
+      models={[]}
+      onClose={vi.fn()}
+    />,
+  );
+  await screen.findByLabelText(/Archive idle/);
+  expect(screen.queryByRole("button", { name: "Node" })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("Bind host"), { target: { value: "127.0.0.1" } });
+  fireEvent.change(screen.getByLabelText("Port"), { target: { value: "8443" } });
+  fireEvent.change(screen.getByLabelText("Web directory"), { target: { value: "./dist/web" } });
+  const serverDebug = screen.getByLabelText<HTMLInputElement>("Enable debug endpoints");
+  expect(serverDebug.checked).toBe(false);
+  fireEvent.click(serverDebug);
+
+  fireEvent.change(screen.getByLabelText("STUN server"), {
+    target: { value: "stun:new.example.com:3478" },
+  });
+  const turnUrls = screen.getByLabelText<HTMLInputElement>("TURN URLs");
+  expect(turnUrls.type).toBe("password");
+  fireEvent.click(
+    within(turnUrls.closest(".settings-field")!).getByRole("button", { name: "Clear" }),
+  );
+  const turnApiToken = screen.getByLabelText<HTMLInputElement>("TURN key API token");
+  fireEvent.change(turnApiToken, { target: { value: "new-api-token" } });
+  expect(trimmedHtml()).not.toContain("new-api-token");
+  const turnSecret = screen.getByLabelText<HTMLInputElement>("TURN secret");
+  fireEvent.click(
+    within(turnSecret.closest(".settings-field")!).getByRole("button", { name: "Clear" }),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByText("Saved");
+  const body = fetch.mock.calls[1][1]?.body;
+  if (typeof body !== "string") throw new Error("Expected JSON");
+  expect(JSON.parse(body)).toEqual({
+    version: "v2",
+    changes: [
+      {
+        section: "server",
+        values: { host: "127.0.0.1", port: 8443, web_dir: "./dist/web", debug: true },
+      },
+      {
+        section: "rtc",
+        values: {
+          stun: "stun:new.example.com:3478",
+          turn_urls: null,
+          turn_key_api_token: "new-api-token",
+          turn_secret: null,
+        },
+      },
+    ],
+  });
+});
+
+it("switches between online remote nodes and hides Center option in Cloudflare mode", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation((url) => {
+    const target = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    return Promise.resolve(
+      Response.json({
+        version: target.includes("nodeB") ? "b1" : "a1",
+        groups: [
+          {
+            section: "node",
+            values: { codex_home: target.includes("nodeB") ? "/b/.codex" : "/a/.codex" },
+          },
+        ],
+      }),
+    );
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <SettingsDialog
+      centerSettings={false}
+      hosts={[
+        { id: "offline", type: "remote", label: "Offline", connected: false },
+        { id: "nodeA", type: "remote", label: "Node A", connected: true },
+        { id: "nodeB", type: "remote", label: "Node B", connected: true },
+      ]}
+      models={[]}
+      onClose={vi.fn()}
+    />,
+  );
+  const configSelect = screen.getByLabelText<HTMLSelectElement>("Configuration");
+  expect(configSelect.value).toBe("nodeA");
+  expect(screen.queryByRole("option", { name: "Center" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Login" })).toBeNull();
+  await screen.findByRole("button", { name: "Node" });
+  fireEvent.click(screen.getByRole("button", { name: "Node" }));
+  expect((await screen.findByLabelText<HTMLInputElement>("Codex home directory")).value).toBe(
+    "/a/.codex",
+  );
+  expect(fetch.mock.calls[0][0]).toBe("api/settings?host=nodeA");
+
+  fireEvent.change(configSelect, { target: { value: "nodeB" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Node" }));
+  expect((await screen.findByLabelText<HTMLInputElement>("Codex home directory")).value).toBe(
+    "/b/.codex",
+  );
+  expect(fetch.mock.calls[1][0]).toBe("api/settings?host=nodeB");
+
+  fireEvent.click(screen.getByLabelText("Enable debug endpoints"));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByText("Saved");
+  expect(fetch.mock.calls[2][0]).toBe("api/settings?host=nodeB");
+  expect(fetch.mock.calls[2][1]?.method).toBe("PATCH");
+  const body = fetch.mock.calls[2][1]?.body;
+  if (typeof body !== "string") throw new Error("Expected JSON");
+  expect(JSON.parse(body)).toEqual({
+    version: "b1",
+    changes: [{ section: "node", values: { debug: true } }],
+  });
 });

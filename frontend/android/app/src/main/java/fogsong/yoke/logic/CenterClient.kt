@@ -483,11 +483,17 @@ internal class CenterClient(
             "init" -> {
                 readySocket = socket
                 val cfg = msg.optJSONObject("config") ?: JSONObject()
-                visibilitySupported = cfg.optJSONObject("capabilities")?.optBoolean("browserVisibility") == true
+                val caps = cfg.optJSONObject("capabilities")
+                visibilitySupported = caps?.optBoolean("browserVisibility") == true
                 if (visibilitySupported && !foreground) {
                     socket?.send(JSONObject().put("type", "browser_visibility").put("visible", false).toString())
                 }
-                sendAckSupported = cfg.optJSONObject("capabilities")?.optBoolean("sendAck") == true
+                sendAckSupported = caps?.optBoolean("sendAck") == true
+                val managed = if (msg.has("managedCenter") && !msg.isNull("managedCenter")) {
+                    msg.optBoolean("managedCenter", false)
+                } else {
+                    sendAckSupported
+                }
                 val incomingWs = msg.optJSONArray("workspaces")?.toObjects(WorkspaceInfo::parse).orEmpty()
                 val presets = cfg.optJSONArray("presets")?.toObjects(AgentPreset::parse).orEmpty()
                 val models = cfg.optJSONArray("models")?.toObjects(ModelOption::parse).orEmpty()
@@ -512,7 +518,8 @@ internal class CenterClient(
                     }
                     cur.copy(
                         initialized = true,
-                        projectPlugins = cfg.optJSONObject("capabilities")?.optBoolean("projectPlugins") == true,
+                        managedCenter = managed,
+                        projectPlugins = caps?.optBoolean("projectPlugins") == true,
                         taskSearch = null,
                         initCount = cur.initCount + 1,
                         authRequired = false,

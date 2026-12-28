@@ -1,5 +1,6 @@
 import type { PluginNodeRequest, PluginScope } from "agent-team-wire/protocol/plugin";
 import { Plugins } from "../plugins/runtime";
+import type { PluginProxyConfig } from "../plugins/runner";
 import { containsSecrets } from "../plugins/snapshot";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, lstatSync, chmodSync } from "node:fs";
@@ -59,13 +60,15 @@ export class LocalHost implements Host {
     private readonly base?: string,
     private readonly models?: () => readonly ModelOption[],
     private readonly proxyOptions?: () => ProxyOptions | undefined,
-    private readonly pluginProxy?: () => string | undefined,
+    private readonly pluginProxy?: () => PluginProxyConfig | undefined,
+    private readonly envAllowlist?: () => readonly string[] | undefined,
   ) {
     this.plugins = base
       ? new Plugins(
           base,
           (scope, event) => this.onPluginEvent?.(scope, event) ?? Promise.resolve(false),
           pluginProxy,
+          envAllowlist,
         )
       : undefined;
     this.id = id;
@@ -151,7 +154,13 @@ export class LocalHost implements Host {
                   config.backend === "codex" || config.backend === "agy" ? ["stdio"] : ["http"],
                   {
                     filterReply: (reply) => {
-                      if (containsSecrets(JSON.stringify(reply) ?? ""))
+                      if (
+                        containsSecrets(
+                          JSON.stringify(reply) ?? "",
+                          undefined,
+                          this.envAllowlist?.(),
+                        )
+                      )
                         throw Error("MCP output contains an environment secret");
                       return reply;
                     },

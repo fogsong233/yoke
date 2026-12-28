@@ -73,6 +73,7 @@ export class ExecutionNode {
   private readonly shares: DeviceShares;
   private readonly pdf: PdfJobs;
   private delay = 500;
+  private reconnectTimer?: NodeJS.Timeout;
   constructor(
     private base: string,
     private readonly services: DeviceServices,
@@ -84,12 +85,23 @@ export class ExecutionNode {
     if (this.config.node.portable && !openSource) throw Error("Portable library unavailable");
     this.system = services.system();
     this.shares = new DeviceShares(base, localEndpoint);
-    this.pdf = new PdfJobs(base, this.shares, files, localEndpoint);
+    this.pdf = new PdfJobs(
+      base,
+      this.shares,
+      files,
+      localEndpoint,
+      () => this.config.node.pdfimages,
+    );
     this.agent = nodeAgent(this.config.node);
     this.account = services.loadDefaultAccount(base);
     this.channel = this.newChannel();
+    const pluginProxy = () => this.config.harnessProxy?.proxy ?? this.config.node.proxy;
+    const envAllowlist = () => this.config.node.plugin_env_allowlist;
     this.modelDiscovery = new ModelDiscovery({
       ...modelOptions,
+      getCodexHome:
+        modelOptions?.getCodexHome ??
+        (modelOptions?.codexHome !== undefined ? undefined : () => this.config.node.codex_home),
       onChange: (models) => {
         modelOptions?.onChange?.(models);
         this.publish();
@@ -105,7 +117,8 @@ export class ExecutionNode {
         base,
         () => this.modelDiscovery.models,
         () => this.config.harnessProxy,
-        () => this.config.node.proxy,
+        pluginProxy,
+        envAllowlist,
       );
     this.host.onPluginEvent = (scope, event) =>
       this.channel.call<boolean>("plugin_event", { scope, event }, 10_000);
@@ -117,10 +130,15 @@ export class ExecutionNode {
       .catch(() => console.error("Node browser setup failed"));
     this.quota = new QuotaMonitor(
       () => this.config.accounts,
-      undefined,
+      () => this.config.node.codex_home,
       () => this.hasAgents("agy"),
       undefined,
       () => this.hasAgents("qoder"),
+      () => {
+        const common = this.config.harnessProxy?.proxy;
+        if (common === false) return false;
+        return common?.url ?? this.config.node.proxy;
+      },
     );
     if (this.config.node.portable && openSource) {
       this.portableHost =
@@ -133,7 +151,8 @@ export class ExecutionNode {
               base,
               () => this.modelDiscovery.models,
               () => this.config.harnessProxy,
-              () => this.config.node.proxy,
+              pluginProxy,
+              envAllowlist,
             )
           : this.host;
       this.source = openSource(
@@ -186,24 +205,37 @@ export class ExecutionNode {
   }
   private watch(base: string) {
     fs.watchFile(path.join(base, "config.toml"), { interval: 2000 }, () => {
-      try {
-        const next = this.services.loadConfig(base);
-        if (
-          next.serverEnabled ||
-          !next.node.enabled ||
-          next.node.portable !== this.config.node.portable
-        )
-          throw Error("Restart after changing identity");
-        const move = next.node.url !== this.config.node.url || next.node.id !== this.config.node.id;
-        const rotate = next.node.token !== this.config.node.token;
-        const reroute = next.node.proxy !== this.config.node.proxy;
-        const surfaceChanged =
-          JSON.stringify(next.liveBrowser) !== JSON.stringify(this.config.liveBrowser);
-        if (move && !rotate) throw Error("Use separate credentials for each center");
-        if (move || reroute) this.agent = nodeAgent(next.node);
-        this.config = next;
-        this.configureIdleReap();
-        this.shares.configure(next.node.shares, this.transferScope.signal);
+      this.reloadConfig(false);
+    });
+  }
+  private reloadConfig(deferReconnect = false) {
+    try {
+      const next = this.services.loadConfig(this.base);
+      if (
+        next.serverEnabled ||
+        !next.node.enabled ||
+        next.node.portable !== this.config.node.portable
+      ) {
+        if (deferReconnect) {
+          console.error("Restart after changing node identity or portable mode");
+          return;
+        }
+        throw Error("Restart after changing identity");
+      }
+      const move = next.node.url !== this.config.node.url || next.node.id !== this.config.node.id;
+      const rotate = next.node.token !== this.config.node.token;
+      const reroute = next.node.proxy !== this.config.node.proxy;
+      const surfaceChanged =
+        JSON.stringify(next.liveBrowser) !== JSON.stringify(this.config.liveBrowser);
+      const codexHomeChanged = next.node.codex_home !== this.config.node.codex_home;
+      if (move && !rotate) throw Error("Use separate credentials for each center");
+      if (move || reroute) this.agent = nodeAgent(next.node);
+      this.config = next;
+      this.configureIdleReap();
+      this.shares.configure(next.node.shares, this.transferScope.signal);
+      if (codexHomeChanged) void this.modelDiscovery.refresh({ force: true });
+      const reconnect = () => {
+        if (this.stopped) return;
         if (move) {
           clearTimeout(this.timer);
           const ws = this.ws;
@@ -213,19 +245,30 @@ export class ExecutionNode {
           this.disposeSessions();
           this.channel = this.newChannel();
           this.connect();
-        } else if (rotate || reroute || surfaceChanged) this.ws?.terminate();
-        this.quota.invalidate();
-        void this.browser
-          .apply(this.config.browser)
-          .catch(() => console.error("Node browser setup failed"));
-        this.apply();
-      } catch {
-        delete this.config.node.shares;
-        this.shares.configure(undefined, this.transferScope.signal);
-        this.publish();
-        console.error("Check node config.toml");
+        } else if (rotate || reroute || surfaceChanged) {
+          this.ws?.terminate();
+        }
+      };
+      if (move || rotate || reroute || surfaceChanged) {
+        if (deferReconnect) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(reconnect, 50);
+          this.reconnectTimer.unref();
+        } else {
+          reconnect();
+        }
       }
-    });
+      this.quota.invalidate();
+      void this.browser
+        .apply(this.config.browser)
+        .catch(() => console.error("Node browser setup failed"));
+      this.apply();
+    } catch {
+      delete this.config.node.shares;
+      this.shares.configure(undefined, this.transferScope.signal);
+      this.publish();
+      console.error("Check node config.toml");
+    }
   }
   private connect() {
     const n = this.config.node;
@@ -314,6 +357,7 @@ export class ExecutionNode {
     this.stopped = true;
     this.transferScope.abort();
     clearTimeout(this.timer);
+    clearTimeout(this.reconnectTimer);
     clearInterval(this.refresh);
     fs.unwatchFile(path.join(this.base, "config.toml"));
     this.channel.close();
@@ -394,12 +438,12 @@ export class ExecutionNode {
         if (!this.subscribed || !this.source || this.source.id !== id)
           throw Error("Library unavailable");
         return this.source.request(data);
-      case "settings":
-        return this.services.settings(
-          this.base,
-          (data as { body?: unknown }).body,
-          this.modelDiscovery.models,
-        );
+      case "settings": {
+        const body = (data as { body?: unknown }).body;
+        const result = this.services.settings(this.base, body, this.modelDiscovery.models);
+        if (body !== undefined) this.reloadConfig(true);
+        return result;
+      }
       case "refresh_models":
         return this.modelDiscovery.refresh().then((models) => {
           this.publish();

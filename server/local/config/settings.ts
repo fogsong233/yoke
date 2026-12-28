@@ -1,8 +1,11 @@
 import { createHmac, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import TOML from "@iarna/toml";
 import { parseTOML } from "toml-eslint-parser";
 import { z } from "zod";
+import { nodeProxy } from "agent-team-wire/config";
+import { shareId } from "agent-team-wire/protocol/shares";
 import { writePrivateFile } from "../platform/private-files";
 import { parseConfig } from "./config";
 import { MODEL_OPTIONS, effortLevelsForModel, type ModelOption } from "agent-team-wire/presets";
@@ -11,15 +14,72 @@ export const LOGIN_BODY_LIMIT = 8192;
 const versionKey = randomBytes(32);
 const version = (raw: string) => createHmac("sha256", versionKey).update(raw).digest("hex");
 const secret = z.string().trim().min(1);
+const nonEmptyNoNul = secret.refine((s) => !s.includes("\0"));
+const envVarName = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const url = z.url({ protocol: /^https?$/ });
+const proxyUrl = z.string().transform((v, ctx) => {
+  try {
+    const normalized = nodeProxy(v);
+    if (!normalized) {
+      ctx.addIssue({ code: "custom", message: "Invalid proxy URL" });
+      return z.NEVER;
+    }
+    return normalized;
+  } catch {
+    ctx.addIssue({ code: "custom", message: "Invalid proxy URL" });
+    return z.NEVER;
+  }
+});
+const harnessProxyValue = z.union([z.literal(false), proxyUrl]).nullable();
 const schemas = {
   workspace: z.strictObject({ archive_after_days: z.int().nonnegative() }),
   projects: z.strictObject({ model: secret.nullable(), effort: secret.nullable() }),
-  server: z.strictObject({ remote_uploads_url: url.nullable() }),
+  server: z.strictObject({
+    remote_uploads_url: url.nullable(),
+    port: z.int().min(1).max(65535).nullable(),
+    host: nonEmptyNoNul.nullable(),
+    web_dir: nonEmptyNoNul.nullable(),
+    debug: z.boolean(),
+  }),
+  rtc: z.strictObject({
+    stun: nonEmptyNoNul.nullable(),
+    turn_urls: nonEmptyNoNul.nullable(),
+    turn_secret: nonEmptyNoNul.nullable(),
+    turn_key_id: nonEmptyNoNul.nullable(),
+    turn_key_api_token: nonEmptyNoNul.nullable(),
+  }),
   auth: z.strictObject({
     username: secret.max(256).regex(/^[A-Za-z0-9._@+-]+$/),
     password: z.string().min(1),
     max_age_days: z.int().positive().max(36500),
+  }),
+  node: z.strictObject({
+    portable: z.boolean(),
+    idle_reap_sec: z.int().min(0).max(2_147_483),
+    proxy: proxyUrl.nullable(),
+    codex_home: nonEmptyNoNul.nullable(),
+    pdfimages: nonEmptyNoNul.nullable(),
+    plugin_env_allowlist: z.string().nullable(),
+    debug: z.boolean(),
+  }),
+  shares: z.strictObject({
+    label: secret.max(128).nullable(),
+    path: z
+      .string()
+      .min(1)
+      .refine((p) => path.isAbsolute(p) && !p.includes("\0")),
+  }),
+  harness_proxy: z.strictObject({
+    default: harnessProxyValue,
+    claude: harnessProxyValue,
+    codex: harnessProxyValue,
+    cursor: harnessProxyValue,
+    agy: harnessProxyValue,
+    qoder: harnessProxyValue,
+    no_proxy: z.string().nullable(),
+  }),
+  live_browser: z.strictObject({
+    enabled: z.boolean(),
   }),
   cursor: z.strictObject({ api_key: secret.nullable() }),
   accounts: z.strictObject({ oauth_token: secret }),
@@ -37,6 +97,26 @@ const schemas = {
     redact_network_headers: z.boolean(),
   }),
 };
+const CENTER_SECTIONS = new Set(["workspace", "server", "rtc", "auth"]);
+const NAMED_SECTIONS = new Set(["accounts", "providers", "shares"]);
+const REMOVABLE_SECTIONS = new Set([
+  "accounts",
+  "providers",
+  "shares",
+  "browser",
+  "harness_proxy",
+  "live_browser",
+  "rtc",
+]);
+const ALWAYS_MASKED = new Set([
+  "password",
+  "oauth_token",
+  "api_key",
+  "token",
+  "ws_endpoint",
+  "turn_secret",
+  "turn_key_api_token",
+]);
 const patchSchema = z.strictObject({
   version: z.string(),
   changes: z
@@ -51,6 +131,7 @@ const patchSchema = z.strictObject({
     .max(128),
 });
 type Values = Record<string, string | number | boolean | null>;
+type TomlValues = Record<string, string | number | boolean | string[] | null>;
 export class SettingsError extends Error {
   constructor(
     message: string,
@@ -59,24 +140,73 @@ export class SettingsError extends Error {
     super(message);
   }
 }
+
+function isMasked(section: string, key: string, value: string): boolean {
+  if (ALWAYS_MASKED.has(key)) return true;
+  if (
+    (key.endsWith("url") ||
+      key === "turn_urls" ||
+      key === "proxy" ||
+      (section === "harness_proxy" && key !== "no_proxy")) &&
+    /[?#@]/.test(value)
+  )
+    return true;
+  return false;
+}
+
+function parseCsvArray(
+  input: string | null,
+  validateItem: (item: string) => boolean,
+  errorMessage: string,
+): string[] | null {
+  if (input === null) return null;
+  const items: string[] = [];
+  for (const raw of input.split(",")) {
+    const item = raw.trim();
+    if (!item) continue;
+    if (!validateItem(item)) throw new SettingsError(errorMessage);
+    if (!items.includes(item)) items.push(item);
+  }
+  return items.length ? items : null;
+}
+
+function tableKeys(section: string, name?: string): string[] {
+  if (section === "shares" && name !== undefined) return ["node", "shares", name];
+  return name === undefined ? [section] : [section, name];
+}
+
 function snapshot(raw: string) {
   const config = parseConfig(raw);
+  const rawParsed = TOML.parse(raw) as Record<string, unknown>;
   const groups: { section: string; name?: string; values: Values }[] = [];
   function add(section: keyof typeof schemas, source: object, name?: string) {
     const values: Values = {};
     for (const key of Object.keys(schemas[section].shape)) {
       const v: unknown = Object.getOwnPropertyDescriptor(source, key)?.value;
+      if (Array.isArray(v)) {
+        values[key] = v.map(String).join(", ");
+        continue;
+      }
       if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") continue;
-      const hidden =
-        ["password", "oauth_token", "api_key", "token", "ws_endpoint"].includes(key) ||
-        (key.endsWith("url") && typeof v === "string" && /[?#@]/.test(v));
-      values[key] = hidden ? true : v;
+      if (typeof v === "string" && isMasked(section, key, v)) {
+        values[key] = true;
+      } else if (section === "harness_proxy" && typeof v === "string") {
+        values[key] = nodeProxy(v) ?? v;
+      } else {
+        values[key] = v;
+      }
     }
-    groups.push({ section, name, values });
+    groups.push({ section, ...(name !== undefined ? { name } : {}), values });
   }
   add("workspace", config.workspace);
   add("projects", config.projects);
   add("server", config.server);
+  if (config.rtc) add("rtc", config.rtc);
+  add("node", config.node);
+  for (const [id, share] of Object.entries(config.node.shares ?? {})) add("shares", share, id);
+  if (config.harnessProxy && rawParsed.harness_proxy && typeof rawParsed.harness_proxy === "object")
+    add("harness_proxy", rawParsed.harness_proxy);
+  if (config.liveBrowser) add("live_browser", config.liveBrowser);
   add("cursor", config.cursor ?? {});
   if (config.auth) add("auth", config.auth);
   if (config.browser) add("browser", config.browser);
@@ -85,8 +215,8 @@ function snapshot(raw: string) {
   return { version: version(raw), groups };
 }
 
-function edit(raw: string, section: string, name: string | undefined, values: Values | null) {
-  const keys = name === undefined ? [section] : [section, name];
+function edit(raw: string, section: string, name: string | undefined, values: TomlValues | null) {
+  const keys = tableKeys(section, name);
   const table = parseTOML(raw).body[0].body.find(
     (t) =>
       t.type === "TOMLTable" &&
@@ -94,7 +224,9 @@ function edit(raw: string, section: string, name: string | undefined, values: Va
       JSON.stringify(t.resolvedKey) === JSON.stringify(keys),
   );
   const newline = raw.includes("\r\n") ? "\r\n" : "\n";
-  const header = name === undefined ? section : section + "." + JSON.stringify(name);
+  const header = keys
+    .map((k, i) => (i === 0 || (section === "shares" && i === 1) ? k : JSON.stringify(k)))
+    .join(".");
   if (!table || table.type !== "TOMLTable") {
     if (!values) throw new SettingsError("Cannot remove this table. Edit config.toml directly.");
     const entries = Object.entries(values).filter(([, v]) => v !== null);
@@ -155,22 +287,27 @@ function save(
   let next = raw;
   const before = snapshot(raw);
   const seen = new Set<string>();
+  const normalizedChanges: { section: string; name?: string; values: TomlValues | null }[] = [];
   for (const { section, name, values } of patch.changes) {
-    const named = section === "accounts" || section === "providers";
+    const named = NAMED_SECTIONS.has(section);
     const id = JSON.stringify([section, name]);
     if (!Object.hasOwn(schemas, section) || named !== (name !== undefined) || seen.has(id))
       throw new SettingsError("Invalid settings group.");
     seen.add(id);
     const existing = before.groups.find((g) => g.section === section && g.name === name);
-    if (
-      name !== undefined &&
-      ((!existing && !/^[\w-]+$/.test(name)) || Object.hasOwn(Object.prototype, name))
-    )
-      throw new SettingsError("Invalid account or provider name.");
+    if (name !== undefined) {
+      const validName =
+        section === "shares" ? shareId.safeParse(name).success : existing || /^[\w-]+$/.test(name);
+      if (!validName || Object.hasOwn(Object.prototype, name))
+        throw new SettingsError(
+          section === "shares" ? "Invalid share name." : "Invalid account or provider name.",
+        );
+    }
     if (!values) {
-      if (!existing || (!named && section !== "browser"))
+      if (!existing || !REMOVABLE_SECTIONS.has(section))
         throw new SettingsError("Cannot remove this group.");
       next = edit(next, section, name, null);
+      normalizedChanges.push({ section, name, values: null });
       continue;
     }
     const schema = schemas[section as keyof typeof schemas];
@@ -179,7 +316,21 @@ function save(
       throw new SettingsError(
         "Invalid " + section + " field: " + String(result.error.issues[0].path[0] ?? "unknown"),
       );
-    const updates: Values = result.data;
+    const updates: TomlValues = { ...result.data };
+    if (section === "node" && "plugin_env_allowlist" in updates) {
+      updates.plugin_env_allowlist = parseCsvArray(
+        updates.plugin_env_allowlist as string | null,
+        (item) => envVarName.test(item),
+        "Invalid node field: plugin_env_allowlist",
+      );
+    }
+    if (section === "harness_proxy" && "no_proxy" in updates) {
+      updates.no_proxy = parseCsvArray(
+        updates.no_proxy as string | null,
+        (item) => !/[\0\r\n]/.test(item),
+        "Invalid harness_proxy field: no_proxy",
+      );
+    }
     if (!existing) {
       if (section === "auth") updates.session_secret = randomBytes(32).toString("hex");
       if (
@@ -187,6 +338,7 @@ function save(
         (section === "providers" && (!updates.api_key || !updates.base_url))
       )
         throw new SettingsError("Complete the new credentials.");
+      if (section === "shares" && !updates.path) throw new SettingsError("Share path is required.");
     }
     if (section === "providers" && updates.base_url && !updates.api_key)
       throw new SettingsError("Enter the API key again for the new provider URL.");
@@ -198,13 +350,14 @@ function save(
     )
       throw new SettingsError("Replace or clear the token when changing the endpoint.");
     next = edit(next, section, name, updates);
+    normalizedChanges.push({ section, name, values: updates });
   }
   let config;
   try {
     config = parseConfig(next);
   } catch {
     throw new SettingsError(
-      "Invalid configuration. Check login fields and browser connection options.",
+      "Invalid configuration. Check login fields, proxy URLs, shares, and browser connection options.",
     );
   }
   if (seen.has(JSON.stringify(["projects", undefined]))) {
@@ -216,7 +369,7 @@ function save(
       throw new SettingsError("Invalid project model or effort.");
   }
   const response = snapshot(next);
-  for (const { section, name, values } of patch.changes) {
+  for (const { section, name, values } of normalizedChanges) {
     if (!values) continue;
     if (section === "auth" && config.auth) {
       const { username, password } = config.auth;
@@ -249,7 +402,7 @@ export function scopedSettings(
   const file = path.join(base, "config.toml");
   const raw = fs.readFileSync(file, "utf8");
   const allowed = (section: string) =>
-    scope === "all" || ["workspace", "server", "auth"].includes(section) === (scope === "center");
+    scope === "all" || CENTER_SECTIONS.has(section) === (scope === "center");
   if (body !== undefined && patchSchema.parse(body).changes.some((c) => !allowed(c.section)))
     throw new SettingsError("Wrong configuration scope", 403);
   const data = body === undefined ? snapshot(raw) : save(file, raw, body, models);

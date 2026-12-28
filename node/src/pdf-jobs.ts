@@ -40,13 +40,16 @@ type Job = {
 
 export class PdfJobs {
   private jobs = new Map<string, Job>();
-  readonly program = pdfProgram();
   constructor(
     private base: string,
     private shares: DeviceShares,
     private files: PrivateFiles,
     private localEndpoint: LocalEndpoint,
+    private readonly pdfimages?: () => string | undefined,
   ) {}
+  get program() {
+    return pdfProgram(this.pdfimages?.());
+  }
   private prepare(input: unknown, connection: AbortSignal) {
     const { id, source, expires } = preparePdf.parse(input);
     const ms = expires - Date.now();
@@ -108,14 +111,9 @@ export class PdfJobs {
       if (!owner.startsWith("device:")) throw Error("Invalid PDF transfer owner");
       return job.files.peer!.pool!(owner, poolCommand.parse(body.command));
     }
-    if (body.op === "extract" && job.stage && job.file && this.program) {
-      const result = extractPdf(
-        this.files.read,
-        this.program,
-        job.stage.root,
-        job.file,
-        job.signal,
-      );
+    const program = this.program;
+    if (body.op === "extract" && job.stage && job.file && program) {
+      const result = extractPdf(this.files.read, program, job.stage.root, job.file, job.signal);
       job.processing = result;
       try {
         return await result;

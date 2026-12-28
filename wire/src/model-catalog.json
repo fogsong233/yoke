@@ -400,6 +400,19 @@
         "high",
         "xhigh"
       ]
+    },
+    {
+      "id": "agy/gemini-4-helium",
+      "label": "Gemini 4 Helium",
+      "backend": "agy",
+      "effort": "high",
+      "defaultEffort": "high",
+      "effortLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
     }
   ],
   "legacy": [
