@@ -107,7 +107,6 @@ export function StageBody({
     case "screen":
       return (
         <DeviceSurfaces
-          kind="android"
           hostId={tab.hostId}
           workspaceId={ws?.hostId === tab.hostId && ws.archivedAt == null ? ws.id : undefined}
           empty={<p className="file-note">Live screen unavailable.</p>}
@@ -153,6 +152,7 @@ export function StageBody({
       return ws && search?.requestId === tab.requestId ? (
         <div className="yoke-search-results">
           <TaskSearchPanel
+            key={search.requestId}
             search={search}
             hosts={server.hosts}
             connected={server.connected}

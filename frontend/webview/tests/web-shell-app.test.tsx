@@ -178,6 +178,42 @@ it("keeps Open compact, disambiguates names, and separates device actions from w
   expect(explorer().getByRole("button", { name: "Browse device files" })).toBeTruthy();
 });
 
+it("opens only the selected device's browser preview and never takes control on watch", async () => {
+  const { socket, receive } = boot();
+  const list = socket.frames().find((frame) => frame.type === "surface_list");
+  expect(list?.requestId).toBeTypeOf("string");
+  receive({
+    type: "surface_list",
+    requestId: list!.requestId,
+    surfaces: ["other", "local"].map((hostId) => ({
+      hostId,
+      id: "browser:default",
+      kind: "browser",
+      title: "Browser on " + hostId,
+      width: 1280,
+      height: 720,
+      available: true,
+      controlMode: "idle",
+      geometryEpoch: 0,
+    })),
+  });
+  fireEvent.click(rail().getByRole("button", { name: "Devices" }));
+  const card = explorer().getByText("Windows").closest(".explorer-device-card")!;
+  fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Open live screen" }));
+  const stage = within(screen.getByRole("region", { name: "Content Stage" }));
+  expect(stage.getByText("Browser on local")).toBeTruthy();
+  expect(stage.queryByText("Browser on other")).toBeNull();
+  const watches = () => socket.frames().filter((frame) => frame.type === "surface_watch");
+  expect(watches()).toHaveLength(0);
+  fireEvent.click(stage.getByRole("button", { name: "Open preview" }));
+  const target = { hostId: "local", surfaceId: "browser:default" };
+  await waitFor(() => expect(watches()).toContainEqual(expect.objectContaining(target)));
+  expect(watches().every((frame) => frame.hostId === target.hostId)).toBe(true);
+  fireEvent.click(stage.getByRole("button", { name: "Close preview" }));
+  expect(socket.frames()).toContainEqual({ type: "surface_unwatch", ...target });
+  expect(socket.frames().some((frame) => frame.type === "surface_lease_grant")).toBe(false);
+});
+
 it("opens real file previews from Quick open and keeps a conversation's direction across tab switches", async () => {
   const { unmount } = boot();
   fireEvent.keyDown(document.body, { ctrlKey: true, key: "k" });

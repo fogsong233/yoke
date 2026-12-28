@@ -662,17 +662,17 @@ export function Explorer({
         <>
           {[...ids].map((id) => {
             const host = hosts.find((item) => item.id === id);
-            const screen = surfaces.find(
-              (surface) => surface.hostId === id && surface.kind === "android",
-            );
-            const online = connected && !!host?.connected;
+            const screen = surfaces.find((surface) => surface.hostId === id);
+            const online =
+              (connected && !!host?.connected) ||
+              surfaces.some((surface) => surface.hostId === id && surface.available);
             const title = host ? deviceLabel(host, hosts) : (screen?.title ?? id);
             return (
               <div className="explorer-device-card" key={id}>
                 <div className="explorer-device-title">
-                  <StatusDot online={online || !!screen} />
+                  <StatusDot online={online} />
                   <strong className="explorer-label">{title}</strong>
-                  <small>{online || screen ? "Online" : "Offline"}</small>
+                  <small>{online ? "Online" : "Offline"}</small>
                 </div>
                 {screen && (
                   <button
