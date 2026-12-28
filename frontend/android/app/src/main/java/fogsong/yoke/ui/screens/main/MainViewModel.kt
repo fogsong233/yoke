@@ -61,7 +61,7 @@ internal class MainViewModel(
     fun expectCreation(target: CreationTarget, sent: Boolean): Boolean {
         creation = target.takeIf { sent }
         previousIds = centerState.value.workspaces.mapTo(hashSetOf()) { it.id }
-        priorError = centerState.value.lastErro
+        priorError = centerState.value.lastError
         creationDeadline = android.os.SystemClock.elapsedRealtime() + 30_000L
         return sent
     }
