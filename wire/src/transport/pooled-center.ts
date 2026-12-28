@@ -12,6 +12,10 @@ type Side = {
 type Path = PooledPath & { link: string; owner: string };
 const pairs = new DevicePairs<Path>();
 
+export function hasReadyDevicePair(source: object, target: object) {
+  return Boolean(pairs.readyPath(source, target)?.available);
+}
+
 export function acquireDevicePair(source: Side, target: Side) {
   return pairs.acquire(source.device, target.device, async (route, signal, checking) => {
     const link = peerId();

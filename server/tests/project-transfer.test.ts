@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
+import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
 import { setupProjects } from "./projectHarness";
 
 function setup() {
@@ -129,3 +130,86 @@ it.each(["source grant", "recipient grant", "agent", "removed", "archive", "devi
       );
   },
 );
+
+it("falls back to chunked center relay when cross-device WebRTC negotiation loses the link", async () => {
+  const { worker, member, host, send } = setup();
+  const peer = member("peer");
+  const baseEndpoint = host.transferEndpoint.bind(host);
+  const ops: string[] = [];
+  const sourceDevice = { id: "win-node" };
+  const targetDevice = { id: "android-node" };
+  host.transferEndpoint = (w) => {
+    const inner = baseEndpoint(w);
+    const wrapped: TransferEndpoint = async (request) => {
+      ops.push(`${w === worker ? "src" : "dst"}:${request.op}`);
+      const reply = await inner(request);
+      if (reply.op === "open" || reply.op === "create") return { ...reply, rtc: true };
+      return reply;
+    };
+    wrapped.peer = {
+      device: w === worker ? sourceDevice : targetDevice,
+      ice: (route) =>
+        Promise.resolve(
+          route === "direct"
+            ? [{ urls: ["stun:stun.cloudflare.com:3478"] }]
+            : [{ urls: ["turns:turn.example:443"], username: "u", credential: "c" }],
+        ),
+      command: () => Promise.resolve({ op: "lost" }),
+      pool: () => Promise.resolve({ op: "lost" }),
+    };
+    return wrapped;
+  };
+  const result = await send(worker, peer);
+  const parsed = JSON.parse(result) as { path: string; size: number; sha256: string };
+  expect(parsed.size).toBe(Buffer.byteLength("private data"));
+  expect(readFileSync(join(peer.cwd, parsed.path), "utf8")).toBe("private data");
+  expect(ops).toEqual([
+    "src:open",
+    "dst:create",
+    "src:cancel",
+    "dst:cancel",
+    "src:open",
+    "dst:create",
+    "src:read",
+    "dst:write",
+    "dst:commit",
+  ]);
+
+  // Consecutive transfer between the same device pair uses the fallback cooldown
+  // and goes directly over Center relay without re-triggering WebRTC timeouts.
+  ops.length = 0;
+  const second = await send(worker, peer);
+  const parsedSecond = JSON.parse(second) as { path: string; size: number; sha256: string };
+  expect(readFileSync(join(peer.cwd, parsedSecond.path), "utf8")).toBe("private data");
+  expect(ops).toEqual(["src:open", "dst:create", "src:read", "dst:write", "dst:commit"]);
+});
+
+it("refuses center relay fallback if permissions were revoked during WebRTC negotiation", async () => {
+  const { worker, member, manager, host, send } = setup();
+  const peer = member("peer");
+  const baseEndpoint = host.transferEndpoint.bind(host);
+  const ops: string[] = [];
+  const sourceDevice = { id: "win-node" };
+  const targetDevice = { id: "android-node" };
+  host.transferEndpoint = (w) => {
+    const inner = baseEndpoint(w);
+    const wrapped: TransferEndpoint = async (request) => {
+      ops.push(`${w === worker ? "src" : "dst"}:${request.op}`);
+      const reply = await inner(request);
+      if (reply.op === "open" || reply.op === "create") return { ...reply, rtc: true };
+      return reply;
+    };
+    wrapped.peer = {
+      device: w === worker ? sourceDevice : targetDevice,
+      ice: () => Promise.resolve([{ urls: ["stun:stun.cloudflare.com:3478"] }]),
+      command: () => Promise.resolve({ op: "lost" }),
+      pool: () => {
+        manager.setReporting(peer.id, false);
+        return Promise.resolve({ op: "lost" });
+      },
+    };
+    return wrapped;
+  };
+  await expect(send(worker, peer)).rejects.toThrow(/unavailable/i);
+  expect(ops).toEqual(["src:open", "dst:create", "src:cancel", "dst:cancel"]);
+});

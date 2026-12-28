@@ -267,6 +267,11 @@ export class DevicePairs<P extends PooledPath> {
     return this.pool.acquire(key, dial);
   }
 
+  readyPath(a: object, b: object) {
+    const key = this.keys.get(a)?.get(b) ?? this.keys.get(b)?.get(a);
+    return key ? this.pool.readyPath(key) : undefined;
+  }
+
   close() {
     this.pool.close();
   }

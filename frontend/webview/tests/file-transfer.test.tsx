@@ -3,6 +3,7 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { it, expect, vi, afterEach } from "vitest";
 import { latestTransfer } from "../src/state/peerStatus";
 import * as webRtc from "../src/panels/peer-transfer";
+import { resetTransferPeerCooldowns } from "../src/panels/FileTransfer";
 import { FilesPanel, type FileView } from "../src/panels/FilesPanel";
 import type { TransferRequest } from "agent-team-wire/protocol/transfer";
 
@@ -103,6 +104,7 @@ function stream() {
 }
 
 afterEach(() => {
+  resetTransferPeerCooldowns();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -189,17 +191,28 @@ it("downloads complete shared notes from the preview without a device or Raw", a
 });
 
 it.each(["device", "local"])(
-  "shows one toast for a large external file on %s without WebRTC",
+  "downloads a large external file on %s via center relay when WebRTC is unavailable",
   async (hostId) => {
+    const output = stream();
+    const bytes = Uint8Array.of(9, 8, 7);
     const ui = panel(
       { ...book, path: "/outside/file", size: 50 * 1024 * 1024 + 1 },
-      () => {},
+      (q) =>
+        q.op === "open"
+          ? { op: "open", id, size: bytes.length }
+          : { op: "read", data: Buffer.from(bytes).toString("base64"), sha256: sha(bytes) },
       hostId,
+      "/project",
+      "other",
     );
     fireEvent.click(await ui.findByRole("button", { name: "Download" }));
-    expect((await ui.findByRole("alert")).matches(".fp-toast")).toBe(true);
+    await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
+    expect(output.write).toHaveBeenCalledWith(bytes);
     expect(ui.queryByText(/raw/i)).toBeNull();
-    expect(ui.fetch).toHaveBeenCalledOnce();
+    expect(ui.requests).toEqual([
+      { op: "open", path: "/outside/file" },
+      { op: "read", id, offset: 0 },
+    ]);
   },
 );
 
@@ -385,25 +398,41 @@ it("shows file preparation, negotiation and bytes as separate stages", async () 
   await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
 });
 
-it("replaces the previous route when direct negotiation fails without TURN", async () => {
+it("falls back to center relay when direct negotiation fails without TURN and verifies checksum", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   const output = stream();
+  const bytes = Uint8Array.of(4, 5, 6);
+  const peerReadFail = vi.fn(() =>
+    Promise.reject(Error("Direct connection failed. TURN is not configured.")),
+  );
   vi.spyOn(webRtc, "peerTransfer").mockReturnValue({
     close: vi.fn(),
     roundTrip: vi.fn(),
     write: vi.fn(),
-    read: () => Promise.reject(Error("Direct connection failed. TURN is not configured.")),
+    read: peerReadFail,
   });
   const ui = panel(book, (q) =>
-    q.op === "open" ? { op: q.op, id, size: limit, rtc: true } : { op: q.op },
+    q.op === "open"
+      ? { op: q.op, id, size: bytes.length, rtc: true }
+      : q.op === "read"
+        ? { op: "read", data: Buffer.from(bytes).toString("base64"), sha256: sha(bytes) }
+        : { op: q.op },
   );
   fireEvent.click(await ui.findByText("Download"));
-  await ui.findByText(/Direct connection failed/);
-  expect(ui.getByRole("alert").matches(".fp-toast")).toBe(true);
-  expect(ui.fetch.mock.calls.every(([url]) => !url.includes("file/raw"))).toBe(true);
-  expect(latestTransfer("work#1")).toMatchObject({ failure: "turn" });
+  await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
   expect(output.abort).toHaveBeenCalledOnce();
-  expect(ui.requests.map((q) => q.op)).toEqual(["open", "cancel"]);
+  expect(output.write).toHaveBeenCalledWith(bytes);
+  expect(ui.fetch.mock.calls.every(([url]) => !url.includes("file/raw"))).toBe(true);
+  expect(latestTransfer("work#1")).toMatchObject({ route: "server", direction: "Download" });
+  expect(ui.requests.map((q) => q.op)).toEqual(["open", "cancel", "open", "read"]);
+
+  // A consecutive download skips WebRTC during the host cooldown window.
+  ui.requests.length = 0;
+  peerReadFail.mockClear();
+  fireEvent.click(await ui.findByText("Download"));
+  await waitFor(() => expect(output.close).toHaveBeenCalledTimes(2));
+  expect(peerReadFail).not.toHaveBeenCalled();
+  expect(ui.requests.map((q) => q.op)).toEqual(["open", "read"]);
 });
 
 it("uses a Blob for an empty download without a save picker", async () => {
@@ -459,13 +488,20 @@ it("uses a single immediate Raw download below 10 MB without a ready peer", asyn
   });
 });
 
-it("does not fetch an oversized image to preview it and refuses a device without RTC", async () => {
+it("does not fetch an oversized image to preview it and downloads via center relay without RTC", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
-  const ui = panel({ ...image, size: limit }, (q) => ({ op: q.op, id, size: limit }));
+  const output = stream();
+  const bytes = Uint8Array.of(1, 2, 3);
+  const ui = panel({ ...image, size: limit }, (q) =>
+    q.op === "open"
+      ? { op: q.op, id, size: bytes.length }
+      : { op: "read", data: Buffer.from(bytes).toString("base64"), sha256: sha(bytes) },
+  );
   fireEvent.click(await ui.findByRole("button", { name: "Download" }));
   expect(ui.queryByRole("img")).toBeNull();
-  expect((await ui.findByRole("alert")).textContent).toMatch(/P2P and TURN/);
-  expect(ui.requests.map((q) => q.op)).toEqual(["open", "cancel"]);
+  await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
+  expect(output.write).toHaveBeenCalledWith(bytes);
+  expect(ui.requests.map((q) => q.op)).toEqual(["open", "read"]);
   expect(ui.fetch.mock.calls.every(([url]) => !url.includes("file/raw"))).toBe(true);
 });
 
@@ -519,22 +555,22 @@ it("never saves a Raw size rejection as a file when the preview is stale", async
   expect(ui.requests).toEqual([]);
 });
 
-it("shows a timed toast when WebRTC is not supported without sending file bytes", async () => {
+it("shows a timed toast when a transfer fails", async () => {
   vi.stubGlobal("RTCPeerConnection", undefined);
-  const ui = panel(book, () => {});
+  const ui = panel(book, () => Response.json({ error: "Access denied" }, { status: 403 }));
   const button = await ui.findByRole("button", { name: "Download" });
   vi.useFakeTimers();
   try {
     await act(async () => {
       fireEvent.click(button);
       await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(ui.getByRole("alert").textContent).toMatch(/P2P or TURN/);
+    expect(ui.getByRole("alert").textContent).toContain("Access denied");
     act(() => {
       vi.advanceTimersByTime(6001);
     });
     expect(ui.queryByRole("alert")).toBeNull();
-    expect(ui.fetch).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();
   }

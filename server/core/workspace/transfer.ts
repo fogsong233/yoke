@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { peerCopy } from "./peer-copy";
 import { iceProvider } from "agent-team-wire/transport/ice";
+import { hasReadyDevicePair } from "agent-team-wire/transport/pooled-center";
+import { LinkLost } from "agent-team-wire/transport/route";
 import type { IceProvider } from "agent-team-wire/transport/signal";
 import type { RemoteDevice } from "agent-team-wire/protocol/device";
 import {
@@ -9,6 +11,32 @@ import {
   transferReply,
   type TransferEndpoint,
 } from "agent-team-wire/protocol/transfer";
+
+const PEER_FALLBACK_COOLDOWN_MS = 60_000;
+const peerCooldowns = new WeakMap<object, WeakMap<object, number>>();
+
+function inPeerCooldown(a: object, b: object): boolean {
+  if (hasReadyDevicePair(a, b)) {
+    clearPeerCooldown(a, b);
+    return false;
+  }
+  const until = peerCooldowns.get(a)?.get(b) ?? peerCooldowns.get(b)?.get(a) ?? 0;
+  if (until > Date.now()) return true;
+  if (until) clearPeerCooldown(a, b);
+  return false;
+}
+
+function markPeerCooldown(a: object, b: object): void {
+  const until = Date.now() + PEER_FALLBACK_COOLDOWN_MS;
+  let inner = peerCooldowns.get(a);
+  if (!inner) peerCooldowns.set(a, (inner = new WeakMap()));
+  inner.set(b, until);
+}
+
+function clearPeerCooldown(a: object, b: object): void {
+  peerCooldowns.get(a)?.delete(b);
+  peerCooldowns.get(b)?.delete(a);
+}
 
 export function remoteEndpoint(
   remote: Pick<RemoteDevice, "request"> &
@@ -56,6 +84,59 @@ async function cancel(endpoint: TransferEndpoint, id: string) {
   }
 }
 
+function isRetryablePeerFailure(error: unknown): boolean {
+  if (error instanceof LinkLost) return true;
+  if (!(error instanceof Error)) return false;
+  return (
+    error.message === "WebRTC connection lost" ||
+    error.message === "WebRTC channel lost" ||
+    error.message === "WebRTC unavailable" ||
+    error.message === "Direct connection failed. TURN is not configured." ||
+    error.message === "TURN credentials unavailable" ||
+    error.message === "Too many peer connections" ||
+    error.message === "Peer link lost"
+  );
+}
+
+async function relayCopy(
+  source: TransferEndpoint,
+  target: TransferEndpoint,
+  readerId: string,
+  writerId: string,
+  size: number,
+  check: () => void,
+  onReaderClosed: () => void,
+) {
+  const hash = createHash("sha256");
+  let offset = 0;
+  let end: string | undefined;
+  do {
+    check();
+    const block = await source({ op: "read", id: readerId, offset });
+    if (block.op !== "read") throw Error("Could not read file");
+    const bytes = Buffer.from(block.data, "base64");
+    if (
+      bytes.length !== Math.min(TRANSFER_CHUNK, size - offset) ||
+      bytes.toString("base64") !== block.data
+    )
+      throw Error("Invalid source chunk");
+    const next = offset + bytes.length;
+    end = block.sha256;
+    if ((next === size) !== (end !== undefined)) throw Error("Incomplete source file");
+    if (end !== undefined) onReaderClosed();
+    hash.update(bytes);
+    if (bytes.length) {
+      check();
+      const written = await target({ op: "write", id: writerId, offset, data: block.data });
+      if (written.op !== "write" || written.offset !== next) throw Error("Invalid receiver offset");
+    }
+    offset = next;
+  } while (offset < size);
+  const sha256 = hash.digest("hex");
+  if (end !== sha256) throw Error("Source checksum mismatch");
+  return sha256;
+}
+
 export async function copyFile(
   source: TransferEndpoint,
   target: TransferEndpoint,
@@ -69,49 +150,56 @@ export async function copyFile(
   )
     throw Error("Expected a workspace-relative path with / separators");
   const name = path.split("/").at(-1)!;
-  const dir = ".agent-team/inbox/" + randomUUID();
+  let dir = ".agent-team/inbox/" + randomUUID();
   check();
-  const opened = await source({ op: "open", path });
+  let opened = await source({ op: "open", path });
   if (opened.op !== "open") throw Error("Cannot open the source file");
   let writer: string | undefined;
   let reader = true;
   try {
     check();
-    const created = await target({ op: "create", dir, name, size: opened.size });
+    let created = await target({ op: "create", dir, name, size: opened.size });
     if (created.op !== "create") throw Error("Cannot open the inbox");
     writer = created.id;
     let sha256: string;
-    if (opened.rtc && created.rtc && source.peer && target.peer && opened.size) {
-      sha256 = await peerCopy(source.peer, target.peer, opened.id, writer, opened.size, check);
-    } else {
-      const hash = createHash("sha256");
-      let offset = 0;
-      let end: string | undefined;
-      do {
+    const sameDevice = source.peer && target.peer && source.peer.device === target.peer.device;
+    const tryPeer =
+      opened.rtc &&
+      created.rtc &&
+      source.peer &&
+      target.peer &&
+      opened.size > 0 &&
+      (sameDevice || !inPeerCooldown(source.peer.device, target.peer.device));
+    if (tryPeer && source.peer && target.peer) {
+      try {
+        sha256 = await peerCopy(source.peer, target.peer, opened.id, writer, opened.size, check);
+        if (!sameDevice) clearPeerCooldown(source.peer.device, target.peer.device);
+      } catch (error) {
+        if (sameDevice || !isRetryablePeerFailure(error)) throw error;
         check();
-        const block = await source({ op: "read", id: opened.id, offset });
-        if (block.op !== "read") throw Error("Could not read file");
-        const bytes = Buffer.from(block.data, "base64");
-        if (
-          bytes.length !== Math.min(TRANSFER_CHUNK, opened.size - offset) ||
-          bytes.toString("base64") !== block.data
-        )
-          throw Error("Invalid source chunk");
-        const next = offset + bytes.length;
-        end = block.sha256;
-        if ((next === opened.size) !== (end !== undefined)) throw Error("Incomplete source file");
-        if (end !== undefined) reader = false;
-        hash.update(bytes);
-        if (bytes.length) {
-          check();
-          const written = await target({ op: "write", id: writer, offset, data: block.data });
-          if (written.op !== "write" || written.offset !== next)
-            throw Error("Invalid receiver offset");
-        }
-        offset = next;
-      } while (offset < opened.size);
-      sha256 = hash.digest("hex");
-      if (end !== sha256) throw Error("Source checksum mismatch");
+        markPeerCooldown(source.peer.device, target.peer.device);
+        const failedReader = opened.id;
+        const failedWriter = writer;
+        reader = false;
+        writer = undefined;
+        await Promise.all([cancel(source, failedReader), cancel(target, failedWriter)]);
+        check();
+        opened = await source({ op: "open", path });
+        if (opened.op !== "open") throw Error("Cannot open the source file");
+        reader = true;
+        check();
+        dir = ".agent-team/inbox/" + randomUUID();
+        created = await target({ op: "create", dir, name, size: opened.size });
+        if (created.op !== "create") throw Error("Cannot open the inbox");
+        writer = created.id;
+        sha256 = await relayCopy(source, target, opened.id, writer, opened.size, check, () => {
+          reader = false;
+        });
+      }
+    } else {
+      sha256 = await relayCopy(source, target, opened.id, writer, opened.size, check, () => {
+        reader = false;
+      });
     }
     check();
     const saved = await target({ op: "commit", id: writer, sha256 });

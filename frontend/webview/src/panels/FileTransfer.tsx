@@ -13,20 +13,69 @@ import { Icon } from "./Icon";
 const chunkSize = 256 * 1024;
 const blobLimit = 128 * 1024 * 1024;
 type SavePicker = (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
+type TransferConnection = ConnectionStatus | "server";
 type Progress = {
   offset: number;
   size?: number;
   name: string;
-  connection?: ConnectionStatus;
+  connection?: TransferConnection;
   finishing?: boolean;
 };
 
-const connectionLabel = {
+const connectionLabel: Record<TransferConnection, string> = {
   connecting: "Connecting",
   relaying: "Connecting via TURN",
   direct: "P2P connected",
   relay: "TURN connected",
+  server: "Center relay",
 };
+
+const PEER_FALLBACK_COOLDOWN_MS = 60_000;
+const peerCooldownByHost = new Map<string, number>();
+
+function peerCooldownKey(ws: FileTarget, hostId?: string): string {
+  if (hostId) return `host:${hostId}`;
+  return typeof ws === "string" ? `ws:${ws}` : `device:${ws.device}`;
+}
+
+function isHostInPeerCooldown(ws: FileTarget, hostId?: string): boolean {
+  const key = peerCooldownKey(ws, hostId);
+  if (hasReadyPeer(ws, hostId)) {
+    peerCooldownByHost.delete(key);
+    return false;
+  }
+  const until = peerCooldownByHost.get(key) ?? 0;
+  if (until > Date.now()) return true;
+  if (until) peerCooldownByHost.delete(key);
+  return false;
+}
+
+function markHostPeerCooldown(ws: FileTarget, hostId?: string): void {
+  peerCooldownByHost.set(peerCooldownKey(ws, hostId), Date.now() + PEER_FALLBACK_COOLDOWN_MS);
+}
+
+function clearHostPeerCooldown(ws: FileTarget, hostId?: string): void {
+  peerCooldownByHost.delete(peerCooldownKey(ws, hostId));
+}
+
+export function resetTransferPeerCooldowns(): void {
+  peerCooldownByHost.clear();
+}
+
+function isRetryablePeerError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    error.message === "WebRTC connection lost" ||
+    error.message === "WebRTC channel lost" ||
+    error.message === "WebRTC unavailable" ||
+    error.message === "Direct connection failed. TURN is not configured." ||
+    error.message === "TURN credentials unavailable" ||
+    error.message === "Too many peer connections" ||
+    error.message === "Peer link lost" ||
+    error.message === "Peer negotiation failed" ||
+    error.message === "Peer signaling unavailable"
+  );
+}
 
 function encode(bytes: Uint8Array) {
   let binary = "";
@@ -98,12 +147,21 @@ async function transfer(
   let id: string | undefined;
   let peer: ReturnType<typeof peerTransfer> | undefined;
   let route: Route | undefined;
-  let connection: ConnectionStatus | undefined;
+  let connection: TransferConnection | undefined;
   let current = 0;
   let started = 0;
-  function connect(handle: { id: string; rtc?: boolean }, size: number) {
+  function connect(handle: { id: string; rtc?: boolean }, size: number, allowPeer = true) {
     started = performance.now();
-    if (size && handle.rtc && typeof RTCPeerConnection !== "undefined") {
+    route = undefined;
+    peer?.close();
+    peer = undefined;
+    if (
+      allowPeer &&
+      size &&
+      handle.rtc &&
+      typeof RTCPeerConnection !== "undefined" &&
+      !isHostInPeerCooldown(ws, hostId)
+    ) {
       connection = "connecting";
       peer = peerTransfer(
         url,
@@ -116,85 +174,122 @@ async function transfer(
         },
         { ws, hostId },
       );
+    } else {
+      connection = "server";
     }
     progress({ offset: current, size, name, connection });
   }
   let output: FileSystemWritableFileStream | undefined;
-  const hash = new Hash();
   try {
     if (file) {
       const size = file.size;
-      const created = await call({ op: "create", dir: path, name, size });
-      id = created.id;
-      connect(created, size);
-      for (let offset = 0; offset < size;) {
+      const runUpload = async (allowPeer: boolean) => {
+        const hash = new Hash();
+        const created = await call({ op: "create", dir: path, name, size });
+        id = created.id;
+        current = 0;
+        connect(created, size, allowPeer);
+        for (let offset = 0; offset < size;) {
+          signal.throwIfAborted();
+          const next = Math.min(offset + chunkSize, size);
+          const bytes = new Uint8Array(await file.slice(offset, next).arrayBuffer());
+          if (bytes.length !== next - offset) throw Error("Incomplete file read");
+          hash.update(bytes);
+          const written = peer
+            ? await peer.write(offset, bytes)
+            : await call({ op: "write", id, offset, data: encode(bytes) });
+          if (written.offset !== next) throw Error("Unexpected upload offset");
+          current = offset = next;
+          progress({ offset, size, name, connection });
+        }
         signal.throwIfAborted();
-        const next = Math.min(offset + chunkSize, size);
-        const bytes = new Uint8Array(await file.slice(offset, next).arrayBuffer());
-        if (bytes.length !== next - offset) throw Error("Incomplete file read");
-        hash.update(bytes);
-        const written = peer
-          ? await peer.write(offset, bytes)
-          : await call({ op: "write", id, offset, data: encode(bytes) });
-        if (written.offset !== next) throw Error("Unexpected upload offset");
-        current = offset = next;
-        progress({ offset, size, name, connection });
+        progress({ offset: size, size, name, finishing: true });
+        const sha256 = digest(hash);
+        const saved = await call({ op: "commit", id, sha256 });
+        if (
+          saved.size !== size ||
+          saved.sha256 !== sha256 ||
+          saved.path !== (path === "." ? name : path + "/" + name)
+        )
+          throw Error("Invalid upload receipt");
+      };
+      try {
+        await runUpload(true);
+        if (peer) clearHostPeerCooldown(ws, hostId);
+      } catch (error) {
+        if (!peer || signal.aborted || !isRetryablePeerError(error)) throw error;
+        markHostPeerCooldown(ws, hostId);
+        peer.close();
+        peer = undefined;
+        const failedId = id;
+        id = undefined;
+        if (failedId) await call({ op: "cancel", id: failedId }).catch(() => undefined);
+        await runUpload(false);
       }
-      signal.throwIfAborted();
-      progress({ offset: size, size, name, finishing: true });
-      const sha256 = digest(hash);
-      const saved = await call({ op: "commit", id, sha256 });
-      if (
-        saved.size !== size ||
-        saved.sha256 !== sha256 ||
-        saved.path !== (path === "." ? name : path + "/" + name)
-      )
-        throw Error("Invalid upload receipt");
     } else {
-      if (typeof RTCPeerConnection === "undefined")
-        throw Error("This browser cannot connect over P2P or TURN.");
       const browser = window as Window & { showSaveFilePicker?: SavePicker };
       const destination = await browser.showSaveFilePicker?.({ suggestedName: name });
       signal.throwIfAborted();
-      const opened = await call({ op: "open", path });
-      id = opened.id;
-      const size = opened.size;
-      if (!Number.isSafeInteger(size) || size < 0) throw Error("Invalid file size");
-      if (!destination && size > blobLimit)
-        throw Error(
-          "Downloads over 128 MiB require a browser with streaming file saves over HTTPS or localhost.",
-        );
-      signal.throwIfAborted();
-      if (size && !opened.rtc) throw Error("P2P and TURN are unavailable on this device.");
-      output = await destination?.createWritable();
-      connect(opened, size);
-      const parts: BlobPart[] = [];
-      let offset = 0;
-      do {
+      const runDownload = async (allowPeer: boolean) => {
+        const hash = new Hash();
+        const opened = await call({ op: "open", path });
+        id = opened.id;
+        const size = opened.size;
+        if (!Number.isSafeInteger(size) || size < 0) throw Error("Invalid file size");
+        if (!destination && size > blobLimit)
+          throw Error(
+            "Downloads over 128 MiB require a browser with streaming file saves over HTTPS or localhost.",
+          );
         signal.throwIfAborted();
-        const block = peer
-          ? await peer.read(offset, Math.min(chunkSize, size - offset))
-          : await call({ op: "read", id, offset });
-        const bytes =
-          typeof block.data === "string"
-            ? Uint8Array.from(atob(block.data), (c) => c.charCodeAt(0))
-            : new Uint8Array(block.data);
-        if (bytes.length !== Math.min(size - offset, chunkSize)) throw Error("Incomplete download");
-        hash.update(bytes);
-        offset += bytes.length;
-        if (offset === size && block.sha256 !== digest(hash))
-          throw Error("Download checksum mismatch");
-        if (output) await output.write(bytes);
-        else parts.push(bytes);
-        current = offset;
-        progress({ offset, size, name, connection });
-      } while (offset < size);
-      signal.throwIfAborted();
-      progress({ offset, size, name, finishing: true });
-      if (output) await output.close();
-      else saveBlob(parts, name);
-      output = undefined;
-      if (peer) void call({ op: "cancel", id }).catch(() => undefined);
+        output = await destination?.createWritable();
+        current = 0;
+        connect(opened, size, allowPeer);
+        const parts: BlobPart[] = [];
+        let offset = 0;
+        do {
+          signal.throwIfAborted();
+          const block = peer
+            ? await peer.read(offset, Math.min(chunkSize, size - offset))
+            : await call({ op: "read", id, offset });
+          const bytes =
+            typeof block.data === "string"
+              ? Uint8Array.from(atob(block.data), (c) => c.charCodeAt(0))
+              : new Uint8Array(block.data);
+          if (bytes.length !== Math.min(size - offset, chunkSize))
+            throw Error("Incomplete download");
+          hash.update(bytes);
+          offset += bytes.length;
+          if (offset === size && block.sha256 !== digest(hash))
+            throw Error("Download checksum mismatch");
+          if (output) await output.write(bytes);
+          else parts.push(bytes);
+          current = offset;
+          progress({ offset, size, name, connection });
+        } while (offset < size);
+        signal.throwIfAborted();
+        progress({ offset, size, name, finishing: true });
+        if (output) await output.close();
+        else saveBlob(parts, name);
+        output = undefined;
+        if (peer) void call({ op: "cancel", id }).catch(() => undefined);
+      };
+      try {
+        await runDownload(true);
+        if (peer) clearHostPeerCooldown(ws, hostId);
+      } catch (error) {
+        if (!peer || signal.aborted || !isRetryablePeerError(error)) throw error;
+        markHostPeerCooldown(ws, hostId);
+        peer.close();
+        peer = undefined;
+        if (output) {
+          await output.abort().catch(() => undefined);
+          output = undefined;
+        }
+        const failedId = id;
+        id = undefined;
+        if (failedId) await call({ op: "cancel", id: failedId }).catch(() => undefined);
+        await runDownload(false);
+      }
     }
     recordTransfer(ws, {
       at: Date.now(),
