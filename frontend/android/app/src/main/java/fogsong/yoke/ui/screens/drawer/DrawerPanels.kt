@@ -42,12 +42,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -81,6 +83,7 @@ import fogsong.yoke.data.model.GitChangedFile
 import fogsong.yoke.data.model.ProjectInfo
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.data.model.WorkspaceInfo
+import fogsong.yoke.data.model.WorktreeEntry
 import fogsong.yoke.logic.CenterClient
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomFileIcon
@@ -130,6 +133,7 @@ internal class DrawerSessionCache {
 @Stable
 internal class DrawerFilesTreeState {
     var workspaceId by mutableStateOf<String?>(null)
+    var workspaceCwd by mutableStateOf("")
     val dirEntries = mutableStateMapOf<String, List<DirEntryItem>>()
     val loadingDirs = mutableStateMapOf<String, Boolean>()
     var rootError by mutableStateOf<String?>(null)
@@ -137,11 +141,13 @@ internal class DrawerFilesTreeState {
 
     fun hydrateFromCache(
         nextWsId: String?,
+        nextCwd: String,
         client: CenterClient?,
         expandedDirs: Map<String, Boolean>,
     ) {
-        if (workspaceId != nextWsId) {
+        if (workspaceId != nextWsId || workspaceCwd != nextCwd) {
             workspaceId = nextWsId
+            workspaceCwd = nextCwd
             dirEntries.clear()
             loadingDirs.clear()
             rootError = null
@@ -174,6 +180,7 @@ internal class DrawerFilesTreeState {
 @Stable
 internal class DrawerChangesTreeState {
     var workspaceId by mutableStateOf<String?>(null)
+    var workspaceCwd by mutableStateOf("")
     var files by mutableStateOf<List<GitChangedFile>>(emptyList())
     var against by mutableStateOf("")
     var top by mutableStateOf("")
@@ -185,10 +192,11 @@ internal class DrawerChangesTreeState {
     var loaded by mutableStateOf(false)
     var reloadTick by mutableIntStateOf(0)
 
-    fun hydrateFromCache(nextWsId: String?, client: CenterClient?) {
-        val changed = workspaceId != nextWsId
+    fun hydrateFromCache(nextWsId: String?, nextCwd: String, client: CenterClient?) {
+        val changed = workspaceId != nextWsId || workspaceCwd != nextCwd
         if (changed) {
             workspaceId = nextWsId
+            workspaceCwd = nextCwd
             files = emptyList()
             against = ""
             top = ""
@@ -429,11 +437,12 @@ internal fun DrawerFilesPanel(
     val scope = rememberCoroutineScope()
     val hasWorkspace = workspace != null && !workspace.task && workspace.view?.mode != "standalone"
     val targetWsId = if (hasWorkspace) workspace?.id else null
+    val targetCwd = if (hasWorkspace) workspace?.cwd.orEmpty() else ""
 
     // Synchronous 0 ms cache hydration before first paint — prevents spinner flash on drawer reopen!
-    treeState.hydrateFromCache(targetWsId, client, expandedDirs)
+    treeState.hydrateFromCache(targetWsId, targetCwd, client, expandedDirs)
 
-    LaunchedEffect(isActive, targetWsId, connected, treeState.reloadTick, client) {
+    LaunchedEffect(isActive, targetWsId, targetCwd, connected, treeState.reloadTick, client) {
         val ws = workspace ?: return@LaunchedEffect
         if (!isActive || !hasWorkspace || !connected || client == null) return@LaunchedEffect
         val force = treeState.reloadTick > 0
@@ -484,7 +493,16 @@ internal fun DrawerFilesPanel(
         DrawerSubpanelHeader(
             title = UiText.files,
             subtitle = activeWorkspace.name,
-            onRefresh = { treeState.refresh() },
+            onRefresh = {
+                client?.refreshWorkspaceGit(activeWorkspace.id)
+                treeState.refresh()
+            },
+        )
+        DrawerWorktreeStrip(
+            workspace = activeWorkspace,
+            connected = connected,
+            client = client,
+            onSwitched = { treeState.refresh() },
         )
 
         when {
@@ -619,11 +637,12 @@ internal fun DrawerChangesPanel(
     val semantic = LocalSemanticColors.current
     val hasWorkspace = workspace != null && !workspace.task && workspace.view?.mode != "standalone"
     val targetWsId = if (hasWorkspace) workspace?.id else null
+    val targetCwd = if (hasWorkspace) workspace?.cwd.orEmpty() else ""
 
     // Synchronous 0 ms cache hydration before first paint!
-    changesState.hydrateFromCache(targetWsId, client)
+    changesState.hydrateFromCache(targetWsId, targetCwd, client)
 
-    LaunchedEffect(isActive, targetWsId, workspace?.git, connected, changesState.reloadTick, client) {
+    LaunchedEffect(isActive, targetWsId, targetCwd, workspace?.git, workspace?.lastMessageAt, connected, changesState.reloadTick, client) {
         val ws = workspace ?: return@LaunchedEffect
         if (!isActive || !hasWorkspace || !connected || client == null) return@LaunchedEffect
         val force = changesState.reloadTick > 0
@@ -676,7 +695,10 @@ internal fun DrawerChangesPanel(
                 changesState.branch ?: activeWorkspace.git?.branch,
                 if (changesState.files.isNotEmpty()) "${changesState.files.size}" else null,
             ).joinToString(" · ").ifBlank { activeWorkspace.name },
-            onRefresh = { changesState.refresh() },
+            onRefresh = {
+                client?.refreshWorkspaceGit(activeWorkspace.id)
+                changesState.refresh()
+            },
             trailing = if (changesState.files.isNotEmpty()) {
                 {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -697,6 +719,12 @@ internal fun DrawerChangesPanel(
                     }
                 }
             } else null,
+        )
+        DrawerWorktreeStrip(
+            workspace = activeWorkspace,
+            connected = connected,
+            client = client,
+            onSwitched = { changesState.refresh() },
         )
 
         when {
@@ -1219,5 +1247,177 @@ private fun DrawerInlineError(message: String, onRetry: () -> Unit) {
                 )
             }
         }
+    }
+}
+
+private fun drawerFolderName(cwd: String): String {
+    val trimmed = cwd.trimEnd('/', '\\')
+    if (trimmed.isEmpty()) return "."
+    return trimmed.substringAfterLast('/').substringAfterLast('\\').ifEmpty { trimmed }
+}
+
+@Composable
+private fun DrawerWorktreeStrip(
+    workspace: WorkspaceInfo,
+    connected: Boolean,
+    client: CenterClient?,
+    onSwitched: () -> Unit,
+) {
+    val bloom = LocalBloomColors.current
+    var showPicker by remember(workspace.id) { mutableStateOf(false) }
+    var customPath by remember(workspace.id) { mutableStateOf("") }
+    val allWorktrees by (client?.worktrees?.collectAsState() ?: remember { mutableStateOf(emptyMap()) })
+    val worktrees: List<WorktreeEntry> = allWorktrees[workspace.id].orEmpty()
+    val folderLabel = drawerFolderName(workspace.cwd)
+    val branch = workspace.git?.branch
+
+    Surface(
+        onClick = {
+            if (connected && client != null) {
+                client.listWorktrees(workspace.id)
+                customPath = ""
+                showPicker = true
+            }
+        },
+        shape = BloomShape(12.dp),
+        color = bloom.pane,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            BloomArtIcon("folder_open", size = 14.dp, tint = bloom.dim)
+            Text(
+                text = folderLabel,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = bloom.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (!branch.isNullOrBlank()) {
+                Text(
+                    text = branch,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = bloom.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BloomArtIcon("drawer_arrow", size = 12.dp, tint = bloom.mute)
+        }
+    }
+
+    if (showPicker && client != null) {
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            containerColor = bloom.pane,
+            title = { Text(UiText.switch_working_directory, color = bloom.ink, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (workspace.cwd.isNotBlank()) {
+                        Text(
+                            text = workspace.cwd,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = bloom.mute,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (worktrees.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            worktrees.forEach { wt ->
+                                Surface(
+                                    onClick = {
+                                        if (!wt.current) {
+                                            client.setWorkspaceCwd(workspace.id, wt.path)
+                                            onSwitched()
+                                        }
+                                        showPicker = false
+                                    },
+                                    shape = BloomShape(10.dp),
+                                    color = if (wt.current) bloom.sel else bloom.soft,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = drawerFolderName(wt.path),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (wt.current) bloom.selink else bloom.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (!wt.branch.isNullOrBlank()) {
+                                                Text(
+                                                    text = wt.branch,
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = if (wt.current) bloom.selink else bloom.dim,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (wt.dirty > 0) {
+                                                Text(
+                                                    text = "•${wt.dirty}",
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = bloom.accent,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = wt.path,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = if (wt.current) bloom.selink.copy(alpha = 0.78f) else bloom.mute,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customPath,
+                        onValueChange = { customPath = it },
+                        singleLine = true,
+                        placeholder = { Text(UiText.enter_directory_path, fontSize = 12.5.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = customPath.isNotBlank(),
+                    onClick = {
+                        client.setWorkspaceCwd(workspace.id, customPath.trim())
+                        onSwitched()
+                        showPicker = false
+                    },
+                ) {
+                    Text(UiText.switch_label)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPicker = false }) {
+                    Text(UiText.cancel)
+                }
+            },
+        )
     }
 }

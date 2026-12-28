@@ -67,6 +67,30 @@ internal data class GitInfo(
     }
 }
 
+internal data class WorktreeEntry(
+    val path: String,
+    val branch: String?,
+    val dirty: Int = 0,
+    val ahead: Int = 0,
+    val behind: Int = 0,
+    val current: Boolean = false,
+) {
+    companion object {
+        fun parse(obj: JSONObject?): WorktreeEntry? {
+            obj ?: return null
+            val path = obj.optStringOrNull("path") ?: return null
+            return WorktreeEntry(
+                path = path,
+                branch = obj.optStringOrNull("branch"),
+                dirty = obj.optInt("dirty", 0),
+                ahead = obj.optInt("ahead", 0),
+                behind = obj.optInt("behind", 0),
+                current = obj.optBoolean("current", false),
+            )
+        }
+    }
+}
+
 internal data class PrInfo(
     val number: Int,
     val url: String,

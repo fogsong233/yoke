@@ -69,6 +69,7 @@ import fogsong.yoke.data.model.SurfaceOverlayItem
 import fogsong.yoke.data.model.SystemStatus
 import fogsong.yoke.data.model.ThinkingStats
 import fogsong.yoke.data.model.WorkspaceInfo
+import fogsong.yoke.data.model.WorktreeEntry
 import fogsong.yoke.data.model.optLongOrNull
 import fogsong.yoke.data.model.optStringOrNull
 import fogsong.yoke.data.model.toObjects
@@ -97,6 +98,9 @@ internal class CenterClient(
 
     private val mutableState = MutableStateFlow(CenterUiState())
     val state: StateFlow<CenterUiState> = mutableState.asStateFlow()
+
+    private val mutableWorktrees = MutableStateFlow<Map<String, List<WorktreeEntry>>>(emptyMap())
+    val worktrees: StateFlow<Map<String, List<WorktreeEntry>>> = mutableWorktrees.asStateFlow()
 
     private val pluginRepliesFlow = MutableSharedFlow<JSONObject>(extraBufferCapacity = 64)
     val pluginReplies: SharedFlow<JSONObject> = pluginRepliesFlow.asSharedFlow()
@@ -564,6 +568,10 @@ internal class CenterClient(
             "widget_patch" -> mutableState.update { applyPluginPatch(it, msg) }
             "workspace_updated" -> {
                 val info = WorkspaceInfo.parse(msg.optJSONObject("workspace")) ?: return
+                val prevCwd = mutableState.value.workspaces.firstOrNull { it.id == info.id }?.cwd
+                if (prevCwd != null && prevCwd != info.cwd) {
+                    contentCache.invalidateWorkspace(info.id)
+                }
                 mutableState.update { cur ->
                     cur.copy(
                         workspaces = cur.workspaces.map { w ->
@@ -578,6 +586,11 @@ internal class CenterClient(
                     )
                 }
             }
+            "workspace_worktrees" -> {
+                val wsId = msg.optStringOrNull("workspaceId") ?: return
+                val list = msg.optJSONArray("worktrees")?.toObjects(WorktreeEntry::parse).orEmpty()
+                mutableWorktrees.update { it + (wsId to list) }
+            }
             "workspace_created" -> {
                 val info = WorkspaceInfo.parse(msg.optJSONObject("workspace")) ?: return
                 mutableState.update { cur ->
@@ -588,6 +601,7 @@ internal class CenterClient(
             "workspace_deleted" -> {
                 val wsId = msg.optStringOrNull("workspaceId") ?: return
                 contentCache.invalidateWorkspace(wsId)
+                mutableWorktrees.update { it - wsId }
                 mutableState.update { cur ->
                     cur.copy(workspaces = cur.workspaces.filterNot { it.id == wsId }, pluginStates = cur.pluginStates - wsId)
                 }
@@ -1208,6 +1222,28 @@ internal class CenterClient(
                 .put("type", "bind_project_folder")
                 .put("projectId", projectId)
                 .put("path", path.trim()),
+        )
+
+    fun setWorkspaceCwd(wsId: String, path: String) =
+        sendJson(
+            JSONObject()
+                .put("type", "set_workspace_cwd")
+                .put("workspaceId", wsId)
+                .put("path", path.trim()),
+        )
+
+    fun listWorktrees(wsId: String) =
+        sendJson(
+            JSONObject()
+                .put("type", "list_worktrees")
+                .put("workspaceId", wsId),
+        )
+
+    fun refreshWorkspaceGit(wsId: String) =
+        sendJson(
+            JSONObject()
+                .put("type", "refresh_workspace_git")
+                .put("workspaceId", wsId),
         )
 
     fun setDefaultAccount(account: String?, hostId: String? = null) =

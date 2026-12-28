@@ -394,7 +394,9 @@ internal fun WorkspaceDrawerSheet(
                                     )
                                 }
                                 DrawerMode.FILES -> {
-                                    val expandedMap = drawerCache.expandedDirsFor(activeWs?.id ?: "__none__")
+                                    val expandedMap = drawerCache.expandedDirsFor(
+                                        activeWs?.let { "${it.id}:${it.cwd}" } ?: "__none__",
+                                    )
                                     DrawerFilesPanel(
                                         workspace = activeWs,
                                         connected = state.connected,
@@ -414,7 +416,9 @@ internal fun WorkspaceDrawerSheet(
                                     )
                                 }
                                 DrawerMode.CHANGES -> {
-                                    val closedMap = drawerCache.closedChangesFor(activeWs?.id ?: "__none__")
+                                    val closedMap = drawerCache.closedChangesFor(
+                                        activeWs?.let { "${it.id}:${it.cwd}" } ?: "__none__",
+                                    )
                                     DrawerChangesPanel(
                                         workspace = activeWs,
                                         connected = state.connected,

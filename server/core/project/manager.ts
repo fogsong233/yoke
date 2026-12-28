@@ -53,6 +53,7 @@ import { IssueBoard } from "./issue-board";
 import {
   leadToolset,
   sendFileTool,
+  setWorkingDirTool,
   workerToolset,
   type FinishPatch,
   type ItemPatch,
@@ -98,6 +99,15 @@ const PEER_WINDOW_MS = 10 * 60_000;
 
 function devicePath(root: string) {
   return root.startsWith("/") ? path.posix : path.win32;
+}
+function usesFolder(w: Workspace, hostId: string, cwd: string) {
+  return (
+    !w.isArchived &&
+    !w.task &&
+    w.hostId === hostId &&
+    !!w.cwd &&
+    devicePath(cwd).relative(cwd, w.cwd) === ""
+  );
 }
 function insideFolder(root: string, cwd: string) {
   const p = devicePath(root),
@@ -150,6 +160,7 @@ export interface ProjectHost {
   saveWorkspaceNow(workspace: Workspace): void;
   // Its name or project link changed.
   workspaceChanged(workspace: Workspace): void;
+  workspaceGitRefresh?(workspace: Workspace): void;
   broadcast(msg: unknown): void;
 }
 
@@ -490,6 +501,50 @@ export class ProjectManager {
     this.host.workspaceChanged(lead);
     for (const w of [...sameHostTasks, ...otherHostArchived]) this.host.workspaceChanged(w);
     return project;
+  }
+
+  // Updates a directory-backed workspace's active working directory (without
+  // restarting live CLI sessions or losing --resume context) so Files,
+  // Changes, Branch, project_status and send_file reflect where the session
+  // is currently working.
+  async setWorkingDir(workspaceId: string, pathInput: string, byAgent = false): Promise<string> {
+    if (byAgent) checkToolAccess();
+    const w = this.host.workspace(workspaceId);
+    if (!w || w.isArchived) throw new Error("Workspace unavailable");
+    if (w.task) throw new Error("Bind a folder to this conversation first");
+    if (w.view?.mode === "standalone")
+      throw new Error("This view-only workspace has no working directory");
+    if (byAgent && w.projectLink?.isolated)
+      throw new Error("Isolated sessions cannot change their working directory");
+    const trimmed = pathInput.trim();
+    if (!trimmed) throw new Error("Directory path is required");
+    const hostId = w.hostId;
+    const remote = this.host.remote?.(hostId);
+    if (remote && !remote.connected) throw new Error(`Device unavailable: ${hostId}`);
+    const resolved = remote
+      ? (
+          await remote.request<{ cwd: string }>("resolve", {
+            cwd: trimmed,
+            root: w.cwd || undefined,
+          })
+        ).cwd
+      : this.local.resolve(trimmed, w.cwd || undefined);
+    if (byAgent) checkToolAccess();
+    const current = this.host.workspace(workspaceId);
+    if (!current || current !== w || current.isArchived || current.task)
+      throw new Error("Workspace no longer available");
+    if (remote && (this.host.remote?.(hostId) !== remote || !remote.connected))
+      throw new Error(`Device unavailable: ${hostId}`);
+    if (!resolved) throw new Error(`Not a directory: ${trimmed}`);
+    const changed = current.setCwd(resolved);
+    if (changed) {
+      this.host.saveWorkspaceNow(current);
+      this.host.workspaceChanged(current);
+      this.host.workspaceGitRefresh?.(current);
+      return `Working directory set to ${resolved}.`;
+    }
+    this.host.workspaceGitRefresh?.(current);
+    return `Working directory is already ${resolved}.`;
   }
 
   create(name: string, root: string, model?: string, hostId = "local"): Project {
@@ -922,6 +977,7 @@ export class ProjectManager {
             !w.task &&
             tool.name !== "start_session" &&
             tool.name !== "send_file" &&
+            tool.name !== "set_working_dir" &&
             !isPluginTool(tool.name)
           )
             return tool;
@@ -1021,6 +1077,13 @@ export class ProjectManager {
       tools.tools.push(
         sendFileTool((id, file) => this.sendFile(workspace, link, project, id, file)),
       );
+    }
+    if (!link.isolated && workspace.view?.mode !== "standalone") {
+      tools.tools.push(setWorkingDirTool((dir) => this.setWorkingDir(workspace.id, dir, true)));
+      if (link.role === "worker") {
+        tools.instructions +=
+          "\n\nWhen you switch to a different worktree or directory to do your work (for example after creating a git worktree), call set_working_dir so Files, Changes, Branch and project_status track where you are actually working.";
+      }
     }
     if (this.host.remote?.(workspace.hostId)) {
       if (!link.isolated || link.unreported) {
@@ -1552,8 +1615,8 @@ export class ProjectManager {
         ? await remote.request<GitInfo | null>("git", { cwd: wt }).catch(() => null)
         : await this.local.gitStatus(wt);
       // Which live sessions work there: a worktree no one uses can be reused.
-      const users = this.members(projectId).filter(
-        (w) => !w.isArchived && w.cwd === wt && w.hostId === (project.hostId ?? "local"),
+      const users = this.members(projectId).filter((w) =>
+        usesFolder(w, project.hostId ?? "local", wt),
       );
       const use = users.length
         ? `in use by ${users
@@ -1693,10 +1756,17 @@ export class ProjectManager {
     }
     const delay = this.spaceStart(w);
     this.deliver(w, a.task, ...this.fromLead(projectId, a.task));
-    const started = `Started session ${w.id} ("${a.title}") in ${cwd} on ${model}.`;
-    return delay === 0
-      ? started
-      : `${started} Its task goes out in ${Math.ceil(delay / 1000)} s: starts are spaced out.`;
+    const active = this.members(projectId).filter(
+      (other) => other !== w && usesFolder(other, hostId, cwd) && !other.isIdle,
+    );
+    let reply = `Started session ${w.id} ("${a.title}") in ${cwd} on ${model}.`;
+    if (delay)
+      reply += ` Its task goes out in ${Math.ceil(delay / 1000)} s: starts are spaced out.`;
+    if (active.length) {
+      const ids = active.map((other) => other.id).join(", ");
+      reply += ` Concurrent edits may conflict with other sessions active in this folder (${ids}).`;
+    }
+    return reply;
   }
 
   // A lead's message that starts a worker's turn goes out spaced from the

@@ -361,3 +361,38 @@ it("renders inline PDFs with a new-tab action in the Content Stage file preview"
   expect(openTab.getAttribute("href")).toBe("api/file/raw?ws=lead&path=%2Frepo%2Freport.pdf");
   expect(openTab.getAttribute("target")).toBe("_blank");
 });
+
+it("lists worktrees, switches active cwd and triggers git refresh from Explorer", () => {
+  const { socket, receive } = boot();
+  const sent = () => socket.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+  fireEvent.click(rail().getByRole("button", { name: "Files" }));
+  fireEvent.click(explorer().getByRole("button", { name: "Refresh files" }));
+  expect(sent()).toContainEqual({
+    type: "refresh_workspace_git",
+    workspaceId: "lead",
+  });
+
+  fireEvent.click(explorer().getByRole("button", { name: "Switch working directory" }));
+  expect(sent()).toContainEqual({
+    type: "list_worktrees",
+    workspaceId: "lead",
+  });
+
+  receive({
+    type: "workspace_worktrees",
+    workspaceId: "lead",
+    cwd: "/repo",
+    worktrees: [
+      { path: "/repo", branch: "main", dirty: 0, ahead: 0, behind: 0, current: true },
+      { path: "/worktrees/ui", branch: "ui/web", dirty: 3, ahead: 1, behind: 0, current: false },
+    ],
+  });
+
+  const menu = within(explorer().getByRole("region", { name: "Working directories" }));
+  fireEvent.click(menu.getByRole("button", { name: /ui\/web/ }));
+  expect(sent()).toContainEqual({
+    type: "set_workspace_cwd",
+    workspaceId: "lead",
+    path: "/worktrees/ui",
+  });
+});

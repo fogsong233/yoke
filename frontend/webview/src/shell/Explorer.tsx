@@ -1,10 +1,10 @@
-import { useContext, useState, type MouseEventHandler, type ReactNode } from "react";
+import { useContext, useEffect, useState, type MouseEventHandler, type ReactNode } from "react";
 import { deviceLabel } from "../core/device-label";
 import { fileQuery } from "../panels/file-target";
 import { gitUrl, useResource } from "../panels/fileResources";
 import type { ChangedFile, Changes } from "../panels/ChangesView";
 import { isAgentActive } from "../workspace/agents";
-import type { HostInfo, Project, Workspace } from "../state/useServer";
+import type { HostInfo, Project, Workspace, WorktreeEntry } from "../state/useServer";
 import { SurfaceContext } from "../surface/surface-context";
 import { useColorMode, setColorMode } from "../ui/colorMode";
 import { YokeLogo } from "../ui/YokeLogo";
@@ -346,6 +346,155 @@ type ExplorerProps = ShellProps & {
   onDeviceFiles: () => void;
 };
 
+function folderName(cwd: string) {
+  const cleaned = cwd.replace(/[\\/]+$/, "");
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) || cleaned || ".";
+}
+
+function WorktreeSwitcher({
+  workspace,
+  connected,
+  worktrees,
+  dirSuggestions,
+  onListWorktrees,
+  onListDirs,
+  onSelectCwd,
+}: {
+  workspace: Workspace;
+  connected: boolean;
+  worktrees?: WorktreeEntry[];
+  dirSuggestions: { hostId?: string; prefix: string; dirs: string[] };
+  onListWorktrees: () => void;
+  onListDirs: (prefix: string) => void;
+  onSelectCwd: (path: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [customPath, setCustomPath] = useState("");
+  const currentName = folderName(workspace.cwd);
+
+  useEffect(() => {
+    setOpen(false);
+    setCustomPath("");
+  }, [workspace.id, workspace.cwd]);
+
+  function toggle() {
+    const next = !open;
+    setOpen(next);
+    if (next && connected) onListWorktrees();
+  }
+
+  function submitCustom(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = customPath.trim();
+    if (!trimmed) return;
+    onSelectCwd(trimmed);
+    setOpen(false);
+    setCustomPath("");
+  }
+
+  const dirs =
+    dirSuggestions.hostId === workspace.hostId &&
+    customPath.trim() &&
+    dirSuggestions.prefix === customPath
+      ? dirSuggestions.dirs.slice(0, 8)
+      : [];
+
+  return (
+    <div className="explorer-cwd-wrap">
+      <button
+        type="button"
+        className="explorer-cwd-bar"
+        aria-expanded={open}
+        aria-label="Switch working directory"
+        title={workspace.cwd || workspace.name}
+        disabled={!connected}
+        onClick={toggle}
+      >
+        <ShellIcon name="folder" size={13} />
+        <span className="explorer-cwd-name">{currentName}</span>
+        {workspace.git?.branch && (
+          <span className="explorer-cwd-branch">
+            <ShellIcon name="branch" size={11} />
+            <span>{workspace.git.branch}</span>
+          </span>
+        )}
+        <ShellIcon name={open ? "chevronDown" : "chevron"} size={12} />
+      </button>
+      {open && (
+        <div className="explorer-cwd-menu" role="region" aria-label="Working directories">
+          <div className="explorer-cwd-full" title={workspace.cwd}>
+            {workspace.cwd}
+          </div>
+          {worktrees && worktrees.length > 0 && (
+            <div className="explorer-cwd-list">
+              {worktrees.map((wt) => (
+                <button
+                  key={wt.path}
+                  type="button"
+                  className="explorer-cwd-item"
+                  data-current={wt.current}
+                  title={wt.path}
+                  onClick={() => {
+                    if (!wt.current) onSelectCwd(wt.path);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="explorer-cwd-item-head">
+                    <span className="explorer-cwd-item-name">{folderName(wt.path)}</span>
+                    {wt.branch && <span className="explorer-cwd-item-branch">{wt.branch}</span>}
+                    {wt.dirty > 0 && (
+                      <span className="explorer-cwd-item-dirty" title={`${wt.dirty} changed`}>
+                        •{wt.dirty}
+                      </span>
+                    )}
+                  </span>
+                  <small className="explorer-cwd-item-path">{wt.path}</small>
+                </button>
+              ))}
+            </div>
+          )}
+          <form className="explorer-cwd-form" onSubmit={submitCustom}>
+            <input
+              type="text"
+              className="explorer-cwd-input"
+              value={customPath}
+              placeholder="Switch to path…"
+              aria-label="Working directory path"
+              onChange={(e) => {
+                const next = e.target.value;
+                setCustomPath(next);
+                if (next.trim() && connected) onListDirs(next);
+              }}
+            />
+            <button type="submit" className="shell-action" disabled={!customPath.trim()}>
+              Switch
+            </button>
+          </form>
+          {dirs.length > 0 && (
+            <div className="explorer-cwd-suggestions">
+              {dirs.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className="explorer-cwd-suggestion"
+                  title={d}
+                  onClick={() => {
+                    setCustomPath(d);
+                    if (connected) onListDirs(d);
+                  }}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Explorer({
   panel,
   conversations,
@@ -371,7 +520,7 @@ export function Explorer({
     activeWs && !activeWs.task && activeWs.view?.mode !== "standalone" ? activeWs : undefined;
   const mode = useChangesView();
   const [revision, refresh] = useState(0);
-  const version = `${server.connectionGeneration}:${workspace?.git?.branch ?? ""}:${workspace?.git?.dirty ?? ""}:${revision}`;
+  const version = `${server.connectionGeneration}:${workspace?.cwd ?? ""}:${workspace?.git?.branch ?? ""}:${workspace?.git?.dirty ?? ""}:${workspace?.lastMessageAt ?? 0}:${revision}`;
   const result = useResource<Changes>(
     connected && panel === "Changes" && workspace
       ? gitUrl(fileQuery(workspace.id), workspace.cwd || ".")
@@ -554,7 +703,7 @@ export function Explorer({
     if (panel === "Files")
       return (
         <FileTree
-          key={workspace.id}
+          key={`${workspace.id}:${workspace.cwd}`}
           query={fileQuery(workspace.id)}
           revision={version}
           activePath={activeFile}
@@ -570,7 +719,7 @@ export function Explorer({
     const changes = result.value;
     return (
       <ChangesTree
-        key={workspace.id}
+        key={`${workspace.id}:${workspace.cwd}`}
         changes={changes}
         mode={mode.mode}
         activePath={activeDiff}
@@ -618,7 +767,10 @@ export function Explorer({
               className="shell-icon"
               aria-label={`Refresh ${panel.toLowerCase()}`}
               title="Refresh"
-              onClick={() => refresh((value) => value + 1)}
+              onClick={() => {
+                server.refreshWorkspaceGit(workspace.id);
+                refresh((value) => value + 1);
+              }}
             >
               <ShellIcon name="refresh" size={14} />
             </button>
@@ -634,6 +786,20 @@ export function Explorer({
           </button>
         </div>
       </header>
+      {scoped && workspace && (
+        <WorktreeSwitcher
+          workspace={workspace}
+          connected={connected && session.device?.connected !== false && !session.missingDevice}
+          worktrees={server.worktrees[workspace.id]?.worktrees}
+          dirSuggestions={server.dirSuggestions}
+          onListWorktrees={() => server.listWorktrees(workspace.id)}
+          onListDirs={(prefix) => server.listDirs(prefix, workspace.hostId)}
+          onSelectCwd={(nextPath) => {
+            server.setWorkspaceCwd(workspace.id, nextPath);
+            refresh((value) => value + 1);
+          }}
+        />
+      )}
       <div className="explorer-body" key={panel}>
         {body()}
       </div>

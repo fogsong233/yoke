@@ -177,6 +177,27 @@ export function sendFileTool(
   };
 }
 
+export function setWorkingDirTool(setDir: (path: string) => Promise<string>): PanelTool {
+  const input = z.strictObject({
+    path: z
+      .string()
+      .min(1)
+      .max(4096)
+      .describe("Absolute or workspace-relative directory/worktree path on this device"),
+  });
+  return {
+    name: "set_working_dir",
+    description:
+      "Update this session's active working directory (e.g. after creating or switching to a git worktree) so Files, Changes, Branch and project_status track where you are actually working. Keeps the current conversation intact.",
+    shape: input.shape,
+    subagentRefusal: "Only the session's own agent can change its working directory.",
+    async handler(args) {
+      const { path } = input.parse(args);
+      return setDir(path);
+    },
+  };
+}
+
 // UTC unless the time says otherwise, as the history prints them.
 function time(name: string, value: string): number {
   const t = Date.parse(/T\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(value) ? `${value}Z` : value);

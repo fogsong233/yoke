@@ -358,6 +358,17 @@ export class LocalCenter extends LocalWorkspaces {
     if (host) this.core.requestPrRefresh(host, w.cwd);
     else this.git.requestPrRefresh(w.cwd);
   }
+  protected override scanWorkspaceGit(w: Workspace, refreshPr = false) {
+    if (w.task || w.isArchived || !w.cwd) return;
+    const host = this.remote(w.hostId);
+    if (host) {
+      if (this.uiClients.size > 0) this.core.scanWorkspace(host, w, refreshPr);
+      else if (refreshPr) this.core.requestPrRefresh(host, w.cwd);
+      return;
+    }
+    if (refreshPr) this.git.requestPrRefresh(w.cwd);
+    if (this.uiClients.size > 0) void this.git.scanTarget(w).catch(() => {});
+  }
   protected refreshQuotaIfStale(): void {
     if (this.uiClients.size > 0) this.execution?.quota.refreshIfStale();
   }

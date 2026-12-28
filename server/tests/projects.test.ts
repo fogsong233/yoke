@@ -831,6 +831,7 @@ describe("ProjectManager", () => {
         "search_history",
         "read_entry",
         "query_history",
+        "set_working_dir",
       ].sort(),
     );
     expect(session(worker).panelTools!.instructions).toContain(

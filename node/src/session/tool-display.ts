@@ -24,6 +24,8 @@ function formatPanelTool(tool: string, input: Record<string, unknown>): string {
     case "stop_session":
     case "archive_session":
       return `${head} \`${str(input.session_id)}\``;
+    case "set_working_dir":
+      return `${head} \`${str(input.path)}\``;
     case "update_objective": {
       const what = [input.id ?? "new", input.status && `→ ${str(input.status)}`, input.title];
       const notes = input.notes ? quote(input.notes) : "";

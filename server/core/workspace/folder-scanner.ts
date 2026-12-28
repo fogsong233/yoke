@@ -92,6 +92,18 @@ export class FolderScanner<T extends GitTarget> {
     }
   }
 
+  async scanTarget(target: T): Promise<void> {
+    const generation = this.generation;
+    const cwd = target.cwd;
+    if (!cwd) return;
+    const { git, pr } = await this.refresh(cwd);
+    if (generation !== this.generation || target.cwd !== cwd) return;
+    if (target.git === git && target.pr === pr) return;
+    target.git = git;
+    target.pr = pr;
+    this.onChange(target);
+  }
+
   private async scanFolder(cwd: string): Promise<FolderState> {
     const first = !this.cache.has(cwd);
     const entry = this.cache.get(cwd) ?? { git: null, pr: null, prBranch: null, prFetchedAt: 0 };

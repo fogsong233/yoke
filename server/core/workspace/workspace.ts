@@ -2112,6 +2112,21 @@ export class Workspace {
     }
   }
 
+  // Updates the active working directory tracked for Files, Changes, Branch,
+  // project_status and file transfers without interrupting live CLI sessions.
+  setCwd(cwd: string): boolean {
+    if (this.task) throw new Error("Bind a folder to this conversation first");
+    if (this.view?.mode === "standalone")
+      throw new Error("This view-only workspace has no working directory");
+    const trimmed = cwd.trim();
+    if (!trimmed) throw new Error("Directory path is required");
+    if (this.cwd === trimmed) return false;
+    this.cwd = trimmed;
+    this.git = null;
+    this.pr = null;
+    return true;
+  }
+
   private agentState(a: AgentEntry): RunState {
     return a.runState ?? a.session.runState ?? (a.session.isRunning ? "working" : "idle");
   }

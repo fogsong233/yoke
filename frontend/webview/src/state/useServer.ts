@@ -84,6 +84,15 @@ export interface GitInfo {
   behind: number;
 }
 
+export interface WorktreeEntry {
+  path: string;
+  branch: string | null;
+  dirty: number;
+  ahead: number;
+  behind: number;
+  current: boolean;
+}
+
 export interface PrInfo {
   number: number;
   url: string;
@@ -537,6 +546,9 @@ export function useServer() {
     prefix: "",
     dirs: [],
   });
+  const [worktrees, setWorktrees] = useState<
+    Record<string, { cwd: string; worktrees: WorktreeEntry[] }>
+  >({});
   const [outbox] = useState(() => new Outbox(setLastError));
   const ready = useRef<{ socket: WebSocket; sendAck: boolean; browserVisibility: boolean } | null>(
     null,
@@ -610,6 +622,7 @@ export function useServer() {
           break;
         }
         case "task_search_status": {
+          if (msg.requestId !== nextSearch.current) break;
           if (msg.state === "failed")
             setLastError(
               typeof msg.error === "string" ? msg.error : "Search permission unavailable",
@@ -619,7 +632,8 @@ export function useServer() {
               !prev ||
               prev.workspaceId !== msg.workspaceId ||
               prev.agentId !== msg.agentId ||
-              prev.requestId !== msg.requestId
+              prev.requestId !== msg.requestId ||
+              prev.state === "done"
             )
               return prev;
             if (msg.state === "ready" || msg.state === "searching" || msg.state === "done") {
@@ -627,15 +641,16 @@ export function useServer() {
               return {
                 ...prev,
                 state: msg.state,
-                runs: prev.targets.flatMap(
-                  (target) =>
-                    update.find((run) => run.device === target.device) ??
-                    prev.runs.find((run) => run.device === target.device) ??
-                    [],
-                ),
+                runs: prev.targets.flatMap<TaskSearch["runs"][number]>(({ device }) => {
+                  const previous = prev.runs.find((run) => run.device === device);
+                  if (previous?.retained) return previous;
+                  const current = update.find((run) => run.device === device);
+                  if (msg.state === "done" && (!current || current.status === "running"))
+                    return { device, status: "failed" };
+                  return current ?? previous ?? [];
+                }),
               };
             }
-            if (msg.state === "closed" && prev.state === "done") return prev;
             const retained = prev.runs.filter((run) => run.retained);
             if (retained.length && (msg.state === "failed" || msg.state === "closed"))
               return {
@@ -812,6 +827,18 @@ export function useServer() {
           break;
         }
 
+        case "workspace_worktrees": {
+          const wsId = msg.workspaceId as string;
+          setWorktrees((prev) => ({
+            ...prev,
+            [wsId]: {
+              cwd: typeof msg.cwd === "string" ? msg.cwd : "",
+              worktrees: Array.isArray(msg.worktrees) ? (msg.worktrees as WorktreeEntry[]) : [],
+            },
+          }));
+          break;
+        }
+
         case "project_deleted":
           setProjects((prev) => prev.filter((p) => p.id !== msg.projectId));
           setIssues((prev) =>
@@ -934,6 +961,7 @@ export function useServer() {
           setPluginStates(({ [workspaceId]: _state, ...remaining }) => remaining);
           setPluginWebApps(({ [workspaceId]: _app, ...remaining }) => remaining);
           setPluginActionReplies(({ [workspaceId]: _reply, ...remaining }) => remaining);
+          setWorktrees(({ [workspaceId]: _wt, ...remaining }) => remaining);
           break;
         }
 
@@ -1641,10 +1669,11 @@ export function useServer() {
         if (send({ type: "grant_task_search", workspaceId, agentId, targets, requestId }))
           setTaskSearch((prev) => {
             const keep =
-              retry && prev?.workspaceId === workspaceId && prev.agentId === agentId
-                ? prev.runs.filter(
-                    (r) => r.status === "done" && !targets.some((t) => t.device === r.device),
-                  )
+              retry &&
+              prev?.state === "done" &&
+              prev.workspaceId === workspaceId &&
+              prev.agentId === agentId
+                ? prev.runs.filter((r) => !targets.some((t) => t.device === r.device))
                 : [];
             const saved =
               prev?.targets.filter((t) => keep.some((r) => r.device === t.device)) ?? [];
@@ -1662,6 +1691,7 @@ export function useServer() {
       [send],
     ),
     cancelTaskSearch: useCallback(() => {
+      ++nextSearch.current;
       setTaskSearch(null);
       send({ type: "cancel_task_search" });
     }, [send]),
@@ -1687,6 +1717,20 @@ export function useServer() {
         send({ type: "bind_project_folder", projectId, path: path.trim() }),
       [send],
     ),
+    setWorkspaceCwd: useCallback(
+      (workspaceId: string, path: string) =>
+        send({ type: "set_workspace_cwd", workspaceId, path: path.trim() }),
+      [send],
+    ),
+    listWorktrees: useCallback(
+      (workspaceId: string) => send({ type: "list_worktrees", workspaceId }),
+      [send],
+    ),
+    refreshWorkspaceGit: useCallback(
+      (workspaceId: string) => send({ type: "refresh_workspace_git", workspaceId }),
+      [send],
+    ),
+    worktrees,
     renameProject: useCallback(
       (projectId: string, name: string) => send({ type: "rename_project", projectId, name }),
       [send],

@@ -1,4 +1,5 @@
 import { pluginClientTypes } from "agent-team-wire/protocol/plugin";
+import type { GitInfo } from "agent-team-wire/protocol/git";
 import { PluginStore, ProjectPlugins } from "../core/project/plugins";
 import { TaskSearches } from "../core/task-search";
 import { History } from "./history";
@@ -14,6 +15,7 @@ import type { Uploads } from "./uploads";
 import type { WebSocket as WorkerSocket } from "@cloudflare/workers-types";
 import { z } from "zod";
 import { mergeLocalCommands } from "../core/workspace/commands";
+import { WorkspaceCwdTracker } from "../core/workspace/cwd-tracker";
 import type { RemoteHost } from "../core/remote";
 import type { Store } from "./store";
 import { Workspace, type Message, type WorkspaceCallbacks } from "../core/workspace/workspace";
@@ -55,6 +57,7 @@ export class Panel {
   private checkpoint = new Map<string, number>();
   private readonly searches: TaskSearches;
   private readonly core: ServerCore;
+  private readonly cwdTracker: WorkspaceCwdTracker;
   private history: History;
   private receipts: Receipts;
   private plugins: ProjectPlugins;
@@ -114,6 +117,7 @@ export class Panel {
       (msg) => this.broadcast(msg),
       this.history,
       this.plugins,
+      (w) => this.scanWorkspace(w, true),
     );
     this.projects.initialize();
     for (const w of this.workspaces.values()) this.plugins.restore(w);
@@ -123,6 +127,37 @@ export class Panel {
       describe: (w) => ({ ...w.getInfo(false), awaitsUser: this.projects.manager.awaitsUser(w) }),
       publishGit: (w) =>
         this.broadcast({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
+    });
+    this.cwdTracker = new WorkspaceCwdTracker({
+      workspace: (id) => this.workspaces.get(id),
+      projectRoot: (w) => {
+        const p = w.projectLink && this.projects.get(w.projectLink.projectId);
+        return p && p.hostId === w.hostId ? p.root : undefined;
+      },
+      resolveDir: async (w, dir) => {
+        const h = this.hosts.get(w.hostId);
+        if (!h?.connected) return null;
+        return h.request<{ cwd: string; root?: string }>("resolve", { cwd: dir }).catch(() => null);
+      },
+      listTrees: async (w, root) => {
+        const h = this.hosts.get(w.hostId);
+        if (!h?.connected) return [];
+        return h.request<string[]>("trees", { cwd: root }).catch(() => []);
+      },
+      gitStatus: async (w, cwd) => {
+        const h = this.hosts.get(w.hostId);
+        if (!h?.connected) return null;
+        return h.request<GitInfo | null>("git", { cwd }).catch(() => null);
+      },
+      applyCwd: (w, cwd) => {
+        if (!w.setCwd(cwd)) return;
+        this.store.save(w);
+        this.broadcast({
+          type: "workspace_updated",
+          workspace: { ...w.getInfo(false), awaitsUser: this.projects.manager.awaitsUser(w) },
+        });
+        this.scanWorkspace(w, true);
+      },
     });
     this.libraries = new Libraries(
       hostedCache(store.state),
@@ -191,6 +226,11 @@ export class Panel {
   }
   private scan(host: RemoteHost) {
     if (this.clients.size) this.core.scan(host);
+  }
+  private scanWorkspace(w: Workspace, refreshPr: boolean) {
+    if (!this.clients.size || w.task || w.isArchived || !w.cwd) return;
+    const host = this.hosts.get(w.hostId);
+    if (host?.connected) this.core.scanWorkspace(host, w, refreshPr);
   }
   private info() {
     return [...this.hosts.values()].map((h) => h.getInfo());
@@ -484,6 +524,13 @@ export class Panel {
       case "mark_seen":
         w.unseen = 0;
         return this.broadcast({ type: "workspace_seen", workspaceId });
+      case "list_worktrees": {
+        const result = await this.cwdTracker.listWorktrees(w);
+        return this.send(socket, { type: "workspace_worktrees", workspaceId, ...result });
+      }
+      case "refresh_workspace_git":
+        this.scanWorkspace(w, true);
+        return;
       default:
         throw Error("Unsupported workspace action");
     }
@@ -530,9 +577,12 @@ export class Panel {
     lookupMessage: (workspaceId, messageId) => this.store.message(workspaceId, messageId),
     onNewMessage: (workspaceId, message) =>
       this.broadcast({ type: "new_message", workspaceId, message }),
-    onStreamEvent: (workspaceId, msg, event) =>
-      this.broadcast({ type: "stream_event", workspaceId, messageId: msg.id, event }),
-    onMessageDone: (workspaceId, messageId, status, content, events, patch) =>
+    onStreamEvent: (workspaceId, msg, event) => {
+      this.broadcast({ type: "stream_event", workspaceId, messageId: msg.id, event });
+      const w = this.workspaces.get(workspaceId);
+      if (w) this.cwdTracker.observe(w, event);
+    },
+    onMessageDone: (workspaceId, messageId, status, content, events, patch) => {
       this.broadcast({
         type: "message_done",
         workspaceId,
@@ -541,13 +591,19 @@ export class Panel {
         content,
         events,
         ...patch,
-      }),
+      });
+      const w = this.workspaces.get(workspaceId);
+      if (w) this.scanWorkspace(w, false);
+    },
     onAgentBusy: (workspaceId, agentId) =>
       this.broadcast({ type: "agent_busy", workspaceId, agentId }),
     onAgentIdle: (workspaceId, agentId) => {
       this.broadcast({ type: "agent_idle", workspaceId, agentId });
       const w = this.workspaces.get(workspaceId);
-      if (w) this.projects.manager.workerIdle(w);
+      if (w) {
+        this.scanWorkspace(w, true);
+        this.projects.manager.workerIdle(w);
+      }
     },
     onAgentState: (workspaceId, agentId, state) => {
       this.broadcast({ type: "agent_state", workspaceId, agentId, state });

@@ -45,9 +45,12 @@ import {
   type ModelOption,
 } from "agent-team-wire/presets";
 import type { CommandInfo, StreamEvent } from "agent-team-wire/protocol/session";
+import type { GitInfo } from "agent-team-wire/protocol/git";
 import { Host, HostRegistry } from "agent-team-wire/protocol/host";
 import { resolveWorkspacePath } from "../repo/dirs";
+import { gitStatus, gitWorktrees, repositoryRoot } from "../repo/git";
 import { GitScanner } from "../repo/scanner";
+import { WorkspaceCwdTracker } from "../../core/workspace/cwd-tracker";
 import { HistoryService, sidebarHits } from "./history-service";
 import type { HistoryDb } from "./history-db";
 import { summarizeMessages } from "../../core/workspace/summary";
@@ -97,6 +100,7 @@ export abstract class LocalWorkspaces {
   private lastAccountSwitchAt = new Map<string, number>();
   private archiveTimer: ReturnType<typeof setInterval> | null = null;
   protected git: GitScanner<Workspace>;
+  protected cwdTracker: WorkspaceCwdTracker;
   protected projects: ProjectManager;
   protected readonly plugins: ProjectPlugins;
   protected history: HistoryService;
@@ -139,6 +143,46 @@ export abstract class LocalWorkspaces {
       emit: (body) => this.broadcastUI(body),
     });
     this.projects = localProjects(baseDir, this.projectHost(), include);
+    this.cwdTracker = new WorkspaceCwdTracker({
+      workspace: (id) => this.workspaces.get(id),
+      projectRoot: (w) => {
+        const p = w.projectLink && this.projects.get(w.projectLink.projectId);
+        return p && (p.hostId ?? "local") === w.hostId ? p.root : undefined;
+      },
+      resolveDir: async (w, dir) => {
+        const remote = this.remote(w.hostId);
+        if (remote) {
+          if (!remote.connected) return null;
+          return remote
+            .request<{ cwd: string; root?: string }>("resolve", { cwd: dir })
+            .catch(() => null);
+        }
+        const resolved = resolveWorkspacePath(dir);
+        return resolved ? { cwd: resolved, root: repositoryRoot(resolved) } : null;
+      },
+      listTrees: async (w, root) => {
+        const remote = this.remote(w.hostId);
+        if (remote) {
+          if (!remote.connected) return [];
+          return remote.request<string[]>("trees", { cwd: root }).catch(() => []);
+        }
+        return gitWorktrees(root).catch(() => []);
+      },
+      gitStatus: async (w, cwd) => {
+        const remote = this.remote(w.hostId);
+        if (remote) {
+          if (!remote.connected) return null;
+          return remote.request<GitInfo | null>("git", { cwd }).catch(() => null);
+        }
+        return gitStatus(cwd).catch(() => null);
+      },
+      applyCwd: (w, cwd) => {
+        if (!w.setCwd(cwd)) return;
+        this.persistWorkspaceNow(w.id);
+        this.broadcastUI({ type: "workspace_updated", workspace: this.listInfo(w) });
+        this.scanWorkspaceGit(w, true);
+      },
+    });
   }
   hasLocalAgents(backend: "agy" | "qoder"): boolean {
     for (const ws of this.workspaces.values()) {
@@ -154,6 +198,11 @@ export abstract class LocalWorkspaces {
   protected abstract broadcastUI(msg: unknown): void;
   protected abstract remote(id: string): RemoteDevice | undefined;
   protected abstract refreshPr(w: Workspace): void;
+  protected scanWorkspaceGit(w: Workspace, refreshPr = false): void {
+    if (w.task || w.isArchived || !w.cwd) return;
+    if (refreshPr) this.refreshPr(w);
+    if (!this.remote(w.hostId)) void this.git.scanTarget(w).catch(() => {});
+  }
   protected startMaintenance() {
     this.sweepArchives();
     this.archiveTimer = setInterval(() => {
@@ -265,6 +314,22 @@ export abstract class LocalWorkspaces {
         return this.route(ws, () =>
           this.bindProjectFolder(ws, msg.projectId as string, msg.path as string),
         );
+      case "set_workspace_cwd":
+        return this.route(ws, () =>
+          this.projects.setWorkingDir(msg.workspaceId as string, msg.path as string, false),
+        );
+      case "list_worktrees":
+        return this.route(ws, async () => {
+          const workspace = this.workspaces.get(msg.workspaceId as string);
+          if (!workspace) throw Error("Unknown workspace");
+          const result = await this.cwdTracker.listWorktrees(workspace);
+          ws({ type: "workspace_worktrees", workspaceId: workspace.id, ...result });
+        });
+      case "refresh_workspace_git": {
+        const workspace = this.workspaces.get(msg.workspaceId as string);
+        if (workspace) this.scanWorkspaceGit(workspace, true);
+        return;
+      }
       case "create_workspace":
         return this.route(ws, () =>
           this.createWorkspace(
@@ -1261,6 +1326,7 @@ export abstract class LocalWorkspaces {
       saveWorkspaceNow: (w) => this.persistWorkspaceNow(w.id),
       workspaceChanged: (w) =>
         this.broadcastUI({ type: "workspace_updated", workspace: this.listInfo(w) }),
+      workspaceGitRefresh: (w) => this.scanWorkspaceGit(w, true),
       broadcast: (msg) => this.broadcastUI(msg),
     };
   }
@@ -1513,6 +1579,8 @@ export abstract class LocalWorkspaces {
           messageId: agentMsg.id,
           event,
         });
+        const w = this.workspaces.get(wsId);
+        if (w) this.cwdTracker.observe(w, event);
         // A finished message changed later (a background task's end): its
         // turn will not save it.
         if (agentMsg.status !== "streaming") this.persistWorkspace(wsId);
@@ -1528,6 +1596,8 @@ export abstract class LocalWorkspaces {
           events: events ? stripEventsInnerEvents(events) : undefined,
           ...patch,
         });
+        const w = this.workspaces.get(wsId);
+        if (w) this.scanWorkspaceGit(w, false);
         this.persistWorkspace(wsId);
       },
       onAgentBusy: (wsId, agentId) => {
@@ -1539,7 +1609,7 @@ export abstract class LocalWorkspaces {
         // moved; refresh it on the next scan instead of waiting a minute.
         const ws = this.workspaces.get(wsId);
         if (ws) {
-          this.refreshPr(ws);
+          this.scanWorkspaceGit(ws, true);
           this.projects.workerIdle(ws);
         }
       },

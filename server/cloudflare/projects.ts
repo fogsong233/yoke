@@ -20,6 +20,7 @@ const action = z.object({
     "create_task",
     "promote_task",
     "bind_project_folder",
+    "set_workspace_cwd",
     "create_workspace",
     "create_project",
     "delete_project",
@@ -60,6 +61,7 @@ export class Projects {
     private emit: Emit,
     history: ProjectHost["history"],
     plugins?: ProjectPlugins,
+    onGitRefresh?: (w: Workspace) => void,
   ) {
     this.data = new ProjectData(store);
     // A retired device is offline. Undefined would select the manager's local Git and filesystem paths.
@@ -115,6 +117,7 @@ export class Projects {
           workspace: { ...w.getInfo(false), awaitsUser: this.manager.awaitsUser(w) },
         });
       },
+      workspaceGitRefresh: (w) => onGitRefresh?.(w),
       broadcast: (msg) => emit(msg as Parameters<Emit>[0]),
     });
   }
@@ -272,6 +275,10 @@ export class Projects {
       }
       case "bind_project_folder":
         return this.bindFolder(id.parse(m.projectId), id.parse(m.path), live);
+      case "set_workspace_cwd":
+        return this.manager
+          .setWorkingDir(id.parse(m.workspaceId), id.parse(m.path), false)
+          .then(() => true);
       case "create_workspace":
       case "create_project":
         return this.resolve(m, live);

@@ -66,8 +66,7 @@ export class ServerCore {
     }
   }
 
-  scan(host: RemoteHost) {
-    if (!host.connected) return;
+  private scannerFor(host: RemoteHost): FolderScanner<Workspace> {
     let scanner = this.scanners.get(host);
     if (!scanner) {
       const { workspaces, publishGit } = this.center;
@@ -82,7 +81,21 @@ export class ServerCore {
       );
       this.scanners.set(host, scanner);
     }
-    void scanner.scan().catch(() => {});
+    return scanner;
+  }
+
+  scan(host: RemoteHost) {
+    if (!host.connected) return;
+    void this.scannerFor(host)
+      .scan()
+      .catch(() => {});
+  }
+
+  scanWorkspace(host: RemoteHost, workspace: Workspace, refreshPr = false) {
+    if (!host.connected || workspace.task || workspace.isArchived || !workspace.cwd) return;
+    const scanner = this.scannerFor(host);
+    if (refreshPr) scanner.requestPrRefresh(workspace.cwd);
+    void scanner.scanTarget(workspace).catch(() => {});
   }
 
   requestPrRefresh(host: RemoteHost, cwd: string) {
