@@ -1,0 +1,296 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const scripts = resolve(import.meta.dirname, "..");
+const windows = process.platform === "win32";
+const node = windows ? "node.exe" : "node";
+const install = join(scripts, windows ? "install.ps1" : "install.sh");
+const ps = windows
+  ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+  : "/bin/sh";
+const psArgs = windows ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"] : [];
+const fileArgs = windows ? [...psArgs, "-File"] : [];
+const fixture = String.raw`
+const fs=require("node:fs"),path=require("node:path");
+const temp=process.env.YOKE_INSTALL_PROFILE;
+if(!temp)throw Error("Missing private test profile");
+const [command,verb,...args]=process.argv.slice(2);
+if(command!=="bootstrap"){console.log(JSON.stringify(process.argv.slice(2)));process.exit(0);}
+const file=path.join(temp,"state.json");
+const bootstrap=path.join(temp,"bootstrap.toml");
+const defaults={config_dir:path.join(temp,"settings"),config_path:path.join(temp,"settings","config.toml"),data_dir:path.join(temp,"data"),configured:false,bootstrap};
+const settings=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,"utf8")):defaults;
+if(verb==="get"&&args[0]==="--data-dir"){
+  settings.data_dir=args[1];
+  const pathFile=path.join(settings.data_dir,"install-dir");
+  if(fs.existsSync(pathFile))settings.install_dir=fs.readFileSync(pathFile,"utf8");
+}
+if(verb==="set"){
+  if(process.env.YOKE_TEST_INSTALL_FAIL)process.exit(10);
+  const options=Object.fromEntries(Array.from({length:args.length/2},(_,i)=>[args[2*i],args[2*i+1]]));
+  settings.install_dir=options["--install-dir"];
+  if(options["--data-dir"])settings.data_dir=options["--data-dir"];
+  fs.writeFileSync(bootstrap,"config_path = "+JSON.stringify(settings.config_path)+"\n");
+  fs.writeFileSync(file,JSON.stringify(settings));
+}
+if(verb==="purge"&&args.includes("--purge-data"))fs.writeFileSync(path.join(temp,"purged"),"yes");
+console.log(JSON.stringify(settings));
+`;
+
+function workspace(t) {
+  const home = mkdtempSync(join(tmpdir(), "yoke install "));
+  const root = join(home, "App Files");
+  const data = join(home, "Existing Data");
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: home,
+    APPDATA: home,
+    TMP: home,
+    TEMP: home,
+    TMPDIR: home,
+    ZDOTDIR: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    YOKE_INSTALL_PROFILE: home,
+    NODE_PATH: "",
+    NODE_OPTIONS: "",
+    YOKE_RELEASES: "",
+  };
+  t.after(() => rmSync(home, { force: true, recursive: true, maxRetries: 6 }));
+  mkdirSync(data);
+  const config = join(data, "config.toml");
+  writeFileSync(config, "# Do not overwrite\n");
+  const profile = join(home, windows ? "UserPath" : ".profile");
+  writeFileSync(profile, windows ? "C:\\Custom;C:\\bin" : "export AN_EXISTING_VARIABLE=1\n");
+  const profileText = readFileSync(profile, "utf8");
+  const packageDir = join(home, "Local release");
+  const runtime = join(packageDir, "runtime");
+  mkdirSync(runtime, { recursive: true });
+  for (const item of [
+    "installer/installer.mjs",
+    "installer/windows.ps1",
+    "install.ps1",
+    "install.sh",
+    "uninstall.ps1",
+    "uninstall.sh",
+  ]) {
+    copyFileSync(join(scripts, item), join(runtime, item.split("/").at(-1)));
+  }
+  copyFileSync(process.execPath, join(runtime, node));
+  writeFileSync(join(runtime, "cli.cjs"), fixture);
+  writeFileSync(join(runtime, "sidecar.cjs"), "");
+  writeFileSync(join(packageDir, windows ? "yoke-desktop.exe" : "yoke-desktop"), "fixture");
+  const version = (v) =>
+    writeFileSync(join(runtime, "package.json"), JSON.stringify({ version: v }));
+  version("1.0.0");
+  const call = (file, args, overrides = {}) => {
+    const result = spawnSync(file, args, {
+      cwd: home,
+      env: { ...env, ...overrides.env },
+      input: overrides.input,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 90000,
+    });
+    assert.ifError(result.error);
+    const log = JSON.stringify(args) + "\n" + result.stdout + "\n" + result.stderr;
+    if (overrides.fail) assert.notEqual(result.status, 0, log);
+    else assert.equal(result.status, 0, log);
+    return result.stdout.trim();
+  };
+  const invoke = (args, options = {}) => call(ps, [...fileArgs, install, ...args], options);
+  const run = (args, options = {}) =>
+    windows
+      ? call(
+          ps,
+          [
+            ...psArgs,
+            "-Command",
+            `& './App Files/bin/yoke.cmd' ${args.map((x) => "'" + x + "'").join(" ")}; exit $LASTEXITCODE`,
+          ],
+          options,
+        )
+      : call(join(root, "bin", "yoke"), args, options);
+  const argsFor = (source) => [windows ? "-Source" : "--source", source];
+  const paths = [
+    windows ? "-InstallDir" : "--install-dir",
+    root,
+    windows ? "-DataDir" : "--data-dir",
+    data,
+  ];
+  return {
+    home,
+    root,
+    data,
+    config,
+    profile,
+    profileText,
+    packageDir,
+    runtime,
+    env,
+    version,
+    call,
+    invoke,
+    run,
+    argsFor,
+    paths,
+  };
+}
+
+test("portable install, in-place update, rollback, PATH idempotence and uninstall preserve user data", (t) => {
+  const f = workspace(t);
+  const from = f.argsFor(f.packageDir);
+  f.invoke([...from, ...f.paths]);
+  const current = join(f.root, "current");
+  const state = () => JSON.parse(readFileSync(join(f.home, "state.json"), "utf8"));
+  assert.equal(state().install_dir, f.root);
+  assert.equal(state().data_dir, f.data);
+  assert.equal(
+    readFileSync(state().bootstrap, "utf8"),
+    "config_path = " + JSON.stringify(state().config_path) + "\n",
+  );
+  assert.equal(realpathSync(current), realpathSync(join(f.root, "versions", "1.0.0")));
+  assert.equal(f.run(["--version"]), "1.0.0");
+  assert.deepEqual(JSON.parse(f.run(["data", "use", "folder with spaces"])), [
+    "data",
+    "use",
+    "folder with spaces",
+  ]);
+  const saved = readFileSync(f.profile, "utf8");
+  assert.ok(saved.includes(join(f.root, "bin")));
+  f.invoke(from);
+  assert.equal(readFileSync(f.profile, "utf8"), saved);
+  f.version("1.1.0");
+  f.run(["update"], { env: { YOKE_TEST_INSTALL_FAIL: "1" }, fail: true });
+  assert.equal(f.run(["--version"]), "1.0.0");
+  f.run(["update"]);
+  assert.equal(f.run(["--version"]), "1.1.0");
+  const manifest = join(f.root, ".yoke-install.json");
+  const updated = JSON.parse(readFileSync(manifest, "utf8"));
+  // Re-open after power loss between the junction switch and the receipt write.
+  writeFileSync(manifest, JSON.stringify({ ...updated, version: "1.0.0", pending: true }));
+  f.invoke(from);
+  assert.equal(JSON.parse(readFileSync(manifest, "utf8")).version, "1.1.0");
+  const settings = state();
+  const fixtureSettings = join(f.home, "state.json");
+  writeFileSync(
+    fixtureSettings,
+    JSON.stringify({ ...settings, data_dir: join(f.root, "versions", "1.1.0") }),
+  );
+  f.run(["uninstall"], { fail: true });
+  assert.ok(existsSync(current));
+  writeFileSync(fixtureSettings, JSON.stringify(settings));
+  assert.equal(state().data_dir, f.data);
+  assert.equal(readFileSync(f.profile, "utf8"), saved);
+  assert.equal(readFileSync(f.config, "utf8"), "# Do not overwrite\n");
+  f.run(["uninstall"]);
+  assert.equal(existsSync(f.root), false);
+  assert.equal(readFileSync(f.profile, "utf8"), f.profileText);
+  assert.ok(existsSync(f.config));
+  assert.ok(existsSync(state().bootstrap));
+  assert.equal(existsSync(join(f.home, "purged")), false);
+  f.invoke([...from, windows ? "-CliOnly" : "--cli-only"]);
+  assert.ok(!existsSync(join(f.root, "current", windows ? "yoke-desktop.exe" : "yoke-desktop")));
+  f.run(["uninstall", "--purge-data"]);
+  assert.ok(existsSync(join(f.home, "purged")));
+});
+test("piped installer and archive checksum against an offline release directory", (t) => {
+  const f = workspace(t);
+  const releases = join(f.home, "releases");
+  f.call(process.execPath, [
+    join(scripts, "installer", "package.mjs"),
+    "--runtime",
+    f.runtime,
+    "--cli-only",
+    "--out",
+    releases,
+  ]);
+  const archive = join(releases, `yoke-1.0.0-${process.platform}-x64-cli.tar.gz`);
+  const checksum = archive + ".sha256";
+  const digest = readFileSync(checksum, "utf8");
+  writeFileSync(checksum, "0".repeat(64));
+  const args = [...f.argsFor(releases), ...f.paths, windows ? "-CliOnly" : "--cli-only"];
+  f.invoke(args, { fail: true });
+  assert.equal(existsSync(f.root), false);
+  writeFileSync(checksum, digest);
+  f.invoke(args);
+  assert.equal(f.run(["--version"]), "1.0.0");
+  f.run(["uninstall"]);
+  // A piped script has no reliable filesystem location.
+  const input = readFileSync(install, "utf8");
+  f.call(ps, windows ? [...psArgs, "-"] : ["-s", "--"], {
+    input,
+    env: { YOKE_RELEASES: f.packageDir },
+  });
+  assert.equal(f.run(["--version"]), "1.0.0");
+  f.run(["uninstall"]);
+});
+
+test("reinstallation reuses the selected data directory's own installation path", (t) => {
+  const f = workspace(t);
+  writeFileSync(join(f.data, "install-dir"), f.root);
+  f.invoke([...f.argsFor(f.packageDir), windows ? "-DataDir" : "--data-dir", f.data]);
+  assert.equal(f.run(["--version"]), "1.0.0");
+  f.run(["uninstall"]);
+});
+
+if (!windows)
+  test("a running tray is asked to quit and only its updated executable restarts", async (t) => {
+    const f = workspace(t);
+    const tray = join(f.packageDir, "yoke-desktop");
+    const running = join(f.home, "started");
+    const stopped = join(f.home, "stopped");
+    const resume = join(f.home, "resumed");
+    writeFileSync(
+      tray,
+      `#!/bin/sh
+set -eu
+case "$1" in
+  --quit) touch "$HOME/stopped" ;;
+  --background) printf '%s' "$0" > "$HOME/resumed" ;;
+  --fixture) touch "$HOME/started"; while [ ! -f "$HOME/stopped" ]; do sleep 0.1; done ;;
+esac
+`,
+    );
+    f.invoke([...f.argsFor(f.packageDir), ...f.paths]);
+    const executable = realpathSync(join(f.root, "current", "yoke-desktop"));
+    const child = spawn(executable, ["--fixture"], { cwd: f.home, env: f.env, timeout: 20000 });
+    t.after(() => {
+      if (existsSync(f.home)) writeFileSync(stopped, "");
+    });
+    for (let i = 0; i < 100 && !existsSync(running); i++) await sleep(20);
+    assert.ok(existsSync(running));
+    writeFileSync(join(f.home, "desktop.json"), JSON.stringify({ pid: child.pid, executable }));
+    f.version("1.1.0");
+    const updater = spawn(join(f.root, "bin", "yoke"), ["update"], {
+      cwd: f.home,
+      env: f.env,
+      timeout: 25000,
+    });
+    const [status] = await once(updater, "close");
+    assert.equal(status, 0);
+    assert.ok(existsSync(stopped));
+    for (let i = 0; i < 100 && !existsSync(resume); i++) await sleep(20);
+    assert.equal(
+      readFileSync(resume, "utf8"),
+      realpathSync(join(f.root, "current", "yoke-desktop")),
+    );
+    assert.notEqual(readFileSync(resume, "utf8"), executable);
+  });
