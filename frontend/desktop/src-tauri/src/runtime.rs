@@ -349,23 +349,53 @@ mod tests {
 
     #[test]
     fn bad_selection_preserves_online_and_unpaired_states() {
-        for phase in [Phase::Online, Phase::Setup] {
-            let mut runtime = Runtime {
-                resources: PathBuf::new(),
-                location: Location::default(),
-                child: None,
-                reader: None,
-                report: Default::default(),
-                acknowledgements: None,
-                request: 0,
-            };
-            runtime.set(phase);
+        let mut runtime = Runtime {
+            resources: PathBuf::new(),
+            location: Location::default(),
+            child: None,
+            reader: None,
+            report: Default::default(),
+            acknowledgements: None,
+            request: 0,
+        };
+        runtime.set(Phase::Setup);
+        for phase in [Phase::Setup, Phase::Online] {
+            if phase == Phase::Online {
+                let child = std::process::Command::new("node")
+                    .args([
+                        "-e",
+                        r#"
+                        const server = require("node:net").createServer(socket => socket.end());
+                        process.stdin.resume().on("end", () => server.close());
+                        server.listen(0, "127.0.0.1", () => console.log(JSON.stringify({
+                            phase: "online", origin: ["127.0.0.1", server.address().port].join(":")
+                        })));
+                    "#,
+                    ])
+                    .env_remove("NODE_OPTIONS")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let pipe = runtime.child.insert(child).stdout.take().unwrap();
+                let mut line = String::new();
+                BufReader::new(pipe).read_line(&mut line).unwrap();
+                *runtime.report.lock().unwrap() = serde_json::from_str(&line).unwrap();
+            }
+            let pid = runtime.child.as_ref().map(Child::id);
+            assert_eq!(pid.is_some(), phase == Phase::Online);
             for folder in [
                 PathBuf::from("relative"),
                 env::current_exe().unwrap().join("missing"),
             ] {
                 assert!(runtime.bind(folder, true).is_err());
-                assert_eq!(runtime.report.lock().unwrap().phase, phase);
+                let status = runtime.status(String::new(), None);
+                assert_eq!(status.report.phase, phase);
+                assert_eq!(status.running, pid.is_some());
+                assert_eq!(runtime.child.as_ref().map(Child::id), pid);
+                if let Some(origin) = status.report.origin {
+                    std::net::TcpStream::connect(origin).unwrap();
+                }
             }
         }
     }
