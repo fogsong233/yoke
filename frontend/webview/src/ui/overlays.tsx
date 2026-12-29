@@ -59,9 +59,9 @@ export function Dialog({
     };
   }, [initialFocus]);
   return (
-    <div className="shell-modal-backdrop" {...backdrop}>
+    <div className="ui-modal-backdrop" {...backdrop}>
       <div
-        className={`shell-dialog ${className}`}
+        className={`ui-dialog ${className}`}
         role="dialog"
         aria-modal="true"
         aria-label={label}
@@ -86,6 +86,7 @@ export function Popover({
   anchor,
   bounds,
   below,
+  above,
   menu,
   label,
   className = "",
@@ -95,6 +96,7 @@ export function Popover({
   anchor: HTMLElement;
   bounds?: HTMLElement;
   below?: HTMLElement;
+  above?: boolean;
   menu?: boolean;
   label: string;
   className?: string;
@@ -113,12 +115,17 @@ export function Popover({
       const area = bounds?.getBoundingClientRect();
       const left = (area?.left ?? 0) + 6;
       const right = (area?.right ?? window.innerWidth) - 6;
-      const bottom = (area?.bottom ?? window.innerHeight) - 6;
+      const bottom =
+        Math.min(area?.bottom ?? window.innerHeight, above ? target.top : Infinity) - 6;
       const top = (below?.getBoundingClientRect().bottom ?? 0) + 6;
       element.style.maxWidth = Math.max(0, right - left) + "px";
       element.style.maxHeight = Math.max(0, bottom - top) + "px";
-      const x = menu ? target.left : target.right + 10;
-      const y = menu ? top : target.bottom - element.offsetHeight;
+      const x = menu || above ? target.left : target.right + 10;
+      const y = above
+        ? bottom - element.offsetHeight
+        : menu
+          ? top
+          : target.bottom - element.offsetHeight;
       element.style.left =
         Math.round(Math.max(left, Math.min(x, right - element.offsetWidth))) + "px";
       element.style.top =
@@ -128,6 +135,7 @@ export function Popover({
     const observer =
       typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(position);
     observer?.observe(element);
+    if (above) observer?.observe(anchor);
     if (bounds) observer?.observe(bounds);
     window.addEventListener("resize", position);
     document.addEventListener("scroll", position, true);
@@ -156,10 +164,10 @@ export function Popover({
           previous.focus({ preventScroll: true });
       }
     };
-  }, [anchor, below, bounds, menu]);
+  }, [anchor, below, bounds, menu, above]);
   return (
     <div
-      className={`shell-popover ${className}`}
+      className={`ui-popover ${className}`}
       role={menu ? "menu" : "dialog"}
       aria-label={label}
       tabIndex={-1}
@@ -196,13 +204,19 @@ export function ContextMenu({
   items,
   ...props
 }: Omit<Parameters<typeof Popover>[0], "children" | "menu"> & {
-  items: readonly { label: string; run: () => void; disabled?: boolean; separator?: boolean }[];
+  items: readonly {
+    key?: string;
+    label: string;
+    run: () => void;
+    disabled?: boolean;
+    separator?: boolean;
+  }[];
 }) {
   const id = useId();
   return (
-    <Popover {...props} menu className="shell-context-menu">
+    <Popover {...props} menu className="ui-context-menu">
       {items.map((item, index) => (
-        <div role="none" key={item.label}>
+        <div role="none" key={item.key ?? item.label}>
           {item.separator && <div className="menu-rule" role="separator" />}
           <button
             id={`${id}-${index}`}
@@ -230,9 +244,9 @@ export function Toasts({
 }) {
   if (!items.length) return null;
   return (
-    <div className="shell-toasts">
+    <div className="ui-toasts">
       {items.map((item) => (
-        <div className="shell-toast" key={item.text} role={item.error ? "alert" : "status"}>
+        <div className="ui-toast" key={item.text} role={item.error ? "alert" : "status"}>
           <span>{item.text}</span>
           <button type="button" aria-label="Dismiss notification" onClick={item.dismiss}>
             ×

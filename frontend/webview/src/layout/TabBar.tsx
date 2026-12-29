@@ -1,0 +1,327 @@
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { FileIcon } from "../panels/Icon";
+import { Icon } from "../ui/icons";
+import { ContextMenu } from "../ui/overlays";
+import { useScrollEdges } from "../ui/scrollEdges";
+import type { CanvasProps } from "./Canvas";
+import type { Tab } from "./content";
+import { fits, type Size } from "./geometry";
+import {
+  close,
+  focused,
+  merge,
+  move,
+  select,
+  selected,
+  type CloseAction,
+  type Group,
+  type Layout,
+} from "./model";
+
+const symbols = {
+  board: "board",
+  diff: "changes",
+  plugin: "view",
+  screen: "device",
+  chat: "chat",
+  tasks: "tasks",
+  trace: "terminal",
+  devices: "hosts",
+  search: "search",
+};
+const closeActions: [CloseAction, string][] = [
+  ["tab", "Close"],
+  ["others", "Close Others"],
+  ["left", "Close to the Left"],
+  ["right", "Close to the Right"],
+  ["all", "Close All"],
+];
+type Props = CanvasProps & {
+  pane: Group;
+  compact: boolean;
+  size: Size;
+  commit: (next: Layout) => void;
+  keyboardFocus: RefObject<string | null>;
+  panelId: string;
+};
+
+function useTabStrip(
+  active: string | undefined,
+  keyboardFocus: RefObject<string | null>,
+  focused: boolean,
+) {
+  const strip = useRef<HTMLDivElement>(null);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  useScrollEdges(strip, active);
+  useEffect(() => {
+    const el = strip.current!;
+    function scroll(e: WheelEvent) {
+      if (!e.deltaY || e.deltaX || e.ctrlKey || el.scrollWidth <= el.clientWidth) return;
+      e.preventDefault();
+      const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
+      el.scrollLeft += e.deltaY * scale;
+    }
+    el.addEventListener("wheel", scroll, { passive: false });
+    return () => el.removeEventListener("wheel", scroll);
+  }, []);
+  useLayoutEffect(() => {
+    const button = active && buttons.current.get(active);
+    if (!button) return;
+    button.parentElement?.scrollIntoView?.({
+      behavior: "instant",
+      block: "nearest",
+      inline: "nearest",
+    });
+    if (focused && keyboardFocus.current === active) {
+      keyboardFocus.current = null;
+      button.focus({ preventScroll: true });
+    }
+  }, [active, keyboardFocus, focused]);
+  return { strip, buttons };
+}
+
+export function TabBar({
+  canvas,
+  pane,
+  compact,
+  size,
+  label,
+  actions,
+  icon,
+  onClose,
+  onOpen,
+  onActivate,
+  commit,
+  keyboardFocus,
+  panelId,
+}: Props) {
+  const bar = useRef<HTMLDivElement>(null);
+  const { strip, buttons } = useTabStrip(
+    pane.active,
+    keyboardFocus,
+    pane.id === canvas.layout.focus,
+  );
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; tab?: Tab }>();
+  const { layout } = canvas;
+  const tabs = compact ? canvas.tabs : pane.tabs;
+  const current = selected(pane);
+  const target = menu?.tab ? tabs.find((t) => t.id === menu.tab?.id) : current;
+  const owner = (tab: Tab) => canvas.panes.find((p) => p.tabs.includes(tab))!;
+  const activePane = target ? owner(target) : pane;
+  function split(edge: "right" | "bottom") {
+    if (!target || compact) return;
+    const next = move(layout, target, { group: activePane.id, edge });
+    return fits(next.root, size) ? next : undefined;
+  }
+  const right = split("right");
+  const bottom = menu && split("bottom");
+  function toggle() {
+    if (layout.root.kind === "split" && !compact)
+      commit({ ...layout, focus: activePane.id, maximized: !layout.maximized });
+  }
+  function activate(tab: Tab) {
+    if (canvas.active === tab.id) onActivate?.(tab);
+    else commit(select(layout, owner(tab), tab.id));
+  }
+  function dismiss(tab: Tab, action: CloseAction = "tab") {
+    const next = close(layout, action, tab.id);
+    if (!next.removed.length) return;
+    if (next.removed.some((t) => t.id === canvas.active))
+      keyboardFocus.current = focused(next.layout).active ?? null;
+    commit(next.layout);
+    onClose?.(next.removed);
+  }
+
+  const items = () => [
+    ...(onOpen && !menu?.tab ? [{ label: "Open resource", run: onOpen }] : []),
+    ...(right ? [{ label: "Split right", run: () => commit(right) }] : []),
+    ...(bottom ? [{ label: "Split down", run: () => commit(bottom) }] : []),
+    ...(layout.root.kind === "split"
+      ? [
+          ...(!compact
+            ? [{ label: layout.maximized ? "Restore groups" : "Maximize group", run: toggle }]
+            : []),
+          { label: "Merge with adjacent group", run: () => commit(merge(layout, activePane)) },
+          ...(canvas.panes.length > 2
+            ? [{ label: "Merge all groups", run: () => commit(merge(layout, activePane, true)) }]
+            : []),
+        ]
+      : []),
+    ...(target
+      ? [
+          {
+            label: target.pinned ? "Unpin" : "Pin",
+            separator: true,
+            run: () => canvas.pin(target.id),
+          },
+          ...closeActions.map(([action, title]) => ({
+            label: title,
+            run: () => dismiss(target, action),
+            disabled: !close(layout, action, target.id).removed.length,
+          })),
+        ]
+      : []),
+  ];
+  return (
+    <div
+      className="canvas-bar"
+      ref={bar}
+      onDoubleClick={(e) => {
+        if (
+          e.target instanceof Element &&
+          e.currentTarget.contains(e.target) &&
+          !e.target.closest(".canvas-tool,.canvas-actions")
+        )
+          toggle();
+      }}
+      onPointerDown={(e) => {
+        if (
+          e.target instanceof Element &&
+          e.currentTarget.contains(e.target) &&
+          !e.target.closest(".canvas-tab") &&
+          pane.id !== layout.focus
+        )
+          commit(select(layout, pane));
+      }}
+    >
+      <div className="canvas-strip">
+        <div className="canvas-tabs" role="tablist" aria-label="Group tabs" ref={strip}>
+          {tabs.map((tab, index) => {
+            const active = tab.id === pane.active;
+            const title = label(tab);
+            return (
+              <div
+                key={tab.id}
+                className="canvas-tab"
+                data-active={active}
+                data-tab={tab.id}
+                role="presentation"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenu({ tab, anchor: e.currentTarget });
+                }}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button !== 1) return;
+                  e.preventDefault();
+                  if (!tab.pinned) dismiss(tab);
+                }}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls={active ? panelId : undefined}
+                  tabIndex={active || (!pane.active && index === 0) ? 0 : -1}
+                  aria-label={title}
+                  title={
+                    tab.kind === "file" ? tab.ref.path : tab.kind === "diff" ? tab.file.path : title
+                  }
+                  ref={(el) => {
+                    if (el) buttons.current.set(tab.id, el);
+                    else buttons.current.delete(tab.id);
+                  }}
+                  onClick={() => activate(tab)}
+                  onPointerDown={(event) => canvas.startDrag(event, tab)}
+                  onDragStart={(event) => event.preventDefault()}
+                  onKeyDown={(e) => {
+                    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+                      e.preventDefault();
+                      setMenu({ anchor: e.currentTarget, tab });
+                      return;
+                    }
+                    if (e.key === "Delete" && !tab.pinned) {
+                      e.preventDefault();
+                      dismiss(tab);
+                      return;
+                    }
+                    const next = {
+                      ArrowLeft: (index - 1 + tabs.length) % tabs.length,
+                      ArrowRight: (index + 1) % tabs.length,
+                      Home: 0,
+                      End: tabs.length - 1,
+                    }[e.key];
+                    if (next === undefined) return;
+                    e.preventDefault();
+                    keyboardFocus.current = tabs[next].id;
+                    activate(tabs[next]);
+                  }}
+                >
+                  {icon?.(tab) ??
+                    (tab.kind === "file" ? (
+                      <FileIcon name={title} />
+                    ) : (
+                      <Icon name={symbols[tab.kind]} size={15} />
+                    ))}
+                  <span>{title}</span>
+                </button>
+                <button
+                  type="button"
+                  className="canvas-tool"
+                  aria-label={tab.pinned ? `Unpin ${title}` : `Close tab ${title}`}
+                  title={tab.pinned ? "Unpin" : "Close tab"}
+                  tabIndex={active ? 0 : -1}
+                  data-pinned={tab.pinned}
+                  onClick={() => (tab.pinned ? canvas.pin(tab.id) : dismiss(tab))}
+                >
+                  <Icon name={tab.pinned ? "pin" : "close"} size={13} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {current && actions && <div className="canvas-actions">{actions(current)}</div>}
+      {layout.maximized && !compact && (
+        <button
+          type="button"
+          className="canvas-tool"
+          title="Restore groups"
+          aria-label="Restore groups"
+          onClick={toggle}
+        >
+          <Icon name="restore" size={15} />
+        </button>
+      )}
+      {right && (
+        <button
+          type="button"
+          className="canvas-tool"
+          title="Split right"
+          aria-label="Split right"
+          onClick={() => commit(right)}
+        >
+          <Icon name="split" />
+        </button>
+      )}
+      {(target || onOpen || layout.root.kind === "split") && (
+        <button
+          type="button"
+          className="canvas-tool"
+          title="Group actions"
+          aria-label="Group actions"
+          aria-haspopup="menu"
+          aria-expanded={!!menu}
+          onClick={(e) => setMenu(menu ? undefined : { anchor: e.currentTarget })}
+        >
+          <Icon name="more" />
+        </button>
+      )}
+      {menu &&
+        bar.current &&
+        createPortal(
+          <ContextMenu
+            anchor={menu.anchor}
+            below={bar.current}
+            label="Group actions"
+            items={items()}
+            onClose={() => setMenu(undefined)}
+          />,
+          document.body,
+        )}
+    </div>
+  );
+}
