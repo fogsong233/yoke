@@ -2,7 +2,7 @@ import TOML from "@iarna/toml";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { NODE_PATH } from "agent-team-wire/kernel/bindings";
-import { parseConfig } from "../../server/local/config/config";
+import { isSetupPending, parseConfig } from "../../server/local/config/config";
 
 const setup = z.discriminatedUnion("mode", [
   z.strictObject({
@@ -51,6 +51,15 @@ export function profile(input: unknown) {
   });
   parseConfig(config);
   return config;
+}
+
+export function initialConfig(raw: string | undefined, request: unknown) {
+  if (raw !== undefined && !isSetupPending(raw)) throw Error("Already configured");
+  const initial = profile(request);
+  const merged =
+    raw === undefined ? initial : TOML.stringify({ ...TOML.parse(raw), ...TOML.parse(initial) });
+  parseConfig(merged);
+  return merged;
 }
 
 export function desktopAccess(raw: string, enabled: boolean) {

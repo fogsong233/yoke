@@ -32,7 +32,7 @@ pub fn enabled() -> Option<bool> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn set(_enabled: bool) -> Result<(), String> {
+pub fn set(_enabled: bool, _install: Option<std::path::PathBuf>) -> Result<(), String> {
     Err("仅支持 Linux 用户服务。".into())
 }
 
@@ -48,7 +48,7 @@ fn definition(executable: &std::path::Path) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn set(enabled: bool) -> Result<(), String> {
+pub fn set(enabled: bool, install: Option<PathBuf>) -> Result<(), String> {
     let unit = unit().ok_or("找不到用户配置目录。")?;
     if let Ok(metadata) = fs::symlink_metadata(&unit) {
         if !metadata.is_file()
@@ -69,8 +69,9 @@ pub fn set(enabled: bool) -> Result<(), String> {
         Err("无法配置用户服务，请确认 systemd 用户会话已启动。")
     };
     if enabled {
-        let executable = env::var_os("APPIMAGE")
-            .map(PathBuf::from)
+        let executable = install
+            .map(|dir| dir.join("current/yoke-desktop"))
+            .or_else(|| env::var_os("APPIMAGE").map(PathBuf::from))
             .or_else(|| env::current_exe().ok())
             .ok_or("找不到应用程序。")?;
         let definition = definition(&executable)?;

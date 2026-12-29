@@ -17,7 +17,7 @@ body {
 }
 main {
   max-width: 620px;
-  padding: 22px 28px;
+  padding: 16px 28px;
   margin: auto;
 }
 header,
@@ -40,7 +40,7 @@ span {
 }
 h1 {
   font-size: 24px;
-  margin: 18px 0 12px;
+  margin: 14px 0 10px;
 }
 h1[data-phase="online"]::before,
 h1[data-phase="connecting"]::before {
@@ -57,17 +57,17 @@ h1[data-phase="connecting"]::before {
   background: #d08b29;
 }
 p {
+  margin: 10px 0;
   overflow-wrap: anywhere;
   color: var(--muted);
 }
 fieldset {
   border: none;
   margin: 0;
-  padding: 0 0 16px;
+  padding: 0 0 12px;
 }
 input,
-button,
-dialog {
+button {
   border: 1px solid var(--line);
   border-radius: 9px;
   font: inherit;
@@ -78,7 +78,7 @@ label {
   display: block;
 }
 fieldset label {
-  margin-top: 12px;
+  margin-top: 9px;
 }
 input:not([type="radio"], [type="checkbox"]) {
   width: 100%;
@@ -125,10 +125,20 @@ video {
   margin-top: 10px;
   border-radius: 8px;
 }
-dialog {
-  max-width: min(420px, 92vw);
-  padding: 24px;
+#folder {
+  flex: 1;
+  overflow-wrap: anywhere;
 }
-dialog::backdrop {
-  background: rgb(0 0 0 / 40%);
+#storage .row {
+  margin: 14px 0 18px;
+}
+#paths {
+  white-space: pre-line;
+}
+#location {
+  margin-top: 10px;
+}
+#change {
+  padding: 4px 10px;
+  font-size: 13px;
 }

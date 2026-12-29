@@ -85,6 +85,8 @@ run(
   "--prefer-offline",
 );
 const manifest = JSON.parse(readFileSync(join(runtime, "package.json"), "utf8"));
+manifest.version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+writeFileSync(join(runtime, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
 const external = Object.keys(manifest.dependencies);
 for (const dependency of external) {
   const file = join(runtime, "node_modules", dependency, "package.json");
@@ -107,9 +109,22 @@ delete process.env.QODER_CLI_VERSION;
 delete process.env.QODER_CLI_PLATFORM;
 run(join(qoder, "scripts/postinstall.cjs"));
 accessSync(join(qoder, "dist/_bundled", windows ? "qoderclicn.exe" : "qoderclicn"));
+for (const source of [
+  "installer/installer.mjs",
+  "installer/windows.ps1",
+  "install.sh",
+  "install.ps1",
+  "uninstall.sh",
+  "uninstall.ps1",
+])
+  cpSync(join(root, "scripts", source), join(runtime, source.split("/").at(-1)));
 await build({
-  entryPoints: [join(import.meta.dirname, "sidecar.ts")],
-  outfile: join(runtime, "sidecar.cjs"),
+  entryPoints: {
+    sidecar: join(import.meta.dirname, "sidecar.ts"),
+    cli: join(root, "scripts/runtime/cli.ts"),
+  },
+  outdir: runtime,
+  outExtension: { ".js": ".cjs" },
   bundle: true,
   platform: "node",
   target: "node26",

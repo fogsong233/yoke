@@ -4,7 +4,9 @@ Yoke Desktop 面向 Windows x64 和使用 glibc 的 Linux x64 桌面。安装包
 
 ## 首次使用
 
-Windows 可使用当前用户 EXE 安装器或 MSI。缺少 WebView2 时，安装器使用内置引导程序联网补齐。Linux 可以安装 deb，或把 AppImage 放到固定目录，赋予执行权限后直接打开。
+Windows 可使用当前用户 EXE 安装器或 MSI。缺少 WebView2 时，安装器使用内置引导程序联网补齐。Linux 可以安装 deb，或把 AppImage 放到固定目录，赋予执行权限后直接打开。需要同时设置终端里的 `yoke` 命令时，请使用[一键安装脚本](install.md)。
+
+首次启动时先选择数据目录。可以浏览本机目录或直接输入绝对路径，例如 `D:\Yoke Data`。选择“在此创建配置”后再设置运行模式。已有配置的用户选择“使用已有数据目录”，也可直接选择原 TOML 文件。安装器已绑定配置时，启动后会继续使用该配置。未设置登录认证的中心只允许监听本机。
 
 - **加入已有中心**。在支持动态注册的中心打开 Studio 的设备注册页，为这台机器生成独立的设备凭证。点击桌面端的“扫码”，或读取二维码图片、粘贴完整配对码。采用静态注册的[自托管中心](distributed-hosts.md#注册设备)可以手填中心地址、设备 ID 和令牌。核对地址后保存。只有回环地址允许 HTTP，其他中心必须使用 HTTPS。
 - **创建本地中心**。设置用户名和至少 12 个字符的密码。本地中心使用系统分配的回环端口，点击“打开 Studio”即可登录。勾选“同时在本机执行 Agent 任务”可将本机作为执行设备，取消勾选则只运行中心。
@@ -12,14 +14,18 @@ Windows 可使用当前用户 EXE 安装器或 MSI。缺少 WebView2 时，安�
 
 整桌面投屏和控制默认关闭。只有本机执行设备可在首次设置或“状态与设置”中显式开放。扫码只请求摄像头权限，不需要麦克风。设备任务、权限、审批和记录都使用同一个 Studio。系统授权和本机急停见[桌面控制](desktop-control.md)。
 
-关闭窗口后应用留在托盘。托盘可以打开 Studio、查看状态、启停服务和安全退出。停止服务或退出会结束本应用管理的任务。重新配置前会停止服务，并把整个数据目录移动到同级的 `archive-*`，包含原凭证和工作区。请同时在原中心撤销旧令牌。
+关闭窗口后应用留在托盘。托盘可以打开 Studio、查看状态、启停服务、重启 Yoke 和安全退出。切换目录、停止服务、重启或退出前请结束正在运行的任务。切换目录会保留原处的工作区和凭证。要迁移数据，请使用 `yoke data migrate <目标目录>`。不再使用旧设备时，请在原中心撤销令牌。
 
-| 平台    | 默认数据目录                                                                                        |
-| ------- | --------------------------------------------------------------------------------------------------- |
-| Windows | `%LOCALAPPDATA%\fogsong.yoke.desktop\data`                                                          |
-| Linux   | `$XDG_DATA_HOME/fogsong.yoke.desktop/data`，未设置时使用 `~/.local/share/fogsong.yoke.desktop/data` |
+## 存储和启动
 
-可用绝对路径 `YOKE_DESKTOP_DATA_DIR` 指定上级目录。配置保存在其中的 `data/config.toml`。不要让不同进程共用同一个配置目录。Linux 桌面可在状态页启用 `yoke-desktop.service`，它在下次启动 systemd 用户图形会话时以 `--background` 运行。移动 AppImage 或卸载前先关闭此选项。没有托盘扩展的桌面可再次启动应用，唤回状态窗口。
+| 平台    | 桌面、终端和启动服务共用的引导文件                                                   |
+| ------- | ------------------------------------------------------------------------------------ |
+| Windows | `%LOCALAPPDATA%\Yoke\bootstrap.toml`                                                 |
+| Linux   | `$XDG_CONFIG_HOME/yoke/bootstrap.toml`，未设置时使用 `~/.config/yoke/bootstrap.toml` |
+
+引导文件只保存 `config_path`。安装位置和数据目录由配置文件中的 `[storage]` 管理。可用 `yoke data show` 查看当前路径。在 Windows 原生安装目录也可运行 `.\runtime\node.exe .\runtime\cli.cjs data show`。命令行的 `--config`、`--data-dir` 及环境变量 `YOKE_CONFIG`、`YOKE_DATA_DIR`、`AGENT_TEAM_BASE_DIR` 优先于引导文件。同一数据目录一次只允许一个运行实例，切换到托盘前请停止对应终端进程。通过 CLI 迁移或切换目录后，在托盘中重新启动服务会读取当前生效路径。
+
+Linux 桌面可在状态页启用 `yoke-desktop.service`，它在下次启动 systemd 用户图形会话时以 `--background` 运行。移动 AppImage 或卸载前先关闭此选项。没有托盘扩展的桌面可再次启动应用，唤回状态窗口。图形文件选择需要桌面门户服务，也可直接输入完整路径。
 
 **无头部署**继续使用 [CLI 角色配置](distributed-hosts.md#启动角色)。`dist/node`、`dist/server` 和合并包均可独立使用，不要求 Tauri、WebView 或图形会话。
 
@@ -48,12 +54,14 @@ Windows 安装器默认位于 `frontend/desktop/src-tauri/target/release/bundle/
 
 仅验证 Node.js 运行包时，执行 `npm run build:desktop -- --stage`，随后运行 `npm run smoke:desktop`。此模式不需要原生辅助程序、Rust 编译器或 GUI。运行 `node --test scripts/desktop/preview.mjs` 可用隔离的无头 Edge 验证打包后的设置页，模拟数据截图写到 `.agent-team/desktop/screenshots`。
 
-烟测仅使用临时目录、随机令牌和回环端口。测试清空外部 PATH，登录本地中心，连接便携设备并重连，创建远端工作区，使用仓库内已有的 Codex 录制回放，检查任务回执和中心收到的消息。它不会调用线上模型，也不请求屏幕或摄像头权限。
+烟测仅使用临时用户目录、随机令牌和回环端口。测试清空外部 PATH，检查原生 SDK 文件、独立配置路径、数据目录复用及进程互斥。随后登录本地中心，连接便携设备并重连，创建远端工作区，使用仓库内已有的 Codex 录制回放，检查任务回执和中心收到的消息。它不会调用线上模型，也不请求屏幕或摄像头权限。
 
-验收已安装的应用时，先关闭普通桌面实例，再把 `YOKE_TEST_RUNTIME` 指向安装目录中的 `runtime` 文件夹，把 `YOKE_TEST_SHELL` 指向应用程序可执行文件，再运行同一烟测。这样重连和回放会由桌面壳接管，结束后通过 `--quit` 安全退出。Linux 需要可用的图形会话和用户 D-Bus。原生投屏、输入和系统授权另用授权的测试机验证。
+验收已安装的应用时，把 `YOKE_TEST_RUNTIME` 指向安装目录中的 `runtime` 文件夹，把 `YOKE_TEST_SHELL` 指向应用程序可执行文件，再运行同一烟测。桌面壳使用独立的 `--smoke` 应用标识运行，跳过可见托盘，接管重连和回放，结束后通过 `--quit` 安全退出。Linux 需要可用的图形会话和用户 D-Bus。原生投屏、输入和系统授权另用授权的测试机验证。
 
 ## 更新
 
-发行版本读取仓库根目录的 `package.json`。配置发布时同时设置 `YOKE_UPDATE_URL` 和 `YOKE_UPDATE_PUBKEY`，使用 HTTPS 更新源和对应的 Tauri 公钥。构建机通过 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 提供签名信息。密钥留在发布环境。未配置更新源时，“检查更新”只提示当前状态，不会发起网络请求。
+使用一键安装脚本管理的桌面版本从已有安装目录启动更新器，沿用原安装源和安装位置。确认更新后，安装器会识别并重启当前安装的托盘及服务。也可在终端运行 `yoke update`。
+
+原生安装包的发行版本读取仓库根目录的 `package.json`。配置发布时同时设置 `YOKE_UPDATE_URL` 和 `YOKE_UPDATE_PUBKEY`，使用 HTTPS 更新源和对应的 Tauri 公钥。构建机通过 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 提供签名信息。密钥留在发布环境。未配置更新源时，“检查更新”只提示当前状态，不会发起网络请求。
 
 用户检查更新后可确认安装。安装前核对下载地址协议、版本及包签名，校验成功后才停止服务。deb 用户应通过系统软件包管理器升级。更新包签名与 Windows 安装器的代码签名各自配置。

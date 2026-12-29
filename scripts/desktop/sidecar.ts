@@ -2,12 +2,12 @@ import { Console } from "node:console";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { loadConfig } from "../../server/local/config/config";
-import { writePrivateFile, restrictDirectory } from "../../server/local/platform/private-files";
-import { baseDir, run } from "../../server/local/runtime";
+import { isSetupPending, parseConfig } from "../../server/local/config/config";
+import { writePrivateFile } from "../../server/local/platform/private-files";
+import { baseDir, configPath, run } from "../../server/local/runtime";
 import { ExecutionNode } from "../device-runtime";
 import { Server } from "../local-center";
-import { desktopAccess, profile } from "./profile";
+import { desktopAccess, initialConfig } from "./profile";
 
 // Only this protocol writes to stdout. SDK and center logs belong on stderr.
 globalThis.console = new Console(process.stderr);
@@ -24,21 +24,29 @@ function report(next: object, fault = false) {
 }
 
 input.once("line", (line) => {
-  const file = join(baseDir, "config.toml");
+  const file = configPath;
   try {
-    restrictDirectory(baseDir);
     const request: unknown = JSON.parse(line);
+    const raw = existsSync(file) ? readFileSync(file, "utf8") : undefined;
     if (request !== null) {
-      if (existsSync(file)) throw Error("Already configured");
-      writePrivateFile(file, profile(request));
-    }
-    if (!existsSync(file)) {
+      const merged = initialConfig(raw, request);
+      writePrivateFile(file, merged, () => {
+        if ((existsSync(file) ? readFileSync(file, "utf8") : undefined) !== raw)
+          throw Error("Configuration changed");
+      });
+    } else if (raw === undefined || isSetupPending(raw)) {
       report({ phase: "setup" });
       process.exit(0);
     }
-    const config = loadConfig(baseDir);
-    if (config.serverEnabled && (config.server.host !== "127.0.0.1" || !config.auth))
-      throw Error("Desktop center requires private login");
+    const config = parseConfig(readFileSync(file, "utf8"));
+    if (config.serverEnabled) {
+      process.env.AGENT_TEAM_HOST = "127.0.0.1";
+      const host = config.server.host ?? process.env.AGENT_TEAM_HOST;
+      if (!config.auth && !["127.0.0.1", "localhost", "::1"].includes(host)) {
+        report({ phase: "unsafe" });
+        process.exit(1);
+      }
+    }
     if (!config.serverEnabled && !config.node.enabled) throw Error("No execution node");
   } catch {
     report({ phase: "invalid" });
@@ -61,13 +69,15 @@ input.once("line", (line) => {
       }
     });
     if (config.serverEnabled) {
-      const center = new Server(0, baseDir, join(__dirname, "webview"), ice);
+      const center = new Server(config.server.port ?? 0, baseDir, join(__dirname, "webview"), ice);
+      const host = config.server.host ?? "127.0.0.1";
+      const address = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "[::1]" : host;
       void center.listening.then((port) =>
         report({
           phase: "online",
           mode: "local",
           execute: config.node.enabled,
-          origin: `http://127.0.0.1:${port}`,
+          origin: `http://${address.includes(":") && !address.startsWith("[") ? "[" + address + "]" : address}:${port}`,
         }),
       );
       return center;

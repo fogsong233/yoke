@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -13,7 +13,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { WebSocket } from "ws";
 import { verifyNative } from "./native.mjs";
@@ -26,7 +27,8 @@ const runtime = resolve(
 );
 const node = join(runtime, process.platform === "win32" ? "node.exe" : "node");
 const center = join(root, "center");
-const data = join(root, "data");
+const data = join(root, "Yoke Data");
+const config = join(root, "settings", "desktop.toml");
 const job = join(root, "job");
 const children = new Set();
 const timeout = AbortSignal.timeout(120000);
@@ -46,7 +48,8 @@ const env = {
   TMP: root,
   CODEX_HOME: join(root, "codex"),
   AGENT_TEAM_CODEX_BIN: node,
-  YOKE_DESKTOP_DATA_DIR: root,
+  XDG_CONFIG_HOME: join(root, "config"),
+  XDG_DATA_HOME: join(root, "share"),
   WEBVIEW2_USER_DATA_FOLDER: join(root, "webview"),
   ...(process.platform === "win32" && {
     SystemRoot: process.env.SystemRoot,
@@ -67,10 +70,26 @@ const env = {
     )),
 };
 
+function cli(...args) {
+  return spawnSync(node, [join(runtime, "cli.cjs"), ...args], {
+    cwd: root,
+    env,
+    windowsHide: true,
+    encoding: "utf8",
+    timeout: 12000,
+  });
+}
+function bootstrap(...args) {
+  const result = cli("bootstrap", ...args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!result.stdout.includes(password) && !result.stdout.includes(token));
+  return JSON.parse(result.stdout);
+}
+
 function launch(base, request) {
   const child = spawn(node, [join(runtime, "sidecar.cjs")], {
     cwd: base,
-    env: { ...env, AGENT_TEAM_BASE_DIR: base },
+    env: base === data ? env : { ...env, AGENT_TEAM_BASE_DIR: base },
     windowsHide: true,
     stdio: ["pipe", "pipe", "inherit"],
   });
@@ -153,6 +172,20 @@ async function verify() {
     accessSync(join(runtime, "node_modules", executable + (windows ? ".exe" : "")), constants.X_OK);
   accessSync(join(runtime, `node_modules/@roamhq/wrtc-${platform}/wrtc.node`));
   for (const dir of [center, data, job]) mkdirSync(dir);
+  assert.equal(bootstrap("get").bound, false);
+  const location = bootstrap(
+    "set",
+    "--install-dir",
+    dirname(runtime),
+    "--config",
+    config,
+    "--data-dir",
+    data,
+  );
+  assert.equal(location.configured, false);
+  assert.equal(location.data_dir, data);
+  assert.equal(location.config_path, config);
+  const marker = join(dirname(location.bootstrap), "desktop.json");
   const { prompt, expected } = recordedAgent();
   const combined = launch(mkdtempSync(join(root, "combined-")), {
     mode: "local",
@@ -258,13 +291,27 @@ async function verify() {
   assert.equal(status.phase, "online");
   assert.equal(status.origin, origin);
   assert.equal(status.desktop, false);
+  const stored = bootstrap("get");
+  assert.equal(stored.install_dir, dirname(runtime));
+  assert.equal(stored.config_path, config);
+  assert.equal(stored.data_dir, data);
+  assert.equal(stored.configured, true);
+  const secondInstance = cli("start");
+  assert.equal(secondInstance.status, 1, "A CLI process must not start over a running sidecar");
   await agent.close();
+  const prior = readFileSync(config, "utf8");
+  assert.equal(bootstrap("set", "--config", config).configured, true);
+  assert.equal(
+    readFileSync(config, "utf8"),
+    prior,
+    "Reusing existing data changed the configuration",
+  );
   reconnecting = true;
   const executable = process.env.YOKE_TEST_SHELL;
   let shell;
   if (executable) {
     assert.ok(existsSync(executable), "Missing installed desktop executable");
-    shell = spawn(executable, ["--background"], {
+    shell = spawn(executable, ["--background", "--smoke"], {
       cwd: root,
       env,
       windowsHide: true,
@@ -292,10 +339,13 @@ async function verify() {
   await completed;
   assert.deepEqual(JSON.parse(readFileSync(join(job, "receipt.json"))), { node, prompt });
   if (shell) {
-    const quit = spawn(executable, ["--quit"], { cwd: root, env, windowsHide: true });
+    for (let i = 0; i < 150 && !existsSync(marker); i++) await delay(100);
+    assert.equal(JSON.parse(readFileSync(marker, "utf8")).pid, shell.pid);
+    const quit = spawn(executable, ["--quit", "--smoke"], { cwd: root, env, windowsHide: true });
     await once(quit, "exit", { signal: timeout });
     if (shell.exitCode === null) await once(shell, "exit", { signal: timeout });
     assert.equal(shell.exitCode, 0);
+    assert.equal(existsSync(marker), false, "The tray PID record survived shutdown");
     children.delete(shell);
   }
   console.log("Empty PATH: local Studio, pairing, reconnect and recorded Codex turn passed.");

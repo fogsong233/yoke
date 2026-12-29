@@ -13,6 +13,29 @@
         <img src="yoke-icon.svg" width="30" alt="" />Yoke Desktop <span id="version"></span>
       </header>
       <h1 id="title">正在启动…</h1>
+      <form id="storage" hidden>
+        <p>选择这台设备的数据目录。可以使用任意本地磁盘，新目录会在确认后创建。</p>
+        <label
+          >数据目录或已有配置文件<input
+            id="directory"
+            required
+            autocomplete="off"
+            placeholder="输入绝对路径或浏览本机目录"
+        /></label>
+        <div class="row">
+          <button type="button" id="browse">浏览目录</button>
+          <button type="button" id="config">选择配置文件</button>
+        </div>
+        <p>
+          重装或升级后，选择原有的 config.toml
+          或其所在目录即可继续使用。切换目录前请先结束任务。原目录中的数据会保留。
+        </p>
+        <div class="row">
+          <button class="primary" id="reuse" type="submit">使用已有数据目录</button>
+          <button type="submit" id="create">在此创建配置</button>
+          <button type="button" id="cancel">返回</button>
+        </div>
+      </form>
       <form id="setup" hidden>
         <div class="choice">
           <label><input type="radio" name="mode" value="join" checked /> 加入已有中心</label>
@@ -64,30 +87,26 @@
         <div class="row">
           <button id="studio" class="primary">打开 Studio</button>
           <button id="toggle">停止</button>
-          <button id="reset">重新配置</button>
+          <button id="restart">重启 Yoke</button>
         </div>
         <p>权限、审批和操作记录在 Studio 中管理。关闭窗口后服务仍可在托盘运行。</p>
         <label id="screen" hidden>
           <input type="checkbox" id="desktop" /> 允许投屏和控制整个桌面。按 Ctrl + Shift + F11 急停
         </label>
-        <p id="folder"></p>
+        <p id="paths"></p>
         <label id="login" hidden
           ><input type="checkbox" id="service" /> 登录 Linux 桌面时启动用户服务</label
         >
       </section>
+      <div class="row" id="location" hidden>
+        <span id="folder"></span>
+        <button id="change">切换目录</button>
+      </div>
       <p role="alert" id="error"></p>
       <footer>
         <button id="updates">检查更新</button><span id="release"></span>
         <button id="quit">退出 Yoke</button>
       </footer>
     </main>
-    <dialog id="confirm">
-      <h2>重新配置此设备？</h2>
-      <p>所有本机任务将停止，原配置和工作区将移到数据目录下的独立归档中。请在原中心撤销旧令牌。</p>
-      <form method="dialog" class="row">
-        <button value="cancel">取消</button>
-        <button value="archive" class="primary">归档并重新配置</button>
-      </form>
-    </dialog>
   </body>
 </html>

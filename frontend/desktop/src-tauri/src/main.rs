@@ -2,10 +2,11 @@
 
 mod runtime;
 mod service;
+mod storage;
 
 use runtime::{Runtime, Status};
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::{path::PathBuf, sync::Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -84,7 +85,7 @@ fn status(window: WebviewWindow) -> Result<Status, String> {
 }
 
 #[tauri::command]
-fn start(window: WebviewWindow, setup: Option<Value>) -> Result<(), String> {
+async fn start(window: WebviewWindow, setup: Option<Value>) -> Result<(), String> {
     trusted(&window)?
         .state::<State>()
         .lock()
@@ -110,10 +111,29 @@ async fn stop(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn archive(window: WebviewWindow) -> Result<(), String> {
+async fn bind(window: WebviewWindow, folder: PathBuf, existing: bool) -> Result<(), String> {
     let app = trusted(&window)?;
     close_studio(app);
-    app.state::<State>().lock().unwrap().archive()
+    app.state::<State>().lock().unwrap().bind(folder, existing)
+}
+
+#[tauri::command]
+async fn browse(window: WebviewWindow, file: bool) -> Result<Option<PathBuf>, String> {
+    trusted(&window)?;
+    let dialog = rfd::FileDialog::new();
+    Ok(if file {
+        dialog.add_filter("TOML", &["toml"]).pick_file()
+    } else {
+        dialog.pick_folder()
+    })
+}
+
+#[tauri::command]
+async fn restart(window: WebviewWindow) -> Result<(), String> {
+    let app = trusted(&window)?;
+    close_studio(app);
+    app.state::<State>().lock().unwrap().stop();
+    app.restart()
 }
 
 #[tauri::command]
@@ -130,12 +150,28 @@ fn quit(window: WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 async fn service(window: WebviewWindow, enabled: bool) -> Result<(), String> {
     trusted(&window)?;
-    service::set(enabled)
+    let installed = window
+        .state::<State>()
+        .lock()
+        .unwrap()
+        .location
+        .managed_root();
+    service::set(enabled, installed)
 }
 
 #[tauri::command]
 async fn update(window: WebviewWindow, install: Option<String>) -> Result<Value, String> {
     let app = trusted(&window)?;
+    if state(app).managed {
+        if install.as_deref() != Some("managed") {
+            return Ok(json!({"message":"更新时将重启托盘和后台服务。","version":"managed"}));
+        }
+        let mut child = app.state::<State>().lock().unwrap().update()?;
+        if !child.wait().is_ok_and(|exit| exit.success()) {
+            return Err("升级失败，请使用 yoke update 检查安装源。".into());
+        }
+        return Ok(json!({"message":"安装器已完成检查。"}));
+    }
     if !app.config().plugins.0.contains_key("updater") {
         return Ok(json!({"message": "此构建未配置更新源。"}));
     }
@@ -162,6 +198,11 @@ async fn update(window: WebviewWindow, install: Option<String>) -> Result<Value,
 }
 
 fn main() {
+    let smoke = std::env::args().any(|arg| arg == "--smoke");
+    let mut context = tauri::generate_context!();
+    if smoke {
+        context.config_mut().identifier.push_str(".smoke");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|arg| arg == "--quit") {
@@ -171,9 +212,9 @@ fn main() {
             }
         }))
         .invoke_handler(tauri::generate_handler![
-            status, start, stop, studio, archive, service, desktop, update, quit
+            status, start, stop, studio, browse, bind, restart, service, desktop, update, quit
         ])
-        .setup(|app| {
+        .setup(move |app| {
             if std::env::args().any(|arg| arg == "--quit") {
                 app.handle().exit(0);
                 return Ok(());
@@ -182,15 +223,16 @@ fn main() {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
             }
-            let folder = std::env::var_os("YOKE_DESKTOP_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map_or_else(|| app.path().app_local_data_dir(), Ok)?;
-            let base = folder.join("data");
-            let background = base.join("config.toml").exists()
+            let adjacent = std::env::current_exe()?.with_file_name("runtime");
+            let resources = if adjacent.join("cli.cjs").is_file() {
+                adjacent
+            } else {
+                app.path().resource_dir()?.join("runtime")
+            };
+            let runtime = Runtime::new(resources);
+            let background = runtime.location.configured
+                && runtime.location.bound
                 && std::env::args().any(|arg| arg == "--background");
-            let mut runtime = Runtime::new(base, app.path().resource_dir()?.join("runtime"));
-            let _ = runtime.start(None);
             app.manage(Mutex::new(runtime));
             WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .on_navigation(|url| {
@@ -201,6 +243,14 @@ fn main() {
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
+            if smoke {
+                if !background {
+                    app.handle().exit(1);
+                } else {
+                    app.state::<State>().lock().unwrap().location.register()?;
+                }
+                return Ok(());
+            }
             let item = |id, label| MenuItem::with_id(app, id, label, true, None::<&str>);
             let menu = Menu::with_items(
                 app,
@@ -209,6 +259,7 @@ fn main() {
                     &item("status", "状态与设置")?,
                     &item("start", "启动服务")?,
                     &item("stop", "停止服务")?,
+                    &item("restart", "重启 Yoke")?,
                     &item("exit", "安全退出")?,
                 ],
             )?;
@@ -235,9 +286,14 @@ fn main() {
                         app.state::<State>().lock().unwrap().stop();
                     }
                     "exit" => app.exit(0),
+                    "restart" => {
+                        app.state::<State>().lock().unwrap().stop();
+                        app.request_restart();
+                    }
                     _ => (),
                 })
                 .build(app)?;
+            app.state::<State>().lock().unwrap().location.register()?;
             if !background {
                 settings(app.handle());
             }
@@ -249,12 +305,14 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Yoke Desktop startup failed")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 if let Some(runtime) = app.try_state::<State>() {
-                    runtime.lock().unwrap().stop();
+                    let mut runtime = runtime.lock().unwrap();
+                    runtime.stop();
+                    runtime.location.unregister();
                 }
             }
         });

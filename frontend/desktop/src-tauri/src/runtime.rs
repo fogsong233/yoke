@@ -1,13 +1,14 @@
+use crate::storage::{node, Location};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    env, fs,
+    env,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -17,6 +18,7 @@ pub enum Phase {
     Starting,
     Setup,
     Invalid,
+    Unsafe,
     Connecting,
     Online,
     Stopped,
@@ -40,13 +42,17 @@ pub struct Status {
     pub report: Report,
     pub running: bool,
     configured: bool,
+    bound: bool,
     folder: PathBuf,
+    config_path: PathBuf,
+    install_dir: Option<PathBuf>,
+    pub managed: bool,
     version: String,
     service: Option<bool>,
 }
 
 pub struct Runtime {
-    base: PathBuf,
+    pub location: Location,
     resources: PathBuf,
     child: Option<Child>,
     reader: Option<thread::JoinHandle<()>>,
@@ -54,14 +60,22 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(base: PathBuf, resources: PathBuf) -> Self {
-        Self {
-            base,
+    pub fn new(resources: PathBuf) -> Self {
+        let location = Location::load(&resources, None);
+        let invalid = location.is_err();
+        let mut runtime = Self {
+            location: location.unwrap_or_default(),
             resources,
             child: None,
             reader: None,
             report: Default::default(),
+        };
+        if invalid {
+            runtime.set(Phase::Invalid);
+        } else {
+            let _ = runtime.start_current(None);
         }
+        runtime
     }
 
     fn set(&self, phase: Phase) {
@@ -82,7 +96,7 @@ impl Runtime {
                 let _ = thread.join();
             }
             let phase = self.report.lock().unwrap().phase;
-            if !matches!(phase, Phase::Setup | Phase::Invalid) {
+            if !matches!(phase, Phase::Setup | Phase::Invalid | Phase::Unsafe) {
                 self.set(Phase::Failed);
             }
         }
@@ -90,11 +104,21 @@ impl Runtime {
 
     pub fn status(&mut self, version: String, service: Option<bool>) -> Status {
         self.reap();
+        if matches!(
+            self.report.lock().unwrap().phase,
+            Phase::Connecting | Phase::Online
+        ) {
+            self.location.configured = true;
+        }
         Status {
             report: self.report.lock().unwrap().clone(),
             running: self.child.is_some(),
-            configured: self.base.join("config.toml").exists(),
-            folder: self.base.clone(),
+            configured: self.location.configured,
+            bound: self.location.bound,
+            folder: self.location.data_dir.clone(),
+            config_path: self.location.config_path.clone(),
+            install_dir: self.location.install_dir.clone(),
+            managed: self.location.managed_root().is_some(),
             version,
             service,
         }
@@ -103,6 +127,27 @@ impl Runtime {
     pub fn start(&mut self, setup: Option<Value>) -> Result<(), String> {
         self.reap();
         if self.child.is_some() {
+            return Ok(());
+        }
+        // The CLI can switch or migrate the active data directory while the tray is stopped.
+        let latest = Location::load(&self.resources, None)?;
+        let changed = self.location.config_path != latest.config_path;
+        self.location = latest;
+        self.location.register().map_err(|_| "无法记录托盘状态。")?;
+        if changed && setup.is_some() {
+            self.set(if self.location.configured {
+                Phase::Stopped
+            } else {
+                Phase::Setup
+            });
+            return Err("配置路径已变化，请确认当前目录后重试。".into());
+        }
+        self.start_current(setup)
+    }
+
+    fn start_current(&mut self, setup: Option<Value>) -> Result<(), String> {
+        if !self.location.bound || (!self.location.configured && setup.is_none()) {
+            self.set(Phase::Setup);
             return Ok(());
         }
         self.set(Phase::Starting);
@@ -115,33 +160,23 @@ impl Runtime {
     }
 
     fn spawn(&mut self, setup: Option<Value>) -> std::io::Result<()> {
-        fs::create_dir_all(&self.base)?;
-        let exe = self
-            .resources
-            .join(if cfg!(windows) { "node.exe" } else { "node" });
         let mut path = vec![self.resources.clone(), self.resources.join("bin")];
         if let Some(system) = env::var_os("PATH") {
             path.extend(env::split_paths(&system));
         }
-        let mut command = Command::new(exe);
+        let mut command = node(&self.resources);
         command
             .arg(self.resources.join("sidecar.cjs"))
+            .arg("--config")
+            .arg(&self.location.config_path)
             .env(
                 "PATH",
                 env::join_paths(path).map_err(std::io::Error::other)?,
             )
-            .env("AGENT_TEAM_BASE_DIR", &self.base)
-            .env_remove("NODE_PATH")
-            .env_remove("NODE_OPTIONS")
-            .current_dir(&self.base)
+            .current_dir(&self.resources)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
         let child = self.child.insert(command.spawn()?);
         let stream = child.stdout.take().unwrap();
         let report = Arc::clone(&self.report);
@@ -185,24 +220,21 @@ impl Runtime {
         writeln!(stdin, "{enabled}").map_err(|_| "无法保存桌面权限。".into())
     }
 
-    pub fn archive(&mut self) -> Result<(), String> {
+    pub fn bind(&mut self, folder: PathBuf, existing: bool) -> Result<(), String> {
         self.stop();
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        fs::rename(
-            &self.base,
-            self.base.with_file_name(format!("archive-{time}")),
-        )
-        .map_err(|_| "无法归档，请确认数据目录未被占用。")?;
-        self.set(Phase::Setup);
-        Ok(())
+        self.location = Location::load(&self.resources, Some((&folder, existing)))?;
+        self.location.register().map_err(|_| "无法记录托盘状态。")?;
+        self.start_current(None)
+    }
+
+    pub fn update(&self) -> Result<Child, String> {
+        self.location.install_update(&self.resources)
     }
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.stop();
+        self.location.unregister();
     }
 }

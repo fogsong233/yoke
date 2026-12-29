@@ -24,12 +24,20 @@ test("desktop onboarding and status with a simulated local command bridge", asyn
       phase: "setup",
       version: "0.1.0 · 模拟数据",
       configured: false,
+      bound: false,
+      config_path: "Yoke Desktop / config.toml",
+      install_dir: "Yoke Desktop",
       running: false,
     };
     window.__TAURI__ = {
       core: {
         invoke(command, options) {
           if (command === "status") return { ...state };
+          if (command === "browse") return "D:\\Yoke Data";
+          if (command === "bind") {
+            window.binding = options;
+            Object.assign(state, { bound: true, folder: options.folder });
+          }
           if (command === "start") {
             window.requested = options.setup;
             Object.assign(state, {
@@ -55,7 +63,7 @@ test("desktop onboarding and status with a simulated local command bridge", asyn
   await browser.navigate(pathToFileURL(join(fixture, "index.html")).href);
   for (
     let i = 0;
-    i < 60 && !(await page(() => document.getElementById("setup")?.hidden === false));
+    i < 60 && !(await page(() => document.getElementById("storage")?.hidden === false));
     i++
   )
     await delay(100);
@@ -67,6 +75,12 @@ test("desktop onboarding and status with a simulated local command bridge", asyn
     );
     await writeFile(join(screenshots, name + ".png"), await browser.screenshot());
   }
+  await page(() => document.getElementById("browse").click());
+  await delay(100);
+  await snapshot("storage");
+  await page(() => document.getElementById("create").click());
+  await delay(100);
+  assert.deepEqual(await page(() => window.binding), { folder: "D:\\Yoke Data", existing: false });
   assert.equal(await page(() => document.getElementById("setup").hidden), false);
   await snapshot("join");
   await page(() => document.querySelector('input[value="local"]').click());

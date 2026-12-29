@@ -14,21 +14,27 @@ const labels = {
   stopped: "已停止",
   failed: "服务启动失败",
   invalid: "请检查配置",
+  unsafe: "已阻止不安全的监听地址",
 };
 let current;
 let scanning = false;
 let install = null;
 let busy = false;
+let choosing = false;
 
 function display(status) {
   if (current && Object.keys(status).every((key) => current[key] === status[key])) return;
   current = status;
   byId("version").textContent = status.version;
-  byId("title").textContent = labels[status.phase];
+  const storage = !status.bound || choosing;
+  byId("storage").hidden = !storage;
+  byId("cancel").hidden = !status.bound;
+  byId("location").hidden = storage;
+  byId("title").textContent = storage ? "选择数据目录" : labels[status.phase];
   byId("title").dataset.phase = status.phase;
-  form.hidden = !["setup", "invalid"].includes(status.phase) || status.configured;
-  byId("status").hidden = !form.hidden || (!status.configured && status.phase !== "failed");
-  byId("reset").hidden = !status.configured;
+  form.hidden = storage || !["setup", "invalid"].includes(status.phase) || status.configured;
+  byId("status").hidden =
+    storage || !form.hidden || (!status.configured && status.phase !== "failed");
   if (form.hidden && status.phase !== "starting") {
     stopCamera();
     form.reset();
@@ -41,9 +47,16 @@ function display(status) {
         ? "这台设备可执行任务，也可登录 Studio 进行控制。"
         : "仅运行本地中心。",
       connecting: "正在自动重连。请检查网络和中心的设备注册状态。",
-      failed: "请检查随包运行环境和本机数据目录，再重新启动。",
+      failed: "请检查是否有其他进程正在使用该目录，或检查随包运行环境后重新启动。",
+      unsafe: "该配置允许外部访问且没有登录认证。请配置登录认证或改为仅监听本机。",
     }[status.phase] ?? "";
-  byId("folder").textContent = status.folder;
+  byId("folder").textContent = "数据目录  " + status.folder;
+  byId("paths").textContent = [
+    "配置文件  " + status.config_path,
+    status.install_dir && "安装目录  " + status.install_dir,
+  ]
+    .filter(Boolean)
+    .join("\n");
   byId("toggle").textContent = status.running ? "停止服务" : "启动服务";
   byId("studio").disabled = !status.origin;
   byId("screen").hidden = !status.execute;
@@ -53,7 +66,9 @@ function display(status) {
   error.textContent = status.fault
     ? "无法更新桌面授权，请检查配置文件。"
     : status.phase === "invalid"
-      ? "请检查地址、设备 ID 和令牌，远程中心须使用 HTTPS。"
+      ? !status.bound || status.configured
+        ? "请检查配置路径、访问权限和文件内容。"
+        : "请检查地址、设备 ID 和令牌，远程中心须使用 HTTPS。"
       : "";
 }
 
@@ -163,12 +178,47 @@ form.onsubmit = (event) => {
 };
 byId("studio").onclick = () => action("studio");
 byId("toggle").onclick = () => action(current.running ? "stop" : "start");
-byId("reset").onclick = () => {
-  byId("confirm").returnValue = "cancel";
-  byId("confirm").showModal();
+byId("restart").onclick = () => action("restart");
+const directory = byId("directory");
+async function choose(file) {
+  try {
+    const path = await invoke("browse", { file });
+    if (path) directory.value = path;
+  } catch (e) {
+    error.textContent = String(e);
+  }
+}
+byId("browse").onclick = () => choose(false);
+byId("config").onclick = () => choose(true);
+byId("change").onclick = () => {
+  choosing = true;
+  directory.value = current.folder;
+  current = null;
+  void refresh();
 };
-byId("confirm").onclose = (event) => {
-  if (event.target.returnValue === "archive") void action("archive");
+byId("cancel").onclick = () => {
+  choosing = false;
+  current = null;
+  void refresh();
+};
+byId("storage").onsubmit = async (event) => {
+  event.preventDefault();
+  if (busy) return;
+  busy = true;
+  error.textContent = "";
+  try {
+    await invoke("bind", {
+      folder: directory.value.trim(),
+      existing: event.submitter?.id !== "create",
+    });
+    choosing = false;
+    current = null;
+    await refresh();
+  } catch (e) {
+    error.textContent = String(e);
+  } finally {
+    busy = false;
+  }
 };
 byId("service").onchange = (event) => {
   const enabled = event.target.checked;
@@ -188,7 +238,12 @@ byId("updates").onclick = async () => {
     const result = await invoke("update", { install });
     install = result.version ?? null;
     byId("release").textContent = result.message;
-    button.textContent = install ? "校验并安装 " + result.version : "检查更新";
+    button.textContent =
+      install === "managed"
+        ? "一键升级并重启"
+        : install
+          ? "校验并安装 " + result.version
+          : "检查更新";
   } catch (e) {
     error.textContent = String(e);
   } finally {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, expect, it } from "vitest";
 import { decode, request, selectMode } from "../ui/pairing.mjs";
 import { parseConfig } from "../../../server/local/config/config";
-import { desktopAccess, profile } from "../../../scripts/desktop/profile";
+import { desktopAccess, initialConfig, profile } from "../../../scripts/desktop/profile";
 
 const join = { url: "https://example.org", id: "desktop", token: "a".repeat(43) };
 const local = {
@@ -95,4 +95,14 @@ it("keeps a remote Studio outside the desktop command capabilities", () => {
     { identifier: "setup", windows: ["setup"], permissions: [] },
   ]);
   expect(config.app.security.csp).toContain("frame-src 'none'");
+});
+
+it("merges the first setup only into an unconfigured storage document", () => {
+  const pending = 'storage = { data_dir = "/work/Node Data", install_dir = "/apps/yoke" }';
+  const result = initialConfig(pending, local);
+  expect(result).toContain("/work/Node Data");
+  expect(result).toContain("/apps/yoke");
+  expect(parseConfig(result).serverEnabled).toBe(true);
+  expect(() => initialConfig(result, local)).toThrow("Already configured");
+  expect(() => initialConfig(pending + "\n[auth]\n", local)).toThrow("Already configured");
 });
