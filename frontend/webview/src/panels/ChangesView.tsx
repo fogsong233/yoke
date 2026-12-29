@@ -1,3 +1,4 @@
+import { useReadingScroll } from "./reading";
 import {
   useCallback,
   useLayoutEffect,
@@ -312,6 +313,8 @@ export function DiffView({
   split?: boolean;
 }) {
   const rows = useMemo(() => parseDiff(diff.diff), [diff.diff]);
+  const scroller = useRef<HTMLDivElement>(null);
+  useReadingScroll(scroller, split ? "split" : "unified");
   const inner = useRef<HTMLDivElement>(null);
   const read = useCallback(
     (range: Range) => {
@@ -359,7 +362,7 @@ export function DiffView({
       );
     }
     return (
-      <div className="diff-view split-diff" role="region" aria-label="Split diff">
+      <div ref={scroller} className="diff-view split-diff" role="region" aria-label="Split diff">
         <div
           className="split-diff-grid hljs"
           style={{ "--diff-digits": `${digits}ch` } as CSSProperties}
@@ -386,7 +389,7 @@ export function DiffView({
     );
   }
   return (
-    <div className="diff-view">
+    <div ref={scroller} className="diff-view">
       <div
         className="diff-inner hljs"
         ref={inner}

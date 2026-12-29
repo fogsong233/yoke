@@ -1,3 +1,4 @@
+import { useReadingScroll } from "./reading";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -215,6 +216,7 @@ export function CodeView({
       scroller.current.scrollTop = Math.max(0, (target.line - 4) * LINE_HEIGHT);
     }
   }, [target.line]);
+  useReadingScroll(scroller, "source");
   const gutter = useMemo(() => Array.from({ length: lines }, (_, i) => i + 1).join("\n"), [lines]);
   const text = useRef<HTMLPreElement>(null);
   const read = useCallback(

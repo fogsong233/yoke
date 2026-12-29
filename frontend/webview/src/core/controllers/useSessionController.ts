@@ -268,29 +268,31 @@ export function useSessionController(
     if (Object.keys(updates).length) setFinishedStatus((prev) => ({ ...prev, ...updates }));
   }, [activeWsId, workspaces]);
 
-  // A device can reconnect while the browser stays connected to its center.
-  const pageId = connected && activeWs ? activeWs.id : null;
-  const activeLoaded = activeWs?.messagesLoaded ?? true;
-  const reconnects = conversation?.record.kind === "node" ? (device?.reconnects ?? 0) : 0;
-  const loadedRef = useRef({
-    id: null as string | null,
-    loaded: false,
-    reconnects: 0,
-    connectionGeneration: 0,
-  });
-  useEffect(() => {
-    const prev = loadedRef.current;
-    loadedRef.current = { id: pageId, loaded: activeLoaded, reconnects, connectionGeneration };
-    if (
-      pageId &&
-      (pageId !== prev.id ||
-        (prev.loaded && !activeLoaded) ||
-        reconnects > prev.reconnects ||
-        connectionGeneration !== prev.connectionGeneration)
-    ) {
-      loadMessages(pageId);
-    }
-  }, [pageId, activeLoaded, reconnects, connectionGeneration, loadMessages]);
+  // Each visible pane checks in, including unfocused splits. Preserve the old
+  // page while the latest one is in flight and coalesce remounts in this generation.
+  const pages = useRef(
+    new Map<string, { generation: number; reconnects: number; loaded: boolean }>(),
+  );
+  const ensureLatest = useCallback(
+    (ws: Workspace) => {
+      if (!connected) return;
+      const reconnects = ws.portable
+        ? (server.hosts.find((host) => host.id === ws.hostId)?.reconnects ?? 0)
+        : 0;
+      const previous = pages.current.get(ws.id);
+      const loaded = !!ws.messagesLoaded;
+      pages.current.set(ws.id, { generation: connectionGeneration, reconnects, loaded });
+      if (
+        !previous ||
+        previous.generation !== connectionGeneration ||
+        previous.reconnects !== reconnects ||
+        (previous.loaded && !loaded)
+      ) {
+        loadMessages(ws.id);
+      }
+    },
+    [connected, connectionGeneration, loadMessages, server.hosts],
+  );
 
   const loadEarlier = useCallback(() => {
     const oldest = activeWs?.messages[0];
@@ -325,11 +327,15 @@ export function useSessionController(
             msgId: linkedMessage,
             pages: 0,
             waitForPage:
-              switched && cached?.messagesLoaded ? (cached.latestPageTick ?? 0) : undefined,
+              switched &&
+              cached?.messagesLoaded &&
+              pages.current.get(activeWsId)?.generation !== connectionGeneration
+                ? (cached.latestPageTick ?? 0)
+                : undefined,
           }
         : null,
     );
-  }, [activeWsId, linkedMessage]);
+  }, [activeWsId, linkedMessage, connectionGeneration]);
   const requestMessage = useCallback(
     (msgId: string) => {
       if (activeWsId) setPendingJump({ wsId: activeWsId, msgId, pages: 0 });
@@ -488,6 +494,7 @@ export function useSessionController(
     jumpTarget: jumpTarget?.wsId === activeWsId ? jumpTarget : null,
     highlightMsgId,
     loadEarlier,
+    ensureLatest,
     onLoadDetails,
     onLoadSubagentEvents,
     onCancelSubagent,

@@ -98,11 +98,11 @@ export function Conversation({
   const ws = server.workspaces.find((w) => w.id === owner);
   const active = session.activeWs === ws;
   const state = server.pluginStates?.[owner];
-  const { connected, connectionGeneration, loadMessages } = server;
-  const needsMessages = !active && !!ws && !ws.messagesLoaded;
+  const { connected } = server;
+  const { ensureLatest } = session;
   useEffect(() => {
-    if (connected && needsMessages) loadMessages(owner);
-  }, [connected, connectionGeneration, loadMessages, owner, needsMessages]);
+    if (ws) ensureLatest(ws);
+  }, [ws, ensureLatest]);
   if (!ws) return <p className="panel-note">Session unavailable</p>;
   const offline = !connected || session.missingDevice || session.device?.connected === false;
   return (

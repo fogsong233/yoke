@@ -166,7 +166,7 @@ export function Perspective({
   const list = [undefined, ...visible];
   const active = list.indexOf(following);
   const [preview, setPreview] = useState<number>();
-  const drag = useRef<{ x: number; start: number; moved: boolean }>(null);
+  const drag = useRef<{ x: number; start: number; slot: number; moved: boolean }>(null);
   const bar = useRef<HTMLDivElement>(null);
   const index = preview ?? active;
   const selected = list[index];
@@ -206,7 +206,10 @@ export function Perspective({
           setPreview(
             Math.max(
               0,
-              Math.min(list.length - 1, start.start + Math.round((e.clientX - start.x) / 34)),
+              Math.min(
+                list.length - 1,
+                start.start + Math.round((e.clientX - start.x) / start.slot),
+              ),
             ),
           );
         }}
@@ -232,7 +235,11 @@ export function Perspective({
               tabIndex={i === active ? 0 : -1}
               aria-pressed={i === index}
               onPointerDown={(e) => {
-                if (e.button === 0) drag.current = { x: e.clientX, start: i, moved: false };
+                if (e.button !== 0) return;
+                const slot = bar.current
+                  ?.querySelector('button[aria-pressed="false"]')
+                  ?.getBoundingClientRect().width;
+                drag.current = slot ? { x: e.clientX, start: i, slot, moved: false } : null;
               }}
               onClick={(e) => {
                 if (!e.detail || !drag.current?.moved) choose(actor);

@@ -4,6 +4,7 @@ import type { FileRef } from "../chat/fileRef";
 import { AgentPopover } from "../chat/AgentPopover";
 import { Canvas, type Content, type Tab } from "../layout";
 import { useDock } from "../layout/dock";
+import { ReadingContext, useReadings } from "../panels/reading";
 import { TreeProvider } from "../panels/TreeProvider";
 import { useTreeHandles } from "../panels/Resources";
 import { ContentView, tabTitle } from "../panels/ContentView";
@@ -44,6 +45,7 @@ export function Studio(app: StudioProps) {
   const dock = useDock(scope);
   const view = usePerspective(app, scope);
   const { canvas, close, plugin, pluginTitle, chat, standalone } = useDestinations(app, view, dock);
+  const readings = useReadings(canvas.scope, canvas.tabs, server.workspaces);
   const mode = useColorMode();
   const trees = useTreeHandles();
   const [palette, setPalette] = useState<"quick" | "history">();
@@ -173,18 +175,20 @@ export function Studio(app: StudioProps) {
   function render(tab: Tab) {
     if (tab.kind === "chat") return <Conversation app={app} owner={tab.owner} open={open} />;
     return (
-      <ContentView
-        {...app}
-        tab={tab}
-        manual={trees.manual}
-        revealChat={revealChat}
-        onOpenFile={openFile}
-        onOperation={setOperation}
-        onClose={() => {
-          close([tab]);
-          canvas.close("tab", tab.id);
-        }}
-      />
+      <ReadingContext.Provider value={readings.get(tab.id)}>
+        <ContentView
+          {...app}
+          tab={tab}
+          manual={trees.manual}
+          revealChat={revealChat}
+          onOpenFile={openFile}
+          onOperation={setOperation}
+          onClose={() => {
+            close([tab]);
+            canvas.close("tab", tab.id);
+          }}
+        />
+      </ReadingContext.Provider>
     );
   }
   return (

@@ -8,7 +8,8 @@ import { ChangesPanel } from "../src/panels/ChangesTree";
 import type { Changes, ChangedFile } from "../src/panels/ChangesView";
 import { useTreeRevision, type TreeHandle } from "../src/panels/fileResources";
 import { FileTree } from "../src/panels/FileTree";
-import { FileExplorer } from "../src/panels/PreviewPanes";
+import { ChangedPreview, FileExplorer } from "../src/panels/PreviewPanes";
+import { ReadingContext, useReadings } from "../src/panels/reading";
 import { Sessions } from "../src/panels/Sessions";
 import { TreeProvider, useDeviceFolds } from "../src/panels/TreeProvider";
 import { useServer, type Workspace } from "../src/state/useServer";
@@ -72,6 +73,69 @@ function watch(container: HTMLElement, ...retained: Element[]) {
     expect(flashes).toHaveLength(0);
   };
 }
+
+it.each(["file", "diff"])(
+  "invalidates stale %s quotes on refresh without replacing the reader",
+  async (kind) => {
+    const requests = serve();
+    const ask = vi.fn();
+    const path = "source.txt";
+    const props = { owner: "w", onOpen: vi.fn(), onAsk: ask };
+    const view = (revision: number) =>
+      kind === "file" ? (
+        <FileExplorer
+          {...props}
+          hostId="local"
+          previewOnly
+          target={{ path }}
+          onNotify={vi.fn()}
+          revision={revision}
+        />
+      ) : (
+        <ChangedPreview
+          {...props}
+          dir="."
+          changes={{ top: "/repo", against: "HEAD" }}
+          changed={{ path, added: 1, removed: 0, status: "modified" }}
+          revision={revision}
+        />
+      );
+    const body = (content: string) =>
+      kind === "file"
+        ? { kind: "text", path, content, truncated: false, size: content.length }
+        : {
+            diff: ["@@ -0,0 +1 @@", "+".concat(content)].join("\n"),
+            path,
+            binary: false,
+            truncated: false,
+          };
+    const ui = render(view(0));
+    await requests[0].complete(body("before"));
+    const reader = ui.container.querySelector(kind === "file" ? ".code-view" : ".diff-view")!;
+    const check = watch(ui.container, reader);
+    const select = () =>
+      fireEvent.click(reader.querySelector(kind === "file" ? ".code-gutter" : ".diff-add")!, {
+        clientY: 1,
+      });
+    const button = () => screen.queryByRole("button", { name: "Ask in chat" });
+    select();
+    expect(button()).toBeTruthy();
+    ui.rerender(view(1));
+    await requests[1].complete(body("before"));
+    expect(button()).toBeTruthy();
+    ui.rerender(view(2));
+    await requests[2].complete(body("after"));
+    expect(button()).toBeNull();
+    expect(reader.closest(".yoke-source")?.getAttribute("data-picked")).toBe("false");
+    expect(ask).not.toHaveBeenCalled();
+    select();
+    fireEvent.click(button()!);
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({ from: 1, to: 1, text: kind === "file" ? "after" : "+after" }),
+    );
+    check();
+  },
+);
 
 it("retains expanded file rows through refresh, delayed replies, offline, and compact path changes", async () => {
   const requests = serve();
@@ -369,6 +433,67 @@ const archived = {
   archivedAt: 2,
   projectLink: { projectId: "p", role: "worker" },
 };
+
+it("restores a hidden Markdown reader but drops its cached body on denial or workspace changes", async () => {
+  const requests = serve();
+  const target = { path: "notes.md" };
+  function Reader({
+    show = true,
+    revision = 0,
+    cwd = session.cwd,
+  }: {
+    show?: boolean;
+    revision?: number;
+    cwd?: string;
+  }) {
+    const readings = useReadings(
+      "project",
+      [{ kind: "file", owner: session.id, id: "2", ref: target }],
+      [{ ...session, cwd }],
+    );
+    return show ? (
+      <ReadingContext.Provider value={readings.get("2")}>
+        <FileExplorer
+          owner={session.id}
+          hostId={session.hostId}
+          cwd={cwd}
+          target={target}
+          previewOnly
+          revision={revision}
+          onOpen={vi.fn()}
+          onNotify={vi.fn()}
+        />
+      </ReadingContext.Provider>
+    ) : null;
+  }
+  const ui = render(<Reader />);
+  const body = {
+    kind: "text",
+    path: "notes.md",
+    content: "Cached article",
+    size: 14,
+    truncated: false,
+  };
+  await requests[0].complete(body);
+  const scroll = () => ui.container.querySelector<HTMLElement>(".file-markdown")!;
+  scroll().scrollTop = 211;
+  ui.rerender(<Reader show={false} />);
+  ui.rerender(<Reader />);
+  expect(requests).toHaveLength(1);
+  expect(scroll().scrollTop).toBe(211);
+  ui.rerender(<Reader revision={1} />);
+  expect(scroll().textContent).toContain("Cached article");
+  await requests[1].complete({ error: "Access denied" }, 403);
+  expect(scroll()).toBeNull();
+  ui.rerender(<Reader show={false} />);
+  ui.rerender(<Reader revision={1} />);
+  expect(scroll()).toBeNull();
+  await requests[2].complete(body);
+  expect(scroll()).toBeTruthy();
+  ui.rerender(<Reader cwd="/another" revision={1} />);
+  expect(scroll()).toBeNull();
+  expect(requests).toHaveLength(4);
+});
 
 it("revalidates only on same-device, same-folder activity or an explicit refresh", () => {
   const sibling: Workspace = { ...session, id: "b" };

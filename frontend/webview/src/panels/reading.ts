@@ -1,0 +1,107 @@
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type RefObject,
+} from "react";
+import type { Tab } from "../layout/content";
+import type { Workspace } from "../state/useServer";
+import type { FileDiff } from "./ChangesView";
+import type { Snapshot } from "./fileResources";
+import type { FileView } from "./FilesPanel";
+import type { PickedLines } from "./selection";
+
+type Page = "source" | "markdown" | "unified" | "split";
+type Reading = {
+  owner: string;
+  cwd: string;
+  hostId: string;
+  line?: number;
+  endLine?: number;
+  file: Snapshot<FileView>;
+  diff: Snapshot<FileDiff>;
+  source?: boolean;
+  wrap?: boolean;
+  split?: boolean;
+  positions: Partial<Record<Page, { top: number; left: number }>>;
+  selection?: { content: string; lines: PickedLines; anchor?: number; range?: [number, number] };
+};
+
+export const ReadingContext = createContext<Reading | undefined>(undefined);
+
+// Only retain loaded data for open tabs. Project and agent layouts reuse numeric
+// tab ids, so the scope must be part of the key. Contents never enter layout storage.
+export function useReadings(scope: string, tabs: Tab[], workspaces: Workspace[]) {
+  const [scopes] = useState(() => new Map<string, Map<string, Reading>>());
+  const owners = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
+  const readings = useMemo(() => {
+    const next = new Map<string, Reading>();
+    for (const tab of tabs) {
+      if (tab.kind !== "file" && tab.kind !== "diff") continue;
+      const owner = owners.get(tab.owner);
+      if (!owner) continue;
+      const { hostId, cwd } = owner;
+      const { line, endLine } = tab.kind === "file" ? tab.ref : {};
+      const last = scopes.get(scope)?.get(tab.id);
+      if (last && last.owner === owner.id && last.cwd === cwd && last.hostId === hostId) {
+        next.set(
+          tab.id,
+          last.line === line && last.endLine === endLine
+            ? last
+            : {
+                owner: owner.id,
+                cwd,
+                hostId,
+                line,
+                endLine,
+                positions: {},
+                file: last.file,
+                diff: last.diff,
+              },
+        );
+      } else {
+        next.set(tab.id, {
+          owner: owner.id,
+          cwd,
+          hostId,
+          line,
+          endLine,
+          positions: {},
+          file: {},
+          diff: {},
+        });
+      }
+    }
+    return next;
+  }, [owners, tabs, scope, scopes]);
+  useLayoutEffect(() => {
+    scopes.set(scope, readings);
+    for (const [key, entries] of scopes) {
+      for (const [id, record] of entries) {
+        const owner = owners.get(record.owner);
+        if (!owner || owner.hostId !== record.hostId || owner.cwd !== record.cwd)
+          entries.delete(id);
+      }
+      if (!entries.size) scopes.delete(key);
+    }
+  }, [scopes, scope, readings, owners]);
+  return readings;
+}
+
+export function useReadingScroll(ref: RefObject<HTMLElement | null>, page: Page | undefined) {
+  const reading = useContext(ReadingContext);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !reading || !page) return;
+    const position = reading.positions[page];
+    if (position) {
+      el.scrollTop = position.top;
+      el.scrollLeft = position.left;
+    }
+    return () => {
+      reading.positions[page] = { top: el.scrollTop, left: el.scrollLeft };
+    };
+  }, [ref, reading, page]);
+}

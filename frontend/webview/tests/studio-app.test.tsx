@@ -365,6 +365,11 @@ const choose = (name: string) => {
 };
 it("switches projects without moving the merged panel, losing tabs, or borrowing another draft", () => {
   boot();
+  choose("Temporary chats");
+  fireEvent.click(dock().getByRole("button", { name: "Sessions panel actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Merge as tabs" }));
+  choose("Yoke project");
+  expect(dock().getByRole("button", { name: "Sessions", expanded: true })).toBeTruthy();
   const input = () => chat().getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
   fireEvent.change(input(), { target: { value: "local draft" } });
   fireEvent.click(sessions().getByRole("button", { name: /Remote workspace/ }));
@@ -386,6 +391,73 @@ it("switches projects without moving the merged panel, losing tabs, or borrowing
   expect(input().value).toBe("remote draft");
   fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
   expect(input().value).toBe("local draft");
+});
+
+it("leaves the last chat closed on project return until Sessions explicitly opens it", async () => {
+  boot();
+  fireEvent.click(await dock().findByText("test.ts"));
+  fireEvent.click(screen.getByRole("button", { name: "Close tab 实现会话" }));
+  choose("Temporary chats");
+  choose("Yoke project");
+  expect(screen.getAllByRole("tab")).toHaveLength(1);
+  expect(screen.getByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Chat" })).toBeNull();
+  fireEvent.click(sessions().getByRole("button", { name: /实现会话/ }));
+  expect(screen.getByRole("tab", { name: "实现会话", selected: true })).toBeTruthy();
+});
+
+it("keeps a file's scroll, quote and loaded content through maximize, narrow and follow", async () => {
+  const original = fetch;
+  const file = vi.fn(() => {
+    const content = "0123456789".repeat(110).concat("\n").repeat(120);
+    return Promise.resolve(
+      Response.json({
+        kind: "text",
+        path: "/repo/test.ts",
+        content,
+        size: content.length,
+        truncated: false,
+      }),
+    );
+  });
+  vi.stubGlobal("fetch", (url: string, options: RequestInit) => {
+    const path = new URL(url, location.href).searchParams.get("path");
+    return path === "test.ts" || path === "/repo/test.ts" ? file() : original(url, options);
+  });
+  const { container } = boot();
+  fireEvent.click(await dock().findByText("test.ts"));
+  await screen.findByRole("group", { name: "File source" });
+  const scroller = () => container.querySelector<HTMLElement>(".code-view")!;
+  fireEvent.click(scroller().querySelector(".code-gutter")!, { clientY: 20 });
+  scroller().scrollTop = 512;
+  scroller().scrollLeft = 33;
+  const restored = () => {
+    expect(scroller().scrollTop).toBe(512);
+    expect(scroller().scrollLeft).toBe(33);
+    expect(screen.getByText("L2")).toBeTruthy();
+    expect(file).toHaveBeenCalledTimes(1);
+  };
+  restored();
+  fireEvent.doubleClick(screen.getByRole("tab", { name: "实现会话" }));
+  expect(scroller()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Restore groups" }));
+  restored();
+  vi.stubGlobal("innerWidth", 640);
+  fireEvent.resize(window);
+  expect(scroller()).toBeNull();
+  vi.stubGlobal("innerWidth", 1280);
+  fireEvent.resize(window);
+  restored();
+  fireEvent.click(screen.getByRole("button", { name: "Follow Architect · 实现会话" }));
+  expect(scroller()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+  restored();
+  fireEvent.click(screen.getByRole("button", { name: "Close tab test.ts" }));
+  fireEvent.click(await dock().findByText("test.ts"));
+  await screen.findByRole("group", { name: "File source" });
+  expect(scroller().scrollTop).toBe(0);
+  expect(screen.queryByText("L2")).toBeNull();
+  expect(file).toHaveBeenCalledTimes(2);
 });
 
 it("restores a project's focused file but reveals a specific chat requested from another project", async () => {
@@ -497,6 +569,20 @@ it("disambiguates identical session names while showing unread activity and devi
   expect(screen.getByRole("tab", { name: "Device files" })).toBeTruthy();
   expect(sessions().getByRole("button", { name: /Review\s*Windows/ })).toBeTruthy();
 });
+it.each([30, 34])("uses the measured %dpx perspective slot for drag selection", (width) => {
+  boot();
+  const bar = screen.getByRole("group", { name: "Perspective" });
+  const workspace = within(bar).getByRole("button", { name: "Workspace" });
+  const actor = within(bar).getByRole("button", { name: "Follow Architect · 实现会话" });
+  vi.spyOn(actor, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 32));
+  fireEvent.pointerDown(workspace, { pointerId: 6, button: 0, clientX: 100 });
+  fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 116 });
+  expect(actor.getAttribute("aria-pressed")).toBe(width === 30 ? "true" : "false");
+  fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 118 });
+  fireEvent.pointerUp(bar, { pointerId: 6 });
+  expect(screen.getByRole("button", { name: "Pause following" })).toBeTruthy();
+});
+
 it("follows a scoped controller ahead of a tool and never auto-watches on a perspective switch", async () => {
   const { socket, receive } = boot([
     {
@@ -945,4 +1031,77 @@ it("adds conversations from Sessions and the project index without leaving the c
 
   fireEvent.click(dock().getByRole("button", { name: "New project" }));
   expect(screen.getByText("New project", { selector: ".dialog-title" })).toBeTruthy();
+});
+
+it("reconciles both visible conversations once per reconnect without flashing the cached split", async () => {
+  const pane = (owner: string, focused: boolean) => ({
+    kind: "group",
+    focused,
+    tabs: [{ content: { kind: "chat", owner }, active: true }],
+  });
+  localStorage.setItem(
+    "agent-team.studio.layouts",
+    JSON.stringify([
+      {
+        scope: JSON.stringify(["project", "p"]),
+        maximized: false,
+        root: {
+          kind: "split",
+          axis: "x",
+          ratio: 0.5,
+          a: pane("lead", true),
+          b: pane("worker", false),
+        },
+      },
+    ]),
+  );
+  const cached: Message = {
+    id: "old",
+    kind: "agent",
+    agentId: "a",
+    content: "Cached secondary",
+    status: "done",
+    timestamp: 1,
+  };
+  const entries = [workspaces[0], { ...workspaces[1], hostId: "local", messages: [cached] }];
+  const { socket } = boot(entries);
+  const requests = (client: FakeSocket) =>
+    client
+      .frames()
+      .filter((f) => f.type === "load_messages")
+      .map((f) => f.workspaceId)
+      .sort();
+  expect(await screen.findByText(cached.content)).toBeTruthy();
+  expect(requests(socket)).toEqual(["lead", "worker"]);
+  act(() => socket.drop());
+  fireEvent(window, new Event("online"));
+  await waitFor(() => expect(FakeSocket.instances).toHaveLength(2), { timeout: 4000 });
+  const second = FakeSocket.instances[1];
+  act(() => second.open());
+  act(() =>
+    second.receive({
+      type: "init",
+      projects: [project],
+      hosts,
+      config: { presets: [], models: [], commands: [] },
+      workspaces: entries.map((ws) => ({
+        ...ws,
+        messages: [],
+        messagesLoaded: false,
+        unread: ws.id === "worker" ? 1 : 0,
+      })),
+    }),
+  );
+  expect(screen.getByText(cached.content)).toBeTruthy();
+  expect(requests(second)).toEqual(["lead", "worker"]);
+  act(() =>
+    second.receive({
+      type: "workspace_messages",
+      workspaceId: "worker",
+      hasMore: false,
+      messages: [cached, { ...cached, id: "new", content: "Arrived during outage", timestamp: 2 }],
+    }),
+  );
+  expect(await screen.findByText("Arrived during outage")).toBeTruthy();
+  expect(requests(second)).toEqual(["lead", "worker"]);
 });

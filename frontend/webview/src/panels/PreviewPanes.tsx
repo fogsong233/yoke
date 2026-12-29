@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -40,6 +41,7 @@ import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target
 import { HtmlPreview, isHtmlPath } from "../panels/htmlPreview";
 import { FileIcon, Icon as TreeIcon } from "../panels/Icon";
 import { fileUrl, gitUrl, joinPath, useResource, type TreeRevision } from "./fileResources";
+import { ReadingContext, useReadingScroll } from "./reading";
 import type { PickedLines } from "../panels/selection";
 import { AgentTasks, hasWork, type TaskActions } from "../panels/SessionTasks";
 import type { HostInfo, Workspace } from "../state/useServer";
@@ -172,7 +174,10 @@ export function FileExplorer({
     () => ({ externalRevision, uploads, dirty: git?.dirty }),
     [externalRevision, uploads, git?.dirty],
   );
-  const result = useResource<FileView>(fileUrl(query, target.path), revision);
+  const reading = useContext(ReadingContext);
+  const result = useResource<FileView>(fileUrl(query, target.path), revision, {
+    snapshot: reading?.file,
+  });
   const view = result && "value" in result ? result.value : undefined;
   const resolved =
     view?.path ?? (result && "error" in result && result.path ? result.path : target.path);
@@ -516,34 +521,47 @@ function PdfFile({ src, title }: { src: string; title: string }) {
   );
 }
 
-function useLineSelection() {
-  const [manual, setManual] = useState<PickedLines | null>(null);
-  const [native, setNative] = useState<PickedLines | null>(null);
-  const anchor = useRef<number | undefined>(undefined);
-  const pick = useCallback((lines: PickedLines | null) => {
-    if (lines) {
-      anchor.current = undefined;
-      setManual(null);
-    }
-    setNative(lines);
-  }, []);
-  const clear = () => {
+function useLineSelection(content: string) {
+  const reading = useContext(ReadingContext);
+  const [selection, setSelection] = useState(() => reading?.selection);
+  // Both the quote and its highlighted range refer to this exact version of the source.
+  const current = selection?.content === content ? selection : undefined;
+  if (selection && !current) setSelection(undefined);
+  useLayoutEffect(() => {
+    if (reading) reading.selection = current;
+  }, [reading, current]);
+  const pick = useCallback(
+    (lines: PickedLines | null) => {
+      setSelection((previous) =>
+        lines ? { content, lines } : previous?.range ? previous : undefined,
+      );
+    },
+    [content],
+  );
+  function clear() {
     document.getSelection()?.removeAllRanges();
-    anchor.current = undefined;
-    setManual(null);
-    setNative(null);
-  };
+    setSelection(undefined);
+  }
   function choose(
     index: number,
     range: boolean,
     read: (start: number, end: number) => PickedLines | null,
   ) {
-    if (!range || anchor.current === undefined) anchor.current = index;
+    const anchor = range ? (current?.anchor ?? index) : index;
     document.getSelection()?.removeAllRanges();
-    setNative(null);
-    setManual(read(Math.min(index, anchor.current), Math.max(index, anchor.current)));
+    const first = Math.min(index, anchor);
+    const last = Math.max(index, anchor);
+    const lines = read(first, last);
+    setSelection(lines ? { content, lines, anchor, range: [first, last] } : undefined);
   }
-  return { manual, picked: native ?? manual, pick, choose, clear };
+  return {
+    manual: current?.range && current.lines,
+    range: current?.range,
+    picked: current?.lines,
+    pick,
+    choose,
+    clear,
+  };
 }
 
 function QuoteBar({
@@ -606,10 +624,23 @@ function TextPreview({
   const markdown = lang === "markdown";
   const html = isHtmlPath(path);
   const previewable = markdown || html;
-  const [source, setSource] = useState(!!target.line);
-  const [wrap, setWrap] = useState(false);
-  const selection = useLineSelection();
-  const lines = useMemo(() => view.content.replace(/\n$/, "").split("\n"), [view.content]);
+  const reading = useContext(ReadingContext);
+  const [source, setSource] = useState(reading?.source ?? !!target.line);
+  const [wrap, setWrap] = useState(reading?.wrap ?? false);
+  useLayoutEffect(() => {
+    if (reading) {
+      reading.source = source;
+      reading.wrap = wrap;
+    }
+  }, [reading, source, wrap]);
+  const markdownView = useRef<HTMLDivElement>(null);
+  useReadingScroll(markdownView, markdown && !source ? "markdown" : undefined);
+  const selection = useLineSelection(view.content);
+  const lines = useMemo(() => {
+    const rows = view.content.split("\n");
+    if (view.content.endsWith("\n")) rows.pop();
+    return rows;
+  }, [view.content]);
   const chooseLine = (index: number, range: boolean) =>
     selection.choose(index, range, (start, end) => ({
       from: start + 1,
@@ -707,7 +738,7 @@ function TextPreview({
           }}
         />
       ) : markdown && !source ? (
-        <div className="file-markdown message-content">
+        <div className="file-markdown message-content" ref={markdownView}>
           <ProsePathContext.Provider value={canOpen}>
             <FileOpenContext.Provider value={openRef}>
               <MdBlock>{view.content}</MdBlock>
@@ -808,10 +839,16 @@ export function ChangedPreview({
   });
   if (changed.oldPath) query.set("old", changed.oldPath);
   if (changed.status === "untracked") query.set("untracked", "1");
-  const result = useResource<FileDiff>(`api/diff/file?${query.toString()}`, revision);
+  const reading = useContext(ReadingContext);
+  const result = useResource<FileDiff>(`api/diff/file?${query.toString()}`, revision, {
+    snapshot: reading?.diff,
+  });
   const diff = result && "value" in result ? result.value : undefined;
   const path = joinPath(folderPath(changes.top), changed.path);
-  const [split, setSplit] = useState(false);
+  const [split, setSplit] = useState(reading?.split ?? false);
+  useLayoutEffect(() => {
+    if (reading) reading.split = split;
+  }, [reading, split]);
   return (
     <div className="yoke-file-preview">
       <div className="yoke-file-bar">
@@ -874,14 +911,9 @@ export function ChangedPreview({
 }
 
 function SelectableDiff({ diff, path, onAsk }: { diff: FileDiff; path: string; onAsk: Quote }) {
-  const selection = useLineSelection();
+  const selection = useLineSelection(diff.diff);
   const rows = useMemo(() => parseDiff(diff.diff), [diff.diff]);
-  const [range, setRange] = useState<[number, number]>();
-  const picked = selection.picked;
-  const clear = () => {
-    setRange(undefined);
-    selection.clear();
-  };
+  const { range, picked, clear } = selection;
   return (
     <>
       <div
@@ -908,11 +940,9 @@ function SelectableDiff({ diff, path, onAsk }: { diff: FileDiff; path: string; o
             return;
           const row = event.target.closest<HTMLElement>("[data-row]");
           if (!row) return;
-          selection.choose(Number(row.dataset.row), event.shiftKey, (first, last) => {
-            const lines = pickRows(rows.slice(first, last + 1));
-            setRange(lines ? [first, last] : undefined);
-            return lines;
-          });
+          selection.choose(Number(row.dataset.row), event.shiftKey, (first, last) =>
+            pickRows(rows.slice(first, last + 1)),
+          );
         }}
       >
         <DiffView diff={diff} lang={languageFor(path)} onPick={selection.pick} />

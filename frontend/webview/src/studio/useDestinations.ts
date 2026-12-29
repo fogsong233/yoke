@@ -79,14 +79,15 @@ export function useDestinations(
       canvas.open(view.carry);
       view.setCarry(undefined);
     }
-    if (previous && reconcile(previous, current) === previous) return;
+    if (!requested && previous && reconcile(previous, current) === previous) return;
     if (standalone && plugin) {
       if (switched || changed) canvas.open(plugin);
       return;
     }
-    if (chat && (changed || switched) && !view.carry && !view.resource) {
-      const present = canvas.tabs.some((tab) => matches(tab, chat));
-      if (!present || (changed && (!switched || requested))) canvas.open(chat);
+    // useCanvas seeds new layouts. Returning to a project must also respect
+    // an intentional layout with no remaining chat tabs.
+    if (chat && (requested || (changed && !switched)) && !view.carry && !view.resource) {
+      canvas.open(chat);
     }
     if (
       ws &&
