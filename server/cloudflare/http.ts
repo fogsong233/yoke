@@ -1,3 +1,4 @@
+import { TransferFailure } from "agent-team-wire/protocol/failure";
 import path from "node:path";
 import { z } from "zod";
 import type {
@@ -12,7 +13,7 @@ import { peerClientHeader } from "agent-team-wire/transport/pool-signal";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import type { RemoteHost } from "../core/remote";
 import { requestFile } from "../core/transfer/files";
-import { RAW_TOO_LARGE, type FileQuery } from "agent-team-wire/protocol/files";
+import type { FileQuery } from "agent-team-wire/protocol/files";
 import { isValidNodeId } from "./auth";
 
 declare const Response: typeof ResponseClass;
@@ -331,7 +332,8 @@ export async function resources(
     return json(result);
   } catch (e) {
     if (e instanceof DeviceUnavailable) return json({ error: e.message }, e.status);
-    if (e instanceof Error && e.message === RAW_TOO_LARGE) return json({ error: e.message }, 413);
+    if (e instanceof TransferFailure && e.code === "raw_too_large")
+      return json({ code: e.code, error: e.message }, 413);
     return json({ error: "Device request failed" }, 502);
   }
 }

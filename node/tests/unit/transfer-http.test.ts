@@ -470,7 +470,10 @@ it("rejects oversized resumed writes as invalid chunks without advancing the cur
       const data = Buffer.alloc(bytes).toString("base64");
       const raw = Buffer.from(JSON.stringify({ ...write, data }));
       const result = await handleTransfer(new URL("https://test/?ws=a"), raw, () => endpoint);
-      expect(result).toEqual({ status: 400, body: { error: "Invalid transfer chunk" } });
+      expect(result).toEqual({
+        status: 400,
+        body: { code: "invalid_chunk", error: "Invalid transfer chunk" },
+      });
     }
     const data = Buffer.alloc(TRANSFER_CHUNK).toString("base64");
     await expect(endpoint({ ...write, data })).resolves.toEqual({

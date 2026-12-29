@@ -6,7 +6,12 @@ import {
 } from "agent-team-wire/protocol/shares";
 import { negotiation } from "agent-team-wire/transport/signal";
 import { negotiate, RelayDenied } from "agent-team-wire/transport/center";
-import { PeerFailure, type PeerFailureCode } from "agent-team-wire/transport/route";
+import {
+  PeerFailure,
+  TransferFailure,
+  type PeerFailureCode,
+  type TransferFailureCode,
+} from "agent-team-wire/protocol/failure";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import {
   TRANSFER_CHUNK,
@@ -16,28 +21,36 @@ import {
 
 export const transferBodyLimit = 4 * Math.ceil(TRANSFER_CHUNK / 3) + 8192;
 
-const errors = new Map<string, number>([
-  ["File already exists", 409],
-  ["Transfer busy", 409],
-  ["Unexpected transfer offset", 409],
-  ["Unknown or expired transfer", 410],
-  ["Invalid transfer chunk", 400],
-  ["Incomplete transfer", 409],
-  ["Source changed", 409],
-  ["Transfer checksum mismatch", 422],
-  ["File exceeds transfer limit", 413],
-  ["Too many transfers", 429],
-  ["Channel already used", 409],
-  ["Peer connection already exists", 409],
-  ["Unknown workspace.", 404],
-  ["Transfer access revoked", 403],
-  ["Expected an unlinked regular file", 400],
-  ["Invalid or private transfer name", 400],
-  ["Private device configuration", 403],
-  ["Search result changed. Search again.", 409],
-  ["Linked or invalid transfer directory", 403],
-  ["Private or linked workspace", 403],
-]);
+const failureStatus: Record<TransferFailureCode | PeerFailureCode, number> = {
+  denied: 403,
+  offline: 503,
+  capacity: 429,
+  relay_unavailable: 503,
+  link_lost: 502,
+  channel_lost: 502,
+  channel_used: 409,
+  link_exists: 409,
+  file_exists: 409,
+  busy: 409,
+  invalid_offset: 409,
+  expired: 410,
+  invalid_chunk: 400,
+  incomplete: 409,
+  source_changed: 409,
+  checksum: 422,
+  too_large: 413,
+  too_many: 429,
+  workspace_missing: 404,
+  not_regular: 400,
+  invalid_name: 400,
+  private_configuration: 403,
+  stale_search: 409,
+  invalid_directory: 403,
+  private_workspace: 403,
+  raw_too_large: 413,
+  invalid_request: 400,
+  failed: 502,
+};
 
 export function shareRequest(url: URL) {
   return ["device", "share", "version"].some((key) => url.searchParams.has(key));
@@ -68,27 +81,20 @@ export function transferTarget(url: URL): FileTarget | undefined {
     return ids[0];
 }
 
-export function transferError(e: unknown) {
-  if (e instanceof PeerFailure) {
-    const status: Record<PeerFailureCode, number> = {
-      denied: 403,
-      offline: 503,
-      capacity: 429,
-      relay_unavailable: 503,
-      link_lost: 502,
-      channel_lost: 502,
-    };
-    return { status: status[e.code], body: { code: e.code, error: e.message } };
-  }
-  if (e instanceof RelayDenied) return { status: 403, body: { code: "denied", error: e.message } };
-  if (e instanceof SyntaxError) return { status: 400, body: { error: "Invalid JSON." } };
-  if (e instanceof DeviceUnavailable)
-    return { status: e.status, body: { code: "offline", error: e.message } };
-  if (e instanceof Error && errors.has(e.message))
-    return { status: errors.get(e.message)!, body: { error: e.message } };
+export function transferError(error: unknown) {
+  if (error instanceof DeviceUnavailable)
+    return { status: error.status, body: { code: "offline", error: error.message } };
+  const failure =
+    error instanceof PeerFailure || error instanceof TransferFailure
+      ? error
+      : error instanceof RelayDenied
+        ? new PeerFailure("denied", error.message)
+        : error instanceof SyntaxError
+          ? new TransferFailure("invalid_request", "Invalid JSON.")
+          : new TransferFailure("failed");
   return {
-    status: 502,
-    body: { error: "File transfer failed. Check the path, permissions and device version." },
+    status: failureStatus[failure.code],
+    body: { code: failure.code, error: failure.message },
   };
 }
 
@@ -98,22 +104,22 @@ export async function handleTransfer(
   resolve: (workspace: FileTarget) => TransferEndpoint | undefined,
 ) {
   const ws = transferTarget(url);
-  if (!ws) return { status: 400, body: { error: "Select one workspace." } };
+  if (!ws) return transferError(new TransferFailure("invalid_request", "Select one workspace."));
   try {
     const body: unknown = JSON.parse(raw.toString("utf8"));
     const signal = negotiation.safeParse(body);
     if (signal.success) {
       const peer = resolve(ws)?.peer;
-      if (!peer) return { status: 404, body: { error: "Unknown device." } };
+      if (!peer) return transferError(new TransferFailure("workspace_missing", "Unknown device."));
       return { status: 200, body: await negotiate(peer, signal.data) };
     }
     const request = transferRequest.safeParse(body);
-    if (!request.success) return { status: 400, body: { error: "Invalid file transfer request." } };
+    if (!request.success) return transferError(new TransferFailure("invalid_request"));
     const q = request.data;
     if (q.op === "create" && q.dir.toLowerCase().startsWith(".agent-team/"))
-      return { status: 403, body: { error: "Choose a workspace folder." } };
+      return transferError(new PeerFailure("denied", "Choose a workspace folder."));
     const endpoint = resolve(ws);
-    if (!endpoint) return { status: 404, body: { error: "Unknown workspace." } };
+    if (!endpoint) return transferError(new TransferFailure("workspace_missing"));
     const reply = await endpoint(q);
     if ((reply.op === "open" || reply.op === "create") && endpoint.peer?.transferWindow)
       return { status: 200, body: { ...reply, transferWindow: endpoint.peer.transferWindow } };

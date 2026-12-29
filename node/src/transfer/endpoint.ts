@@ -1,3 +1,4 @@
+import { PeerFailure, TransferFailure } from "agent-team-wire/protocol/failure";
 import { configurationFile } from "agent-team-wire/runtime-storage";
 import { nodeRtc } from "../transport/rtc";
 import { devicePeerPool } from "../transport/device-pool";
@@ -44,7 +45,7 @@ async function directory(root: string, dir: string, create: boolean) {
     }
     const stat = await fs.lstat(folder, { bigint: true });
     if (!stat.isDirectory() || path.relative(folder, await fs.realpath(folder)))
-      throw Error("Linked or invalid transfer directory");
+      throw new TransferFailure("invalid_directory");
     if (made && index === names.length - 1) created = stat;
   }
   return { folder, created };
@@ -145,7 +146,7 @@ async function start(
   try {
     const dest = path.join(folder, name);
     const config = configurationFile(base, path.join);
-    if (!path.relative(config, dest)) throw Error("Private device configuration");
+    if (!path.relative(config, dest)) throw new TransferFailure("private_configuration");
     const existing = await fs.lstat(dest, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
       if (e.code !== "ENOENT") throw e;
       return null;
@@ -174,7 +175,7 @@ async function start(
     };
     if (scope?.aborted) throw Error("Transfer cancelled");
     if (q.op === "create") {
-      if (existing) throw Error("File already exists");
+      if (existing) throw new TransferFailure("file_exists");
       const staging = await fs.mkdtemp(path.join(folder, ".transfer-"));
       const tmp = path.join(staging, "data");
       let file: fs.FileHandle | undefined;
@@ -202,19 +203,20 @@ async function start(
         existing.nlink !== 1n ||
         path.relative(dest, await fs.realpath(dest))
       )
-        throw Error("Expected an unlinked regular file");
+        throw new TransferFailure("not_regular");
       const secret = await fs.stat(config, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
         if (e.code !== "ENOENT") throw e;
         return null;
       });
-      if (secret && sameFile(secret, existing)) throw Error("Private device configuration");
+      if (secret && sameFile(secret, existing)) throw new TransferFailure("private_configuration");
       const file = await fs.open(
         dest,
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
       );
       try {
         const stat = await file.stat({ bigint: true });
-        if (!sameFile(stat, existing) || stat.size !== existing.size) throw Error("Source changed");
+        if (!sameFile(stat, existing) || stat.size !== existing.size)
+          throw new TransferFailure("source_changed");
         t = { ...state, file, stat };
       } catch (e) {
         await file.close();
@@ -249,21 +251,21 @@ async function start(
 function check(action: number) {
   switch (action) {
     case K.FILE_LIMIT:
-      throw Error("File exceeds transfer limit");
+      throw new TransferFailure("too_large");
     case K.FILE_BUSY:
-      throw Error("Transfer busy");
+      throw new TransferFailure("busy");
     case K.FILE_OPERATION:
       throw Error("Unexpected transfer operation");
     case K.FILE_CHUNK:
-      throw Error("Invalid transfer chunk");
+      throw new TransferFailure("invalid_chunk");
     case K.FILE_MISMATCH:
       throw Error("Transfer retry mismatch");
     case K.FILE_OFFSET:
-      throw Error("Unexpected transfer offset");
+      throw new TransferFailure("invalid_offset");
     case K.FILE_INCOMPLETE:
-      throw Error("Incomplete transfer");
+      throw new TransferFailure("incomplete");
     case K.FILE_BAD_CHECKSUM:
-      throw Error("Transfer checksum mismatch");
+      throw new TransferFailure("checksum");
     case K.FILE_LOST:
       throw new LinkLost();
     case K.FILE_FAILED:
@@ -290,7 +292,7 @@ async function perform<T>(id: string, t: Transfer, action: number, io: () => Pro
   ) {
     if (flow.phase === K.FILE_FAILED) await cleanup(id, t);
     check(action);
-    throw Error("Unknown or expired transfer");
+    throw new TransferFailure("expired");
   }
   clearTimeout(t.timer);
   const work = io();
@@ -321,7 +323,8 @@ function exchange(
     if (action === K.FILE_REPLAY) {
       const previous = t.recent[flow.slot];
       if (t.verify) await t.verify();
-      if (!unchanged(await file.stat({ bigint: true }), t.stat)) throw Error("Source changed");
+      if (!unchanged(await file.stat({ bigint: true }), t.stat))
+        throw new TransferFailure("source_changed");
       check(flow.step(K.FILE_MATCH, Number(Buffer.compare(data, previous.request) === 0)));
       return { block: previous.response, end: flow.end };
     }
@@ -332,7 +335,7 @@ function exchange(
       const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
       const stat = await file.stat({ bigint: true });
       if (t.verify) await t.verify();
-      if (!unchanged(stat, t.stat)) throw Error("Source changed");
+      if (!unchanged(stat, t.stat)) throw new TransferFailure("source_changed");
       const result = check(flow.step(K.FILE_COMPLETE, bytesRead));
       hash.update(bytes);
       response = {
@@ -383,7 +386,7 @@ async function cancel(id: string, t: Transfer) {
 }
 
 function bindPeer(id: string, t: Transfer, mode: number) {
-  if (t.flow.step(K.FILE_ATTACH, mode) !== K.FILE_READY) throw Error("Unknown or expired transfer");
+  if (t.flow.step(K.FILE_ATTACH, mode) !== K.FILE_READY) throw new TransferFailure("expired");
   return (t.peer ??= new FilePeer(
     t.flow,
     async (request) => (await exchange(id, t, request, K.FILE_PEER)).block,
@@ -449,16 +452,16 @@ function localEndpoint(
   const call: TransferEndpoint = async (request) => {
     const q = transferRequest.parse(request);
     if (share && q.op !== "open" && q.op !== "read" && q.op !== "cancel")
-      throw Error("Transfer access revoked");
+      throw new PeerFailure("denied", "Transfer access revoked");
     if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
     const root = await fs.realpath(cwd);
     if (
       root.split(path.sep).some((name) => privateName.test(name)) ||
       (await fs.lstat(cwd)).isSymbolicLink()
     )
-      throw Error("Private or linked workspace");
+      throw new TransferFailure("private_workspace");
     if (q.op === "create" || q.op === "open") {
-      if (starting + active.size >= K.FILE_MAX_ACTIVE) throw Error("Too many transfers");
+      if (starting + active.size >= K.FILE_MAX_ACTIVE) throw new TransferFailure("too_many");
       starting++;
       try {
         const verify = share && q.op === "open" ? () => share.verify(q.path) : undefined;
@@ -472,7 +475,7 @@ function localEndpoint(
     const t = find(id, root);
     if (!t) {
       if (q.op === "cancel") return { op: "cancel" };
-      throw Error("Unknown or expired transfer");
+      throw new TransferFailure("expired");
     }
     if (q.op === "cancel") {
       await cancel(id, t);
@@ -488,10 +491,11 @@ function localEndpoint(
       if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
       const root = await fs.realpath(cwd);
       const t = find(q.id, root);
-      if (!t) throw Error("Unknown or expired transfer");
+      if (!t) throw new TransferFailure("expired");
       if (!t.rtc && q.op !== "local") throw Error("WebRTC unavailable");
       let target: FilePeer | undefined;
-      if (share && (q.op === "local" || q.op === "push")) throw Error("Transfer access revoked");
+      if (share && (q.op === "local" || q.op === "push"))
+        throw new PeerFailure("denied", "Transfer access revoked");
       if (q.op === "local") {
         const dest = active.get(q.target);
         if (
@@ -514,7 +518,7 @@ function localEndpoint(
       if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
       const t = find(q.transfer, await fs.realpath(cwd));
       if (!t || !t.rtc || !principal || (q.op !== "bind" && t.flow.mode !== K.FILE_POOL))
-        throw Error("Unknown or expired transfer");
+        throw new TransferFailure("expired");
       return t;
     }
     call.peer.pool = async (namespace, q) => {
@@ -526,7 +530,7 @@ function localEndpoint(
             ? namespace.kind !== "device"
             : namespace.kind !== "browser" || namespace.id !== principal)
         )
-          throw Error("Transfer access revoked");
+          throw new PeerFailure("denied", "Transfer access revoked");
         if (!("transfer" in q)) return await registry.negotiate(namespace, q);
         link = registry.link(q.link, namespace);
         const t = await file(q);

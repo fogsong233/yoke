@@ -14,7 +14,12 @@ import { kernel } from "agent-team-wire/kernel/runtime";
 import { RAW_LIMIT } from "agent-team-wire/protocol/files";
 import { hasReadyPeer, peerClientHeaders } from "../transport/browser-peer-pool";
 import { peerTransfer } from "../transport/peer-transfer";
-import type { ConnectionStatus, Route } from "agent-team-wire/transport/route";
+import {
+  PeerFailure,
+  readPeerFailure,
+  type ConnectionStatus,
+  type Route,
+} from "agent-team-wire/transport/route";
 import type { FileTarget } from "agent-team-wire/protocol/shares";
 import { fileQuery } from "../core/file-target";
 import { recordTransfer } from "../state/peerStatus";
@@ -127,8 +132,10 @@ export async function transferFile(
       body: JSON.stringify(request),
       signal: request.op === "cancel" || request.op === "commit" ? undefined : signal,
     });
-    const body = (await res.json()) as TransferReply & { error?: string };
-    if (!res.ok) throw Error(body.error ?? res.statusText);
+    const body: unknown = await res.json();
+    if (!res.ok) throw readPeerFailure(res.status, body, res.statusText);
+    if (!body || typeof body !== "object" || !("op" in body))
+      throw Error("Unexpected transfer response");
     if (body.op !== request.op) throw Error("Unexpected transfer response");
     return body as Extract<TransferReply, { op: T["op"] }>;
   }
@@ -355,8 +362,7 @@ export async function transferFile(
       recordTransfer(ws, {
         at: Date.now(),
         failure:
-          error instanceof Error &&
-          error.message === "Direct connection failed. TURN is not configured."
+          error instanceof PeerFailure && error.code === "relay_unavailable"
             ? "turn"
             : route
               ? "incomplete"

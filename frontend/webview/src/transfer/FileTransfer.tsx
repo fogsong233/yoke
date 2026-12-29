@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FileTarget } from "agent-team-wire/protocol/shares";
+import { TransferFailure } from "agent-team-wire/protocol/failure";
 import {
   transferFile,
   type Download,
@@ -63,7 +64,7 @@ export function FileTransfer({
     } catch (e) {
       if (!controller.signal.aborted && !(e instanceof DOMException && e.name === "AbortError"))
         setError(
-          e instanceof Error && e.message === "Unknown or expired transfer"
+          e instanceof TransferFailure && e.code === "expired"
             ? "The file may have changed or the transfer expired. Reopen the file and try again."
             : e instanceof Error
               ? e.message

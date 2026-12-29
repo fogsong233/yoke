@@ -1,6 +1,6 @@
 import { BlockChannel, RtcLink, type Block, type Channel, type RtcFactory } from "./peer";
 import { peerTimer } from "./pool";
-import { LinkLost, type IceServer, type Route } from "./route";
+import { LinkLost, PeerFailure, type IceServer, type Route } from "./route";
 
 export type Respond = (request: Block) => Promise<Block>;
 
@@ -149,7 +149,7 @@ export class MultiplexPeer {
 
   private reserve(id: string) {
     if (!this.available) throw new LinkLost();
-    if (this.used.has(id)) throw Error("Channel already used");
+    if (this.used.has(id)) throw new PeerFailure("channel_used", "Channel already used");
     if (this.channels.size >= 64 || this.used.size >= 16384) throw Error("Too many peer channels");
     this.used.add(id);
   }

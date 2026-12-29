@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Channel, type ChannelSocket } from "../src/protocol/channel";
+import { PeerFailure, TransferFailure } from "../src/protocol/failure";
 
 class FakeSocket extends EventEmitter implements ChannelSocket {
   sent: Record<string, unknown>[] = [];
@@ -29,6 +30,38 @@ class FakeSocket extends EventEmitter implements ChannelSocket {
     this.emit("pong");
   }
 }
+
+it.each([
+  new PeerFailure("denied", "Transfer access revoked."),
+  new TransferFailure("expired", "Handle gone"),
+  new TransferFailure("checksum", ""),
+])(
+  "round trips device failures over RPC independently of display text ($code)",
+  async (failure) => {
+    const device = new Channel(() => {
+      throw failure;
+    }, vi.fn());
+    const center = new Channel(vi.fn(), vi.fn());
+    const incoming = new FakeSocket();
+    const outgoing = new FakeSocket();
+    try {
+      device.attach(incoming);
+      center.attach(outgoing);
+      incoming.receive(outgoing.sent[0]);
+      outgoing.receive(incoming.sent[0]);
+      const pending = center.call("transfer", {});
+      incoming.receive(outgoing.sent[1]);
+      await vi.waitFor(() => expect(incoming.sent).toHaveLength(3));
+      outgoing.receive(incoming.sent[1]);
+      outgoing.receive(incoming.sent[2]);
+      await expect(pending).rejects.toBeInstanceOf(failure.constructor);
+      await expect(pending).rejects.toMatchObject({ code: failure.code, message: failure.message });
+    } finally {
+      device.close();
+      center.close();
+    }
+  },
+);
 
 describe("Channel optional clientKeepalive negotiation", () => {
   afterEach(() => {

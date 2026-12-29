@@ -1,3 +1,4 @@
+import { TransferFailure } from "agent-team-wire/protocol/failure";
 import { configurationFile } from "agent-team-wire/runtime-storage";
 import { allowMetadataSearch } from "./metadata-search";
 import { delegatedSearch } from "agent-team-wire/protocol/task-search";
@@ -11,7 +12,6 @@ import type { IceProvider } from "agent-team-wire/transport/signal";
 import {
   DIR_LIMIT,
   RAW_LIMIT,
-  RAW_TOO_LARGE,
   IMAGE_EXTS,
   TEXT_LIMIT,
   looksBinary,
@@ -28,7 +28,7 @@ function revision(version: string, path: string, stat: BigIntStats) {
 }
 function checkRevision(ref: ShareRef, path: string, stat: BigIntStats) {
   if (ref.revision && (!stat.isFile() || ref.revision !== revision(ref.version, path, stat)))
-    throw Error("Search result changed. Search again.");
+    throw new TransferFailure("stale_search");
 }
 
 type Folder = {
@@ -167,7 +167,7 @@ export class DeviceShares {
       };
     }
     const size = Number(stat.size);
-    if (raw && size >= RAW_LIMIT) throw Error(RAW_TOO_LARGE);
+    if (raw && size >= RAW_LIMIT) throw new TransferFailure("raw_too_large");
     if (!raw && IMAGE_EXTS.has(path.extname(full).toLowerCase()))
       return { kind: "image", path: relative, size };
     const file = await fs.open(

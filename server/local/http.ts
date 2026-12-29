@@ -1,3 +1,4 @@
+import { TransferFailure } from "agent-team-wire/protocol/failure";
 import { projectNote } from "./project/local-files";
 import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer/http";
 import type { BrowserPeers } from "../core/transport/browser-peers";
@@ -326,8 +327,8 @@ export class HttpHandler {
             })
             .catch((e: unknown) => {
               if (e instanceof DeviceUnavailable) return json(res, e.status, { error: e.message });
-              if (e instanceof Error && e.message === RAW_TOO_LARGE)
-                return json(res, 413, { error: e.message });
+              if (e instanceof TransferFailure && e.code === "raw_too_large")
+                return json(res, 413, { code: e.code, error: e.message });
               return json(res, remote.connected ? 404 : 503, {
                 error: remote.connected ? "File unavailable" : "Device offline",
               });
@@ -684,7 +685,8 @@ export class HttpHandler {
   private sendRaw(abs: string, res: http.ServerResponse, fail: (e: unknown) => void): void {
     fs.promises.stat(abs).then(async (stat) => {
       if (!stat.isFile()) return fail(new NotRegularFile());
-      if (stat.size >= RAW_LIMIT) return json(res, 413, { error: RAW_TOO_LARGE });
+      if (stat.size >= RAW_LIMIT)
+        return json(res, 413, { code: "raw_too_large", error: RAW_TOO_LARGE });
       const ext = path.extname(abs).toLowerCase();
       const validPdf =
         ext === ".pdf" &&

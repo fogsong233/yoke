@@ -1,7 +1,7 @@
+import { TransferFailure } from "agent-team-wire/protocol/failure";
 import { configurationFile } from "agent-team-wire/runtime-storage";
 import {
   RAW_LIMIT,
-  RAW_TOO_LARGE,
   type Changes,
   type FileDiff,
   type FileQuery,
@@ -78,7 +78,7 @@ export async function deviceFile(
   const config = await fs.promises.stat(configurationFile(baseDir, path.join));
 
   if (config.dev === file.dev && config.ino === file.ino)
-    throw Error("Private device configuration");
+    throw new TransferFailure("private_configuration");
   if (op === "/api/open") {
     if (!file.isFile()) throw Error("Not a file");
     await repo.openInVSCode(abs, line);
@@ -86,19 +86,19 @@ export async function deviceFile(
   }
   if (op.endsWith("/raw")) {
     if (!file.isFile()) throw Error("Not a regular file");
-    if (file.size >= RAW_LIMIT) throw Error(RAW_TOO_LARGE);
+    if (file.size >= RAW_LIMIT) throw new TransferFailure("raw_too_large");
     const handle = await fs.promises.open(abs, "r");
     try {
       const current = await handle.stat();
       if (current.dev !== file.dev || current.ino !== file.ino || current.size !== file.size)
-        throw Error("Source changed");
+        throw new TransferFailure("source_changed");
       const bytes = Buffer.alloc(file.size);
       for (let offset = 0; offset < bytes.length;) {
         const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-        if (!bytesRead) throw Error("Source changed");
+        if (!bytesRead) throw new TransferFailure("source_changed");
         offset += bytesRead;
       }
-      if ((await handle.stat()).size !== file.size) throw Error("Source changed");
+      if ((await handle.stat()).size !== file.size) throw new TransferFailure("source_changed");
       return { raw: bytes.toString("base64") };
     } finally {
       await handle.close();

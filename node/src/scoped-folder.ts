@@ -1,3 +1,4 @@
+import { PeerFailure, TransferFailure } from "agent-team-wire/protocol/failure";
 import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import path from "node:path";
@@ -14,7 +15,7 @@ export function checkName(name: string) {
     privateName.test(name) ||
     Buffer.byteLength(name) > 255
   )
-    throw Error("Invalid or private transfer name");
+    throw new TransferFailure("invalid_name");
 }
 
 export function sameFile(a: BigIntStats, b: BigIntStats) {
@@ -22,7 +23,7 @@ export function sameFile(a: BigIntStats, b: BigIntStats) {
 }
 
 export function revoked(): never {
-  throw Error("Transfer access revoked");
+  throw new PeerFailure("denied", "Transfer access revoked");
 }
 
 type Entry = { full: string; stat: BigIntStats };

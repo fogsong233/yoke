@@ -1,4 +1,5 @@
-import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "agent-team-wire/protocol/files";
+import { TransferFailure } from "agent-team-wire/protocol/failure";
+import { RAW_LIMIT, type FileQuery } from "agent-team-wire/protocol/files";
 import type { RemoteHost } from "../remote";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
 import type { ShareTarget, ShareInfo, SharedRead, ShareRef } from "agent-team-wire/protocol/shares";
@@ -33,10 +34,10 @@ export async function requestFile(host: Pick<RemoteHost, "request">, request: Fi
     if (preview.missing) return preview;
     if (preview.size === undefined || !Number.isSafeInteger(preview.size) || preview.size < 0)
       throw Error("Not a regular file");
-    if (preview.size >= RAW_LIMIT) throw Error(RAW_TOO_LARGE);
+    if (preview.size >= RAW_LIMIT) throw new TransferFailure("raw_too_large");
   }
   const result = await host.request<FileResult>("file", request);
   if (result.raw && Buffer.byteLength(result.raw, "base64") >= RAW_LIMIT)
-    throw Error(RAW_TOO_LARGE);
+    throw new TransferFailure("raw_too_large");
   return result;
 }

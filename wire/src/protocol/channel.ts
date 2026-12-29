@@ -3,6 +3,7 @@ import * as K from "../kernel/bindings";
 import { DeviceChannel, NodeLink } from "../kernel/machines";
 import { kernel } from "../kernel/runtime";
 import { unrefTimer } from "../timer";
+import { PeerFailure, TransferFailure, readFailure } from "./failure";
 
 const hello = z.object({
   epoch: z.uuid(),
@@ -17,6 +18,7 @@ const packet = z.union([
     method: z.string().optional(),
     payload: z.unknown().optional(),
     error: z.string().optional(),
+    code: z.string().optional(),
   }),
 ]);
 type Message = Exclude<z.infer<typeof packet>, { ack: number }>;
@@ -237,10 +239,14 @@ export class Channel {
       const method = p.method;
       const scoped = connectionScoped(method);
       const peer = this.peer;
-      const reply = (payload: unknown, error?: string) => {
+      const reply = (payload: unknown, failure?: Error) => {
         if (p.id && this.peer === peer && (!scoped || this.socket === ws)) {
           try {
-            this.enqueue({ id: p.id, payload, error }, { replay: !scoped });
+            const code =
+              failure instanceof PeerFailure || failure instanceof TransferFailure
+                ? failure.code
+                : undefined;
+            this.enqueue({ id: p.id, payload, error: failure?.message, code }, { replay: !scoped });
           } catch {
             this.enqueue({ id: p.id, error: "Device response too large" }, { replay: !scoped });
           }
@@ -253,12 +259,12 @@ export class Channel {
         })
         .then(
           (v) => reply(v),
-          (e: unknown) => reply(null, e instanceof Error ? e.message : "Operation failed"),
+          (e: unknown) => reply(null, e instanceof Error ? e : Error("Operation failed")),
         );
     } else if (p.id) {
       const pending = this.waiting.get(p.id);
       this.waiting.delete(p.id);
-      if (p.error) pending?.reject(new Error(p.error));
+      if (p.error !== undefined) pending?.reject(readFailure(p.code, p.error));
       else pending?.resolve(p.payload);
     }
   }

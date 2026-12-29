@@ -148,7 +148,7 @@ export class DeviceLink {
   }
 
   bind(id: string, owner: object, signal: AbortSignal, receive?: Respond) {
-    if (this.channels.has(id)) throw Error("Channel already used");
+    if (this.channels.has(id)) throw new PeerFailure("channel_used", "Channel already used");
     const lease = new ChannelLease(() => {
       this.channels.delete(id);
       this.idle();
@@ -216,7 +216,7 @@ export class DevicePool {
 
   async create(id: string, owner: PeerOwner, route: Route, servers: IceServer[]) {
     this.signal.throwIfAborted();
-    if (this.links.has(id)) throw Error("Peer connection already exists");
+    if (this.links.has(id)) throw new PeerFailure("link_exists", "Peer connection already exists");
     if (
       this.links.size >= 128 ||
       [...this.links.values()].filter((v) => sameOwner(v.owner, owner)).length >= 12

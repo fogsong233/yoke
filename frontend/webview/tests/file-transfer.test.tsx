@@ -644,6 +644,37 @@ it("never saves a Raw size rejection as a file when the preview is stale", async
   expect(ui.requests).toEqual([]);
 });
 
+it.each([
+  ["expired", "Handle gone", "Reopen the file"],
+  ["checksum", "Unknown or expired transfer", "Unknown or expired transfer"],
+])(
+  "uses the transfer code %s for the reopen hint, independent of text",
+  async (code, error, hint) => {
+    const ui = panel(book, () => Response.json({ code, error }, { status: 410 }));
+    fireEvent.click(await ui.findByRole("button", { name: "Download" }));
+    expect((await ui.findByRole("alert")).textContent).toContain(hint);
+    expect(ui.requests).toHaveLength(1);
+  },
+);
+
+it("does not infer TURN failure from a matching display message", async () => {
+  connected();
+  const message = "Direct connection failed. TURN is not configured.";
+  vi.spyOn(webRtc, "peerTransfer").mockReturnValue({
+    close: vi.fn(),
+    roundTrip: vi.fn(),
+    write: vi.fn(),
+    read: vi.fn().mockRejectedValue(new PeerFailure("denied", message)),
+  });
+  const ui = panel(book, (q) =>
+    q.op === "open" ? { op: "open", id, size: 3, rtc: true } : { op: "cancel" },
+  );
+  fireEvent.click(await ui.findByRole("button", { name: "Download" }));
+  expect((await ui.findByRole("alert")).textContent).toContain(message);
+  expect(latestTransfer("work#1")).toMatchObject({ failure: "peer" });
+  expect(ui.requests.map((q) => q.op)).toEqual(["open", "cancel"]);
+});
+
 it("shows a timed toast when a transfer fails", async () => {
   vi.stubGlobal("RTCPeerConnection", undefined);
   const ui = panel(book, () => Response.json({ error: "Access denied" }, { status: 403 }));

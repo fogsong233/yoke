@@ -1,4 +1,4 @@
-import { PeerFailure } from "agent-team-wire/transport/route";
+import { PeerFailure, TransferFailure } from "agent-team-wire/protocol/failure";
 import {
   browserPrincipal,
   scoped,
@@ -27,7 +27,7 @@ import {
   type FileTarget,
   type ShareTarget,
 } from "agent-team-wire/protocol/shares";
-import { RAW_LIMIT, RAW_TOO_LARGE } from "agent-team-wire/protocol/files";
+import { RAW_LIMIT } from "agent-team-wire/protocol/files";
 import type {
   SurfacePeerRef,
   SurfaceRouteTier,
@@ -106,7 +106,7 @@ function downloadPath(cwd: string, path: string) {
     if (share && path.toLowerCase().startsWith(share.toLowerCase()))
       return { root: share, relative: path.slice(share.length) };
   }
-  if (/^(?:[a-z]:|[\\/])/i.test(path)) throw Error("Invalid or private transfer name");
+  if (/^(?:[a-z]:|[\\/])/i.test(path)) throw new TransferFailure("invalid_name");
 }
 
 export class BrowserPeers {
@@ -158,19 +158,21 @@ export class BrowserPeers {
       if (raw) {
         if (!body || typeof body !== "object" || !("raw" in body) || typeof body.raw !== "string")
           throw new PeerFailure("denied", "Transfer access revoked");
-        if (Buffer.byteLength(body.raw, "base64") >= RAW_LIMIT) throw Error(RAW_TOO_LARGE);
+        if (Buffer.byteLength(body.raw, "base64") >= RAW_LIMIT)
+          throw new TransferFailure("raw_too_large");
         return { status: 200, bytes: Buffer.from(body.raw, "base64"), name: input.data.path };
       }
       return { status: 200, body };
     } catch (e) {
-      if (e instanceof Error && e.message === RAW_TOO_LARGE)
-        return { status: 413, body: { error: RAW_TOO_LARGE } };
+      if (e instanceof TransferFailure && e.code === "raw_too_large") return transferError(e);
       if (target.revision)
-        return {
-          status: 409,
-          body: { error: "File changed or unavailable. Search again before opening." },
-        };
-      return { status: 403, body: { error: "Shared file unavailable or access revoked." } };
+        return transferError(
+          new TransferFailure(
+            "stale_search",
+            "File changed or unavailable. Search again before opening.",
+          ),
+        );
+      return transferError(new PeerFailure("denied", "Shared file unavailable or access revoked."));
     }
   }
 
@@ -183,7 +185,7 @@ export class BrowserPeers {
       assertBrowserAccess(access);
       const file = this.files.get(id);
       if (file && this.matches(file, ws, place, access)) return file;
-      if (file || scoped(access)) throw Error("Unknown or expired transfer");
+      if (file || scoped(access)) throw new TransferFailure("expired");
     };
     const call: TransferEndpoint = async (q) => {
       if (typeof ws !== "string" && q.op !== "open" && q.op !== "read" && q.op !== "cancel")
@@ -454,7 +456,8 @@ export class BrowserPeers {
   ): Promise<PeerReply> {
     if (q.op === "offer") {
       const owner = ownerOf(access, host);
-      if (this.connections.has(q.link)) throw Error("Peer connection already exists");
+      if (this.connections.has(q.link))
+        throw new PeerFailure("link_exists", "Peer connection already exists");
       if (
         this.connections.size >= 128 ||
         [...this.connections.values()].filter((v) => sameOwner(v.owner, owner)).length >= 12
@@ -518,7 +521,7 @@ export class BrowserPeers {
   private async signal(ws: FileTarget, access: BrowserAccess, q: PeerRequest): Promise<PeerReply> {
     assertBrowserAccess(access);
     const place = this.resolve(ws, access);
-    if (!place) throw Error("Unknown workspace.");
+    if (!place) throw new TransferFailure("workspace_missing");
     const peer = place.endpoint.peer;
     if (q.op === "offer" || q.op === "accept") {
       if (!peer?.pool || place.archivedAt) {
@@ -545,7 +548,7 @@ export class BrowserPeers {
     if (link.phase !== "ready") throw new LinkLost();
     const file = q.op === "bind" ? this.files.get(q.transfer) : link.channels.get(q.channel);
     if (!file || !this.matches(file, ws, place, access) || !this.valid(file))
-      throw Error("Unknown or expired transfer");
+      throw new TransferFailure("expired");
     const current = file.place.endpoint.peer?.pool;
     if (!current) throw new LinkLost();
     const result = await current(link.owner, { ...q, transfer: file.id });

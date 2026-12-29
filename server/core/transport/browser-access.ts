@@ -1,3 +1,4 @@
+import { PeerFailure } from "agent-team-wire/protocol/failure";
 import { createHash } from "node:crypto";
 import { peerClientId } from "agent-team-wire/transport/pool-signal";
 
@@ -26,5 +27,5 @@ export function browserPrincipal(access: BrowserAccess, device: string) {
 }
 
 export function assertBrowserAccess(access: BrowserAccess) {
-  if (!access.session.allowed()) throw Error("Transfer access revoked");
+  if (!access.session.allowed()) throw new PeerFailure("denied", "Transfer access revoked");
 }

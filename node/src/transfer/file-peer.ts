@@ -1,3 +1,4 @@
+import { TransferFailure } from "agent-team-wire/protocol/failure";
 import * as K from "agent-team-wire/kernel/bindings";
 import { FileDelivery, type FileSession } from "agent-team-wire/kernel/machines";
 import type { Block } from "agent-team-wire/transport/peer";
@@ -32,7 +33,7 @@ export class FilePeer {
 
   async exchange(request: Block) {
     if (this.current) await this.current;
-    if (this.current) throw Error("Transfer busy");
+    if (this.current) throw new TransferFailure("busy");
     this.signal.throwIfAborted();
     const current = this.advance(request);
     this.current = current;
@@ -46,7 +47,7 @@ export class FilePeer {
   }
 
   async command(q: RtcCommand, local?: FilePeer): Promise<RtcResponse> {
-    if (this.signal.aborted) throw new Error("Unknown or expired transfer");
+    if (this.signal.aborted) throw new TransferFailure("expired");
     if (q.op === "local") {
       if (!local || this.flow.writing || !local.flow.writing) throw Error("Invalid local delivery");
       return this.push(q.offset, (offset, data) => local.exchange({ offset, data }));
