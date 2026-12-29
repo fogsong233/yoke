@@ -220,7 +220,13 @@ class RemoteSurfaceAndProjectionTest {
                 "hostId" to "android-1", "surfaceId" to SCREEN_ID, "leaseId" to "lease-short",
                 "input" to json("type" to "tap", "x" to 10, "y" to 20),
             )
-            for (epoch in listOf(0, 2, 1.5, "1", JSONObject.NULL)) {
+            for ((index, epoch) in listOf(0, 2).withIndex()) {
+                input.put("geometryEpoch", epoch).put("inputSeq", index + 1)
+                var error: String? = null
+                remote.handle(CenterCall("surface_human_input", input, "input"), input) { _, reason -> error = reason }
+                assertEquals("Surface geometry changed", error)
+            }
+            for (epoch in listOf(1.5, "1", JSONObject.NULL)) {
                 input.put("geometryEpoch", epoch)
                 val rejection = assertThrows(IllegalArgumentException::class.java) {
                     remote.handle(CenterCall("surface_human_input", input, "input"), input) { _, _ -> fail() }

@@ -5,15 +5,55 @@ pub const INPUT_ARRIVE: i32 = 2;
 pub const INPUT_REVOKE: i32 = 3;
 pub const INPUT_TAKE: i32 = 4;
 pub const INPUT_DONE: i32 = 5;
+pub const INPUT_ACK: i32 = 6;
+pub const INPUT_READY: i32 = 7;
+pub const INPUT_CHECK: i32 = 8;
 pub const INPUT_REJECT: i32 = -1;
+pub const INPUT_STALE: i32 = -2;
+pub const INPUT_OVERFLOW: i32 = -3;
 pub const INPUT_HOLD: i32 = 0;
 pub const INPUT_COMMIT: i32 = 1;
 pub const INPUT_CLEAR: i32 = 2;
+pub const INPUT_TIMEOUT_MS: i32 = 10000;
+const WINDOW: i64 = 32;
+
+machine!(InputSender { through, completed, closed });
+
+impl InputSender {
+    pub fn step(&mut self, event: i32, seq: i64, _: i64, _: i64, _: i64) -> i32 {
+        if self.closed != 0 {
+            return INPUT_REJECT;
+        }
+        match event {
+            INPUT_REVOKE => {
+                self.closed = 1;
+                INPUT_CLEAR
+            }
+            INPUT_ACK if seq > self.completed && seq <= self.through => {
+                self.completed = seq;
+                INPUT_COMMIT
+            }
+            // READY takes the number of payloads retained by the host.
+            INPUT_READY if seq >= 4 * WINDOW || self.through == i32::MAX as i64 => INPUT_OVERFLOW,
+            INPUT_READY if self.through - self.completed >= WINDOW => INPUT_HOLD,
+            INPUT_READY => INPUT_COMMIT,
+            INPUT_SENT
+                if self.through - self.completed < WINDOW
+                    && seq == self.through + 1
+                    && seq <= i32::MAX as i64 =>
+            {
+                self.through = seq;
+                INPUT_COMMIT
+            }
+            _ => INPUT_REJECT,
+        }
+    }
+}
 
 machine!(InputOrder { through, pending, closed, completed, running });
 
 impl InputOrder {
-    pub fn step(&mut self, event: i32, seq: i64, _: i64, _: i64, _: i64) -> i32 {
+    pub fn step(&mut self, event: i32, seq: i64, original: i64, current: i64, stale: i64) -> i32 {
         if event == INPUT_REVOKE {
             self.closed = 1;
             self.pending = 0;
@@ -30,9 +70,16 @@ impl InputOrder {
             self.running = self.completed + 1;
             return INPUT_COMMIT;
         }
-        if event == INPUT_DONE {
+        if event == INPUT_CHECK || event == INPUT_DONE {
             if seq == 0 || seq != self.running {
                 return INPUT_REJECT;
+            }
+            if event == INPUT_CHECK {
+                return if stale == 0 && original == current {
+                    INPUT_COMMIT
+                } else {
+                    INPUT_STALE
+                };
             }
             self.completed = seq;
             self.running = 0;
@@ -43,8 +90,8 @@ impl InputOrder {
         }
         let offset = seq - self.through - 1;
         match event {
-            INPUT_SENT if offset == 0 => self.through = seq,
-            INPUT_ARRIVE if (0..32).contains(&offset) && seq - self.completed <= 32 => {
+            INPUT_ARRIVE if seq - self.completed > WINDOW => return INPUT_OVERFLOW,
+            INPUT_ARRIVE if (0..WINDOW).contains(&offset) => {
                 let bit = 1_i64 << offset;
                 if self.pending & bit != 0 {
                     return INPUT_REJECT;

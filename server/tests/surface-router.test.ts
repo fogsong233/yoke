@@ -57,6 +57,7 @@ function harness() {
         (_surface, holder) => holder === control,
       ),
       state: vi.fn<SurfaceClientAccess["state"]>(),
+      receipt: vi.fn<NonNullable<SurfaceClientAccess["receipt"]>>(),
     } satisfies SurfaceClientAccess;
     return { ...router.connectClient(access), access };
   };
@@ -107,6 +108,40 @@ it("a phone can end only its own current grant without dropping viewers or the c
 });
 
 describe("SurfaceRouter", () => {
+  it("sends stale coordinates as sequence tombstones and routes receipts only to the lease owner", () => {
+    const { client, device, notify, router } = harness();
+    device.register(info, 1);
+    const owner = client(true, "human");
+    const other = client(true, "human");
+    const watch = { ...target, type: "surface_watch", tier: "server" };
+    void owner.handle(watch);
+    void other.handle(watch);
+    const lease = grant(owner, "human");
+    const stale = { ...input(lease), geometryEpoch: 0, input: { type: "click", x: 999, y: 1 } };
+    void owner.handle(stale);
+    expect(notify).toHaveBeenLastCalledWith({ ...stale, staleGeometry: true });
+    const receipt = {
+      ...target,
+      type: "surface_input_receipt",
+      leaseId: lease.leaseId,
+      inputSeq: 1,
+      status: "stale",
+    };
+    device.receive({ ...receipt, leaseId: "unrelated" });
+    expect(owner.access.receipt).not.toHaveBeenCalled();
+    device.receive(receipt);
+    expect(owner.access.receipt).toHaveBeenCalledWith(receipt);
+    expect(other.access.receipt).not.toHaveBeenCalled();
+    const next = { ...input(lease), inputSeq: 2, geometryEpoch: 1 };
+    void owner.handle(next);
+    expect(notify).toHaveBeenLastCalledWith(next);
+    device.receive({ ...receipt, inputSeq: 35, status: "reset" });
+    expect(() => owner.handle(next)).toThrow("control lease required");
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "surface_lease_revoke", leaseId: lease.leaseId }),
+    );
+    router.close();
+  });
   it("shares the first authorized phone capture across viewers and fences stale projection replies", async () => {
     const { client, device, router, pull } = harness();
     const id = "android:screen";

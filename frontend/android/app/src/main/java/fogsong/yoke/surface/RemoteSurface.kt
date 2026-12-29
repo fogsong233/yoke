@@ -327,20 +327,27 @@ internal class RemoteSurface(
         val current = requireNotNull(approved?.takeIf { it.id == request.string("leaseId") })
         val permit = current.permit
         val watch = active.viewer.watch
-        require(active.open && extraLive() &&
-            permit.owner == active.owner && permit.holder == LeaseHolder.HUMAN &&
-            leases.permits(permit) && watch != null && sharing() && active.inputs < 32)
-        val version = geometry()
-        require(!request.has("geometryEpoch") || request.integer("geometryEpoch") == version) { "Surface geometry changed" }
-        val action = ScreenAction.parse(requireNotNull(request.optJSONObject("input")), human = true)
-        val seq = requireNotNull(request.integer("inputSeq"))
-        current.order.accept(seq) { committed ->
-            if (!committed || approved !== current || !leases.permits(permit) ||
-                !active.open || !extraLive() || geometry() != version || active.viewer.watch !== watch ||
-                active.inputs >= 32) {
-                reply(null, "Control ended or input no longer valid")
-                if (committed) current.order.completed(seq)
-                return@accept
+        require(active.open && extraLive() && permit.owner == active.owner &&
+            permit.holder == LeaseHolder.HUMAN && leases.permits(permit) && watch != null && sharing())
+        current.order.dispatch(request, geometry, { packet, status ->
+            if (approved === current && link === active && active.open) {
+                center.notify("surface_input_receipt", packet)
+                if (status == InputStatus.RESET) {
+                    removePermit()
+                    endLease(current.id)
+                }
+            }
+            reply(null, when (status) {
+                InputStatus.APPLIED -> null
+                InputStatus.STALE -> "Surface geometry changed"
+                InputStatus.RESET -> "Surface input window exceeded"
+                InputStatus.FAILED -> "Android did not accept the input"
+            })
+        }) { action, version, done ->
+            if (approved !== current || !leases.permits(permit) || !active.open ||
+                !extraLive() || active.viewer.watch !== watch || !sharing()) {
+                done(false)
+                return@dispatch
             }
             active.inputs++
             driver.act(permit, action) {
@@ -349,8 +356,7 @@ internal class RemoteSurface(
             }.whenComplete { ok, error ->
                 main.post {
                     active.inputs--
-                    reply(null, if (ok == true && error == null) null else "Android did not accept the input")
-                    current.order.completed(seq)
+                    done(ok == true && error == null)
                 }
             }
         }

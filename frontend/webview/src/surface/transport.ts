@@ -1,4 +1,5 @@
 import { MediaRecovery } from "agent-team-wire/kernel/machines";
+import type { SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
 import * as K from "agent-team-wire/kernel/bindings";
 import { PeerFailure, type Route } from "agent-team-wire/transport/route";
 import type { PeerPool, PooledPath } from "agent-team-wire/transport/pool";
@@ -35,7 +36,8 @@ type SendLocal = (payload: LocalPayload) => void;
 type TransportAction = SurfaceAction | { type: "surface_list" };
 type Frame = Extract<SurfaceEvent, { type: "frame" }>;
 type SurfaceState = Extract<SurfaceEvent, { type: "state" }>;
-type WatchEvent = Exclude<SurfaceEvent, Frame> | { type: "state-query-invalidated" };
+type WatchEvent =
+  SurfaceInputReceipt | Exclude<SurfaceEvent, Frame> | { type: "state-query-invalidated" };
 type ReceiveWatch = (event: WatchEvent) => void;
 type FrameHistory = {
   hasSeen: () => boolean;
@@ -395,6 +397,7 @@ function watchRemote(
     }
     online = true;
     decodeCenter = surfaceReceiver(target, false, (packet, msgId, seq, timestamp) => {
+      if (packet.type === "surface_input_receipt") return receive(packet);
       if (packet.type === "error") {
         if (tier && (tier === "server" || packet.operation !== "surface_snapshot")) receive(packet);
         return;
@@ -705,6 +708,7 @@ function openSurfaceWatch(
     local = attempt;
     const decode = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
       if (local !== attempt || !attempt.send) return;
+      if (packet.type === "surface_input_receipt") return receive(packet);
       if (packet.type === "error") {
         receive(packet);
         return;
@@ -972,6 +976,9 @@ function shareWatch(
 
   function publish(event: WatchEvent) {
     switch (event.type) {
+      case "surface_input_receipt":
+        control.receipt(event);
+        return;
       case "error":
         if (event.operation === "surface_lease_grant") control.grantFailed();
         else for (const viewer of viewers) viewer.receive(event);

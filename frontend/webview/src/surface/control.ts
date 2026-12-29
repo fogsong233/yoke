@@ -1,5 +1,5 @@
-import { InputOrder } from "agent-team-wire/kernel/machines";
-import { INPUT_SENT } from "agent-team-wire/kernel/bindings";
+import type { SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
+import { InputWindow } from "./inputWindow";
 import type {
   SurfaceAction,
   SurfaceControlMode,
@@ -64,7 +64,7 @@ export interface SurfaceControlView {
 
 export class SurfaceControl {
   private surface?: SurfaceInfo;
-  private owner?: { viewer: ControlViewer; leaseId: string; order: InputOrder };
+  private owner?: { viewer: ControlViewer; leaseId: string; inputs: InputWindow };
   private pending?: Pending;
   private confirmation?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
@@ -83,6 +83,24 @@ export class SurfaceControl {
     const lease = this.surface?.lease;
     const remaining = lease ? lease.expiresAt - Date.now() : 0;
     return remaining > 0 && remaining <= 5 * 60_000 ? lease : undefined;
+  }
+
+  private clearOwner() {
+    this.owner?.inputs.close();
+    this.owner = undefined;
+  }
+
+  private inputFailed(lease: SurfaceLease) {
+    if (this.owner?.leaseId !== lease.leaseId) return;
+    this.clearOwner();
+    this.retiredLeases.retire(lease);
+    this.error = "Input confirmation lost. Take control again.";
+    this.send({ type: "surface_lease_revoke", leaseId: lease.leaseId, reason: "input_reset" });
+    this.changed();
+  }
+
+  receipt(message: SurfaceInputReceipt) {
+    this.owner?.inputs.receipt(message);
   }
 
   private mode(lease = this.activeLease()) {
@@ -200,7 +218,7 @@ export class SurfaceControl {
       this.surface?.projection === "active" &&
       (surface.projection === "idle" || surface.projection === "requesting");
     if (stopped) {
-      this.owner = undefined;
+      this.clearOwner();
       if (previous?.holder === "human") this.retiredLeases.retire(previous);
       if (this.pending && this.pending.kind !== "stop") this.setPending();
     }
@@ -208,12 +226,12 @@ export class SurfaceControl {
       this.retiredLeases.retire(previous);
     this.surface = surface;
     const lease = this.activeLease();
-    if (!surface.available || lease?.leaseId !== this.owner?.leaseId) this.owner = undefined;
+    if (!surface.available || lease?.leaseId !== this.owner?.leaseId) this.clearOwner();
     clearTimeout(this.expiry);
     if (lease)
       this.expiry = setTimeout(
         () => {
-          this.owner = undefined;
+          this.clearOwner();
           this.changed();
         },
         Math.max(1, lease.expiresAt - Date.now()),
@@ -231,7 +249,11 @@ export class SurfaceControl {
       !this.retiredLeases.rejects(lease) &&
       lease.workspaceId === pending.viewer.workspaceId
     ) {
-      this.owner = { viewer: pending.viewer, leaseId: lease.leaseId, order: new InputOrder() };
+      this.owner = {
+        viewer: pending.viewer,
+        leaseId: lease.leaseId,
+        inputs: new InputWindow(lease.leaseId, this.send, () => this.inputFailed(lease)),
+      };
       this.error = undefined;
       this.setPending();
     } else if (pending?.kind === "release") {
@@ -291,6 +313,7 @@ export class SurfaceControl {
   handBack(viewer: ControlViewer, local: boolean) {
     const lease = this.heldBy(viewer);
     if (!lease || !this.surface) return;
+    this.owner?.inputs.close();
     this.error = undefined;
     this.retiredLeases.retire(lease);
     const pending: Pending = {
@@ -310,7 +333,7 @@ export class SurfaceControl {
 
   stop() {
     this.retiredLeases.retire(this.surface?.lease);
-    this.owner = undefined;
+    this.clearOwner();
     this.error = undefined;
     this.synchronize();
     const pending = { kind: "stop" } as const;
@@ -328,17 +351,10 @@ export class SurfaceControl {
 
   input(viewer: ControlViewer, leaseId: string, input: SurfaceHumanInput, geometryEpoch?: number) {
     if (!this.owner || this.heldBy(viewer)?.leaseId !== leaseId) return false;
-    const { order } = this.owner;
-    const inputSeq = order.through + 1;
-    const sent = this.send({
-      type: "surface_human_input",
-      inputSeq,
-      leaseId,
+    return this.owner.inputs.submit({
       input,
       ...(geometryEpoch === undefined ? {} : { geometryEpoch }),
     });
-    if (sent) order.step(INPUT_SENT, inputSeq);
-    return sent;
   }
 
   leave(viewer: ControlViewer) {
@@ -347,7 +363,7 @@ export class SurfaceControl {
     const canceledTakeover = request?.kind === "takeover" && request.viewer === viewer;
     if (request && "viewer" in request && request.viewer === viewer) this.setPending();
     this.retiredLeases.retire(lease);
-    if (this.owner?.viewer === viewer) this.owner = undefined;
+    if (this.owner?.viewer === viewer) this.clearOwner();
     if (canceledTakeover) this.synchronize();
     this.changed();
     if (lease)
@@ -361,7 +377,7 @@ export class SurfaceControl {
     this.setPending();
     clearTimeout(this.expiry);
     this.requestedState = undefined;
-    this.owner = undefined;
+    this.clearOwner();
     this.surface = undefined;
     this.changed();
     return this.waitingForState;

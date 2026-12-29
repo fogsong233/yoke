@@ -157,10 +157,16 @@ internal object DeviceKernel {
     const val INPUT_REVOKE = 3
     const val INPUT_TAKE = 4
     const val INPUT_DONE = 5
+    const val INPUT_ACK = 6
+    const val INPUT_READY = 7
+    const val INPUT_CHECK = 8
     const val INPUT_REJECT = -1
+    const val INPUT_STALE = -2
+    const val INPUT_OVERFLOW = -3
     const val INPUT_HOLD = 0
     const val INPUT_COMMIT = 1
     const val INPUT_CLEAR = 2
+    const val INPUT_TIMEOUT_MS = 10000
     const val VIDEO_OPEN = 1
     const val VIDEO_FRAME = 2
     const val VIDEO_FAILED = 3
@@ -218,6 +224,7 @@ internal object DeviceKernel {
     external fun stepNodeLink(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepPeerStream(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepAgentSession(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
+    external fun stepInputSender(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepInputOrder(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepMediaRecovery(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepVideoHandshake(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
@@ -328,6 +335,16 @@ internal class AgentSession {
     val generation: Long get() = state[3]
     val running: Long get() = state[4]
     val interrupting: Long get() = state[5]
+}
+
+internal class InputSender {
+    private val state = LongArray(3)
+    @Synchronized
+    fun step(event: Int, a: Long = 0, b: Long = 0, c: Long = 0, d: Long = 0): Int =
+        DeviceKernel.stepInputSender(state, event, a, b, c, d)
+    val through: Long get() = state[0]
+    val completed: Long get() = state[1]
+    val closed: Long get() = state[2]
 }
 
 internal class InputOrder {

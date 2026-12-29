@@ -8,6 +8,7 @@ import {
   type SurfaceClientMessage,
   type SurfaceFrameMessage,
   type SurfaceInfo,
+  type SurfaceInputReceipt,
   type SurfaceLease,
   type SurfaceListReply,
   type SurfaceNodeNotification,
@@ -46,6 +47,7 @@ export interface SurfaceClientAccess {
     workspaceId?: string,
   ): boolean;
   state(message: SurfaceStateMessage): void | Promise<void>;
+  receipt?(message: SurfaceInputReceipt): void | Promise<void>;
   grantFailed?(target: SurfaceTarget): void | Promise<void>;
   media?(message: SurfaceFrameMessage | SurfaceOverlayMessage): void | Promise<void>;
   bindPeer?(
@@ -157,6 +159,27 @@ export class SurfaceRouter {
     }
     if (message.hostId !== device.access.hostId || this.devices.get(message.hostId) !== device)
       return;
+    if (message.type === "surface_input_receipt") {
+      const entry = device.surfaces.get(message.surfaceId);
+      const control = entry?.control;
+      if (
+        !entry ||
+        !control?.confirmed ||
+        control.lease.holder !== "human" ||
+        control.lease.leaseId !== message.leaseId ||
+        !active(control)
+      )
+        return;
+      const { owner } = control;
+      if (!owner.access.canControl(entry.info, "human", control.lease.workspaceId)) {
+        this.release(entry, "access_revoked");
+        return;
+      }
+      this.deliver(owner, () => owner.access.receipt?.(message));
+      if (message.status === "reset" && entry.control === control)
+        this.release(entry, "input_reset");
+      return;
+    }
     const entry = device.surfaces.get(
       message.type === "surface_frame" ? message.meta.surfaceId : message.overlay.surfaceId,
     );
@@ -727,13 +750,13 @@ export class SurfaceRouter {
       }
       case "surface_human_input":
         this.requireControl(client, entry, "human", message.leaseId);
-        if (message.geometryEpoch !== undefined && message.geometryEpoch !== entry.geometryEpoch)
-          throw Error("Surface geometry changed");
         if (
-          !this.notify(entry, {
-            ...message,
-            input: sanitizeSurfaceHumanInput(message.input, entry.info),
-          })
+          !this.notify(
+            entry,
+            message.geometryEpoch !== undefined && message.geometryEpoch !== entry.geometryEpoch
+              ? { ...message, staleGeometry: true }
+              : { ...message, input: sanitizeSurfaceHumanInput(message.input, entry.info) },
+          )
         )
           throw Error("Surface device disconnected");
         return;

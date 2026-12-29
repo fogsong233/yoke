@@ -90,6 +90,13 @@ export class AgentSession extends Machine {
   get interrupting() { return this.field(5); }
 }
 
+export class InputSender extends Machine {
+  constructor() { super("stepInputSender", 3); }
+  get through() { return this.field(0); }
+  get completed() { return this.field(1); }
+  get closed() { return this.field(2); }
+}
+
 export class InputOrder extends Machine {
   constructor() { super("stepInputOrder", 5); }
   get through() { return this.field(0); }

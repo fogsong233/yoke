@@ -1,4 +1,5 @@
 import { kernel } from "agent-team-wire/kernel/runtime";
+import { surfaceInputReceipt, type SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
 import type {
   SurfaceEvent,
   SurfaceFrameMeta,
@@ -8,10 +9,9 @@ import type {
   SurfaceTarget,
 } from "./types";
 
-type SurfacePacket = Extract<
-  SurfaceEvent,
-  { type: "state" | "frame" | "overlay" | "listed" | "error" }
->;
+type SurfacePacket =
+  | SurfaceInputReceipt
+  | Extract<SurfaceEvent, { type: "state" | "frame" | "overlay" | "listed" | "error" }>;
 type DeduplicationScope = SurfacePacket["type"] | "preview-frame";
 export type ReceiveSurfacePacket = (
   packet: SurfacePacket,
@@ -308,6 +308,16 @@ export function surfaceReceiver(
     if (geometryEpoch !== undefined && !sequence(geometryEpoch)) return;
     const layout = geometryEpoch === undefined ? {} : { geometryEpoch };
     const msgId = typeof id === "string" ? id : undefined;
+    if (type === "surface_input_receipt") {
+      const parsed = surfaceInputReceipt.safeParse(message);
+      if (
+        parsed.success &&
+        parsed.data.hostId === target.hostId &&
+        parsed.data.surfaceId === target.surfaceId
+      )
+        receive(parsed.data);
+      return;
+    }
     if (
       type === "surface_error" &&
       hostId === target.hostId &&

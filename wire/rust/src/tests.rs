@@ -1,6 +1,36 @@
 use super::{node::*, routing::*, transfer::*, workspace::*};
 
 #[test]
+fn input_credit_waits_for_driver_completion_even_when_delivery_is_fast() {
+    use super::surface::*;
+    let mut sender = InputSender::default();
+    let mut receiver = InputOrder::default();
+    for seq in 1..=32 {
+        assert_eq!(sender.step(INPUT_READY, 0, 0, 0, 0), INPUT_COMMIT);
+        assert_eq!(sender.step(INPUT_SENT, seq, 0, 0, 0), INPUT_COMMIT);
+        assert_eq!(receiver.step(INPUT_ARRIVE, seq, 0, 0, 0), INPUT_COMMIT);
+    }
+    assert_eq!(sender.step(INPUT_READY, 8, 0, 0, 0), INPUT_HOLD);
+    assert_eq!(receiver.step(INPUT_ARRIVE, 33, 0, 0, 0), INPUT_OVERFLOW);
+    for seq in 1..=40 {
+        assert_eq!(receiver.step(INPUT_TAKE, 0, 0, 0, 0), INPUT_COMMIT);
+        assert_eq!(receiver.running, seq);
+        let epoch = i64::from(seq > 1);
+        let expected = if seq == 2 { INPUT_STALE } else { INPUT_COMMIT };
+        assert_eq!(receiver.step(INPUT_CHECK, seq, i64::from(seq > 2), epoch, 0), expected);
+        assert_eq!(receiver.step(INPUT_DONE, seq, 0, 0, 0), INPUT_COMMIT);
+        assert_eq!(sender.step(INPUT_ACK, seq, 0, 0, 0), INPUT_COMMIT);
+        if seq <= 8 {
+            assert_eq!(sender.step(INPUT_READY, 0, 0, 0, 0), INPUT_COMMIT);
+            assert_eq!(sender.step(INPUT_SENT, seq + 32, 0, 0, 0), INPUT_COMMIT);
+            assert_eq!(receiver.step(INPUT_ARRIVE, seq + 32, 0, 0, 0), INPUT_COMMIT);
+        }
+    }
+    assert_eq!(sender.completed, 40);
+    assert_eq!(receiver.completed, 40);
+}
+
+#[test]
 fn a_deeper_offline_or_archived_root_cannot_steal_a_file() {
     let ranks = [
         workspaceRank(0, 0, 1, 1, i32::MAX, 1),

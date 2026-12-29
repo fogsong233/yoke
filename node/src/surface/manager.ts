@@ -1,4 +1,4 @@
-import { OrderedInput } from "./ordered-input";
+import { InputFailure, OrderedInput } from "./ordered-input";
 import {
   maxSurfaceLeaseMs,
   sanitizeSurfaceHumanInput,
@@ -289,12 +289,15 @@ export class SurfaceManager<Action, Snapshot, Result> {
         if (this.control?.lease.leaseId === message.leaseId) this.release();
         return;
       case "surface_human_input": {
-        if (message.geometryEpoch !== undefined && message.geometryEpoch !== this.epoch())
-          throw Error("Surface geometry changed");
         const lease = this.requireControl("human", message.leaseId);
-        return lease.order.accept(message.inputSeq, () =>
-          this.humanInput(message.leaseId, message.input),
-        );
+        const epoch = this.epoch();
+        try {
+          return lease.order.accept(message.inputSeq, () => this.humanInput(message, epoch));
+        } catch (error) {
+          if (!(error instanceof InputFailure) || error.status !== "reset") throw error;
+          this.release();
+          return Promise.reject(error);
+        }
       }
       case "surface_snapshot":
         return this.snapshot();
@@ -386,24 +389,45 @@ export class SurfaceManager<Action, Snapshot, Result> {
     };
   }
 
-  private async humanInput(id: string, value: unknown) {
-    const control = this.requireControl("human", id);
-    const input = sanitizeSurfaceHumanInput(value, this.size);
-    const operation = this.operation(control);
+  private async humanInput(
+    message: Extract<SurfaceNodeMessage, { type: "surface_human_input" }>,
+    epoch?: number,
+  ) {
+    const control = this.requireControl("human", message.leaseId);
+    const original = message.geometryEpoch ?? epoch;
+    const base = this.operation(control);
+    const operation = {
+      signal: base.signal,
+      check: () => {
+        base.check();
+        control.order.check(
+          message.inputSeq,
+          original ?? -1,
+          this.epoch() ?? -1,
+          !!message.staleGeometry || original !== epoch,
+        );
+      },
+    };
     const pending = this.humanQueue.then(async () => {
       operation.check();
+      const input = sanitizeSurfaceHumanInput(message.input, this.size);
       control.humanRunning = true;
       this.humanActivity();
       try {
         await this.driver.humanInput(input, operation);
+        return input;
       } finally {
         control.humanRunning = false;
         if (this.control === control && remaining(control) > 0) this.humanActivity();
       }
     });
-    this.humanQueue = pending.catch(() => {});
-    await abortable(operation.signal, () => pending);
-    operation.check();
+    this.humanQueue = pending.then(
+      () => {},
+      () => {},
+    );
+    const input = await abortable(operation.signal, () => pending);
+    base.check();
+    if (original !== this.epoch()) return;
     const overlay = humanOverlay(input);
     if (overlay && this.watch)
       this.output.overlay({

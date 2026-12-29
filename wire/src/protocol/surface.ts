@@ -213,14 +213,23 @@ const revoke = z.object({
   leaseId: id.optional(),
   reason: z.string().min(1).max(256).refine(printable),
 });
+const inputSeq = z.number().int().min(1).max(0x7fffffff);
 const input = z.object({
   type: z.literal("surface_human_input"),
-  inputSeq: z.number().int().min(1).max(0x7fffffff),
+  inputSeq,
   ...target,
   leaseId: id,
   geometryEpoch,
   input: humanInput,
 });
+export const surfaceInputReceipt = z.object({
+  type: z.literal("surface_input_receipt"),
+  ...target,
+  leaseId: id,
+  inputSeq,
+  status: z.enum(["applied", "stale", "failed", "reset"]),
+});
+export type SurfaceInputReceipt = z.infer<typeof surfaceInputReceipt>;
 const snapshot = z.object({ type: z.literal("surface_snapshot"), ...target, requestId });
 
 export const delegateSurface = z.object({
@@ -265,7 +274,7 @@ export const surfaceNodeMessage = z.discriminatedUnion("type", [
   unwatch,
   grant.extend({ lease: surfaceLease }),
   revoke.extend({ leaseId: id }),
-  input,
+  input.extend({ staleGeometry: z.literal(true).optional() }),
   snapshot,
 ]);
 
@@ -325,6 +334,7 @@ const overlay = z.object({
   }),
 });
 export const surfaceDeviceMessage = z.discriminatedUnion("type", [
+  surfaceInputReceipt,
   z.object({ type: z.literal("surface_register"), surface: surfaceRegistration, geometryEpoch }),
   surfaceSnapshotReply.omit({ requestId: true }),
   overlay,

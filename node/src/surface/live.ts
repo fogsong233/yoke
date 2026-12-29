@@ -6,6 +6,7 @@ import {
   type SurfaceAgentMessage,
   surfacePeerInputMessage,
   type SurfaceNodeMessage,
+  type SurfaceInputReceipt,
   type SurfacePeerBinding,
   type SurfaceRegistration,
 } from "agent-team-wire/protocol/surface";
@@ -15,6 +16,7 @@ import { decodePeerPacket, encodePeerPacket } from "agent-team-wire/transport/pe
 import { untilAborted } from "agent-team-wire/transport/pool";
 import { devicePeerPool } from "../transport/device-pool";
 import { SurfaceManager, type SurfaceDriver } from "./manager";
+import { InputFailure } from "./ordered-input";
 import { SurfaceMedia } from "./media";
 import { BrowserDriver } from "../browser/driver";
 import { DesktopDriver, desktopAction } from "../desktop/driver";
@@ -207,6 +209,7 @@ export class LiveSurface {
     const message: SurfaceNodeMessage = surfaceNodeMessage.parse(raw);
     if (message.hostId !== this.registration.hostId || message.surfaceId !== this.registration.id)
       throw Error("Wrong device surface");
+    if (message.type === "surface_human_input") return this.input(message);
     const reply = this.control.handle(message);
     if (message.type === "surface_watch") {
       this.watching = true;
@@ -221,6 +224,26 @@ export class LiveSurface {
     }
     this.checkIdle();
     return reply;
+  }
+
+  private async input(message: Extract<SurfaceNodeMessage, { type: "surface_human_input" }>) {
+    const { hostId, surfaceId, leaseId, inputSeq } = message;
+    if (this.lease?.leaseId !== leaseId) return;
+    let status: SurfaceInputReceipt["status"] = "applied";
+    try {
+      await this.control.handle(message);
+    } catch (error) {
+      if (error instanceof InputFailure) {
+        if (error.status === "duplicate") return;
+        status = error.status;
+      } else status = "failed";
+    }
+    if (this.lease?.leaseId !== leaseId) return;
+    if (status === "reset") {
+      this.lease = undefined;
+      this.checkIdle();
+    }
+    this.publish({ type: "surface_input_receipt", hostId, surfaceId, leaseId, inputSeq, status });
   }
 
   private async agent(message: SurfaceAgentMessage) {
@@ -292,11 +315,7 @@ export class LiveSurface {
       parsed.data.surfaceId !== this.registration.id
     )
       return;
-    try {
-      void Promise.resolve(this.control.handle(parsed.data)).catch(() => {});
-    } catch {
-      // Stale, expired, or unauthorized DataChannel inputs are rejected silently.
-    }
+    void this.input(parsed.data);
   }
 
   private reconcile(peers: SurfacePeerBinding[]) {

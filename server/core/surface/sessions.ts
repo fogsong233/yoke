@@ -10,7 +10,7 @@ export class SurfaceSessions<Socket> {
 
   connect(
     socket: Socket,
-    access: Omit<SurfaceClientAccess, "state" | "media" | "grantFailed">,
+    access: Omit<SurfaceClientAccess, "state" | "media" | "grantFailed" | "receipt">,
     write: Send,
     close: () => void,
   ) {
@@ -34,6 +34,7 @@ export class SurfaceSessions<Socket> {
       ...this.router.connectClient({
         ...access,
         state: send,
+        receipt: send,
         media: send,
         grantFailed: (target) =>
           send({

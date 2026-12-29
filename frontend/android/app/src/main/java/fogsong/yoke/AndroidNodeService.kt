@@ -52,11 +52,12 @@ import fogsong.yoke.runtime.idleThreadPool
 import fogsong.yoke.runtime.installPython
 import fogsong.yoke.runtime.stream
 import fogsong.yoke.surface.AndroidPeerPool
+import fogsong.yoke.surface.InputStatus
+import fogsong.yoke.surface.OrderedInput
 import fogsong.yoke.surface.PeerConnectionFactoryAdapter
 import fogsong.yoke.surface.PeerOwner
 import fogsong.yoke.surface.RemoteSurface
 import fogsong.yoke.surface.SCREEN_ID
-import fogsong.yoke.surface.ScreenAction
 import fogsong.yoke.surface.ScreenBounds
 import fogsong.yoke.surface.ScreenCaptureManager
 import fogsong.yoke.surface.ScreenFrame
@@ -182,6 +183,7 @@ internal class AndroidNodeService(
     private val queryWorker = idleThreadPool(2)
     private val transferWorker = idleThreadPool(4)
     private val clients = mutableMapOf<IBinder, Client>()
+    private var localInputs = OrderedInput()
     private val uiObservers = mutableMapOf<IBinder, UiObserver>()
     private lateinit var store: NodeStore
     private lateinit var hostId: String
@@ -1141,15 +1143,20 @@ internal class AndroidNodeService(
             }
             "surface_human_input" -> {
                 val permit = LeasePermit(client.id, request.requiredString("leaseId"), LeaseHolder.HUMAN)
-                val version = geometryEpoch
-                require(!request.has("geometryEpoch") || request.integer("geometryEpoch") == version) { "Surface geometry changed" }
                 val watch = client.viewer.watch
                 require(watch != null && projection && leases.permits(permit)) { "A human control lease is required" }
-                val action = ScreenAction.parse(requireNotNull(request.optJSONObject("input")), human = true)
-                driver.act(permit, action) {
-                    client.connected && client.viewer.watch === watch && projection && geometryEpoch == version
-                }.whenComplete { ok, error ->
-                    main.post { if (error != null || ok != true) fail(client, "Android did not accept the input") }
+                localInputs.dispatch(request, { geometryEpoch }, { receipt, status ->
+                    send(client, receipt)
+                    when (status) {
+                        InputStatus.RESET -> leases.revoke(client.id, permit.leaseId)
+                        InputStatus.FAILED -> fail(client, "Android did not accept the input")
+                        InputStatus.STALE -> fail(client, "Surface geometry changed")
+                        InputStatus.APPLIED -> Unit
+                    }
+                }) { action, version, done ->
+                    driver.act(permit, action) {
+                        client.connected && client.viewer.watch === watch && projection && geometryEpoch == version
+                    }.whenComplete { ok, error -> main.post { done(error == null && ok == true) } }
                 }
             }
             "surface_snapshot" -> snapshot(client, request.string("requestId")?.takeIf { it.length in 1..256 })
@@ -1286,6 +1293,8 @@ internal class AndroidNodeService(
     }
 
     private fun leaseChanged(lease: ControlLease?) {
+        localInputs.close()
+        localInputs = OrderedInput()
         main.removeCallbacks(leaseClock)
         controlActive = lease != null
         ArteamAccessibilityService.instance?.observeControl(controlActive)

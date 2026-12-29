@@ -1,7 +1,6 @@
 package fogsong.yoke.logic
 
-import fogsong.yoke.kernel.InputOrder
-import fogsong.yoke.kernel.DeviceKernel
+import fogsong.yoke.surface.InputWindow
 
 import fogsong.yoke.core.UiText
 import fogsong.yoke.data.model.SharedFile
@@ -237,6 +236,7 @@ internal class CenterClient(
     }
 
     private fun disconnectSocket() {
+        clearInputs()
         resetSurfacePeer()
         cancelLookups(UiText.disconnected)
         main.removeCallbacks(reconnectTask)
@@ -323,6 +323,7 @@ internal class CenterClient(
 
     private fun onSocketClosed(closedSocket: WebSocket, code: Int, lookupTimeout: Boolean = false) {
         if (socket !== closedSocket) return
+        clearInputs()
         resetSurfacePeer()
         socket = null
         cancelLookups(if (lookupTimeout) UiText.timeout else UiText.disconnected)
@@ -964,10 +965,12 @@ internal class CenterClient(
                     mutableState.update { it.copy(systemStatus = status) }
                 }
             }
+            "surface_input_receipt" -> inputReceipt(msg)
             "surface_list", "surface_state" -> {
                 val surfaces = msg.optJSONArray("surfaces")?.toObjects(RemoteSurfaceInfo::parse)
                     ?: listOfNotNull(RemoteSurfaceInfo.parse(msg.optJSONObject("surface")))
                 if (surfaces.isNotEmpty() || msg.optString("type") == "surface_list") {
+                    for (surface in surfaces) syncInputLease(surface)
                     mutableState.update { cur ->
                         val next = if (msg.optString("type") == "surface_list") {
                             val byHost = surfaces.firstOrNull()?.hostId ?: msg.optStringOrNull("hostId")
@@ -1566,12 +1569,14 @@ internal class CenterClient(
         resetSurfacePeer()
         // End the old viewer's manual lease before any desktop redial.
         if (viewer.desktop) {
+            clearInputs()
             sendJson(JSONObject().put("type", "surface_unwatch")
                 .put("hostId", viewer.host).put("surfaceId", viewer.surface))
         }
     }
 
     fun watchSurface(hostId: String, surfaceId: String, tier: String = "server") {
+        if (state.value.activeSurfaceHostId != hostId || state.value.activeSurfaceId != surfaceId) clearInputs()
         pendingSnapshot = null
         mutableState.update {
             it.copy(
@@ -1635,6 +1640,7 @@ internal class CenterClient(
 
     fun unwatchSurface(hostId: String, surfaceId: String) {
         if (state.value.activeSurfaceHostId == hostId && state.value.activeSurfaceId == surfaceId) {
+            clearInputs()
             pendingSnapshot = null
             resetSurfacePeer()
         }
@@ -1688,8 +1694,12 @@ internal class CenterClient(
                 .put("ttlMs", ttlMs),
         )
 
-    fun revokeSurfaceLease(hostId: String, surfaceId: String, leaseId: String? = null, reason: String = "user revoked") =
-        sendJson(
+    @Synchronized
+    fun revokeSurfaceLease(hostId: String, surfaceId: String, leaseId: String? = null, reason: String = "user revoked"): Boolean {
+        val current = inputs
+        if (current?.host == hostId && current.surface == surfaceId &&
+            (leaseId == null || leaseId == current.lease)) current.close()
+        return sendJson(
             JSONObject()
                 .put("type", "surface_lease_revoke")
                 .put("hostId", hostId)
@@ -1697,9 +1707,24 @@ internal class CenterClient(
                 .put("reason", reason)
                 .apply { leaseId?.let { put("leaseId", it) } },
         )
+    }
 
-    private var inputLease: String? = null
-    private var inputOrder = InputOrder()
+    private var inputs: InputWindow? = null
+
+    @Synchronized private fun clearInputs() {
+        inputs?.close()
+        inputs = null
+    }
+
+    @Synchronized private fun syncInputLease(info: RemoteSurfaceInfo) {
+        val current = inputs ?: return
+        if (info.hostId == current.host && info.id == current.surface &&
+            (info.leaseId != current.lease || info.leaseHolder != "human" || !info.available)) current.close()
+    }
+
+    @Synchronized private fun inputReceipt(message: JSONObject) {
+        inputs?.receipt(message)
+    }
 
     @Synchronized
     fun sendHumanInput(
@@ -1713,22 +1738,24 @@ internal class CenterClient(
         if (!foreground || !current.connected || current.activeSurfaceHostId != hostId ||
             current.activeSurfaceId != surfaceId ||
             (geometryEpoch != null && current.surfaceGeometryEpoch != geometryEpoch)) return false
-        if (inputLease != leaseId) {
-            inputLease = leaseId
-            inputOrder = InputOrder()
+        if (inputs?.lease != leaseId) {
+            clearInputs()
+            inputs = InputWindow(hostId, surfaceId, leaseId, main, { packet ->
+                foreground && state.value.connected &&
+                    ((peerBound && activePeer.value?.sendInput(packet) == true) || sendJson(packet))
+            }) {
+                revokeSurfaceLease(hostId, surfaceId, leaseId, "input_reset")
+                mutableState.update { it.copy(surfaceError = UiText.connection_failed) }
+            }
         }
-        val seq = inputOrder.through + 1
         val packet = JSONObject()
                 .put("type", "surface_human_input")
-                .put("inputSeq", seq)
                 .put("hostId", hostId)
                 .put("surfaceId", surfaceId)
                 .put("leaseId", leaseId)
                 .put("input", input)
                 .apply { if (geometryEpoch != null) put("geometryEpoch", geometryEpoch) }
-        val sent = (peerBound && activePeer.value?.sendInput(packet) == true) || sendJson(packet)
-        if (sent) inputOrder.step(DeviceKernel.INPUT_SENT, seq)
-        return sent
+        return inputs?.submit(packet) == true
     }
 
     val contentCache: WorkspaceContentCache = WorkspaceContentCache()

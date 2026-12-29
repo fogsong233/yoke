@@ -1131,6 +1131,23 @@ class AuditRegressionTest {
             val inputMsg = received.first { it.optString("type") == "surface_human_input" }
             assertEquals(7L, inputMsg.getLong("geometryEpoch"))
             assertEquals(1L, inputMsg.getLong("inputSeq"))
+            repeat(39) {
+                assertTrue(client.sendHumanInput("h1", "s1", "lease-1",
+                    JSONObject().put("type", "key").put("key", "Enter"), 7L))
+            }
+            fun sentInputs() = received.filter { it.optString("type") == "surface_human_input" }
+            awaitCondition { sentInputs().size >= 32 }
+            assertEquals(32, sentInputs().size)
+            fun acknowledge(seq: Int, lease: String) = channel.send(JSONObject()
+                .put("type", "surface_input_receipt").put("hostId", "h1").put("surfaceId", "s1")
+                .put("leaseId", lease).put("inputSeq", seq).put("status", "applied").toString())
+            acknowledge(32, "old-lease")
+            acknowledge(1, "lease-1")
+            awaitCondition { sentInputs().size >= 33 }
+            assertEquals(33, sentInputs().size)
+            acknowledge(32, "lease-1")
+            awaitCondition { sentInputs().size == 40 }
+            assertEquals((1L..40L).toList(), sentInputs().map { it.getLong("inputSeq") })
             channel.send(JSONObject().put("type", "surface_state").put("geometryEpoch", 8)
                 .put("surface", JSONObject().put("hostId", "h1").put("id", "s1")
                     .put("width", 1920).put("height", 1080).put("geometryEpoch", 8)).toString())

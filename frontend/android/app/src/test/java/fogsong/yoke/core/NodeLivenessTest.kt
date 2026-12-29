@@ -116,6 +116,7 @@ class NodeLivenessTest {
         val lease = leases.grant("owner", LeaseHolder.HUMAN, null, 10_000)
         val current = ReflectionHelpers.getField<Long>(client.node, "geometryEpoch")
         val input = client.surface("surface_human_input").put("leaseId", lease.permit.leaseId)
+            .put("inputSeq", 1L)
             .put("input", json("type" to "tap", "x" to 10, "y" to 20))
         client.request(input.put("geometryEpoch", current - 1))
         client.request(input.put("geometryEpoch", current.toString()))
@@ -123,6 +124,7 @@ class NodeLivenessTest {
         client.idle()
         val errors = client.replies.filter { it.string("type") == "node_error" }
         assertEquals(List(3) { "Surface geometry changed" }, errors.map { it.string("error") })
+        assertEquals("stale", client.replies.single { it.string("type") == "surface_input_receipt" }.string("status"))
         assertEquals(lease, leases.current())
     }
 

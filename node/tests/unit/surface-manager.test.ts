@@ -13,6 +13,7 @@ import {
   type SurfaceOutput,
 } from "../../src/surface/manager";
 import { SurfaceRouter, type SurfaceClientAccess } from "../../../server/core/surface/router";
+import { InputWindow } from "../../../frontend/webview/src/surface/inputWindow";
 
 const target = { hostId: "device", surfaceId: "browser:default" };
 const info: SurfaceRegistration = {
@@ -37,7 +38,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function harness() {
+function harness(geometry?: SurfaceOutput["geometry"]) {
   vi.useFakeTimers();
   const driver = {
     snapshot: vi.fn(() => Promise.resolve("snapshot")),
@@ -52,6 +53,7 @@ function harness() {
     onDisconnect: vi.fn<NonNullable<SurfaceDriver["onDisconnect"]>>(() => () => {}),
   } satisfies SurfaceDriver<string, string, string>;
   const output = {
+    geometry,
     frame: vi.fn<SurfaceOutput["frame"]>(),
     overlay: vi.fn(),
     disconnected: vi.fn(),
@@ -91,6 +93,100 @@ function harness() {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it("does not issue #33 until the blocked driver finishes #1, then executes the entire burst", async () => {
+  const { driver, link, grant, manager } = harness();
+  const { lease } = grant("human");
+  const blocked = deferred<void>();
+  driver.humanInput.mockReturnValueOnce(blocked.promise);
+  const sent: number[] = [];
+  const done = deferred<void>();
+  const failed = vi.fn();
+  const window = new InputWindow(
+    lease.leaseId,
+    (packet) => {
+      sent.push(packet.inputSeq);
+      void Promise.resolve(link.handle({ ...target, ...packet })).then(() => {
+        window.receipt({
+          ...target,
+          type: "surface_input_receipt",
+          inputSeq: packet.inputSeq,
+          status: "applied",
+          leaseId: lease.leaseId,
+        });
+        if (packet.inputSeq === 80) done.resolve();
+      }, failed);
+      return true;
+    },
+    failed,
+  );
+  for (let i = 1; i <= 80; i++)
+    expect(window.submit({ input: { type: "click", x: i, y: 1 } })).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sent).toHaveLength(32);
+  expect(driver.humanInput).toHaveBeenCalledOnce();
+  blocked.resolve();
+  await done.promise;
+  expect(sent).toEqual(Array.from({ length: 80 }, (_, i) => i + 1));
+  expect(driver.humanInput.mock.calls.map(([input]) => ("x" in input ? input.x : null))).toEqual(
+    sent,
+  );
+  expect(failed).not.toHaveBeenCalled();
+  window.close();
+  manager.close();
+});
+
+it("invalidates an overflowing lease instead of waiting for the rejected sequence forever", async () => {
+  const { driver, grant, humanInput, manager } = harness();
+  const { lease } = grant("human");
+  const blocked = deferred<void>();
+  driver.humanInput.mockReturnValueOnce(blocked.promise);
+  const pending = Promise.allSettled(
+    Array.from({ length: 32 }, () => Promise.resolve(humanInput(lease.leaseId))),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(humanInput(lease.leaseId)).rejects.toMatchObject({ status: "reset" });
+  expect(() => humanInput(lease.leaseId)).toThrow("lease required");
+  expect((await pending).every((item) => item.status === "rejected")).toBe(true);
+  expect(driver.humanInput).toHaveBeenCalledOnce();
+  blocked.resolve();
+  manager.close();
+});
+
+it("settles stale coordinates queued before and after a geometry change and accepts the new epoch", async () => {
+  const geometry = vi.fn();
+  const { driver, link, grant, watch, manager } = harness(geometry);
+  await watch("server");
+  const { lease } = grant("human");
+  const blocked = deferred<void>();
+  driver.humanInput.mockReturnValueOnce(blocked.promise);
+  const click = (inputSeq: number, geometryEpoch: number) =>
+    link.handle({
+      type: "surface_human_input",
+      ...target,
+      leaseId: lease.leaseId,
+      inputSeq,
+      geometryEpoch,
+      input: { type: "click", x: inputSeq, y: 20 },
+    });
+  const first = click(1, 0);
+  const queued = expect(click(2, 0)).rejects.toMatchObject({ status: "stale" });
+  await vi.advanceTimersByTimeAsync(0);
+  driver.captureFrame.mockResolvedValueOnce({
+    ...image(43),
+    sourceSize: { width: 600, height: 800 },
+  });
+  await link.handle({ type: "surface_snapshot", ...target });
+  expect(geometry).toHaveBeenCalledWith({ width: 600, height: 800 }, 1);
+  const stale = expect(click(3, 0)).rejects.toMatchObject({ status: "stale" });
+  const fresh = click(4, 1);
+  blocked.resolve();
+  await Promise.all([first, queued, stale, fresh]);
+  expect(driver.humanInput.mock.calls.map(([input]) => ("x" in input ? input.x : null))).toEqual([
+    1, 4,
+  ]);
+  manager.close();
 });
 
 describe("SurfaceManager", () => {

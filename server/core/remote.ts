@@ -83,6 +83,7 @@ export class RemoteHost implements Host, RemoteDevice {
         }
         if (
           method === "surface_register" ||
+          method === "surface_input_receipt" ||
           method === "surface_frame" ||
           method === "surface_overlay"
         ) {
