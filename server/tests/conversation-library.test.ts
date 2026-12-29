@@ -319,4 +319,26 @@ it("binds a folder to an existing task project and supports folder on upgrade in
   ) as { messages: Array<{ content: string }> };
   expect(page.messages.some((m) => m.content === "keep this history")).toBe(true);
   expect(page.messages.some((m) => m.content.includes("Bound workspace folder"))).toBe(true);
+
+  // 5. Worktree listing, manual cwd switching, and git refresh work on portable libraries
+  const worktreesReply = JSON.parse(
+    (
+      await source.request({
+        body: { type: "list_worktrees", workspaceId: worker.id },
+      })
+    ).data!,
+  ) as { type: string; workspaceId: string; cwd: string; worktrees: Array<{ path: string }> };
+  expect(worktreesReply.type).toBe("workspace_worktrees");
+  expect(worktreesReply.workspaceId).toBe(worker.id);
+  expect(worktreesReply.cwd).toBe(chordDir);
+  expect(worktreesReply.worktrees.some((wt) => wt.path === chordDir)).toBe(true);
+
+  await source.request({
+    body: { type: "set_workspace_cwd", workspaceId: worker.id, path: directDir },
+  });
+  expect(source.snapshot().workspaces.find((w) => w.id === worker.id)?.cwd).toBe(directDir);
+
+  await source.request({
+    body: { type: "refresh_workspace_git", workspaceId: worker.id },
+  });
 });

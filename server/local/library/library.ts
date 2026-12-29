@@ -36,12 +36,20 @@ export const libraryWrites = new Set([
   "purge_archived",
   "archive_project",
   "set_reporting",
+  "set_workspace_cwd",
+  "refresh_workspace_git",
   "cancel_queued",
   "cancel_subagent",
   "clear_context",
   "forward_message",
 ]);
-const reads = new Set(["load_messages", "load_message_details", "load_subagent_events", "search"]);
+const reads = new Set([
+  "load_messages",
+  "load_message_details",
+  "load_subagent_events",
+  "list_worktrees",
+  "search",
+]);
 const projectActions = new Set([
   "rename_project",
   "bind_project_folder",
@@ -291,6 +299,7 @@ export class Library extends LocalWorkspaces {
       if (body.projectId !== null) required("projectId");
     } else if (type !== "search") {
       required("workspaceId");
+      if (type === "set_workspace_cwd") required("path");
       if (type === "add_agent") required("name", "model", "avatar", "color");
       if (
         type === "remove_agent" ||

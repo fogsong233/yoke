@@ -15,6 +15,7 @@ const reads = new Set([
   "load_messages",
   "load_message_details",
   "load_subagent_events",
+  "list_worktrees",
   "search",
   "library_note",
   "library_image",

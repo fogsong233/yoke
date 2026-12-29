@@ -72,6 +72,67 @@ describe("extractWorkingDirectoryHint", () => {
       path: "/repo-wt/src/app.ts",
       kind: "file",
     });
+
+    // Codex fileChange format (`**Edit**\n```\n~ <path>\n```), skipping ignored paths first
+    expect(
+      extractWorkingDirectoryHint(
+        {
+          kind: "tool_use",
+          toolName: "Edit",
+          content:
+            "**Edit**\n```\n~ D:\\agent-team\\.agent-team\\notes\\x.md\n+ D:\\agent-team-unified\\src\\app.ts\n```",
+        },
+        "D:\\agent-team",
+      ),
+    ).toEqual({
+      path: "D:\\agent-team-unified\\src\\app.ts",
+      kind: "file",
+    });
+  });
+
+  it("extracts cd / pushd / Set-Location directory targets while ignoring bare or variable paths", () => {
+    expect(
+      extractWorkingDirectoryHint(
+        {
+          kind: "tool_use",
+          toolName: "Bash",
+          content: "**Bash**\n```bash\ncd /d/agent-team-unified && npm test\n```",
+        },
+        "D:\\agent-team",
+      ),
+    ).toEqual({
+      path: "D:\\agent-team-unified",
+      kind: "dir",
+    });
+
+    expect(
+      extractWorkingDirectoryHint(
+        {
+          kind: "tool_use",
+          toolName: "run_command",
+          content:
+            "**Bash**\n```bash\nSet-Location -Path C:\\Users\\Erno\\worktrees\\agent-team-drawer; git status\n```",
+        },
+        "D:\\agent-team",
+      ),
+    ).toEqual({
+      path: "C:\\Users\\Erno\\worktrees\\agent-team-drawer",
+      kind: "dir",
+    });
+
+    for (const cmd of ["cd ~", "cd -", "cd $TARGET", "cd"]) {
+      expect(
+        extractWorkingDirectoryHint(
+          {
+            kind: "tool_use",
+            toolName: "Bash",
+            content: `**Bash**\n\`\`\`bash\n${cmd}\n\`\`\``,
+          },
+          "D:\\agent-team",
+        ),
+        cmd,
+      ).toBeNull();
+    }
   });
 
   it("extracts git worktree add and git -C write commands, but ignores read-only git -C status", () => {
@@ -145,10 +206,16 @@ describe("WorkspaceCwdTracker", () => {
       }) as unknown as Workspace;
 
     const worker = makeWs("w1", "worker", "D:\\agent-team");
+    const standalone = {
+      id: "plain",
+      cwd: "D:\\agent-team",
+      isArchived: false,
+    } as unknown as Workspace;
     const lead = makeWs("lead", "lead", "D:\\agent-team");
     const isolated = makeWs("iso", "worker", "D:\\agent-team", true);
     const map = new Map([
       [worker.id, worker],
+      [standalone.id, standalone],
       [lead.id, lead],
       [isolated.id, isolated],
     ]);
@@ -185,9 +252,13 @@ describe("WorkspaceCwdTracker", () => {
     tracker.observe(lead, editEvent);
     tracker.observe(isolated, editEvent);
     tracker.observe(worker, editEvent);
+    tracker.observe(standalone, editEvent);
 
-    await vi.waitFor(() => expect(applied).toHaveLength(1));
-    expect(applied).toEqual([{ id: "w1", cwd: "C:\\Users\\Erno\\worktrees\\agent-team-web-ui" }]);
+    await vi.waitFor(() => expect(applied).toHaveLength(2));
+    expect(applied).toEqual([
+      { id: "w1", cwd: "C:\\Users\\Erno\\worktrees\\agent-team-web-ui" },
+      { id: "plain", cwd: "C:\\Users\\Erno\\worktrees\\agent-team-web-ui" },
+    ]);
 
     const listed = await tracker.listWorktrees(worker);
     expect(listed.cwd).toBe("C:\\Users\\Erno\\worktrees\\agent-team-web-ui");

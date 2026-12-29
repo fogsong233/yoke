@@ -39,6 +39,9 @@ const SHELL_TOOLS = new Set([
   "run",
   "run_command",
   "shell",
+  "shell_command",
+  "powershell",
+  "terminal",
   "commandexecution",
   "exec_command",
   "mcp__panel__run",
@@ -157,24 +160,39 @@ function extractCommandText(content: string): string {
   return content;
 }
 
-function extractWritePath(content: string): string | null {
+function extractWritePaths(content: string): string[] {
+  const out: string[] = [];
   const jsonFence = /```json\s*\n([\s\S]*?)```/i.exec(content);
   if (jsonFence) {
     try {
       const parsed = JSON.parse(jsonFence[1]) as Record<string, unknown>;
       for (const key of ["file_path", "Path", "TargetFile", "path", "filePath"]) {
         const value = parsed[key];
-        if (typeof value === "string" && value.trim()) return value.trim();
+        if (typeof value === "string" && value.trim()) out.push(value.trim());
       }
     } catch {
       // Ignore malformed JSON blocks.
     }
   }
   const backtick = /^\*\*[^*]+\*\*\s+`([^`\n]+)`/.exec(content.trim());
-  if (backtick?.[1]) return backtick[1].trim();
-  const patch = /^\*\*\*\s+(?:Update|Add)\s+File:\s+(.+)$/m.exec(content);
-  if (patch?.[1]) return patch[1].trim();
-  return null;
+  if (backtick?.[1]) out.push(backtick[1].trim());
+  const patch = /^\*\*\*\s+(?:Update|Add)\s+File:\s+(.+)$/gm;
+  let patchMatch: RegExpExecArray | null;
+  while ((patchMatch = patch.exec(content)) !== null) {
+    if (patchMatch[1]?.trim()) out.push(patchMatch[1].trim());
+  }
+  // Codex fileChange format: **Edit**\n```\n~ <path>\n+ <path>\n```
+  const codexChange = /^\*\*Edit\*\*\s*\r?\n```\s*\r?\n([\s\S]*?)```/i.exec(content.trim());
+  if (codexChange) {
+    for (const line of codexChange[1].split(/\r?\n/)) {
+      const m = /^[~+-]\s+(.+)$/.exec(line.trim());
+      if (m?.[1] && !m[1].startsWith("++") && !m[1].startsWith("--")) {
+        const candidate = m[1].trim();
+        if (candidate) out.push(candidate);
+      }
+    }
+  }
+  return out;
 }
 
 function tokenizeArgs(line: string): string[] {
@@ -187,12 +205,47 @@ function tokenizeArgs(line: string): string[] {
   return tokens;
 }
 
+function isStaticDirToken(tok: string): boolean {
+  if (!tok || tok === "-" || tok === "~" || tok === "~/" || tok === "." || tok === "..")
+    return false;
+  if (/[$%*?<>]/.test(tok)) return false;
+  return true;
+}
+
 function extractGitWorktreeCommandTarget(command: string): string | null {
   const lines = command.split(/[\r\n;&|]+/);
+  let cdTarget: string | null = null;
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line || !/\bgit\b/i.test(line)) continue;
+    if (!line) continue;
     const tokens = tokenizeArgs(line);
+    if (!tokens.length) continue;
+
+    // Direct shell directory switches: cd, pushd, Set-Location, sl
+    const cmd = tokens[0].toLowerCase();
+    if (cmd === "cd" || cmd === "pushd" || cmd === "set-location" || cmd === "sl") {
+      let idx = 1;
+      while (idx < tokens.length) {
+        const flag = tokens[idx].toLowerCase();
+        if (
+          flag === "/d" ||
+          flag === "-d" ||
+          flag === "-p" ||
+          flag === "-l" ||
+          flag === "-path" ||
+          flag === "-literalpath" ||
+          flag === "--"
+        ) {
+          idx++;
+          continue;
+        }
+        break;
+      }
+      const target = tokens[idx];
+      if (target && isStaticDirToken(target)) cdTarget = target;
+    }
+
+    if (!/\bgit\b/i.test(line)) continue;
     const gitIdx = tokens.findIndex((t) => /^(?:git|git\.exe)$/i.test(t));
     if (gitIdx < 0) continue;
 
@@ -243,7 +296,7 @@ function extractGitWorktreeCommandTarget(command: string): string | null {
       return dashC;
     }
   }
-  return null;
+  return cdTarget;
 }
 
 export function extractWorkingDirectoryHint(
@@ -262,10 +315,10 @@ export function extractWorkingDirectoryHint(
   const baseTool = tool.includes("__") ? tool.split("__").at(-1)! : tool;
 
   if (WRITE_TOOLS.has(tool) || WRITE_TOOLS.has(baseTool)) {
-    const raw = extractWritePath(event.content);
-    if (!raw) return null;
-    const resolved = resolveAgainstBase(raw, baseCwd);
-    if (resolved && !isIgnoredHintPath(resolved)) return { path: resolved, kind: "file" };
+    for (const raw of extractWritePaths(event.content)) {
+      const resolved = resolveAgainstBase(raw, baseCwd);
+      if (resolved && !isIgnoredHintPath(resolved)) return { path: resolved, kind: "file" };
+    }
     return null;
   }
 
@@ -300,8 +353,8 @@ export class WorkspaceCwdTracker {
       w.task ||
       w.isArchived ||
       w.view?.mode === "standalone" ||
-      w.projectLink?.role !== "worker" ||
-      w.projectLink.isolated
+      w.projectLink?.role === "lead" ||
+      w.projectLink?.isolated
     ) {
       return;
     }
