@@ -45,6 +45,7 @@ import {
   endedText,
   finishedText,
   logTail,
+  taskNotifications,
   taskTools,
 } from "./tasks";
 import type { NativeTool, NativeToolset } from "../shared/tools";
@@ -917,7 +918,7 @@ export class AgySession extends EventEmitter {
       const isSlash = message.startsWith("/");
       notes = isSlash ? [] : this.notes.splice(0);
       this.compacting = isSlash && /^\/compact(?:\s|$)/i.test(message);
-      const told = notes.map((n) => endedText(n.id, n.command, n.end)).join("\n\n");
+      const told = taskNotifications(notes);
       const banner = bannerOf(notes);
       if (banner) {
         this.wokeInline = true;
@@ -2110,7 +2111,7 @@ export class AgySession extends EventEmitter {
     const notes = this.notes.splice(0);
     this.waking = notes;
     const banner = bannerOf(notes);
-    const prompt = notes.map((n) => endedText(n.id, n.command, n.end)).join("\n\n");
+    const prompt = taskNotifications(notes);
     return { prompt, reason: banner, banner };
   }
 
