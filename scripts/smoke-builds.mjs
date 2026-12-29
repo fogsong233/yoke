@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
 import TOML from "@iarna/toml";
+import { verifyStudioStyles } from "./verify-webview.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "agent-team-builds-"));
 const children = [];
@@ -63,6 +64,7 @@ async function originOf(server) {
 }
 
 async function verifyWebview(origin, webview) {
+  verifyStudioStyles(webview);
   const login = await fetch(origin + "/login");
   assert.equal(login.status, 200);
   assert.match(await login.text(), /<title>Sign in · Yoke<\/title>/);

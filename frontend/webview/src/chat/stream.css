@@ -1137,10 +1137,6 @@
   .yoke-root .yoke-turn-rail {
     right: 3px;
   }
-  .yoke-root .yoke-step-meta {
-    flex-shrink: 1;
-    min-width: 0;
-  }
   .yoke-root .yoke-composer-actions .yoke-head-action {
     flex: none;
   }
@@ -1163,11 +1159,6 @@
   .yoke-root .yoke-turn-highlight {
     animation: none;
     outline: 1px solid var(--border-strong);
-  }
-  .yoke-root .yoke-thought[data-live="true"] .yoke-thought-toggle > span {
-    animation: none;
-    background: none;
-    color: var(--text-strong);
   }
   .yoke-root .yoke-turn-tick::after,
   .yoke-root .yoke-turn-actions {

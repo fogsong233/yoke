@@ -18,6 +18,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { WebSocket } from "ws";
 import { verifyNative } from "./native.mjs";
+import { verifyStudioStyles } from "../verify-webview.mjs";
 
 const checkout = resolve(import.meta.dirname, "../..");
 mkdirSync(join(checkout, ".agent-team"), { recursive: true });
@@ -240,6 +241,7 @@ async function verify() {
   assert.ok(cookie, "Local center did not accept the configured account");
   const page = await fetch(origin, { headers: { cookie }, signal: timeout });
   assert.equal(await page.text(), readFileSync(join(runtime, "webview/index.html"), "utf8"));
+  verifyStudioStyles(join(runtime, "webview"));
   const wsUrl = new URL(origin);
   wsUrl.protocol = "ws:";
   panel = new WebSocket(wsUrl, { headers: { origin, cookie } });

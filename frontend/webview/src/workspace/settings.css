@@ -271,29 +271,3 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.appearance-field > span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.appearance-reset {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border: none;
-  border-radius: var(--radius-sm);
-  color: inherit;
-  background: transparent;
-  cursor: pointer;
-}
-.appearance-reset:enabled:is(:hover, :focus-visible) {
-  background: var(--bg-hover);
-  color: var(--accent-hover);
-}
-@media (hover: hover) and (pointer: fine) {
-  .appearance-field:not(:hover, :focus-within) .appearance-reset {
-    opacity: 0;
-    pointer-events: none;
-  }
-}
