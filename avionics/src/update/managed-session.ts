@@ -24,7 +24,7 @@ export class ManagedSession implements Session, UpdateSession {
   private inner: Session;
   private launch: DriverLaunchOptions;
   private slot?: HarnessSlot;
-  private untrack: () => void;
+  private untrack: () => Promise<void>;
   private unsubscribe?: () => void;
   private events = new Set<(event: AvionicsEvent) => void>();
   private active?: ActiveTurn;
@@ -62,15 +62,28 @@ export class ManagedSession implements Session, UpdateSession {
   get startupEpoch() {
     return this.inner.startupEpoch;
   }
+  get hasPendingWork() {
+    return this.inner.hasPendingWork;
+  }
 
   private hasWork(): boolean {
-    if (this.active || this.readiness) return true;
+    if (this.active || this.readiness || this.hasPendingWork) return true;
     const state = this.inner.state();
-    return state.isRunning || state.backgroundTasks.length > 0 || !!state.wake;
+    return (
+      state.runState !== "idle" ||
+      state.isRunning ||
+      state.backgroundTasks.length > 0 ||
+      !!state.wake
+    );
   }
 
   canSwitch(): boolean {
     return !this.closed && !this.switching && !this.queued && !this.hasWork();
+  }
+
+  usesSlot(slot: HarnessSlot): boolean {
+    // A handshake can still need either executable until it settles.
+    return this.closed || !!this.switching || this.slot?.directory === slot.directory;
   }
 
   send(input: TurnInput): BaseTurnHandle {
@@ -248,6 +261,7 @@ export class ManagedSession implements Session, UpdateSession {
       const next = this.queued;
       this.queued = undefined;
       if (next && !this.closed) this.start(next);
+      return this.updater.collectRetired(this.driver);
     });
     this.switching = switching;
     return switching;
@@ -297,7 +311,6 @@ export class ManagedSession implements Session, UpdateSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.untrack();
     this.cancelQueue();
     if (this.active) this.active.cancelled = true;
     this.unsubscribe?.();
@@ -305,6 +318,7 @@ export class ManagedSession implements Session, UpdateSession {
     await this.inner.close();
     await this.switching?.catch(() => {});
     await this.active?.handle.result;
+    await this.untrack();
   }
 
   async configure(patch: SessionPatch) {

@@ -149,20 +149,28 @@ export class CodexSession extends EventEmitter {
       !this.client.closed &&
       !!this.sessionId &&
       this.usage.turns > 0 &&
-      !this.busy &&
-      !(this.goalMayRun ?? this.config.goal) &&
-      !this.connecting &&
-      !this.client.hasPendingWork &&
-      !this.bridge?.socket.hasPendingWork &&
-      !this.openTools.size &&
-      !this.runningCommands.size &&
-      !this.runningAgents.size,
+      !this.hasPendingWork,
     () => {
       this.idleResume = true;
       this.closeProcess(true);
       return this.exit;
     },
   );
+
+  // A foreground turn can finish while its children, commands or goal are still live.
+  // Both idle reaping and managed updates must leave that app-server in place.
+  get hasPendingWork(): boolean {
+    if (this.busy || this.connecting) return true;
+    if (!this.client || this.client.closed) return false;
+    return (
+      !!(this.goalMayRun ?? this.config.goal) ||
+      this.client.hasPendingWork ||
+      !!this.bridge?.socket.hasPendingWork ||
+      this.openTools.size > 0 ||
+      this.runningCommands.size > 0 ||
+      this.runningAgents.size > 0
+    );
+  }
 
   setIdleReapMs(ms: number): void {
     this.reaper.configure(ms);

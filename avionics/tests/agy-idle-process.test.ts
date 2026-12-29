@@ -21,12 +21,22 @@ it("keeps a warm process on an equivalent patch but restarts for a changed envir
   };
   const app = createAvionics({ drivers: [createAgyDriver()] });
   try {
-    const session = app.open({ driver: "agy", cwd, env: { A: "1", B: "2" } });
+    const env = { A: "1", B: "2" };
+    const session = app.open({ driver: "agy", cwd, env });
     expect((await session.send({ text: "one" }).result).error).toBeUndefined();
-    await session.configure({ env: { B: "2", A: "1" } });
+    const saved = session.snapshot();
+    await session.configure({ env: { B: "2", A: "1" }, goal: null });
     expect((await session.send({ text: "two" }).result).error).toBeUndefined();
     expect(processes).toHaveLength(1);
-    await session.configure({ env: { A: "3" } });
+    env.A = "3";
+    expect(saved.spec.env?.A).toBe("1");
+    expect(session.snapshot().spec.env?.A).toBe("1");
+    await session.configure({ env });
+    env.A = "4";
+    expect(session.snapshot().spec.env?.A).toBe("3");
+    await expect(session.configure({ policy: { shell: "deny" } })).rejects.toThrow(
+      "cannot enforce",
+    );
     expect((await session.send({ text: "three" }).result).error).toBeUndefined();
     expect(processes).toHaveLength(2);
   } finally {

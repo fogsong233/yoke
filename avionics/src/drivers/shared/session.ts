@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
-import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { abortable } from "../../lifetime";
 import { bridgeMcpServers, type McpBridge } from "../../mcp/bridge";
-import { unsupportedPolicy } from "../../policy";
+import { configureSession, openSessionSpec, snapshotSpec } from "../../session-spec";
 import { errorMessage } from "../../transport/json-rpc";
 import { BaseTurnHandle, type DriverLaunchOptions, type Session } from "../../session";
 import type {
@@ -26,6 +25,7 @@ export interface NativeBackend extends EventEmitter {
   sessionId: string | null;
   readonly isRunning: boolean;
   readonly startupEpoch?: number;
+  readonly hasPendingWork?: boolean;
   readonly runState?: "idle" | "working" | "waiting" | "sleeping";
   readonly backgroundTaskList?: ReturnType<Session["state"]>["backgroundTasks"];
   readonly wake?: ReturnType<Session["state"]>["wake"];
@@ -192,9 +192,7 @@ export class NativeSession implements Session {
     private readonly launch: DriverLaunchOptions,
     private readonly initial?: SessionSnapshot,
   ) {
-    const policyError = unsupportedPolicy(spec.policy);
-    if (policyError) throw policyError;
-    this.spec = { ...spec, mcpServers: launch.mcpServers ?? spec.mcpServers };
+    this.spec = openSessionSpec(spec, launch.mcpServers);
     const restored = opaqueState.safeParse(initial?.opaque ?? {});
     if (!restored.success) throw new Error("Invalid harness state in session snapshot");
     const { panelInstructions, ...opaque } = restored.data;
@@ -218,6 +216,10 @@ export class NativeSession implements Session {
 
   get startupEpoch() {
     return this.starts;
+  }
+
+  get hasPendingWork() {
+    return this.backend.hasPendingWork;
   }
 
   private restore(state: SessionState): NativeBackend {
@@ -363,20 +365,10 @@ export class NativeSession implements Session {
   }
 
   configure(patch: SessionPatch): ReturnType<Session["configure"]> {
-    const policyError = unsupportedPolicy(patch.policy);
-    if (policyError) return Promise.reject(policyError);
-    const { env, goal, ...rest } = patch;
-    const next = {
-      ...this.spec,
-      ...rest,
-      ...(env !== undefined && { env: env ?? undefined }),
-      ...(goal !== undefined && { goal: goal ?? undefined }),
-    };
-    if (!isDeepStrictEqual(this.spec, next)) {
+    return configureSession(this.spec, patch, (next) => {
       this.spec = next;
       this.reset = true;
-    }
-    return Promise.resolve({ applied: "next_turn" });
+    });
   }
 
   setMcpServers(mcpServers: Readonly<Record<string, McpServerSpec>>): Promise<void> {
@@ -413,7 +405,7 @@ export class NativeSession implements Session {
   }
 
   snapshot(): SessionSnapshot {
-    const { mcpServers: _, ...spec } = this.spec;
+    const spec = snapshotSpec(this.spec);
     const state = this.backend.getState();
     const opaque = {
       ...this.initial?.opaque,

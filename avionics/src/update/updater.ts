@@ -105,6 +105,7 @@ export interface HarnessUpdaterOptions {
 export interface UpdateSession {
   readonly driver: DriverId;
   canSwitch?(): boolean;
+  usesSlot?(slot: HarnessSlot): boolean;
   switchVersion(slot: HarnessSlot | undefined, drain: number | "idle"): Promise<void | "deferred">;
 }
 
@@ -149,6 +150,7 @@ function inside(base: string, file: string): boolean {
 export class BackgroundUpdater implements HarnessUpdater {
   private readonly statuses = new Map<DriverId, UpdateStatus>();
   private readonly sessions = new Set<UpdateSession>();
+  private readonly retired = new Map<HarnessSlot, DriverId>();
   private readonly subscribers = new Set<(event: UpdaterEvent) => void>();
   private readonly pending = new Map<DriverId, Promise<unknown>>();
   private readonly releases = new Map<DriverId, HarnessRelease | null>();
@@ -212,9 +214,12 @@ export class BackgroundUpdater implements HarnessUpdater {
     return true;
   }
 
-  track(session: UpdateSession): () => void {
+  track(session: UpdateSession): () => Promise<void> {
     this.sessions.add(session);
-    return () => this.sessions.delete(session);
+    return () => {
+      this.sessions.delete(session);
+      return this.collectRetired(session.driver);
+    };
   }
 
   on(listener: (event: UpdaterEvent) => void): () => void {
@@ -378,6 +383,7 @@ export class BackgroundUpdater implements HarnessUpdater {
         const switching = this.swap(driver, slot, drain);
         this.emit({ type: "staged", driver, version: slot.version });
         const outcomes = await switching;
+        if (from.previous) await this.retire(driver, from.previous);
         if (await this.started(driver, slot, outcomes, drain)) {
           return {
             driver,
@@ -395,7 +401,6 @@ export class BackgroundUpdater implements HarnessUpdater {
           fromVersion: from.current?.version,
           toVersion: slot.version,
         });
-        if (from.previous && outcomes.every(switched)) await this.removeSlot(driver, from.previous);
         return {
           driver,
           applied: true,
@@ -576,14 +581,29 @@ export class BackgroundUpdater implements HarnessUpdater {
     };
     this.options.store.save(driver, restored);
     this.releases.delete(driver);
-    const outcomes = await this.swap(driver, previous, drain);
+    await this.swap(driver, previous, drain);
     this.setStatus(
       driver,
       { state: "rolled_back", targetVersion: undefined, error: reason },
       restored,
     );
     this.emit({ type: "rolled_back", driver, toVersion: previous?.version, reason });
-    if (outcomes.every(switched)) await this.removeSlot(driver, state.current);
+    await this.retire(driver, state.current);
+  }
+
+  private retire(driver: DriverId, slot: HarnessSlot): Promise<void> {
+    this.retired.set(slot, driver);
+    return this.collectRetired(driver);
+  }
+
+  async collectRetired(driver: DriverId): Promise<void> {
+    for (const [slot, owner] of this.retired) {
+      if (owner !== driver) continue;
+      if ([...this.sessions].some((s) => s.driver === driver && (s.usesSlot?.(slot) ?? true)))
+        continue;
+      this.retired.delete(slot);
+      await this.removeSlot(driver, slot);
+    }
   }
 
   private removeSlot(driver: DriverId, slot: HarnessSlot): Promise<void> {

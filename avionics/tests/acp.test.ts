@@ -184,6 +184,74 @@ it("keeps a busy ACP turn on its original configuration and changes the next one
   await expect(resumed.ready?.()).rejects.toThrow("does not support session loading");
 });
 
+it("applies ACP options in place and reconnects only for changed launch settings", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "avionics-acp-config-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const log = join(directory, "rpc.jsonl");
+  const driver = createAcpDriver({
+    id: "fixture",
+    command: process.execPath,
+    args: [fixture],
+    env: { AVIONICS_FIXTURE_LOG: log },
+    capabilities,
+  });
+  const session = driver.open({ driver: driver.id, cwd: directory, systemPrompt: "first" });
+  cleanup.push(() => session.close());
+  await session.ready!();
+  await session.configure({ env: null, goal: null, systemPrompt: "first", model: "special" });
+  await session.ready!();
+  expect(session.startupEpoch).toBe(1);
+  const env = { AVIONICS_FIXTURE_VERSION: "second" };
+  await session.configure({ env });
+  await session.configure({ env: { ...env } });
+  env.AVIONICS_FIXTURE_VERSION = "third";
+  expect((await session.send({ text: "hello" }).result).content).toBe("second:hello");
+  expect(session.startupEpoch).toBe(2);
+  await session.configure({ env: { AVIONICS_FIXTURE_VERSION: "second" }, effort: "high" });
+  await session.ready!();
+  expect(session.startupEpoch).toBe(2);
+  await session.configure({ systemPrompt: "changed" });
+  await session.ready!();
+  expect(session.startupEpoch).toBe(3);
+  await session.setMcpServers({ local: { transport: "stdio", command: process.execPath } });
+  await session.configure({ systemPrompt: "changed" });
+  await session.ready!();
+  expect(session.startupEpoch).toBe(4);
+  const frames = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as RpcMessage);
+  expect(frames.find(({ method }) => method === "session/set_config_option")?.params).toMatchObject(
+    { configId: "model", value: "special" },
+  );
+  expect(frames.filter(({ method }) => method === "session/load").at(-1)?.params).toMatchObject({
+    systemPrompt: "changed",
+    mcpServers: [{ name: "local", command: process.execPath }],
+  });
+});
+
+it("isolates environment and policy objects across open, snapshot and resume", async () => {
+  const driver = createAcpDriver({ id: "fixture", command: process.execPath, capabilities });
+  const env = { A: "1" };
+  const policy = { strictVerify: false };
+  const session = driver.open({ driver: driver.id, cwd: process.cwd(), env, policy });
+  cleanup.push(() => session.close());
+  const saved = session.snapshot();
+  const restored = driver.resume(saved);
+  cleanup.push(() => restored.close());
+  env.A = "2";
+  policy.strictVerify = true;
+  expect(saved.spec).toMatchObject({ env: { A: "1" }, policy: { strictVerify: false } });
+  for (const current of [session, restored]) {
+    const snapshot = current.snapshot();
+    expect(snapshot.spec).toEqual(saved.spec);
+    expect(snapshot.spec.env).not.toBe(saved.spec.env);
+    expect(snapshot.spec.policy).not.toBe(saved.spec.policy);
+    await expect(current.configure({ env, policy })).rejects.toThrow("cannot enforce");
+    expect(current.snapshot().spec).toEqual(saved.spec);
+  }
+});
+
 it("keeps an explicit policy from silently becoming an unrestricted ACP session", async () => {
   const driver = createAcpDriver({
     id: "fixture",

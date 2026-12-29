@@ -259,7 +259,43 @@ it("rolls back the active slot without interrupting another turn on the rejected
   await writeFile(test.gate, "complete");
   expect(await turn.result).toMatchObject({ content: "v2:slow", interrupted: false });
   expect(await session.send({ text: "next" }).result).toMatchObject({ content: "v1:next" });
+  await vi.waitFor(async () => {
+    expect(await readdir(test.store.directory(test.id))).not.toContain(slot.directory);
+  });
 });
+
+it.each(["close", "upgrade"])(
+  "retires a shared rejected slot after the last session releases it via %s",
+  async (action) => {
+    const test = await idleScenario();
+    await test.updater.apply(test.id);
+    const sessions = [test.open(), test.open()];
+    const turns = sessions.map((session) => session.send({ text: "slow" }));
+    for (const turn of turns)
+      for await (const event of turn) {
+        if (event.kind === "text_delta") break;
+      }
+    const slot = test.updater.current(test.id)!;
+    const binary = test.store.executable(test.id, slot);
+    await test.updater.launchResult(test.id, slot, new Error("first failure"));
+    await test.updater.launchResult(test.id, slot, new Error("second failure"));
+    await writeFile(test.gate, "complete");
+    for (const turn of turns)
+      expect(await turn.result).toMatchObject({ content: "v2:slow", interrupted: false });
+    await sessions[0].close();
+    expect(await readFile(binary, "utf8")).toBe("v2");
+    if (action === "close") await sessions[1].close();
+    else {
+      test.release("v3");
+      expect(await test.updater.apply(test.id)).toMatchObject({ applied: true });
+      expect(await sessions[1].send({ text: "new" }).result).toMatchObject({ content: "v3:new" });
+      await test.updater.rollback(test.id);
+      expect(await sessions[1].send({ text: "old" }).result).toMatchObject({ content: "v1:old" });
+    }
+    expect(await readdir(test.store.directory(test.id))).not.toContain(slot.directory);
+    expect(test.store.load(test.id).current?.version).toBe("v1");
+  },
+);
 
 it("can stop while a background handshake is pending", async () => {
   const test = await idleScenario();

@@ -44,6 +44,8 @@ export interface Session {
   on(listener: (event: AvionicsEvent) => void): () => void;
   ready?(): Promise<void>;
   readonly startupEpoch?: number;
+  /** Driver work that could be lost by replacing an otherwise idle session. */
+  readonly hasPendingWork?: boolean;
 }
 
 export interface DriverLaunchOptions {

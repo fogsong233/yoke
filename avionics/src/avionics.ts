@@ -95,6 +95,9 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
       get startupEpoch() {
         return session.startupEpoch;
       },
+      get hasPendingWork() {
+        return session.hasPendingWork;
+      },
       send: turns.send,
       steer: (input) => session.steer(input),
       interrupt: () => session.interrupt(),
