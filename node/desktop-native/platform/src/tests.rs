@@ -1,0 +1,150 @@
+use super::*;
+
+#[test]
+fn desktop_is_thread_safe_and_only_typed_requests_cross_the_boundary() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Desktop>();
+    for op in [
+        json!({"op":"size"}),
+        json!({"op":"up"}),
+        json!({"op":"capture","maxWidth":1440,"quality":72,"semantics":true}),
+        json!({"op":"click","x":0,"y":0,"button":"middle"}),
+        json!({"op":"scroll","x":1,"y":2,"dx":1.5,"dy":0}),
+        json!({"op":"key","key":"a","modifiers":["Control"]}),
+        json!({"op":"text","text":"é🧩"}),
+    ] {
+        serde_json::from_value::<Request>(op).unwrap();
+    }
+    for op in [
+        json!({"op":"rgba","width":640,"height":480}),
+        json!({"op":"move","x":-1,"y":0}),
+        json!({"op":"click","x":0,"y":0,"button":"other"}),
+        json!({"op":"key","key":"a","modifiers":["Other"]}),
+    ] {
+        assert!(serde_json::from_value::<Request>(op).is_err());
+    }
+}
+
+#[test]
+fn validates_both_source_and_output_dimensions() {
+    assert!(check_size(0, 480).is_err());
+    assert!(check_size(16384, 16384).is_err());
+    assert!(check_size(8000, 8000).is_ok());
+    assert!(image::video_size(1920, 1080).is_ok());
+    assert!(image::video_size(1080, 1920).is_ok());
+    assert!(image::video_size(1280, 720).is_ok());
+    assert!(image::video_size(1279, 720).is_err());
+    assert!(image::video_size(1920, 1082).is_err());
+    assert!(image::video_size(1922, 720).is_err());
+    assert!(image::video_size(1, u32::MAX).is_err());
+}
+
+#[test]
+fn video_is_packed_rgba_even_when_native_padding_is_zero() {
+    let pixels = [0, 12, 253, 0].repeat(16);
+    let rgba = image::rgba(&pixels, (4, 4), (2, 2)).unwrap();
+    assert_eq!(rgba, [253, 12, 0, 255].repeat(4));
+    assert!(image::rgba(&pixels[..60], (4, 4), (2, 2)).is_err());
+}
+
+#[test]
+fn snapshots_preserve_aspect_and_bound_high_entropy_images() {
+    let mut seed: u32 = 1;
+    let pixels: Vec<_> = (0..1024 * 768 * 4)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 24) as u8
+        })
+        .collect();
+    let ((width, height), data) = image::jpeg(&pixels, (1024, 768), 1440, 98).unwrap();
+    assert!(width < 1024);
+    assert_eq!(height * 4, width * 3);
+    assert!(data.len() <= 254 * 1024);
+    assert!(data.starts_with(&[255, 216]) && data.ends_with(&[255, 217]));
+}
+
+struct Fake {
+    events: Arc<Mutex<Vec<bool>>>,
+    hotkey: Arc<AtomicBool>,
+}
+
+impl Input for Fake {
+    fn active(&mut self) -> bool {
+        !self.hotkey.load(Ordering::Acquire)
+    }
+    fn move_to(&mut self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn button(&mut self, button: Button, pressed: bool) -> Result<()> {
+        if button == Button::Right && pressed {
+            return Err("Rejected press".into());
+        }
+        self.events.lock().unwrap().push(pressed);
+        Ok(())
+    }
+    fn scroll(&mut self, _: f64, _: f64) -> Result<()> {
+        Ok(())
+    }
+    fn key(&mut self, _: &str, _: &[Modifier]) -> Result<()> {
+        Ok(())
+    }
+    fn text(&mut self, _: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn drag_released_on_up_error_close_and_idle_emergency_stop() {
+    for emergency in [false, true] {
+        let events = Arc::new(Mutex::new(vec![]));
+        let hotkey = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let input = Fake {
+            events: events.clone(),
+            hotkey: hotkey.clone(),
+        };
+        let (tx, rx) = mpsc::sync_channel(0);
+        let worker = thread::spawn(move || {
+            let mut controller = Controller {
+                input,
+                size: (10, 10),
+                pressed: None,
+            };
+            controller.run(rx, &signal);
+        });
+        let send = |request| {
+            let (reply, response) = mpsc::sync_channel(1);
+            tx.send((request, reply)).unwrap();
+            response.recv_timeout(Duration::from_secs(2)).unwrap()
+        };
+        let down = || send(Request::Down { x: 1, y: 0 }).unwrap();
+        assert!(send(Request::Click {
+            x: 1,
+            y: 0,
+            button: Button::Right
+        })
+        .is_err());
+        assert!(events.lock().unwrap().is_empty());
+        down();
+        send(Request::Up).unwrap();
+        send(Request::Up).unwrap();
+        down();
+        assert!(send(Request::Move { x: 10, y: 0 }).is_err());
+        down();
+        if emergency {
+            hotkey.store(true, Ordering::Release);
+            let started = Instant::now();
+            while !stop.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(2) {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        drop(tx);
+        worker.join().unwrap();
+        assert_eq!(stop.load(Ordering::Acquire), emergency);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [true, false, true, false, true, false]
+        );
+    }
+}
