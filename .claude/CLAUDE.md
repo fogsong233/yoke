@@ -18,6 +18,7 @@ Detailed knowledge lives in skills — load them from `.claude/skills/` at the m
 - **Never guess the shape of an SDK stream.** If a fix depends on frame order or fields, capture the scenario (capture-sdk skill) and add the recording as a fixture.
 - **Never start many real Claude/Codex/Cursor/agy sessions in a short time.** Captures and smoke tests hit the user's own account; bursts of sessions look like abuse and can get the account banned. Capture only the scenarios you need, one at a time, spaced out; never loop captures or run them in parallel.
 - **Never push unverified code.** `npm run check && npm test && npm run build` locally before every push. Commit only when asked; push only when asked.
+- **No ad-hoc string concatenation, `.replace()`, or string-comparison business logic — everything must be structured.** Keep driver/agent-specific normalization inside `avionics/` as typed fields (never scrape Markdown/JSON or hardcode driver tool names in `server/` or `node/`), and pass typed objects / discriminated unions / sealed classes across internal boundaries instead of formatting values into strings and re-parsing or string-matching them downstream.
 - Never `pkill -f` a pattern that can match your own shell (the server command line, `codex app-server`, ...). Kill specific PIDs.
 
 ## Working Style

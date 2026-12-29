@@ -4,6 +4,7 @@ import type {
   ContextUsage,
   RunState,
   StreamEvent,
+  ToolInput,
   UsageStats,
   SessionConfig,
   SessionState,
@@ -985,11 +986,23 @@ export class CodexSession extends EventEmitter {
     this.emit("event", { kind: "text_delta", content: lead + delta });
   }
 
-  private toolUse(item: ThreadItem, toolName: string, content: string): void {
+  private toolUse(
+    item: ThreadItem,
+    toolName: string,
+    content: string,
+    toolInput?: ToolInput,
+  ): void {
     this.openTools.add(item.id);
     const startedAt = Date.now();
     this.itemStartedAt.set(item.id, startedAt);
-    this.emit("event", { kind: "tool_use", toolName, content, toolUseId: item.id, startedAt });
+    this.emit("event", {
+      kind: "tool_use",
+      toolName,
+      content,
+      ...(toolInput && { toolInput }),
+      toolUseId: item.id,
+      startedAt,
+    });
   }
 
   private toolResult(
@@ -1028,12 +1041,32 @@ export class CodexSession extends EventEmitter {
       case "reasoning":
         this.itemStartedAt.set(item.id, Date.now());
         break;
-      case "commandExecution":
-        this.toolUse(item, "Bash", `**Bash**\n${fenced(commandText(item), "bash")}`);
+      case "commandExecution": {
+        const command = commandText(item);
+        this.toolUse(
+          item,
+          "Bash",
+          `**Bash**\n${fenced(command, "bash")}`,
+          command.trim() ? { tool: "Bash", command } : undefined,
+        );
         break;
-      case "fileChange":
-        this.toolUse(item, "Edit", `**Edit**\n${fenced(changeList(item.changes))}`);
+      }
+      case "fileChange": {
+        const paths = item.changes.map((c) => c.path.trim()).filter(Boolean);
+        this.toolUse(
+          item,
+          "Edit",
+          `**Edit**\n${fenced(changeList(item.changes))}`,
+          paths.length > 0
+            ? {
+                tool: "Edit",
+                file_path: paths[0],
+                ...(paths.length > 1 && { file_paths: paths }),
+              }
+            : undefined,
+        );
         break;
+      }
       case "mcpToolCall":
       case "dynamicToolCall": {
         if (item.type === "mcpToolCall" && item.server !== this.bridge?.name) {
@@ -1197,10 +1230,12 @@ export class CodexSession extends EventEmitter {
       card.lastText = item.text.trim();
       inner({ kind: "text", content: card.lastText });
     } else if (method === "item/started" && item?.type === "commandExecution") {
+      const command = commandText(item);
       inner({
         kind: "tool_use",
         toolName: "Bash",
-        content: `**Bash**\n${fenced(commandText(item), "bash")}`,
+        content: `**Bash**\n${fenced(command, "bash")}`,
+        ...(command.trim() && { toolInput: { tool: "Bash", command } }),
         toolUseId: item.id,
         startedAt: Date.now(),
       });

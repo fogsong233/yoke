@@ -23,6 +23,24 @@ export function extractToolInput(block: Record<string, unknown>): ToolInput | un
       new_string: input.new_string as string | undefined,
     };
   }
+  if (name === "MultiEdit") {
+    return {
+      tool: "Edit",
+      file_path: input.file_path as string | undefined,
+    };
+  }
+  if (name === "NotebookEdit") {
+    return {
+      tool: "Edit",
+      file_path: (input.notebook_path ?? input.file_path) as string | undefined,
+    };
+  }
+  if (name === "Bash" && typeof input.command === "string" && input.command.trim()) {
+    return {
+      tool: "Bash",
+      command: input.command,
+    };
+  }
   return undefined;
 }
 

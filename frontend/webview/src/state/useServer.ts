@@ -48,6 +48,8 @@ export const HIDDEN_FLUSH_MS = 1_000;
 export interface ToolInput {
   tool: string;
   file_path?: string;
+  file_paths?: string[];
+  command?: string;
   old_string?: string;
   new_string?: string;
 }

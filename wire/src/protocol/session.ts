@@ -19,6 +19,8 @@ export interface CommandInfo {
 export interface ToolInput {
   tool: string;
   file_path?: string;
+  file_paths?: string[];
+  command?: string;
   old_string?: string;
   new_string?: string;
 }

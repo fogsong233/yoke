@@ -130,6 +130,8 @@ function publicEvent(event: StreamEvent): AvionicsEvent | undefined {
         toolInput: input && {
           tool: input.tool,
           filePath: input.file_path,
+          ...(input.file_paths !== undefined && { filePaths: input.file_paths }),
+          ...(input.command !== undefined && { command: input.command }),
           oldString: input.old_string,
           newString: input.new_string,
         },

@@ -17,36 +17,6 @@ export interface WorkingDirHint {
   kind: "file" | "dir";
 }
 
-const WRITE_TOOLS = new Set([
-  "edit",
-  "write",
-  "multiedit",
-  "notebookedit",
-  "edit_file",
-  "write_file",
-  "write_to_file",
-  "create_file",
-  "patch_file",
-  "apply_patch",
-  "filechange",
-  "file_change",
-  "replace_file_content",
-  "multi_replace_file_content",
-]);
-
-const SHELL_TOOLS = new Set([
-  "bash",
-  "run",
-  "run_command",
-  "shell",
-  "shell_command",
-  "powershell",
-  "terminal",
-  "commandexecution",
-  "exec_command",
-  "mcp__panel__run",
-]);
-
 const IGNORED_SEGMENTS = [
   "/.gemini/",
   "/appdata/",
@@ -139,60 +109,6 @@ function resolveAgainstBase(candidate: string, baseCwd: string): string | null {
 
 function dirnameAny(filePath: string): string {
   return isWindowsStylePath(filePath) ? path.win32.dirname(filePath) : path.posix.dirname(filePath);
-}
-
-function extractCommandText(content: string): string {
-  const fenced = /```[^\n]*\n([\s\S]*?)```/.exec(content);
-  if (fenced) {
-    const body = fenced[1].trim();
-    if (body.startsWith("{")) {
-      try {
-        const parsed = JSON.parse(body) as Record<string, unknown>;
-        for (const key of ["CommandLine", "command", "cmd"]) {
-          if (typeof parsed[key] === "string") return parsed[key];
-        }
-      } catch {
-        // Fall through to raw body.
-      }
-    }
-    return body;
-  }
-  return content;
-}
-
-function extractWritePaths(content: string): string[] {
-  const out: string[] = [];
-  const jsonFence = /```json\s*\n([\s\S]*?)```/i.exec(content);
-  if (jsonFence) {
-    try {
-      const parsed = JSON.parse(jsonFence[1]) as Record<string, unknown>;
-      for (const key of ["file_path", "Path", "TargetFile", "path", "filePath"]) {
-        const value = parsed[key];
-        if (typeof value === "string" && value.trim()) out.push(value.trim());
-      }
-    } catch {
-      // Ignore malformed JSON blocks.
-    }
-  }
-  const backtick = /^\*\*[^*]+\*\*\s+`([^`\n]+)`/.exec(content.trim());
-  if (backtick?.[1]) out.push(backtick[1].trim());
-  const patch = /^\*\*\*\s+(?:Update|Add)\s+File:\s+(.+)$/gm;
-  let patchMatch: RegExpExecArray | null;
-  while ((patchMatch = patch.exec(content)) !== null) {
-    if (patchMatch[1]?.trim()) out.push(patchMatch[1].trim());
-  }
-  // Codex fileChange format: **Edit**\n```\n~ <path>\n+ <path>\n```
-  const codexChange = /^\*\*Edit\*\*\s*\r?\n```\s*\r?\n([\s\S]*?)```/i.exec(content.trim());
-  if (codexChange) {
-    for (const line of codexChange[1].split(/\r?\n/)) {
-      const m = /^[~+-]\s+(.+)$/.exec(line.trim());
-      if (m?.[1] && !m[1].startsWith("++") && !m[1].startsWith("--")) {
-        const candidate = m[1].trim();
-        if (candidate) out.push(candidate);
-      }
-    }
-  }
-  return out;
 }
 
 function tokenizeArgs(line: string): string[] {
@@ -304,27 +220,20 @@ export function extractWorkingDirectoryHint(
   baseCwd: string,
 ): WorkingDirHint | null {
   if (event.kind !== "tool_use") return null;
+  const input = event.toolInput;
+  if (!input) return null;
 
-  if (event.toolInput?.file_path && WRITE_TOOLS.has(event.toolInput.tool.toLowerCase())) {
-    const resolved = resolveAgainstBase(event.toolInput.file_path, baseCwd);
-    if (resolved && !isIgnoredHintPath(resolved)) return { path: resolved, kind: "file" };
-    return null;
-  }
-
-  const tool = (event.toolName ?? "").trim().toLowerCase();
-  const baseTool = tool.includes("__") ? tool.split("__").at(-1)! : tool;
-
-  if (WRITE_TOOLS.has(tool) || WRITE_TOOLS.has(baseTool)) {
-    for (const raw of extractWritePaths(event.content)) {
+  if (input.tool === "Edit" || input.tool === "Write") {
+    const candidates = [...(input.file_paths ?? []), ...(input.file_path ? [input.file_path] : [])];
+    for (const raw of candidates) {
       const resolved = resolveAgainstBase(raw, baseCwd);
       if (resolved && !isIgnoredHintPath(resolved)) return { path: resolved, kind: "file" };
     }
     return null;
   }
 
-  if (SHELL_TOOLS.has(tool) || SHELL_TOOLS.has(baseTool)) {
-    const cmd = extractCommandText(event.content);
-    const raw = extractGitWorktreeCommandTarget(cmd);
+  if (input.tool === "Bash" && input.command) {
+    const raw = extractGitWorktreeCommandTarget(input.command);
     if (!raw) return null;
     const resolved = resolveAgainstBase(raw, baseCwd);
     if (resolved && !isIgnoredHintPath(resolved)) return { path: resolved, kind: "dir" };

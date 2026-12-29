@@ -11,7 +11,7 @@ import type {
   SDKCustomTool,
   SDKJsonValue,
 } from "@cursor/sdk";
-import { fenced, formatToolUse } from "../shared/events";
+import { extractToolInput, fenced, formatToolUse } from "../shared/events";
 import type {
   RunState,
   SessionConfig,
@@ -810,11 +810,15 @@ function errorEvent(e: unknown): StreamEvent {
 function toolUse(call: Obj, panel: Set<string>, format: typeof formatToolUse): StreamEvent {
   const args = obj(call.args);
   const type = text(call.type);
-  const claude = (name: string, input: Obj): StreamEvent => ({
-    kind: "tool_use",
-    toolName: name,
-    content: format({ name, input }),
-  });
+  const claude = (name: string, input: Obj): StreamEvent => {
+    const toolInput = extractToolInput({ name, input });
+    return {
+      kind: "tool_use",
+      toolName: name,
+      content: format({ name, input }),
+      ...(toolInput && { toolInput }),
+    };
+  };
   const own = (name: string, body?: string): StreamEvent => ({
     kind: "tool_use",
     toolName: name,
@@ -827,8 +831,13 @@ function toolUse(call: Obj, panel: Set<string>, format: typeof formatToolUse): S
       return claude("Read", { file_path: text(args.path) });
     case "write":
       return claude("Write", { file_path: text(args.path), content: text(args.fileText) });
-    case "edit":
-      return own("Edit", `\`${text(args.path)}\``);
+    case "edit": {
+      const filePath = text(args.path);
+      return {
+        ...own("Edit", `\`${filePath}\``),
+        ...(filePath.trim() && { toolInput: { tool: "Edit", file_path: filePath } }),
+      };
+    }
     case "delete":
       return own("Delete", `\`${text(args.path)}\``);
     case "glob": {

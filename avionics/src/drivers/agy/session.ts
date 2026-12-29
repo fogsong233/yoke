@@ -4,7 +4,7 @@ import { IdleReaper } from "../shared/idle-reaper";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { fenced, formatClock, formatToolUse } from "../shared/events";
+import { extractToolInput, fenced, formatClock, formatToolUse } from "../shared/events";
 import type {
   BackgroundTask,
   ContextUsage,
@@ -2237,11 +2237,15 @@ function resolveToolResult(
 function toolUse(u: ToolCall, panel: Set<string>, format: typeof formatToolUse): StreamEvent {
   const { toolSummary: _, ...args } = obj(u.args ?? u.rawInput);
   const name = u.name ?? "";
-  const claude = (toolName: string, input: Obj): StreamEvent => ({
-    kind: "tool_use",
-    toolName,
-    content: format({ name: toolName, input }),
-  });
+  const claude = (toolName: string, input: Obj): StreamEvent => {
+    const toolInput = extractToolInput({ name: toolName, input });
+    return {
+      kind: "tool_use",
+      toolName,
+      content: format({ name: toolName, input }),
+      ...(toolInput && { toolInput }),
+    };
+  };
   const p = panelCall(u);
   if (p) {
     const { toolSummary: __, ...pArgs } = p.args;
@@ -2267,10 +2271,12 @@ function toolUse(u: ToolCall, panel: Set<string>, format: typeof formatToolUse):
             return [...oldLines, ...newLines].join("\n");
           })
           .join("\n@@\n");
+        const filePath = str(args.Path);
         return {
           kind: "tool_use",
           toolName: "Edit",
-          content: `**Edit** \`${str(args.Path)}\`\n${fenced(hunks, "diff")}`,
+          content: `**Edit** \`${filePath}\`\n${fenced(hunks, "diff")}`,
+          ...(filePath.trim() && { toolInput: { tool: "Edit", file_path: filePath } }),
         };
       }
       return claude("Edit", {

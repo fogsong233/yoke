@@ -43,7 +43,49 @@ describe("extractWorkingDirectoryHint", () => {
     ).toBeNull();
   });
 
-  it("extracts paths from agy JSON edit_file/write_file and Codex apply_patch", () => {
+  it("extracts paths from multi-file Edit toolInput and skips ignored paths first", () => {
+    expect(
+      extractWorkingDirectoryHint(
+        {
+          kind: "tool_use",
+          toolName: "Edit",
+          content: "**Edit**",
+          toolInput: {
+            tool: "Edit",
+            file_path: "D:\\agent-team\\.agent-team\\notes\\x.md",
+            file_paths: [
+              "D:\\agent-team\\.agent-team\\notes\\x.md",
+              "D:\\agent-team-unified\\src\\app.ts",
+            ],
+          },
+        },
+        "D:\\agent-team",
+      ),
+    ).toEqual({
+      path: "D:\\agent-team-unified\\src\\app.ts",
+      kind: "file",
+    });
+
+    expect(
+      extractWorkingDirectoryHint(
+        {
+          kind: "tool_use",
+          toolName: "Write",
+          content: "**Write**",
+          toolInput: {
+            tool: "Write",
+            file_path: "C:/Users/Erno/worktrees/agent-team-drawer/Drawer.kt",
+          },
+        },
+        "D:\\agent-team",
+      ),
+    ).toEqual({
+      path: "C:\\Users\\Erno\\worktrees\\agent-team-drawer\\Drawer.kt",
+      kind: "file",
+    });
+  });
+
+  it("does not scrape unstructured markdown text when toolInput is absent", () => {
     expect(
       extractWorkingDirectoryHint(
         {
@@ -54,10 +96,7 @@ describe("extractWorkingDirectoryHint", () => {
         },
         "D:\\agent-team",
       ),
-    ).toEqual({
-      path: "C:\\Users\\Erno\\worktrees\\agent-team-drawer\\Drawer.kt",
-      kind: "file",
-    });
+    ).toBeNull();
 
     expect(
       extractWorkingDirectoryHint(
@@ -68,26 +107,29 @@ describe("extractWorkingDirectoryHint", () => {
         },
         "/repo",
       ),
-    ).toEqual({
-      path: "/repo-wt/src/app.ts",
-      kind: "file",
-    });
+    ).toBeNull();
 
-    // Codex fileChange format (`**Edit**\n```\n~ <path>\n```), skipping ignored paths first
     expect(
       extractWorkingDirectoryHint(
         {
           kind: "tool_use",
           toolName: "Edit",
-          content:
-            "**Edit**\n```\n~ D:\\agent-team\\.agent-team\\notes\\x.md\n+ D:\\agent-team-unified\\src\\app.ts\n```",
+          content: "**Edit**\n```\n+ D:\\agent-team-unified\\src\\app.ts\n```",
         },
         "D:\\agent-team",
       ),
-    ).toEqual({
-      path: "D:\\agent-team-unified\\src\\app.ts",
-      kind: "file",
-    });
+    ).toBeNull();
+
+    expect(
+      extractWorkingDirectoryHint(
+        {
+          kind: "tool_use",
+          toolName: "Bash",
+          content: "**Bash**\n```bash\ncd /d/agent-team-unified && npm test\n```",
+        },
+        "D:\\agent-team",
+      ),
+    ).toBeNull();
   });
 
   it("extracts cd / pushd / Set-Location directory targets while ignoring bare or variable paths", () => {
@@ -96,7 +138,11 @@ describe("extractWorkingDirectoryHint", () => {
         {
           kind: "tool_use",
           toolName: "Bash",
-          content: "**Bash**\n```bash\ncd /d/agent-team-unified && npm test\n```",
+          content: "**Bash**",
+          toolInput: {
+            tool: "Bash",
+            command: "cd /d/agent-team-unified && npm test",
+          },
         },
         "D:\\agent-team",
       ),
@@ -109,9 +155,12 @@ describe("extractWorkingDirectoryHint", () => {
       extractWorkingDirectoryHint(
         {
           kind: "tool_use",
-          toolName: "run_command",
-          content:
-            "**Bash**\n```bash\nSet-Location -Path C:\\Users\\Erno\\worktrees\\agent-team-drawer; git status\n```",
+          toolName: "Bash",
+          content: "**Bash**",
+          toolInput: {
+            tool: "Bash",
+            command: "Set-Location -Path C:\\Users\\Erno\\worktrees\\agent-team-drawer; git status",
+          },
         },
         "D:\\agent-team",
       ),
@@ -126,7 +175,8 @@ describe("extractWorkingDirectoryHint", () => {
           {
             kind: "tool_use",
             toolName: "Bash",
-            content: `**Bash**\n\`\`\`bash\n${cmd}\n\`\`\``,
+            content: "**Bash**",
+            toolInput: { tool: "Bash", command: cmd },
           },
           "D:\\agent-team",
         ),
@@ -141,8 +191,12 @@ describe("extractWorkingDirectoryHint", () => {
         {
           kind: "tool_use",
           toolName: "Bash",
-          content:
-            "**Bash**\n```bash\ngit -C /d/agent-team worktree add -b ui/foo C:/Users/Erno/worktrees/agent-team-foo main\n```",
+          content: "**Bash**",
+          toolInput: {
+            tool: "Bash",
+            command:
+              "git -C /d/agent-team worktree add -b ui/foo C:/Users/Erno/worktrees/agent-team-foo main",
+          },
         },
         "D:\\agent-team",
       ),
@@ -156,7 +210,11 @@ describe("extractWorkingDirectoryHint", () => {
         {
           kind: "tool_use",
           toolName: "Bash",
-          content: "**Bash**\n```bash\ngit -C /worktrees/wt-1 switch -c feat/bar\n```",
+          content: "**Bash**",
+          toolInput: {
+            tool: "Bash",
+            command: "git -C /worktrees/wt-1 switch -c feat/bar",
+          },
         },
         "/repo",
       ),
@@ -170,7 +228,11 @@ describe("extractWorkingDirectoryHint", () => {
         {
           kind: "tool_use",
           toolName: "Bash",
-          content: "**Bash**\n```bash\ngit -C /worktrees/wt-1 status -sb\n```",
+          content: "**Bash**",
+          toolInput: {
+            tool: "Bash",
+            command: "git -C /worktrees/wt-1 status -sb",
+          },
         },
         "/repo",
       ),

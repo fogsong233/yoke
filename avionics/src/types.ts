@@ -143,6 +143,8 @@ export interface WakeSchedule {
 export interface ToolInputPreview {
   readonly tool: string;
   readonly filePath?: string;
+  readonly filePaths?: readonly string[];
+  readonly command?: string;
   readonly oldString?: string;
   readonly newString?: string;
 }
