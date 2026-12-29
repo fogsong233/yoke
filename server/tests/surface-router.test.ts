@@ -645,6 +645,7 @@ it("bundles the center Surface router for a Worker with no Node or native import
       .sort(),
   ).toEqual([
     "server/core/surface/router.ts",
+    "wire/src/protocol/input-receipt.ts",
     "wire/src/protocol/surface.ts",
     "wire/src/transport/peer-owner.ts",
   ]);
