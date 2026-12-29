@@ -1,10 +1,47 @@
 # Avionics
 
+[English](README.en.md)
+
 `avionics` 是 Node.js 26+ 的多 Harness 驱动库。驱动可以独立使用。运行 `npm run build -w avionics` 生成 CommonJS 入口和 TypeScript 声明。
 
 - `avionics` 提供驱动、会话、MCP、代理配置和更新 API。
 - `avionics/models` 提供静态模型目录和模型参数查询。
 - `avionics/compat` 提供原生会话及其工具接口，供从面板原有会话适配器迁移的调用方使用。
+
+## 从外部应用试用
+
+在主仓根目录用 `npm ci` 安装开发依赖。在独立源码目录中可用 `npm install --workspaces=false`。以下命令都在 Avionics 包目录执行。
+
+1. 运行 `npm run verify:package`。它在临时目录安装真实 tarball，用独立 TypeScript 应用验证模型路由、调度、耗时和会话恢复。示例驱动使用本地 ACP 测试进程，无需账号。
+2. 运行 `npm pack --workspaces=false`。在使用方目录安装生成的包，例如 `npm install /path/to/avionics-0.1.0.tgz @openai/codex@0.177.3`。运行真实任务前需要在本机完成对应的账号登录。
+3. 按需安装 Claude、Cursor 或 Qoder 的可选依赖 `@anthropic-ai/claude-agent-sdk`、`@cursor/sdk`、`@qodercn-ai/qodercn-agent-sdk`。agy 使用本机 CLI。自定义 ACP 驱动可独立运行。直接引用兼容层类型的应用可能还需要对应 SDK 的类型声明。
+
+```ts
+import { createAvionics } from "avionics";
+
+const app = createAvionics({
+  routes: { reviewer: { driver: "codex", model: "gpt-6.2-sol" } },
+});
+try {
+  const session = app.open({ model: "reviewer", cwd: process.cwd() });
+  const turn = await app.dispatch(session, { text: "概括项目的模块边界。" });
+  const result = await turn.result;
+  if (result.error) throw new Error(result.error);
+  console.log(result.content, turn.metrics, session.state().usage);
+} finally {
+  await app.dispose();
+}
+```
+
+`createAvionics()` 默认注册内置驱动。显式传入 `drivers` 可只启用需要的驱动或接入自定义驱动。`open({ model, cwd })` 按完整名称查找已注册后端的内置模型，自定义 `routes` 优先。找不到时直接报错。显式传入 `driver` 可以使用驱动自己的模型标识，跳过别名解析。快照保存解析后的驱动和模型，别名改动不会把旧会话转到其他驱动。快照可能包含环境变量，须按敏感数据保管。
+
+同一会话调用 `configure` 时使用驱动实际模型名。更换驱动需新开会话。可通过 `app.driver(id).capabilities` 和 `await app.driver(id).models()` 查询驱动能力与声明的模型。
+
+## 性能与用量
+
+`turn.metrics` 提供从创建回合句柄到首事件、首段非空文本、首次工具调用及完成的毫秒数，尚未发生的指标留空。排队发生在句柄创建之前，调用方可单独记录等待调度的时间。`session.state().usage` 是会话累计用量，可按回合前后差值分别观察输入、缓存读取、缓存写入和输出。没有驱动报告的数据无法用于推算实际账单。
+
+内置原生会话重复应用相同配置时复用进程。agy 后台任务成功且有日志路径时，自动通知最多附带 512 字节 UTF-8 输出。主动查询、失败和停止通知依然提供原有的输出尾部。
 
 ## 目录
 
@@ -82,6 +119,8 @@ ACP 和 stdio MCP 直接启动子进程。Windows 的 JavaScript 入口使用 `c
 `SessionSpec.mcpServers` 是按名称索引的服务表。每个服务可以是 `in_process` 回调、`stdio` 程序或 Streamable HTTP 地址。驱动按能力选择传输。比如 Codex 和 agy 通过 stdio 接入，Claude、Cursor、Qoder 也可使用 HTTP。桥接为各 MCP 服务生成独立凭据。网络入口绑定 IPv4 loopback，校验 Host，拒绝携带 Origin 的请求。stdio 桥接在 Linux 使用私有 Unix socket，在 Windows 使用具名管道。调用超时、取消和连接关闭会通知本地工具或向上游传播中断。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
 ## 静默更新
+
+默认关闭自动更新。配置发布源后，可设置 `policy: { enabled: true, background: "idle" }`，让定时更新在驱动忙碌时延后。默认的 `"drain"` 策略以及手动 `apply` 和 `rollback` 按等待期限处理。宿主负责提供可信发布源、选择可兼容的版本及验证 SDK 组合。
 
 向 `createHarnessUpdater` 提供 `SlotStore`、各 Harness 的 `ReleaseSource`，再把更新器传给 `createAvionics`。发布源提供目标版本、工件地址、SHA-256 和安装入口，并可注入下载、额外校验、安装和握手函数。默认下载使用 HTTPS，默认安装处理单个可执行文件。ACP 命令可使用 `createAcpSmokeProbe`。
 
