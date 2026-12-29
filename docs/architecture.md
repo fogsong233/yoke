@@ -10,6 +10,12 @@
 - **控制端**处理展示和本地交互。Web 与 Android 各自保存界面状态，无权代替中心批准跨设备操作。同一台手机可以同时充当控制端和执行节点。
 - **Agent 调度**由中心按执行后端分配启动时间。独立 Avionics 实例还能按会话和驱动分配并发名额。测量方法见[多 Agent 调度与上下文开销](agent-performance.md)。
 
+## 桌面客户端与媒体通道
+
+[Yoke Desktop](desktop.md) 的 [Tauri 壳](../frontend/desktop/src-tauri/src/)只管理本机设置、托盘、更新、子进程和窗口。受信任的设置窗口启动[随包 Node 进程](../scripts/desktop/sidecar.ts)，Studio 使用中心提供的网页。设备身份、连接和重放仍由同一执行节点和共享 Rust 核心处理。无头节点无需安装桌面壳。
+
+[桌面控制](desktop-control.md)复用中心的画面权限与租约。中心确认观看关系后，[节点](../node/src/surface/live.ts)按观看者、连接和通道绑定媒体任务。[控制端](../frontend/webview/src/transport/desktop-video.ts)在高优先级控制通道协商单条接收视频轨。[原生程序](../node/desktop-native/)从系统采集画面，经 FFmpeg 编码后通过独立的 WebRTC 连接发送视频，连续帧不经过 Node 或 WebView 的消息桥。输入通过控制通道提交，文件和一般设备事件继续使用各自的既有通道。撤销观看会取消该观看者的媒体任务，撤销控制会让对应的输入租约失效。
+
 ## 按功能找代码
 
 | 需要改什么             | 入口                                                                                                                                           | 职责边界                                                                                                                             |

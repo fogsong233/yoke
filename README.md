@@ -52,6 +52,9 @@ them.
 
 ## The panel
 
+- **[Yoke Desktop](docs/desktop.md)** packages Studio, Node.js and the execution
+  adapters for Windows and Linux. Pair with a center or create a local one.
+  Sharing the [desktop](docs/desktop-control.md) is opt-in.
 - **[Studio](frontend/webview/README.md)** — switch between **Workspace** and an
   agent at the top to follow its work. Return to **Workspace** to pick up your
   own layout. Search, pin and revisit projects from the project list. Choose
@@ -336,12 +339,14 @@ wire/
   rust/           device, session and transfer state machines compiled to Wasm and Android JNI
   src/            protocol schemas, Channel, P2P primitives and generated kernel bindings
 node/             execution, sessions, browser and desktop drivers, transport and files
+  desktop-native/ native desktop capture, input and WebRTC video
 server/
   core/           shared center, projects, workspaces, permissions, surfaces and transfers
   local/          self-hosted center, local workspaces and filesystem adapters
   cloudflare/     Worker and Durable Objects using the shared center
 frontend/
-  webview/        React UI (Vite)
+  webview/        Studio UI (React and Vite)
+  desktop/        Tauri setup, tray, updates and bundled runtime
   android/        native Android client and execution node
 scripts/         start script, deferred deploy, Mac->Linux browser bridge, SDK capture +
                  smoke tests, demo seed, font and file-icon import

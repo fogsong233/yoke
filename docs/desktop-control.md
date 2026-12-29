@@ -60,7 +60,7 @@ sudo apt-get install gstreamer1.0-plugins-base gstreamer1.0-pipewire xdg-desktop
 
 只有中心确认观看后，执行端才会在与该观看者绑定的控制通道上协商独立的视频连接。采集和编码运行在本机进程内及其 FFmpeg 子进程，WebRTC 将 H.264 视频轨交给控制端解码。每个观看者有独立的媒体任务和取消信号。直连最高 1920 × 1080、每秒 30 帧，中继最高 960 × 540、每秒 15 帧，具体取决于屏幕方向、接收端编解码能力及带宽。RTCP 接收报告和带宽估计用于调节码率，编码落后时丢弃过时的帧。
 
-`YOKE_DESKTOP_ENCODER` 默认 `auto`，依次尝试可用硬件和 libx264 软件编码。选择 `hardware` 禁止软件回退，选择 `software` 跳过硬件探测。视频协商失败时可从中心请求单张快照。用户输入走单独的高优先级 DataChannel，中心仍负责观看者、控制租约、撤权与急停。普通文件传输复用设备连接池，视频轨与控制使用独立连接。
+`YOKE_DESKTOP_ENCODER` 默认 `auto`，依次尝试可用硬件和 libx264 软件编码。选择 `hardware` 禁止软件回退，选择 `software` 跳过硬件探测。视频短暂掉线会暂停采集。6.5 秒内恢复时重新发送关键帧。已播放的桌面视频中断后，Studio 会在快照模式下有限次重拨，可手动刷新静态画面。首次授权失败时停止自动打开，避免反复弹出系统授权框。用户输入走单独的高优先级 DataChannel，中心仍负责观看者、控制租约、撤权与急停。普通文件传输复用设备连接池，视频轨与控制使用独立连接。
 
 初始画面与按需快照可返回单张 JPEG。单张 JPEG 最大 254 KiB。Agent 观察按需生成 JPEG 和可用的控件列表。输入坐标、控件矩形均使用 `sourceSize` 的原屏像素，从缩略图定位时分别按 `sourceSize.width / width` 和 `sourceSize.height / height` 换算。尺寸变化后旧坐标失效，请重新授权并观察界面。
 
@@ -70,9 +70,7 @@ sudo apt-get install gstreamer1.0-plugins-base gstreamer1.0-pipewire xdg-desktop
 
 ```sh
 npm run test -w agent-team-node -- tests/unit/desktop-driver.test.ts tests/unit/desktop-video.test.ts
-cargo test --locked --manifest-path node/desktop-native/Cargo.toml
-cargo test --manifest-path node/desktop-native/platform/Cargo.toml
-cargo test --manifest-path node/desktop-native/media/Cargo.toml
+cargo test --workspace --locked --manifest-path node/desktop-native/Cargo.toml
 cargo build --locked --example offscreen --manifest-path node/desktop-native/Cargo.toml
 ```
 
