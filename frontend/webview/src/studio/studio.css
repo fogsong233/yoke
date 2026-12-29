@@ -74,6 +74,7 @@
   content: "";
 }
 .perspectives {
+  --perspective-slot: 34px;
   flex: 0 1 auto;
   max-width: min(42vw, 320px);
   background: color-mix(in srgb, var(--bg-sidebar) 84%, black);
@@ -93,7 +94,7 @@
 }
 .perspectives button {
   flex: none;
-  width: 34px;
+  width: var(--perspective-slot);
   justify-content: center;
   color: var(--text-muted);
   font-size: 12px;
@@ -260,15 +261,13 @@
     display: none;
   }
   .perspectives {
+    --perspective-slot: 30px;
     max-width: 48vw;
   }
   .perspectives [aria-pressed="true"] {
     width: 104px;
     gap: 4px;
     padding-inline: 5px;
-  }
-  .perspectives button {
-    width: 30px;
   }
   .follow-actions {
     gap: 0;
@@ -278,7 +277,7 @@
 @media (width < 600px) {
   .perspectives:has([aria-pressed="true"]:not(:first-child)) [aria-pressed="true"],
   .perspectives:has(+ [aria-haspopup="menu"]) [aria-pressed="true"] {
-    width: 30px;
+    width: var(--perspective-slot);
     padding: 0;
     gap: 0;
   }

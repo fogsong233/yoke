@@ -166,10 +166,25 @@ export function Perspective({
   const list = [undefined, ...visible];
   const active = list.indexOf(following);
   const [preview, setPreview] = useState<number>();
-  const drag = useRef<{ x: number; start: number; slot: number; moved: boolean }>(null);
+  const drag = useRef<{
+    pointerId: number;
+    x: number;
+    start: number;
+    slot: number;
+    moved: boolean;
+  }>(null);
+  const suppressClick = useRef(false);
   const bar = useRef<HTMLDivElement>(null);
   const index = preview ?? active;
   const selected = list[index];
+  function finish(pointerId: number, commit: boolean) {
+    const gesture = drag.current;
+    if (!gesture || gesture.pointerId !== pointerId) return;
+    drag.current = null;
+    suppressClick.current = gesture.moved || !commit;
+    setPreview(undefined);
+    if (commit && gesture.moved) choose(selected);
+  }
   useLayoutEffect(() => {
     bar.current?.children[active]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active]);
@@ -182,8 +197,7 @@ export function Perspective({
         aria-label="Perspective"
         onKeyDown={(e) => {
           if (e.key === "Escape") {
-            drag.current = null;
-            setPreview(undefined);
+            if (drag.current) finish(drag.current.pointerId, false);
             return;
           }
           const next = {
@@ -200,8 +214,12 @@ export function Perspective({
         }}
         onPointerMove={(e) => {
           const start = drag.current;
-          if (!start || !e.buttons || (!start.moved && Math.abs(e.clientX - start.x) < 5)) return;
-          if (!start.moved) e.currentTarget.setPointerCapture?.(e.pointerId);
+          if (
+            start?.pointerId !== e.pointerId ||
+            !e.buttons ||
+            (!start.moved && Math.abs(e.clientX - start.x) < 5)
+          )
+            return;
           start.moved = true;
           setPreview(
             Math.max(
@@ -213,14 +231,9 @@ export function Perspective({
             ),
           );
         }}
-        onPointerUp={() => {
-          if (drag.current?.moved) choose(selected);
-          setPreview(undefined);
-        }}
-        onPointerCancel={() => {
-          drag.current = null;
-          setPreview(undefined);
-        }}
+        onPointerUp={(e) => finish(e.pointerId, true)}
+        onPointerCancel={(e) => finish(e.pointerId, false)}
+        onLostPointerCapture={(e) => finish(e.pointerId, false)}
       >
         {list.map((actor, i) => {
           const label = actor
@@ -235,14 +248,23 @@ export function Perspective({
               tabIndex={i === active ? 0 : -1}
               aria-pressed={i === index}
               onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                const slot = bar.current
-                  ?.querySelector('button[aria-pressed="false"]')
-                  ?.getBoundingClientRect().width;
-                drag.current = slot ? { x: e.clientX, start: i, slot, moved: false } : null;
+                if (e.button !== 0 || drag.current || !bar.current) return;
+                suppressClick.current = false;
+                const slot = Number.parseFloat(
+                  getComputedStyle(bar.current).getPropertyValue("--perspective-slot"),
+                );
+                if (!(slot > 0)) return;
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                drag.current = {
+                  pointerId: e.pointerId,
+                  x: e.clientX,
+                  start: i,
+                  slot,
+                  moved: false,
+                };
               }}
               onClick={(e) => {
-                if (!e.detail || !drag.current?.moved) choose(actor);
+                if (!e.detail || (!drag.current && !suppressClick.current)) choose(actor);
               }}
             >
               {actor ? (

@@ -569,19 +569,42 @@ it("disambiguates identical session names while showing unread activity and devi
   expect(screen.getByRole("tab", { name: "Device files" })).toBeTruthy();
   expect(sessions().getByRole("button", { name: /Review\s*Windows/ })).toBeTruthy();
 });
-it.each([30, 34])("uses the measured %dpx perspective slot for drag selection", (width) => {
-  boot();
-  const bar = screen.getByRole("group", { name: "Perspective" });
-  const workspace = within(bar).getByRole("button", { name: "Workspace" });
-  const actor = within(bar).getByRole("button", { name: "Follow Architect · 实现会话" });
-  vi.spyOn(actor, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 32));
-  fireEvent.pointerDown(workspace, { pointerId: 6, button: 0, clientX: 100 });
-  fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 116 });
-  expect(actor.getAttribute("aria-pressed")).toBe(width === 30 ? "true" : "false");
-  fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 118 });
-  fireEvent.pointerUp(bar, { pointerId: 6 });
-  expect(screen.getByRole("button", { name: "Pause following" })).toBeTruthy();
-});
+it.each([30, 34])(
+  "keeps a stable %dpx slot and isolates perspective gestures while buttons animate",
+  (width) => {
+    boot();
+    const bar = screen.getByRole("group", { name: "Perspective" });
+    const workspace = within(bar).getByRole("button", { name: "Workspace" });
+    const actor = within(bar).getByRole("button", { name: "Follow Architect · 实现会话" });
+    bar.style.setProperty("--perspective-slot", `${width}px`);
+    vi.spyOn(actor, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 87, 32));
+    fireEvent.pointerDown(workspace, { pointerId: 6, button: 0, clientX: 100 });
+    fireEvent.pointerMove(bar, { pointerId: 7, buttons: 1, clientX: 140 });
+    expect(actor.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.pointerCancel(bar, { pointerId: 7 });
+    fireEvent.pointerUp(bar, { pointerId: 7 });
+    fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 116 });
+    expect(actor.getAttribute("aria-pressed")).toBe(width === 30 ? "true" : "false");
+    fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 118 });
+    fireEvent.pointerUp(bar, { pointerId: 6 });
+    fireEvent.click(workspace, { detail: 1 });
+    expect(screen.getByRole("button", { name: "Pause following" })).toBeTruthy();
+    fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 50 });
+    fireEvent.pointerUp(bar, { pointerId: 6 });
+    expect(actor.getAttribute("aria-pressed")).toBe("true");
+    vi.spyOn(workspace, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 97, 32));
+    fireEvent.pointerDown(actor, { pointerId: 8, button: 0, clientX: 100 });
+    fireEvent.pointerMove(bar, { pointerId: 8, buttons: 1, clientX: 82 });
+    expect(workspace.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.pointerCancel(bar, { pointerId: 8 });
+    fireEvent.pointerUp(bar, { pointerId: 8 });
+    expect(actor.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.pointerDown(workspace, { pointerId: 9, button: 0, clientX: 100 });
+    fireEvent.pointerUp(bar, { pointerId: 9 });
+    fireEvent.click(workspace, { detail: 1 });
+    expect(workspace.getAttribute("aria-pressed")).toBe("true");
+  },
+);
 
 it("follows a scoped controller ahead of a tool and never auto-watches on a perspective switch", async () => {
   const { socket, receive } = boot([
