@@ -40,7 +40,10 @@ type FrameHistory = {
 };
 type WatchEvents = {
   receive: ReceiveWatch;
-  snapshotState(): Pick<SurfaceInfo, "projection" | "stream"> & { revision: number };
+  snapshotState(): Pick<SurfaceInfo, "projection" | "stream"> & {
+    kind?: SurfaceInfo["kind"];
+    revision: number;
+  };
   acceptsState: (state: SurfaceState) => boolean;
   receiveFrame: (frame: Frame, history: FrameHistory, snapshotRevision?: number) => void;
 };
@@ -97,7 +100,7 @@ export type ConnectSurfacePeer = (
   receive: ReceivePacket,
   disconnected: () => void,
   signal: AbortSignal,
-  options?: { stream?: "av" | "video" },
+  options?: { stream?: "av" | "video"; kind?: SurfaceInfo["kind"] },
 ) => Promise<SurfacePeer>;
 
 export function connectPooledSurface<Path extends PooledPath>(
@@ -235,6 +238,8 @@ function mediaEvent(stream: MediaStream | null): Extract<SurfaceEvent, { type: "
   return { type: "media", stream: hasVideo || hasAudio ? stream : null, hasVideo, hasAudio };
 }
 
+const desktopRetryDelays = [1000, 3000, 9000];
+
 function watchRemote(
   { center, connectPeer, connection }: RouteOptions,
   target: SurfaceTarget,
@@ -246,7 +251,7 @@ function watchRemote(
     controller: AbortController;
     connection?: SurfacePeer;
     offMedia?: () => void;
-    lost(): void;
+    lost(denied?: boolean): void;
   };
   const { receive, acceptsState } = events;
   const { deduper: control } = connection.control(target);
@@ -259,8 +264,12 @@ function watchRemote(
   let replyEpoch = 0;
   let peer: Attempt | undefined;
   let decodeCenter: ReceivePacket | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  // A failed initial permission prompt must not turn into repeated desktop opens.
+  let retryCount: number | undefined;
 
   function stopPeer() {
+    clearTimeout(retryTimer);
     const attempt = peer;
     peer = undefined;
     attempt?.offMedia?.();
@@ -352,7 +361,7 @@ function watchRemote(
       !!online &&
       tier === "server" &&
       query({ type: "surface_snapshot", ...target }, (packet, msgId, seq, time) => {
-        if (packet.type === "frame" && packet.meta.tier === "server")
+        if (tier === "server" && packet.type === "frame" && packet.meta.tier === "server")
           deliverSnapshot(packet, msgId, seq, time);
       })
     );
@@ -413,13 +422,32 @@ function watchRemote(
     if (available && !wasAvailable && online && !closed) negotiate();
   }
 
+  function retryDesktop() {
+    const { kind, stream } = events.snapshotState();
+    if (
+      closed ||
+      !online ||
+      !available ||
+      tier !== "server" ||
+      kind !== "desktop" ||
+      stream !== "video" ||
+      retryCount === undefined ||
+      retryCount >= desktopRetryDelays.length
+    )
+      return;
+    retryTimer = setTimeout(negotiate, desktopRetryDelays[retryCount++]);
+  }
+
   function negotiate() {
     if (!connectPeer) {
       advertise("server");
       return;
     }
-    receive({ type: "connected" });
-    const attempt: Attempt = { controller: new AbortController(), lost: () => lost() };
+    if (!tier) {
+      retryCount = undefined;
+      receive({ type: "connected" });
+    }
+    const attempt: Attempt = { controller: new AbortController(), lost: (denied) => lost(denied) };
     peer = attempt;
     const decodePeer = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
       if (
@@ -432,9 +460,14 @@ function watchRemote(
       )
         deliverMedia(packet, msgId, seq, timestamp);
     });
-    const lost = () => {
+    const lost = (denied = false) => {
       if (peer !== attempt) return;
       stopPeer();
+      // A failed background dial must leave the snapshot watch and its lease intact.
+      if (tier === "server") {
+        if (!denied) retryDesktop();
+        return;
+      }
       invalidateReplies();
       media.switchMediaRoute();
       if (tier) {
@@ -446,13 +479,14 @@ function watchRemote(
         tier = undefined;
       }
       if (!closed && online) advertise("server");
+      if (!denied) retryDesktop();
     };
     const { signal } = attempt.controller;
     void Promise.resolve()
       .then(() => {
         signal.throwIfAborted();
-        const stream = events.snapshotState().stream ?? initialStream;
-        return connectPeer(target, decodePeer, lost, signal, stream ? { stream } : undefined);
+        const { kind, stream = initialStream } = events.snapshotState();
+        return connectPeer(target, decodePeer, lost, signal, { kind, stream });
       })
       .then((connection) => {
         if (peer !== attempt) {
@@ -460,18 +494,22 @@ function watchRemote(
           return;
         }
         attempt.connection = connection;
+        const forward = (stream: MediaStream | null) => {
+          if (peer !== attempt || closed) return;
+          const event = mediaEvent(stream);
+          if (event.hasVideo) retryCount = 0;
+          receive(event);
+        };
         if (connection.onMedia) {
-          const forward = (stream: MediaStream | null) => {
-            if (peer === attempt && !closed) receive(mediaEvent(stream));
-          };
           const cleanup = connection.onMedia(forward);
           if (typeof cleanup === "function") attempt.offMedia = cleanup;
         } else if (connection.media) {
-          receive(mediaEvent(connection.media));
+          forward(connection.media);
         }
+        if (tier === "server") media.switchMediaRoute();
         advertise(connection.route);
       })
-      .catch(lost);
+      .catch(() => lost());
   }
 
   const unsubscribe = connection.subscribe((packet) => {
@@ -487,9 +525,10 @@ function watchRemote(
       packet.hostId === target.hostId &&
       "surfaceId" in packet &&
       packet.surfaceId === target.surfaceId
-    )
-      peer?.lost();
-    else decodeCenter?.(packet);
+    ) {
+      clearTimeout(retryTimer);
+      peer?.lost(true);
+    } else decodeCenter?.(packet);
   }, connectionChanged);
   connectionChanged(center.connected());
   return {
@@ -910,6 +949,7 @@ function shareWatch(
         {
           receive: publish,
           snapshotState: () => ({
+            kind: geometry?.kind,
             projection: geometry?.projection,
             stream: geometry?.stream,
             revision,

@@ -5,6 +5,7 @@ import {
   connectPooledSurface,
   createSurfaceTransport,
   detectLocalNode,
+  type ConnectSurfacePeer,
   type LocalNodeBridge,
   type SurfaceCenter,
   type SurfaceWatch,
@@ -132,6 +133,7 @@ function humanState() {
 
 afterEach(() => {
   delete window.__ARTEAM_LOCAL_NODE__;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -502,6 +504,95 @@ it("uses a peer-pool TURN path on another host and downgrades to a snapshot if i
     pool.close();
   }
 });
+
+const desktop: SurfaceInfo = {
+  id: "shared-monitor",
+  hostId: "workstation",
+  title: "Desktop",
+  kind: "desktop",
+  stream: "video",
+  width: 1080,
+  height: 1920,
+  controlMode: "idle",
+  available: true,
+};
+const monitor = { hostId: desktop.hostId, surfaceId: desktop.id };
+const desktopMedia = {
+  getTracks: () => [{ kind: "video", readyState: "live", muted: false }],
+} as unknown as MediaStream;
+
+it("redials a lost desktop without replacing its snapshot watch on failed attempts", async () => {
+  vi.useFakeTimers();
+  const central = center();
+  const seen = vi.fn<(event: SurfaceEvent) => void>();
+  const first = { route: "direct" as const, close: vi.fn(), media: desktopMedia };
+  const second = { route: "relay" as const, close: vi.fn() };
+  const connectPeer = vi
+    .fn<ConnectSurfacePeer>()
+    .mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(new LinkLost())
+    .mockResolvedValueOnce(second);
+  const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(monitor, seen, {
+    surface: desktop,
+    onControl: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const [, , lost, signal, options] = connectPeer.mock.calls[0];
+  expect(options).toEqual({ kind: "desktop", stream: "video" });
+  lost();
+  expect(signal.aborted).toBe(true);
+  expect(first.close).toHaveBeenCalledOnce();
+  expect(central.packets()).toEqual([
+    { type: "surface_watch", ...monitor, tier: "direct" },
+    { type: "surface_unwatch", ...monitor },
+    { type: "surface_watch", ...monitor, tier: "server" },
+    { type: "surface_snapshot", ...monitor },
+  ]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(connectPeer).toHaveBeenCalledTimes(2);
+  expect(central.packets()).toHaveLength(4);
+  expect(watch.snapshot()).toBe(true);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(central.packets().at(-1)).toEqual({ type: "surface_watch", ...monitor, tier: "relay" });
+  central.reply("surface_snapshot", { ...frame(monitor, "server", 1), data: "KBUK" });
+  lost();
+  expect(seen).toHaveBeenLastCalledWith({ type: "route", tier: "relay" });
+  expect(watch.snapshot()).toBe(false);
+  connectPeer.mock.calls[2][2]();
+  watch.close();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(connectPeer).toHaveBeenCalledTimes(3);
+  expect(second.close).toHaveBeenCalledOnce();
+});
+
+it.each(["offline", "unavailable", "denied", "never started", "exhausted"])(
+  "stops desktop retries when %s",
+  async (reason) => {
+    vi.useFakeTimers();
+    const central = center();
+    const connectPeer = vi
+      .fn<ConnectSurfacePeer>()
+      .mockResolvedValueOnce({
+        route: "direct",
+        close: vi.fn(),
+        media: reason === "never started" ? undefined : desktopMedia,
+      })
+      .mockRejectedValue(new LinkLost());
+    const transport = createSurfaceTransport({ center: central.link, connectPeer });
+    const watch = transport.watch(monitor, vi.fn(), { surface: desktop, onControl: vi.fn() });
+    await vi.advanceTimersByTimeAsync(0);
+    if (reason === "denied")
+      central.receive({ type: "surface_error", operation: "surface_watch", ...monitor });
+    else connectPeer.mock.calls[0][2]();
+    if (reason === "offline") central.connect(false);
+    if (reason === "unavailable")
+      central.receive({ type: "surface_state", surface: { ...desktop, available: false } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connectPeer).toHaveBeenCalledTimes(reason === "exhausted" ? 4 : 1);
+    expect(central.packets().filter(({ type }) => type === "surface_snapshot")).toHaveLength(1);
+    watch.close();
+  },
+);
 
 it("cancels peer negotiation when folded and ignores a late peer connection", async () => {
   const central = center();

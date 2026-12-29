@@ -1,3 +1,4 @@
+import { desktopReceiver, monitorVideo } from "./desktop-video";
 import type { FileTarget } from "agent-team-wire/protocol/shares";
 import { fileQuery } from "../core/file-target";
 import { validAck, windowEnd } from "agent-team-wire/transfer/core";
@@ -19,12 +20,13 @@ import { connectPooledSurface, type ConnectSurfacePeer } from "../surface/transp
 type BrowserPath = Pick<MultiplexPeer, "route" | "available" | "open" | "close"> & {
   id: string;
   connection: RTCPeerConnection;
+  video?: RTCPeerConnection;
   media?: MediaStream;
   onMedia?: (listener: (stream: MediaStream | null) => void) => () => void;
 };
 type KnownWorkspace = { id: string; hostId: string; archivedAt?: number | null };
 type PeerTarget = FileTarget | { surfaceHost: string };
-type MediaOffer = { media: "av" | "video"; surfaceId: string };
+type MediaOffer = { media: "av" | "video"; surfaceId: string; desktop: boolean };
 let workspaces = new Map<string, string>();
 let devices = new Set<string>();
 let mediaDevices = new Set<string>();
@@ -233,6 +235,8 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
     const id = peerId();
     let peer: MultiplexPeer | undefined;
     let mediaTracker: ReturnType<typeof attachMediaTracker>;
+    let video: RTCPeerConnection | undefined;
+    let stopMonitor: (() => void) | undefined;
     let connected = false;
     let closing = false;
     const stop = () => {
@@ -254,10 +258,16 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
       let connection!: RTCPeerConnection;
       const browser: RtcFactory = (config) => {
         connection = new RTCPeerConnection(config);
-        if (mediaOffer) mediaTracker = attachMediaTracker(connection);
+        if (mediaOffer?.media === "video" && mediaOffer.desktop) {
+          video = new RTCPeerConnection(config);
+          stopMonitor = monitorVideo(video, () => peer?.close());
+        }
+        if (mediaOffer) mediaTracker = attachMediaTracker(video ?? connection);
         return connection as unknown as ReturnType<RtcFactory>;
       };
       peer = new MultiplexPeer(browser, route, reply.servers, () => {
+        stopMonitor?.();
+        video?.close();
         mediaTracker?.close();
         stop();
         if (!mediaOffer && connected && !closing && route === "direct") {
@@ -282,6 +292,7 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
       return {
         id,
         connection,
+        video,
         route,
         get media() {
           return tracker?.media;
@@ -293,11 +304,15 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
         open: (...args) => link.open(...args),
         close() {
           closing = true;
+          stopMonitor?.();
+          video?.close();
           tracker?.close();
           link.close();
         },
       };
     } catch (error) {
+      stopMonitor?.();
+      video?.close();
       mediaTracker?.close();
       if (peer) peer.close();
       else if (!(error instanceof PeerUnsupported)) stop();
@@ -336,7 +351,9 @@ const pooledSurface = connectPooledSurface<BrowserPath>(
       () => {
         if (!closed) disconnected();
       },
-      receivePeerPacket(receive),
+      path.video
+        ? desktopReceiver(path.video, receivePeerPacket(receive))
+        : receivePeerPacket(receive),
       undefined,
       "high",
     );
@@ -392,7 +409,9 @@ async function connectSurfaceMedia(
       () => {
         if (!closed) disconnected();
       },
-      receivePeerPacket(receive),
+      path.video
+        ? desktopReceiver(path.video, receivePeerPacket(receive))
+        : receivePeerPacket(receive),
       undefined,
       "high",
     );
@@ -425,15 +444,16 @@ async function connectSurfaceMedia(
 export const connectSurfacePeer: ConnectSurfacePeer = (target, receive, lost, signal, options) => {
   if (typeof RTCPeerConnection === "undefined") return Promise.reject(new PeerUnsupported());
   const wantsMedia =
-    Boolean(options?.stream) ||
-    (target.surfaceId === "android:screen" && mediaDevices.has(target.hostId));
+    Boolean(options?.stream) || (options?.kind === "android" && mediaDevices.has(target.hostId));
   if (wantsMedia)
     return connectSurfaceMedia(target, receive, lost, signal, {
       media: options?.stream ?? "av",
       surfaceId: target.surfaceId,
+      desktop: options?.kind === "desktop",
     }).catch((error: unknown) => {
       signal.throwIfAborted();
       if (!(error instanceof LinkLost || error instanceof PeerUnsupported)) throw error;
+      if (options?.kind === "desktop") throw error;
       return pooledSurface(target, receive, lost, signal);
     });
   return pooledSurface(target, receive, lost, signal);

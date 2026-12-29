@@ -96,6 +96,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
       !stopped &&
       view.tier === "server" &&
       !view.offline &&
+      info.kind !== "desktop" &&
       info.available &&
       (!info.projection || info.projection === "active") &&
       document.visibilityState === "visible"

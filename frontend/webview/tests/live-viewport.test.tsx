@@ -117,23 +117,25 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
         timestamp = Date.now(),
         geometryEpoch,
         snapshot = false,
+        surface = phone,
       }: {
         mime?: string;
         msgId?: string;
         timestamp?: number;
         geometryEpoch?: number;
         snapshot?: boolean | ((packet: unknown) => void);
+        surface?: SurfaceInfo;
       } = {},
     ) => {
       const previous = new Set(screen.queryAllByRole("img"));
       void act(() => {
         const packet = {
           type: "surface_frame",
-          hostId: phone.hostId,
+          hostId: surface.hostId,
           msgId,
           geometryEpoch,
           meta: {
-            surfaceId: phone.id,
+            surfaceId: surface.id,
             seq,
             timestamp,
             mime,
@@ -817,6 +819,33 @@ it("announces TURN and Snapshot, discards the old frame and supports on-demand s
   ]);
   ui.unmount();
   expect(revoke.mock.calls.flat()).toEqual(["blob:frame-1", "blob:frame-2", "blob:frame-3"]);
+});
+
+it("keeps desktop fallback snapshots on demand after the first frame", () => {
+  vi.useFakeTimers();
+  const live = setup();
+  const desktop: SurfaceInfo = {
+    ...phone,
+    id: "shared-monitor",
+    kind: "desktop",
+    stream: "video",
+    title: "Desktop",
+  };
+  const ui = render(<LiveViewport surface={desktop} transport={live.transport} defaultOpen />);
+  const snapshots = () => live.packets().filter(({ type }) => type === "surface_snapshot");
+  expect(snapshots()).toHaveLength(1);
+  live.state(undefined, desktop);
+  live.frame(1, "server", undefined, { surface: desktop });
+  expect(screen.getByRole("img").getAttribute("src")).toBe("blob:frame-1");
+  void act(() => vi.advanceTimersByTime(30_000));
+  expect(snapshots()).toHaveLength(1);
+  fireEvent.click(button("Get snapshot"));
+  expect(snapshots()).toHaveLength(2);
+  void act(() => vi.advanceTimersByTime(30_000));
+  expect(snapshots()).toHaveLength(2);
+  fireEvent.click(button("Get snapshot"));
+  expect(snapshots()).toHaveLength(3);
+  ui.unmount();
 });
 
 it("releases the frame and viewing subscription when the page is hidden, then resumes viewing only", () => {

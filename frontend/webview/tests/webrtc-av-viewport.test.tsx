@@ -188,7 +188,7 @@ it("creates an isolated RTCPeerConnection for media surfaces with ontrack aggreg
     () => {},
     () => {},
     new AbortController().signal,
-    { stream: "av" },
+    { kind: "android" },
   );
 
   expect(offers).toHaveLength(1);
@@ -274,7 +274,7 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   };
 
   const connectPeer: ConnectSurfacePeer = (_target, _receive, _lost, _signal, options) => {
-    expect(options).toEqual({ stream: "av" });
+    expect(options).toEqual({ kind: "android", stream: "av" });
     return Promise.resolve({
       route: "direct",
       onMedia(listener) {
