@@ -608,6 +608,10 @@ it("bundles the center Surface router for a Worker with no Node or native import
     Object.keys(metafile.inputs)
       .filter((file) => file.startsWith("server/") || file.startsWith("wire/"))
       .sort(),
-  ).toEqual(["server/core/surface/router.ts", "wire/src/protocol/surface.ts"]);
+  ).toEqual([
+    "server/core/surface/router.ts",
+    "wire/src/protocol/surface.ts",
+    "wire/src/transport/peer-owner.ts",
+  ]);
   expect(Object.values(metafile.outputs).flatMap((output) => output.imports)).toEqual([]);
 });
