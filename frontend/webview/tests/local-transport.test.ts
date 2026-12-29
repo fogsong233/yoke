@@ -541,8 +541,7 @@ it("redials a lost desktop without replacing its snapshot watch on failed attemp
   });
   await vi.advanceTimersByTimeAsync(0);
   const [, , lost, signal, options] = connectPeer.mock.calls[0];
-  expect(options?.selected).toBeTypeOf("function");
-  expect(options).toEqual({ kind: "desktop", stream: "video", selected: options?.selected });
+  expect(options).toEqual({ kind: "desktop", stream: "video", selected: expect.any(Function) });
   watch.videoDecoded!(desktopMedia);
   lost();
   expect(signal.aborted).toBe(true);

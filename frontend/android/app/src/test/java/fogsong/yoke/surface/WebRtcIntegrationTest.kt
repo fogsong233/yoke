@@ -13,6 +13,7 @@ import fogsong.yoke.core.CenterCall
 import fogsong.yoke.core.CenterConfig
 import fogsong.yoke.core.CenterConnection
 import fogsong.yoke.core.CenterPhase
+import fogsong.yoke.core.CenterResponder
 import fogsong.yoke.core.CenterStatus
 import fogsong.yoke.core.DevicePermissions
 import fogsong.yoke.core.KeepAliveController
@@ -513,14 +514,16 @@ class WebRtcIntegrationTest {
                 ),
             )
             var offerReply: JSONObject? = null
-            val replyFn: (Any?, String?) -> Unit = { value, _ ->
+            val replyFn = CenterResponder { value, error, code ->
+                assertNull(error)
+                assertNull(code)
                 offerReply = value as? JSONObject
             }
             ReflectionHelpers.callInstanceMethod<Unit>(
                 node,
                 "centerCall",
                 ReflectionHelpers.ClassParameter.from(CenterCall::class.java, CenterCall("surface_peer_pool", offerReq, "rpc-1")),
-                ReflectionHelpers.ClassParameter.from(Function2::class.java, replyFn),
+                ReflectionHelpers.ClassParameter.from(CenterResponder::class.java, replyFn),
             )
             looper.idle()
             assertEquals("description", offerReply?.getString("op"))
@@ -601,7 +604,7 @@ class WebRtcIntegrationTest {
             var done = false
             var value: Any? = null
             var err: String? = null
-            val replyFn: (Any?, String?) -> Unit = { v, e ->
+            val replyFn = CenterResponder { v, e, _ ->
                 value = v
                 err = e
                 done = true
@@ -610,7 +613,7 @@ class WebRtcIntegrationTest {
                 node,
                 "centerCall",
                 ReflectionHelpers.ClassParameter.from(CenterCall::class.java, CenterCall(method, payload, UUID.randomUUID().toString())),
-                ReflectionHelpers.ClassParameter.from(Function2::class.java, replyFn),
+                ReflectionHelpers.ClassParameter.from(CenterResponder::class.java, replyFn),
             )
             val deadline = System.nanoTime() + 5_000_000_000L
             while (!done && System.nanoTime() < deadline) {
