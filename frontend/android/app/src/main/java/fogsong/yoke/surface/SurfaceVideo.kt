@@ -22,6 +22,15 @@ internal class SurfaceVideo(private val epoch: () -> Long) : VideoSink, AutoClos
     private var lastFrameNanos = 0L
 
     @Synchronized
+    fun receivedFrame() = lastFrameNanos != 0L
+
+    @Synchronized
+    fun stalled(started: Long, now: Long = System.nanoTime()): Boolean {
+        return if (lastFrameNanos == 0L) now - started >= 18_000_000_000L
+        else now - lastFrameNanos >= 6_500_000_000L
+    }
+
+    @Synchronized
     override fun onFrame(frame: VideoFrame) {
         if (closed) return
         lastFrameNanos = System.nanoTime()
@@ -55,8 +64,7 @@ internal class SurfaceVideo(private val epoch: () -> Long) : VideoSink, AutoClos
 
     @Synchronized
     fun imageReceived() {
-        // A desktop encoder can stop without closing the data channel. Ignore
-        // delayed startup JPEGs while decoded video is still arriving.
+        // Ignore delayed startup JPEGs while decoded video is still arriving.
         if (current.value == null || System.nanoTime() - lastFrameNanos < 500_000_000L) return
         waiting?.release()
         waiting = null

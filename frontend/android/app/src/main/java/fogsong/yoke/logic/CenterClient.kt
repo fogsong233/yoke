@@ -1532,10 +1532,26 @@ internal class CenterClient(
         activePeer.value = null
         peerBound = false
         old?.stop()
+        if (old?.desktop == true && old.video.receivedFrame()) {
+            pendingSnapshot = null
+            mutableState.update { cur ->
+                if (cur.activeSurfaceHostId != old.host || cur.activeSurfaceId != old.surface) cur
+                else cur.copy(
+                    surfaceFrameBytes = null, surfaceFrameWidth = 0, surfaceFrameHeight = 0,
+                    surfaceFrameTier = "server", surfaceOverlays = emptyList(),
+                )
+            }
+        }
     }
 
     fun releaseSurfacePeer(viewer: SurfacePeerViewer) {
-        if (activePeer.value === viewer) resetSurfacePeer()
+        if (activePeer.value !== viewer) return
+        resetSurfacePeer()
+        // End the old viewer's manual lease before any desktop redial.
+        if (viewer.desktop) {
+            sendJson(JSONObject().put("type", "surface_unwatch")
+                .put("hostId", viewer.host).put("surfaceId", viewer.surface))
+        }
     }
 
     fun watchSurface(hostId: String, surfaceId: String, tier: String = "server") {

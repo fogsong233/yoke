@@ -33,7 +33,7 @@ internal class PeerAnswer(private val disconnected: () -> Unit) {
         override fun onCreateFailure(error: String?) = onSetFailure(error)
     }
 
-    fun create(context: Context, offer: JSONObject, route: PeerRoute): PeerConnection {
+    fun create(context: Context, offer: JSONObject, route: PeerRoute, receiveVideo: Boolean = false): PeerConnection {
         val servers = PeerIceServer.parseList(offer.optJSONArray("servers")).map { server ->
             PeerConnection.IceServer.builder(server.urls).apply {
                 server.username?.let(::setUsername)
@@ -44,8 +44,31 @@ internal class PeerAnswer(private val disconnected: () -> Unit) {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             if (route == PeerRoute.RELAY) iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
-        val video = offer.optString("sdp").lineSequence().any { it.startsWith("m=video ") }
+        val video = receiveVideo || offer.optString("sdp").lineSequence().any { it.startsWith("m=video ") }
         return requireNotNull(factory(context, video).createPeerConnection(config, observer))
+    }
+
+    suspend fun offerVideo(connection: PeerConnection): String {
+        requireNotNull(connection.addTransceiver(
+            MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
+        ))
+        val offer = Description()
+        connection.createOffer(offer, MediaConstraints())
+        val local = Description()
+        connection.setLocalDescription(local, requireNotNull(offer.result.await()))
+        local.result.await()
+        withTimeoutOrNull(4500) { gathering.await() }
+        return connection.localDescription.description.also { sdp ->
+            require(sdp.lineSequence().any { it.startsWith("a=candidate:") })
+        }
+    }
+
+    suspend fun acceptVideo(connection: PeerConnection, sdp: String): VideoTrack {
+        val remote = Description()
+        connection.setRemoteDescription(remote, SessionDescription(SessionDescription.Type.ANSWER, sdp))
+        remote.result.await()
+        return connection.receivers.mapNotNull { it.track() as? VideoTrack }.single()
     }
 
     suspend fun answer(connection: PeerConnection, offer: JSONObject): String {
