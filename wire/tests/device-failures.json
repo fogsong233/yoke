@@ -1,5 +1,8 @@
 {
   "denied": 403,
+  "link_lost": 502,
+  "channel_lost": 502,
+  "offline": 503,
   "channel_used": 409,
   "link_exists": 409,
   "relay_unavailable": 503,

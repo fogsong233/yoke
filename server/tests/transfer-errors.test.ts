@@ -23,9 +23,8 @@ it.each(Object.entries(cases))(
       );
       expect(result).toEqual({ status, body: { code, error } });
       const received = readPeerFailure(result.status, result.body);
-      expect(recoverRoute(received, true)).toBe(
-        code === "relay_unavailable" || code === "capacity" ? CENTER : STOP,
-      );
+      const retry = ["link_lost", "channel_lost", "relay_unavailable", "capacity"].includes(code);
+      expect(recoverRoute(received, true)).toBe(retry ? CENTER : STOP);
     }
   },
 );

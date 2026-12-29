@@ -2,6 +2,7 @@ package fogsong.yoke.data.download
 
 import fogsong.yoke.kernel.DeviceKernel
 import fogsong.yoke.transfer.TransferRules
+import fogsong.yoke.core.FailureCode
 import fogsong.yoke.core.UiText
 import fogsong.yoke.core.integer
 import fogsong.yoke.core.json
@@ -104,7 +105,26 @@ internal fun dialDownload(context: Context, route: PeerRoute, offer: JSONObject,
     }
 }
 
-internal class TransferFailure(message: String, val retryRoute: Boolean = false) : IOException(message)
+internal class TransferFailure(
+    message: String, val retryRoute: Boolean = false, val code: FailureCode? = null,
+) : IOException(message) {
+    companion object {
+        fun http(status: Int, data: JSONObject?): TransferFailure {
+            val raw = data?.opt("code")
+            val code = if (status == 401 || status == 403) FailureCode.DENIED
+                else FailureCode.entries.firstOrNull { it.wire == raw }
+            val retry = when (code) {
+                FailureCode.LINK_LOST, FailureCode.CHANNEL_LOST,
+                FailureCode.CAPACITY, FailureCode.RELAY_UNAVAILABLE -> true
+                null -> data == null && status in listOf(502, 503, 504)
+                else -> false
+            }
+            val message = (data?.opt("error") as? String)?.takeIf(String::isNotBlank)
+                ?: code?.text ?: "P2P HTTP $status"
+            return TransferFailure(message, retry, code)
+        }
+    }
+}
 
 // Capable nodes can continue an interrupted peer transfer on the authorized center handle.
 internal class PeerDownload(
@@ -129,8 +149,7 @@ internal class PeerDownload(
         return call.execute().use {
             val data = runCatching { JSONObject(it.body!!.string()) }.getOrNull()
             if (!it.isSuccessful || data == null || data.optString("op") != op)
-                throw TransferFailure(data?.optString("error")?.takeIf(String::isNotBlank) ?: "P2P HTTP " + it.code,
-                    it.code in listOf(502, 503, 504))
+                throw TransferFailure.http(it.code, data)
             data
         }
     }

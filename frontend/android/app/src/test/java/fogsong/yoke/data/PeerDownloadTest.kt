@@ -1,6 +1,7 @@
 package fogsong.yoke.data
 
 import fogsong.yoke.core.UiText
+import fogsong.yoke.core.FailureCode
 import fogsong.yoke.core.json
 import fogsong.yoke.surface.ExecutorPeerScheduler
 import fogsong.yoke.surface.PeerBlock
@@ -32,6 +33,22 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class PeerDownloadTest {
+    @Test fun HTTPRouteRecoveryUsesTheDeviceCodeEvenWhenTheMessageConflicts() {
+        val cases = JSONObject(File(requireNotNull(System.getProperty("yoke.device.failures"))).readText())
+        for (code in FailureCode.entries) {
+            val data = json("code" to code.wire, "error" to "Transfer access revoked.")
+            val failure = TransferFailure.http(cases.getInt(code.wire), data)
+            val retry = code in setOf(FailureCode.LINK_LOST, FailureCode.CHANNEL_LOST,
+                FailureCode.RELAY_UNAVAILABLE, FailureCode.CAPACITY)
+            assertEquals(code.wire, retry, failure.retryRoute)
+            assertFalse(TransferFailure.http(403, data).retryRoute)
+        }
+        assertTrue(TransferFailure.http(502, null).retryRoute)
+        for (code in listOf("denied", "unknown", "offline", "checksum", null)) {
+            assertFalse(TransferFailure.http(502, json("code" to code, "error" to "WebRTC connection lost")).retryRoute)
+        }
+    }
+
     @Test fun windowsLinkAndSharedTargetKeepTheirScope() {
         val state = CenterUiState(
             workspaces = listOf(WorkspaceInfo("ws", "test", "", "host", cwd = "D:\\repo")),

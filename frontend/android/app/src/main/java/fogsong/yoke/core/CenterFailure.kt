@@ -4,6 +4,9 @@ import java.util.concurrent.CompletionException
 
 internal enum class FailureCode(val wire: String, val text: String) {
     DENIED("denied", "Transfer access revoked"),
+    LINK_LOST("link_lost", "WebRTC connection lost"),
+    CHANNEL_LOST("channel_lost", "WebRTC channel lost"),
+    OFFLINE("offline", "Device offline"),
     CHANNEL_USED("channel_used", "Channel already used"),
     LINK_EXISTS("link_exists", "Peer connection already exists"),
     RELAY_UNAVAILABLE("relay_unavailable", "Direct connection failed. TURN is not configured."),
