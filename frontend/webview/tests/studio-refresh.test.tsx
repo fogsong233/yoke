@@ -656,6 +656,31 @@ it("restores a hidden Markdown reader but drops its cached body on denial or wor
   expect(requests).toHaveLength(4);
 });
 
+it("does not restart an in-flight preview for every session receiving the same folder scan", () => {
+  const requests = serve();
+  const group = Array.from({ length: 24 }, (_, i) => ({ ...session, id: String(i), git: null }));
+  function Reader({ scanned }: { scanned: number }) {
+    const siblings = group.map((w, index) => (index < scanned ? { ...w, git: session.git } : w));
+    const revision = useTreeRevision(siblings[0], 1, 0, siblings);
+    return (
+      <FileExplorer
+        owner="0"
+        hostId={session.hostId}
+        previewOnly
+        target={{ path: "file.ts" }}
+        revision={revision}
+        onNotify={vi.fn()}
+        onOpen={vi.fn()}
+      />
+    );
+  }
+  const ui = render(<Reader scanned={1} />);
+  for (let n = 2; n <= group.length; n++) ui.rerender(<Reader scanned={n} />);
+  expect(requests).toHaveLength(1);
+  ui.rerender(<Reader scanned={0} />);
+  expect(requests).toHaveLength(2);
+});
+
 it("revalidates only on same-device, same-folder activity or an explicit refresh", () => {
   const sibling: Workspace = { ...session, id: "b" };
   const remote: Workspace = { ...session, id: "c", hostId: "remote" };

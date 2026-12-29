@@ -32,7 +32,8 @@ export function useTreeRevision(
     members.map(({ id, cwd, git, lastMessageAt, agents, messages }) => ({
       id,
       cwd,
-      git,
+      // FolderScanner broadcasts the same Git result once per workspace.
+      git: id === workspace?.id ? git : undefined,
       lastMessageAt,
       running: agents
         .filter((agent) => agent.busy || agent.state === "working")
