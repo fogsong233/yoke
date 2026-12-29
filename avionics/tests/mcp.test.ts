@@ -221,16 +221,12 @@ it("authenticates the local stdio socket before reading JSON-RPC on Windows and 
 });
 
 it("propagates downstream disconnects and call deadlines to in-process tools", async () => {
-  let started!: () => void;
-  const running = new Promise<void>((resolve) => {
-    started = resolve;
-  });
+  const controller = new AbortController();
   const cancelled: unknown[] = [];
   const bridge = await bridgeMcpServers(
     {
       panel: tool((_, signal) => {
-        started();
-        return new Promise((_, reject) =>
+        return new Promise((_, reject) => {
           signal.addEventListener(
             "abort",
             () => {
@@ -238,25 +234,25 @@ it("propagates downstream disconnects and call deadlines to in-process tools", a
               reject(new Error("aborted"));
             },
             { once: true },
-          ),
-        );
+          );
+          // Disconnect the first client only after the tool can observe cancellation.
+          if (!controller.signal.aborted) controller.abort();
+        });
       }),
     },
     ["http"],
     { timeoutMs: 100 },
   );
   cleanup.push(() => bridge.close());
-  const controller = new AbortController();
   const server = bridge.servers.panel;
   const response = http(server, "tools/call", { name: "echo" }, { signal: controller.signal });
-  const rejection = expect(response).rejects.toThrow();
-  await running;
-  controller.abort();
-  await rejection;
+  await expect(response).rejects.toThrow();
   await vi.waitFor(() => expect(cancelled).toHaveLength(1));
+  expect(cancelled[0]).toMatchObject({ name: "Error" });
   const timedOut = await http(server, "tools/call", { name: "echo" });
   expect(await timedOut.json()).toMatchObject({ error: { code: -32603 } });
   expect(cancelled).toHaveLength(2);
+  expect(cancelled[1]).toMatchObject({ name: "TimeoutError" });
 });
 
 it("bridges stdio to HTTP and sends cancellation to the owned MCP subprocess", async () => {
