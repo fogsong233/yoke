@@ -38,6 +38,20 @@ it("rejects text-only and unknown error codes without granting a new route or le
   }
 });
 
+it("requires a matching HTTP status before a device failure can change routes", () => {
+  const retryable = ["link_lost", "channel_lost", "relay_unavailable", "capacity"];
+  const statuses = new Set([401, 504, ...Object.values(cases)]);
+  for (const status of statuses) {
+    for (const code of retryable) {
+      const failure = readPeerFailure(status, { code, error: "Translated" });
+      if (status === 410) expect(failure).toMatchObject({ code: "expired" });
+      if (status === 401 || status === 403) expect(failure).toMatchObject({ code: "denied" });
+      expect(recoverRoute(failure, true)).toBe(cases[code] === status ? CENTER : STOP);
+    }
+  }
+  expect(readPeerFailure(410, null)).toMatchObject({ code: "expired" });
+});
+
 it("uses the shared raw size code and ignores the same words from untyped failures", async () => {
   const read = vi
     .fn()

@@ -1,6 +1,12 @@
 import { DIRECT, RELAY } from "../kernel/bindings";
 import { kernel } from "../kernel/runtime";
-import { LinkLost, PeerFailure, readFailure } from "../protocol/failure";
+import {
+  failureStatus,
+  LinkLost,
+  PeerFailure,
+  readFailure,
+  TransferFailure,
+} from "../protocol/failure";
 export { LinkLost, PeerFailure, type PeerFailureCode } from "../protocol/failure";
 
 export type Route = "direct" | "relay";
@@ -15,7 +21,7 @@ export interface Path {
 }
 
 // HTTP is an adapter boundary. Display text may be localized or untrusted.
-// Authorization status always wins over a conflicting, retryable payload.
+// A retryable body must agree with the status issued by the center.
 export function readPeerFailure(
   status: number,
   body: unknown,
@@ -23,10 +29,16 @@ export function readPeerFailure(
 ): Error {
   const data = body && typeof body === "object" ? body : {};
   const message = "error" in data && typeof data.error === "string" ? data.error : fallback;
-  const code = "code" in data ? data.code : undefined;
-  return status === 401 || status === 403
-    ? new PeerFailure("denied", message)
-    : readFailure(code, message);
+  if (status === 401 || status === 403) return new PeerFailure("denied", message);
+  const failure = readFailure("code" in data ? data.code : undefined, message);
+  if (failure instanceof TransferFailure) return failure;
+  if (failure instanceof PeerFailure && failure.code === "denied") return failure;
+  if (status === 410) return new TransferFailure("expired", message);
+  if (failure instanceof PeerFailure) {
+    if (failure.code === "offline" && status === 504) return failure;
+    if (failureStatus[failure.code] !== status) return new TransferFailure("failed", message);
+  }
+  return failure;
 }
 
 function retryDirect(error: unknown) {

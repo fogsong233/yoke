@@ -6,12 +6,7 @@ import {
 } from "agent-team-wire/protocol/shares";
 import { negotiation } from "agent-team-wire/transport/signal";
 import { negotiate, RelayDenied } from "agent-team-wire/transport/center";
-import {
-  PeerFailure,
-  TransferFailure,
-  type PeerFailureCode,
-  type TransferFailureCode,
-} from "agent-team-wire/protocol/failure";
+import { PeerFailure, TransferFailure, failureStatus } from "agent-team-wire/protocol/failure";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import {
   TRANSFER_CHUNK,
@@ -20,37 +15,6 @@ import {
 } from "agent-team-wire/protocol/transfer";
 
 export const transferBodyLimit = 4 * Math.ceil(TRANSFER_CHUNK / 3) + 8192;
-
-const failureStatus: Record<TransferFailureCode | PeerFailureCode, number> = {
-  denied: 403,
-  offline: 503,
-  capacity: 429,
-  relay_unavailable: 503,
-  link_lost: 502,
-  channel_lost: 502,
-  channel_used: 409,
-  link_exists: 409,
-  file_exists: 409,
-  busy: 409,
-  invalid_offset: 409,
-  expired: 410,
-  invalid_chunk: 400,
-  incomplete: 409,
-  source_changed: 409,
-  checksum: 422,
-  too_large: 413,
-  too_many: 429,
-  workspace_missing: 404,
-  not_regular: 400,
-  invalid_name: 400,
-  private_configuration: 403,
-  stale_search: 409,
-  invalid_directory: 403,
-  private_workspace: 403,
-  raw_too_large: 413,
-  invalid_request: 400,
-  failed: 502,
-};
 
 export function shareRequest(url: URL) {
   return ["device", "share", "version"].some((key) => url.searchParams.has(key));

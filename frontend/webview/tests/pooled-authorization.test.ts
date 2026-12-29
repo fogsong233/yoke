@@ -14,6 +14,14 @@ it.each([
   [403, "link_lost", "denied"],
   [401, "capacity", "denied"],
   [410, "expired", "expired"],
+  [410, "link_lost", "expired"],
+  [410, "channel_lost", "expired"],
+  [410, "capacity", "expired"],
+  [410, "relay_unavailable", "expired"],
+  [409, "link_lost", "failed"],
+  [409, "channel_lost", "failed"],
+  [409, "offline", "failed"],
+  [409, "file_exists", "file_exists"],
 ] as const)(
   "stops an active transfer when renewal returns %i, without rebinding",
   async (status, code, expected) => {
