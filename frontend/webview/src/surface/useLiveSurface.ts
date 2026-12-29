@@ -84,6 +84,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
   function invalidateFrame() {
     generation++;
     releaseFrame();
+    if (view.media?.ready) watch.videoFrame?.(view.media.stream, "mismatch");
     const media = view.media
       ? { ...view.media, generation, ready: false, width: undefined, height: undefined }
       : undefined;
@@ -310,10 +311,11 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         source.available &&
         surfaceFrameFits({ width, height }, source, source.kind !== "desktop")
       ) {
-        if (!media.ready) watch.videoDecoded?.(stream);
+        if (!media.ready) watch.videoFrame?.(stream, "compatible");
         if (!media.ready || media.width !== width || media.height !== height)
           update({ snapshotError: undefined, media: { ...media, ready: true, width, height } });
       } else if (media.ready || media.width !== undefined || media.height !== undefined) {
+        watch.videoFrame?.(stream, "mismatch");
         update({ media: { ...media, ready: false, width: undefined, height: undefined } });
       }
     },

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { VIDEO_STALL_MS } from "agent-team-wire/kernel/bindings";
 import {
   closePeerConnections,
   connectSurfacePeer,
@@ -686,42 +687,105 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
   expect(snapshots).toBe(3);
 });
 
-it.each(["metadata", "mismatch", "decoded"])(
+async function desktopViewport(state: "metadata" | "mismatch" | "decoded") {
+  vi.useFakeTimers();
+  const surface: SurfaceInfo = { ...phone, kind: "desktop", title: "Screen", stream: "video" };
+  const send = vi.fn<SurfaceCenter["send"]>(() => true);
+  let notify!: Parameters<SurfaceCenter["subscribe"]>[0];
+  const center: SurfaceCenter = {
+    connected: () => true,
+    disconnect: vi.fn(),
+    send,
+    subscribe(listener) {
+      notify = listener;
+      return () => {};
+    },
+    request: () => false,
+  };
+  const close = vi.fn();
+  const connectPeer = vi.fn<ConnectSurfacePeer>((_target, _receive, _lost, _signal, options) => {
+    const stream = new FakeMediaStream();
+    stream.addTrack(new FakeTrack("v1", "video"));
+    return Promise.resolve({
+      route: options?.route ?? "direct",
+      media: stream as unknown as MediaStream,
+      close,
+    });
+  });
+  const transport = createSurfaceTransport({ center, connectPeer, localNode: null });
+  const view = render(
+    <LiveViewport surface={surface} transport={transport} defaultOpen canControl />,
+  );
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  const video = view.container.querySelector("video")!;
+  Object.defineProperties(video, {
+    readyState: { value: state === "metadata" ? 1 : 2 },
+    videoWidth: { configurable: true, value: state === "mismatch" ? 960 : 540 },
+    videoHeight: { value: 960 },
+  });
+  fireEvent.loadedMetadata(video);
+  if (state !== "metadata") fireEvent.loadedData(video);
+  return { surface, notify, video, send, close, connectPeer };
+}
+
+it.each(["rotation", "resize"])(
+  "recovers when desktop %s leaves the old video incompatible",
+  async (state) => {
+    const { surface, notify, video, send, close, connectPeer } = await desktopViewport("decoded");
+    if (state === "rotation") {
+      act(() =>
+        notify({
+          type: "surface_state",
+          surface: { ...surface, width: 1920, height: 1080, geometryEpoch: 1 },
+          geometryEpoch: 1,
+        }),
+      );
+    } else {
+      Object.defineProperty(video, "videoWidth", { value: 960 });
+      fireEvent.resize(video);
+    }
+    expect(screen.getByText("Waiting for a frame")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(VIDEO_STALL_MS - 1));
+    expect(close).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(close).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(connectPeer).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(["recovered", "denied"])("cancels desktop mismatch recovery when %s", async (state) => {
+  const { surface, notify, video, send, close, connectPeer } = await desktopViewport("decoded");
+  Object.defineProperty(video, "videoWidth", { value: 960 });
+  fireEvent.resize(video);
+  expect(screen.getByText("Waiting for a frame")).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(VIDEO_STALL_MS - 1));
+  if (state === "recovered") {
+    Object.defineProperty(video, "videoWidth", { value: 540 });
+    fireEvent.resize(video);
+    expect(screen.queryByText("Waiting for a frame")).toBeNull();
+  } else {
+    act(() =>
+      notify({
+        type: "surface_error",
+        operation: "surface_watch",
+        code: "denied",
+        hostId: surface.hostId,
+        surfaceId: surface.id,
+      }),
+    );
+  }
+  await act(() => vi.advanceTimersByTimeAsync(130_000));
+  expect(connectPeer).toHaveBeenCalledTimes(1);
+  expect(close).toHaveBeenCalledTimes(state === "denied" ? 1 : 0);
+  expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
+});
+
+it.each(["metadata", "mismatch", "decoded"] as const)(
   "gates desktop recovery on a displayable frame, including 130s of %s",
   async (state) => {
-    vi.useFakeTimers();
-    const surface: SurfaceInfo = { ...phone, kind: "desktop", title: "Screen", stream: "video" };
-    const send = vi.fn<SurfaceCenter["send"]>(() => true);
-    const center: SurfaceCenter = {
-      connected: () => true,
-      disconnect: vi.fn(),
-      send,
-      subscribe: () => () => {},
-      request: () => false,
-    };
-    const close = vi.fn();
-    const connectPeer = vi.fn<ConnectSurfacePeer>((_target, _receive, _lost, _signal, options) => {
-      const stream = new FakeMediaStream();
-      stream.addTrack(new FakeTrack("v1", "video"));
-      return Promise.resolve({
-        route: options?.route ?? "direct",
-        media: stream as unknown as MediaStream,
-        close,
-      });
-    });
-    const transport = createSurfaceTransport({ center, connectPeer, localNode: null });
-    const view = render(
-      <LiveViewport surface={surface} transport={transport} defaultOpen canControl />,
-    );
-    await act(() => vi.advanceTimersByTimeAsync(0));
-    const video = view.container.querySelector("video")!;
-    Object.defineProperties(video, {
-      readyState: { value: state === "metadata" ? 1 : 2 },
-      videoWidth: { value: state === "mismatch" ? 960 : 540 },
-      videoHeight: { value: 960 },
-    });
-    fireEvent.loadedMetadata(video);
-    if (state !== "metadata") fireEvent.loadedData(video);
+    const { close, send, connectPeer } = await desktopViewport(state);
     await act(() => vi.advanceTimersByTimeAsync(130_000));
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
     if (state === "decoded") {

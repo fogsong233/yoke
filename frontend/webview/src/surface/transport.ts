@@ -54,13 +54,14 @@ type WatchEvents = {
   receiveFrame: (frame: Frame, history: FrameHistory, snapshotRevision?: number) => void;
 };
 type SurfaceQuery = Extract<SurfaceRequest, { type: "surface_list" | "surface_snapshot" }>;
+type VideoFrameStatus = "compatible" | "mismatch";
 type SurfaceDedupers = {
   nativeControl: ReturnType<typeof surfaceDeduper>;
   media: ReturnType<typeof surfaceDeduper>;
 };
 type OpenWatch = {
   send(action: TransportAction): boolean;
-  videoDecoded?(stream: MediaStream): void;
+  videoFrame?(stream: MediaStream, status: VideoFrameStatus): void;
   snapshot(revision: number): boolean;
   retryProjection(): void;
   close(): void;
@@ -71,7 +72,7 @@ export interface SurfaceWatch {
   handBack(): void;
   stop(): void;
   input(leaseId: string, input: SurfaceHumanInput, geometryEpoch?: number): boolean;
-  videoDecoded?(stream: MediaStream): void;
+  videoFrame?(stream: MediaStream, status: VideoFrameStatus): void;
   snapshot(): boolean;
   close(): void;
 }
@@ -113,7 +114,7 @@ export type ConnectSurfacePeer = (
     stream?: "av" | "video";
     kind?: SurfaceInfo["kind"];
     route?: "relay";
-    selected?(route: Route): void;
+    selected?: (route: Route) => void;
   },
 ) => Promise<SurfacePeer>;
 
@@ -465,16 +466,19 @@ function watchRemote(
       )
         deliverMedia(packet, msgId, seq, timestamp);
     });
-    const lost = (failure: "denied" | "media" | "unavailable" = "media") => {
+    const lost = (failure: "denied" | "media" | "mismatch" | "unavailable" = "media") => {
       if (peer !== attempt) return;
       // Before selection, the connection pool itself exhausts the routes.
       // Once selected, a direct control path can still lose the media leg.
-      const action =
-        failure !== "media"
-          ? recovery.step(K.VIDEO_DENIED)
-          : desktop
-            ? recovery.step(K.VIDEO_FAILED, Number(attempt.selected !== "direct"))
-            : K.VIDEO_STILL;
+      const terminal = failure === "denied" || failure === "unavailable";
+      const action = terminal
+        ? recovery.step(K.VIDEO_DENIED)
+        : desktop
+          ? recovery.step(
+              failure === "mismatch" ? K.VIDEO_MISMATCH : K.VIDEO_FAILED,
+              Number(attempt.selected !== "direct"),
+            )
+          : K.VIDEO_STILL;
       stopPeer();
       const background = tier === "server";
       if (!background || action === K.VIDEO_STOP) {
@@ -490,7 +494,7 @@ function watchRemote(
         }
       }
       if (closed || !online) return;
-      if (failure !== "media") {
+      if (terminal) {
         receive({ type: "error", operation: "surface_watch", code: failure });
         return;
       }
@@ -583,8 +587,9 @@ function watchRemote(
   }, connectionChanged);
   connectionChanged(center.connected());
   return {
-    videoDecoded(stream) {
+    videoFrame(stream, status) {
       if (peer?.video !== stream || !peer.monitor) return;
+      if (status === "mismatch") return peer.monitor.invalidated();
       peer.monitor.decoded();
       recovery.step(K.VIDEO_FRAME);
     },
@@ -754,8 +759,8 @@ function openSurfaceWatch(
 
   startLocal(node.bridge, node.loopback);
   return {
-    videoDecoded(stream) {
-      remote?.videoDecoded?.(stream);
+    videoFrame(stream, status) {
+      remote?.videoFrame?.(stream, status);
     },
     send(action) {
       if (closed) return false;
@@ -1069,8 +1074,8 @@ function shareWatch(
       input(leaseId, input, epoch) {
         return viewers.has(viewer) && control.input(viewer, leaseId, input, epoch);
       },
-      videoDecoded(stream) {
-        if (viewers.has(viewer)) watch?.videoDecoded?.(stream);
+      videoFrame(stream, status) {
+        if (viewers.has(viewer)) watch?.videoFrame?.(stream, status);
       },
       snapshot() {
         if (!viewers.has(viewer) || !watch?.snapshot(revision)) return false;

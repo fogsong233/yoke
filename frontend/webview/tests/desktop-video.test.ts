@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { VIDEO_STALL_MS } from "agent-team-wire/kernel/bindings";
 import { readVideoSignal, videoBlock } from "agent-team-wire/transport/desktop-video";
 import type { Block } from "agent-team-wire/transport/peer";
 import { desktopReceiver, monitorVideo, observeVideo } from "../src/transport/desktop-video";
@@ -69,6 +70,21 @@ it("allows a short outage but tears down stalled media exactly once", () => {
   vi.advanceTimersByTime(6600);
   track.dispatchEvent(new Event("ended"));
   expect(lost).toHaveBeenCalledTimes(1);
+});
+
+it("reports a persistent layout mismatch once without extending its deadline", () => {
+  vi.useFakeTimers();
+  const lost = vi.fn();
+  const monitor = monitorVideo(undefined, lost);
+  monitor.decoded();
+  monitor.invalidated();
+  vi.advanceTimersByTime(VIDEO_STALL_MS - 1);
+  monitor.invalidated();
+  expect(lost).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(lost).toHaveBeenCalledWith("mismatch");
+  vi.runAllTimers();
+  expect(lost).toHaveBeenCalledOnce();
 });
 
 it("keeps the first frame deadline through live track, unmute and ICE connected events", () => {

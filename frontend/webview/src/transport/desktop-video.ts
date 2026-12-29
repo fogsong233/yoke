@@ -88,27 +88,37 @@ export function observeVideo(pc: RTCPeerConnection): ObserveVideo {
   };
 }
 
-export function monitorVideo(observe: ObserveVideo | undefined, lost: () => void) {
+export function monitorVideo(
+  observe: ObserveVideo | undefined,
+  lost: (reason: "media" | "mismatch") => void,
+) {
   const listeners = new AbortController();
   // The approved portal picker and encoder startup can precede any track.
   const startup = setTimeout(fail, 100_000);
   let outage: ReturnType<typeof setTimeout> | undefined;
   let muted: ReturnType<typeof setTimeout> | undefined;
+  let mismatch: ReturnType<typeof setTimeout> | undefined;
   function stop() {
     clearTimeout(startup);
     clearTimeout(outage);
     clearTimeout(muted);
+    clearTimeout(mismatch);
     listeners.abort();
   }
   function fail() {
     if (listeners.signal.aborted) return;
     stop();
-    lost();
+    lost(mismatch === undefined ? "media" : "mismatch");
   }
   function decoded() {
     clearTimeout(startup);
     clearTimeout(muted);
     muted = undefined;
+    clearTimeout(mismatch);
+    mismatch = undefined;
+  }
+  function invalidated() {
+    if (!listeners.signal.aborted) mismatch ??= setTimeout(fail, VIDEO_STALL_MS);
   }
   observe?.((status) => {
     switch (status) {
@@ -127,5 +137,5 @@ export function monitorVideo(observe: ObserveVideo | undefined, lost: () => void
         break;
     }
   }, listeners.signal);
-  return { stop, decoded };
+  return { stop, decoded, invalidated };
 }
