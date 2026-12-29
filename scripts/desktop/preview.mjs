@@ -36,6 +36,8 @@ test("desktop onboarding and status with a simulated local command bridge", asyn
           if (command === "browse") return "D:\\Yoke Data";
           if (command === "bind") {
             window.binding = options;
+            if (options.existing)
+              return Promise.reject("该目录没有 config.toml，请选择已有配置文件或创建新目录。");
             Object.assign(state, { bound: true, folder: options.folder });
           }
           if (command === "start") {
@@ -52,6 +54,17 @@ test("desktop onboarding and status with a simulated local command bridge", asyn
             });
           }
           if (command === "stop") Object.assign(state, { phase: "stopped", running: false });
+          if (command === "desktop")
+            return new Promise((resolve) => {
+              window.acknowledge = () => {
+                state.desktop = options.enabled;
+                resolve({
+                  enabled: state.desktop,
+                  request: 1,
+                  outcome: state.desktop ? "applied" : "save_failed",
+                });
+              };
+            });
         },
       },
     };
@@ -85,8 +98,22 @@ test("desktop onboarding and status with a simulated local command bridge", asyn
   await snapshot("join");
   await page(() => document.querySelector('input[value="local"]').click());
   await snapshot("local");
+  await page(() => document.querySelector('input[value="join"]').click());
+  async function rejectDirectory() {
+    await page(() => document.getElementById("change").click());
+    await delay(100);
+    await page(() => document.getElementById("storage").requestSubmit());
+    await delay(100);
+    assert.match(await page(() => document.getElementById("error").textContent), /config.toml/);
+    assert.equal(await page(() => document.getElementById("storage").hidden), true);
+  }
   await page(() => {
-    document.querySelector('input[value="join"]').click();
+    document.querySelector('[name="id"]').value = "draft";
+  });
+  await rejectDirectory();
+  assert.equal(await page(() => document.getElementById("setup").hidden), false);
+  assert.equal(await page(() => document.querySelector('[name="id"]').value), "draft");
+  await page(() => {
     const paste = document.getElementById("paste");
     paste.value = JSON.stringify({
       url: "https://studio.example",
@@ -102,6 +129,18 @@ test("desktop onboarding and status with a simulated local command bridge", asyn
   assert.equal(await page(() => document.querySelector("h1").textContent), "服务在线");
   assert.equal(await page(() => document.getElementById("login").offsetHeight), 0);
   await snapshot("online");
+  await rejectDirectory();
+  assert.equal(await page(() => document.getElementById("toggle").textContent), "停止服务");
+  await snapshot("bind-error");
+  for (const enabled of [true, false]) {
+    await page(() => document.getElementById("desktop").click());
+    assert.equal(await page(() => document.getElementById("desktop").checked), !enabled);
+    assert.equal(await page(() => document.getElementById("desktop").disabled), true);
+    await page(() => window.acknowledge());
+    assert.equal(await page(() => document.getElementById("desktop").checked), enabled);
+  }
+  assert.match(await page(() => document.getElementById("error").textContent), /已停止桌面共享/);
+  await snapshot("revoke-unsaved");
   await page(() => document.getElementById("toggle").click());
   await delay(100);
   assert.equal(await page(() => document.querySelector("h1").textContent), "已停止");

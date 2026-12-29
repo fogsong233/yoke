@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Stdio},
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -25,6 +25,28 @@ pub enum Phase {
     Failed,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Control {
+    DesktopAccess { request: u64, enabled: bool },
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Applied,
+    SaveFailed,
+    RuntimeRejected,
+    Unconfirmed,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct AccessReceipt {
+    request: u64,
+    enabled: bool,
+    outcome: Outcome,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Report {
@@ -33,7 +55,8 @@ pub struct Report {
     id: Option<String>,
     execute: bool,
     desktop: bool,
-    fault: bool,
+    #[serde(skip_serializing)]
+    receipt: Option<AccessReceipt>,
 }
 
 #[derive(Serialize)]
@@ -57,6 +80,8 @@ pub struct Runtime {
     child: Option<Child>,
     reader: Option<thread::JoinHandle<()>>,
     report: Arc<Mutex<Report>>,
+    acknowledgements: Option<mpsc::Receiver<AccessReceipt>>,
+    request: u64,
 }
 
 impl Runtime {
@@ -69,6 +94,8 @@ impl Runtime {
             child: None,
             reader: None,
             report: Default::default(),
+            acknowledgements: None,
+            request: 0,
         };
         if invalid {
             runtime.set(Phase::Invalid);
@@ -180,10 +207,16 @@ impl Runtime {
         let child = self.child.insert(command.spawn()?);
         let stream = child.stdout.take().unwrap();
         let report = Arc::clone(&self.report);
+        let (send, receive) = mpsc::channel();
+        self.acknowledgements = Some(receive);
         self.reader = Some(thread::spawn(move || {
             for line in BufReader::new(stream).lines().map_while(Result::ok) {
                 if let Ok(next) = serde_json::from_str::<Report>(&line) {
+                    let receipt = next.receipt.clone();
                     *report.lock().unwrap() = next;
+                    if let Some(receipt) = receipt {
+                        let _ = send.send(receipt);
+                    }
                 }
             }
         }));
@@ -208,21 +241,67 @@ impl Runtime {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        self.set(Phase::Stopped);
+        self.acknowledgements = None;
+        self.set(if self.location.configured {
+            Phase::Stopped
+        } else {
+            Phase::Setup
+        });
     }
 
-    pub fn desktop(&mut self, enabled: bool) -> Result<(), String> {
+    pub fn desktop(&mut self, enabled: bool) -> Result<AccessReceipt, String> {
         let stdin = self
             .child
             .as_mut()
             .and_then(|child| child.stdin.as_mut())
             .ok_or("请先启动服务。")?;
-        writeln!(stdin, "{enabled}").map_err(|_| "无法保存桌面权限。".into())
+        self.request += 1;
+        let request = self.request;
+        let command = serde_json::to_string(&Control::DesktopAccess { request, enabled }).unwrap();
+        if writeln!(stdin, "{command}").is_ok() {
+            if let Some(reports) = &self.acknowledgements {
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while let Ok(report) =
+                    reports.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                {
+                    if report.request != request {
+                        continue;
+                    }
+                    if report.outcome == Outcome::Unconfirmed
+                        || (report.outcome == Outcome::Applied && report.enabled != enabled)
+                    {
+                        break;
+                    }
+                    return Ok(report);
+                }
+            }
+        }
+        // A lost response cannot be treated as a successful revocation.
+        self.stop();
+        Err("无法确认桌面权限状态，已停止服务。请检查配置后再启动。".into())
     }
 
     pub fn bind(&mut self, folder: PathBuf, existing: bool) -> Result<(), String> {
-        self.stop();
-        self.location = Location::load(&self.resources, Some((&folder, existing)))?;
+        self.reap();
+        let running = self.child.is_some();
+        Location::preflight(
+            &self.resources,
+            &folder,
+            existing,
+            running.then_some(&self.location.data_dir),
+        )?;
+        if running {
+            self.stop();
+        }
+        self.location = match Location::load(&self.resources, Some((&folder, existing))) {
+            Ok(next) => next,
+            Err(error) => {
+                if running {
+                    self.start_current(None)?;
+                }
+                return Err(error);
+            }
+        };
         self.location.register().map_err(|_| "无法记录托盘状态。")?;
         self.start_current(None)
     }
@@ -236,5 +315,58 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         self.stop();
         self.location.unregister();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_access_round_trip_requires_structured_state_and_outcome() {
+        let command = Control::DesktopAccess {
+            request: 4,
+            enabled: false,
+        };
+        assert_eq!(
+            serde_json::to_value(command).unwrap(),
+            serde_json::json!({"type":"desktop_access", "request":4, "enabled":false})
+        );
+        let mut report = serde_json::json!({
+            "phase":"online", "desktop":false,
+            "receipt":{"request":4,"enabled":false,"outcome":"save_failed"}
+        });
+        let receipt = serde_json::from_value::<Report>(report.clone())
+            .unwrap()
+            .receipt
+            .unwrap();
+        assert_eq!(receipt.request, 4);
+        assert!(!receipt.enabled);
+        assert!(receipt.outcome == Outcome::SaveFailed);
+        report["receipt"]["outcome"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<Report>(report).is_err());
+    }
+
+    #[test]
+    fn bad_selection_preserves_online_and_unpaired_states() {
+        for phase in [Phase::Online, Phase::Setup] {
+            let mut runtime = Runtime {
+                resources: PathBuf::new(),
+                location: Location::default(),
+                child: None,
+                reader: None,
+                report: Default::default(),
+                acknowledgements: None,
+                request: 0,
+            };
+            runtime.set(phase);
+            for folder in [
+                PathBuf::from("relative"),
+                env::current_exe().unwrap().join("missing"),
+            ] {
+                assert!(runtime.bind(folder, true).is_err());
+                assert_eq!(runtime.report.lock().unwrap().phase, phase);
+            }
+        }
     }
 }

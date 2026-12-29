@@ -2,12 +2,13 @@ import { Console } from "node:console";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { isSetupPending, parseConfig } from "../../server/local/config/config";
+import { isSetupPending } from "../../server/local/config/config";
 import { writePrivateFile } from "../../server/local/platform/private-files";
 import { baseDir, configPath, run } from "../../server/local/runtime";
 import { ExecutionNode } from "../device-runtime";
 import { Server } from "../local-center";
-import { desktopAccess, initialConfig } from "./profile";
+import { initialConfig, validateDesktopProfile } from "./profile";
+import { changeDesktop, desktopCommand, type DesktopReceipt, type DesktopRuntime } from "./access";
 
 // Only this protocol writes to stdout. SDK and center logs belong on stderr.
 globalThis.console = new Console(process.stderr);
@@ -18,9 +19,40 @@ input.once("close", () => {
 
 let status: object = {};
 let desktop = false;
-function report(next: object, fault = false) {
+function report(next: object, receipt?: DesktopReceipt) {
   status = next;
-  process.stdout.write(JSON.stringify({ ...status, desktop, fault }) + "\n");
+  process.stdout.write(JSON.stringify({ ...status, desktop, receipt }) + "\n");
+}
+
+function control(runtime: DesktopRuntime) {
+  desktop = runtime.desktopEnabled;
+  let busy = false;
+  async function handle(record: string) {
+    let command;
+    try {
+      command = desktopCommand.parse(JSON.parse(record));
+    } catch {
+      return;
+    }
+    if (busy) return;
+    busy = true;
+    let outcome: DesktopReceipt["outcome"];
+    try {
+      outcome = await changeDesktop(configPath, runtime, command.enabled);
+    } catch {
+      outcome = "unconfirmed";
+    }
+    desktop = runtime.desktopEnabled;
+    report(status, { request: command.request, enabled: desktop, outcome });
+    busy = false;
+  }
+  input.on("line", (record) => void handle(record));
+  runtime.onDesktopChanged = (enabled) => {
+    if (!busy && desktop !== enabled) {
+      desktop = enabled;
+      report(status);
+    }
+  };
 }
 
 input.once("line", (line) => {
@@ -38,38 +70,19 @@ input.once("line", (line) => {
       report({ phase: "setup" });
       process.exit(0);
     }
-    const config = parseConfig(readFileSync(file, "utf8"));
-    if (config.serverEnabled) {
-      process.env.AGENT_TEAM_HOST = "127.0.0.1";
-      const host = config.server.host ?? process.env.AGENT_TEAM_HOST;
-      if (!config.auth && !["127.0.0.1", "localhost", "::1"].includes(host)) {
-        report({ phase: "unsafe" });
-        process.exit(1);
-      }
+    if (!validateDesktopProfile(readFileSync(file, "utf8"))) {
+      report({ phase: "unsafe" });
+      process.exit(1);
     }
-    if (!config.serverEnabled && !config.node.enabled) throw Error("No execution node");
+    process.env.AGENT_TEAM_HOST = "127.0.0.1";
   } catch {
     report({ phase: "invalid" });
     process.exit(1);
   }
   run((config, ice) => {
-    desktop = config.liveBrowser?.desktop ?? false;
-    input.on("line", (record) => {
-      try {
-        const enabled: unknown = JSON.parse(record);
-        if (typeof enabled !== "boolean") return;
-        const raw = readFileSync(file, "utf8");
-        writePrivateFile(file, desktopAccess(raw, enabled), () => {
-          if (readFileSync(file, "utf8") !== raw) throw Error("Configuration changed");
-        });
-        desktop = enabled;
-        report(status);
-      } catch {
-        report(status, true);
-      }
-    });
     if (config.serverEnabled) {
       const center = new Server(config.server.port ?? 0, baseDir, join(__dirname, "webview"), ice);
+      control(center);
       const host = config.server.host ?? "127.0.0.1";
       const address = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "[::1]" : host;
       void center.listening.then((port) =>
@@ -83,6 +96,7 @@ input.once("line", (line) => {
       return center;
     }
     const node = new ExecutionNode(baseDir);
+    control(node);
     const origin = new URL(config.node.url);
     origin.protocol = origin.protocol === "wss:" ? "https:" : "http:";
     let previous: boolean | undefined;

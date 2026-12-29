@@ -35,26 +35,61 @@ fn root() -> Result<PathBuf, String> {
 }
 
 impl Location {
+    fn selected_file(dir: &Path, existing: bool) -> Result<PathBuf, String> {
+        if !dir.is_absolute() {
+            return Err("请输入绝对路径。".into());
+        }
+        let file = if existing && dir.is_file() {
+            dir.to_owned()
+        } else {
+            dir.join("config.toml")
+        };
+        if existing && !file.is_file() {
+            return Err("该目录没有 config.toml，请选择已有配置文件或创建新目录。".into());
+        }
+        if !existing && file.exists() {
+            return Err("目录已有配置，请选择“使用已有数据目录”。".into());
+        }
+        Ok(file)
+    }
+
+    pub fn preflight(
+        resources: &Path,
+        dir: &Path,
+        existing: bool,
+        active: Option<&Path>,
+    ) -> Result<(), String> {
+        let file = Self::selected_file(dir, existing)?;
+        let mut cmd = node(resources);
+        cmd.arg(resources.join("cli.cjs"))
+            .args(["bootstrap", "check", "--config"])
+            .arg(file);
+        if existing {
+            cmd.arg("--existing");
+        }
+        if let Some(data) = active {
+            cmd.arg("--active").arg(data);
+        }
+        let result = cmd.output().map_err(|_| "无法运行随包 CLI。")?;
+        match serde_json::from_slice::<String>(&result.stdout).as_deref() {
+            Ok("ok") if result.status.success() => Ok(()),
+            Ok("busy") => Err("该数据目录正在使用中，请先停止使用它的其他服务。".into()),
+            Ok("unsafe") => {
+                Err("该配置允许外部访问且没有登录认证，请改为仅监听本机或配置认证。".into())
+            }
+            _ => Err("目录校验失败，请检查配置内容、目录路径和读写权限。".into()),
+        }
+    }
+
     pub fn load(resources: &Path, selection: Option<(&Path, bool)>) -> Result<Self, String> {
         let mut cmd = node(resources);
         cmd.arg(resources.join("cli.cjs")).arg("bootstrap");
         if let Some((dir, existing)) = selection {
-            if !dir.is_absolute() {
-                return Err("请输入绝对路径。".into());
-            }
-            let file = if existing && dir.is_file() {
-                dir.to_owned()
-            } else {
-                dir.join("config.toml")
-            };
-            if existing && !file.is_file() {
-                return Err("该目录没有 config.toml，请选择已有配置文件或创建新目录。".into());
-            }
-            if !existing && file.exists() {
-                return Err("目录已有配置，请选择“使用已有数据目录”。".into());
-            }
+            let file = Self::selected_file(dir, existing)?;
             cmd.arg("set").arg("--config").arg(file);
-            if !existing {
+            if existing {
+                cmd.arg("--existing");
+            } else {
                 let previous = Self::load(resources, None).ok();
                 let install = previous.and_then(|p| p.managed_root()).unwrap_or(root()?);
                 cmd.arg("--install-dir")

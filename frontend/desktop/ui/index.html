@@ -78,7 +78,7 @@
         <label id="allow">
           <input type="checkbox" name="desktop" /> 允许按 Studio 授权投屏和控制整个桌面
         </label>
-        <p>桌面控制期间按 Ctrl + Shift + F11 可在本机急停。</p>
+        <p>Windows / X11 按 Ctrl + Shift + F11 急停，Wayland 用系统共享指示器停止共享。</p>
         <button class="primary" type="submit">保存并启动</button>
       </form>
       <section id="status" hidden>
@@ -91,8 +91,11 @@
         </div>
         <p>权限、审批和操作记录在 Studio 中管理。关闭窗口后服务仍可在托盘运行。</p>
         <label id="screen" hidden>
-          <input type="checkbox" id="desktop" /> 允许投屏和控制整个桌面。按 Ctrl + Shift + F11 急停
+          <input type="checkbox" id="desktop" /> 允许投屏和控制整个桌面
         </label>
+        <p id="emergency">
+          Windows / X11 按 Ctrl + Shift + F11 急停，Wayland 用系统共享指示器停止共享。
+        </p>
         <p id="paths"></p>
         <label id="login" hidden
           ><input type="checkbox" id="service" /> 登录 Linux 桌面时启动用户服务</label

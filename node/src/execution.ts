@@ -35,6 +35,7 @@ import {
 } from "agent-team-wire/transport/pool-signal";
 import type { DeviceServices, PortableSource } from "./runtime";
 import { DeviceSurfaces } from "./surface/devices";
+import { browserOwner } from "agent-team-wire/transport/peer-owner";
 import * as K from "agent-team-wire/kernel/bindings";
 import { AgentSession } from "agent-team-wire/kernel/machines";
 
@@ -62,6 +63,8 @@ export class ExecutionNode {
   private sessions = new Map<string, Entry>();
   private browser: BrowserController;
   private surface?: DeviceSurfaces;
+  private desktopBlocked = false;
+  onDesktopChanged?: (enabled: boolean) => void;
   private quota: QuotaMonitor;
   private modelDiscovery: ModelDiscovery;
   private host: Host;
@@ -80,6 +83,33 @@ export class ExecutionNode {
 
   get connected() {
     return this.channel.connected;
+  }
+
+  get desktopEnabled() {
+    return this.config.liveBrowser?.desktop === true;
+  }
+
+  async setDesktop(enabled: boolean) {
+    if (!enabled) {
+      // A failed write must not let a later reload or reconnect restore capture.
+      this.desktopBlocked = true;
+      if (this.config.liveBrowser) this.config.liveBrowser.desktop = false;
+      await this.surface?.revokeDesktop();
+      this.onDesktopChanged?.(false);
+      this.publish();
+      return;
+    }
+    const next = this.services.loadConfig(this.base);
+    if (next.serverEnabled || !next.node.enabled || !next.liveBrowser?.desktop)
+      throw Error("Desktop permission unavailable");
+    this.desktopBlocked = false;
+    this.config.liveBrowser = next.liveBrowser;
+    if (this.connected) {
+      this.surface?.close();
+      this.openSurface();
+      this.surface?.announce();
+      this.publish();
+    }
   }
 
   constructor(
@@ -218,12 +248,15 @@ export class ExecutionNode {
   private reloadConfig(deferReconnect = false) {
     try {
       const next = this.services.loadConfig(this.base);
+      if (!next.liveBrowser?.desktop) this.desktopBlocked = false;
+      else if (this.desktopBlocked) next.liveBrowser.desktop = false;
       if (
         next.serverEnabled ||
         !next.node.enabled ||
         next.node.portable !== this.config.node.portable
       ) {
         if (deferReconnect) {
+          if (this.desktopEnabled) void this.setDesktop(false).catch(() => {});
           console.error("Restart after changing node identity or portable mode");
           return;
         }
@@ -234,10 +267,13 @@ export class ExecutionNode {
       const reroute = next.node.proxy !== this.config.node.proxy;
       const surfaceChanged =
         JSON.stringify(next.liveBrowser) !== JSON.stringify(this.config.liveBrowser);
+      if (this.desktopEnabled && !next.liveBrowser?.desktop)
+        void this.surface?.revokeDesktop().catch(() => {});
       const codexHomeChanged = next.node.codex_home !== this.config.node.codex_home;
       if (move && !rotate) throw Error("Use separate credentials for each center");
       if (move || reroute) this.agent = nodeAgent(next.node);
       this.config = next;
+      this.onDesktopChanged?.(this.desktopEnabled);
       this.configureIdleReap();
       this.shares.configure(next.node.shares, this.transferScope.signal);
       if (codexHomeChanged) void this.modelDiscovery.refresh({ force: true });
@@ -271,6 +307,7 @@ export class ExecutionNode {
         .catch(() => console.error("Node browser setup failed"));
       this.apply();
     } catch {
+      if (this.desktopEnabled) void this.setDesktop(false).catch(() => {});
       delete this.config.node.shares;
       this.shares.configure(undefined, this.transferScope.signal);
       this.publish();
@@ -412,7 +449,7 @@ export class ExecutionNode {
       if (!surface) throw Error("Browser surface is disabled");
       if (method === "surface_peer_pool") {
         const { owner, command } = z
-          .object({ owner: peerOwner, command: poolLinkCommand })
+          .object({ owner: browserOwner, command: poolLinkCommand })
           .parse(data);
         return surface.signal(owner, command);
       }

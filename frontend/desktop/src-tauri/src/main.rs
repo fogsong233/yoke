@@ -4,7 +4,7 @@ mod runtime;
 mod service;
 mod storage;
 
-use runtime::{Runtime, Status};
+use runtime::{AccessReceipt, Runtime, Status};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{
@@ -94,7 +94,7 @@ async fn start(window: WebviewWindow, setup: Option<Value>) -> Result<(), String
 }
 
 #[tauri::command]
-fn desktop(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+async fn desktop(window: WebviewWindow, enabled: bool) -> Result<AccessReceipt, String> {
     trusted(&window)?
         .state::<State>()
         .lock()
@@ -113,8 +113,12 @@ async fn stop(window: WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 async fn bind(window: WebviewWindow, folder: PathBuf, existing: bool) -> Result<(), String> {
     let app = trusted(&window)?;
+    app.state::<State>()
+        .lock()
+        .unwrap()
+        .bind(folder, existing)?;
     close_studio(app);
-    app.state::<State>().lock().unwrap().bind(folder, existing)
+    Ok(())
 }
 
 #[tauri::command]

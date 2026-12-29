@@ -84,6 +84,8 @@ export class LocalCenter extends LocalWorkspaces {
   private readonly ice: IceProvider;
   private readonly surfaces = new SurfaceSessions<WebSocket>();
   private localSurface?: ReturnType<LocalExecution["openSurface"]>;
+  private desktopBlocked = false;
+  onDesktopChanged?: (enabled: boolean) => void;
   private surfaceDevice?: ReturnType<SurfaceRouter["connectDevice"]>;
 
   constructor(
@@ -320,6 +322,26 @@ export class LocalCenter extends LocalWorkspaces {
     );
     h.ice = this.ice;
     return h;
+  }
+
+  get desktopEnabled() {
+    return this.config.liveBrowser?.desktop === true;
+  }
+
+  async setDesktop(enabled: boolean) {
+    if (!enabled) {
+      this.desktopBlocked = true;
+      if (this.config.liveBrowser) this.config.liveBrowser.desktop = false;
+      await this.localSurface?.revokeDesktop();
+      this.onDesktopChanged?.(false);
+      return;
+    }
+    const next = loadConfig(this.baseDir);
+    if (!next.serverEnabled || !next.node.enabled || !next.liveBrowser?.desktop)
+      throw Error("Desktop permission unavailable");
+    this.desktopBlocked = false;
+    this.config.liveBrowser = next.liveBrowser;
+    this.configureSurface();
   }
 
   private configureSurface() {
@@ -681,6 +703,8 @@ export class LocalCenter extends LocalWorkspaces {
     fs.watchFile(configPath, { interval: 2000 }, () => {
       try {
         const next = loadConfig(this.baseDir);
+        if (!next.liveBrowser?.desktop) this.desktopBlocked = false;
+        else if (this.desktopBlocked) next.liveBrowser.desktop = false;
         if (next.node.enabled !== this.config.node.enabled || !next.serverEnabled)
           throw Error("Role change requires restart");
         for (const h of this.hostRegistry.getAll())
@@ -705,9 +729,11 @@ export class LocalCenter extends LocalWorkspaces {
         this.surfaces.router.revalidateDelegations();
         for (const host of this.localHosts) host.setIdleReapSeconds?.(next.node.idle_reap_sec);
         if (surfaceChanged) this.configureSurface();
+        this.onDesktopChanged?.(this.desktopEnabled);
         this.execution?.shares.configure(next.node.shares, this.transferScope.signal);
         this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
       } catch (e) {
+        if (this.desktopEnabled) void this.setDesktop(false).catch(() => {});
         this.execution?.shares.configure(undefined, this.transferScope.signal);
         this.broadcastUI({ type: "hosts_update", hosts: this.hostRegistry.getAllInfo() });
         this.broadcastUI({

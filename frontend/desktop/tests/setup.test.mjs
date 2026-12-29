@@ -39,6 +39,13 @@ it("uses the same pairing payload for scanning, pasting and manual entry", () =>
   expect(() => decode('{"id":"desk"}')).toThrow();
 });
 
+it("explains emergency stop separately for Windows/X11 and Wayland in setup and status", () => {
+  for (const section of [form, document.getElementById("status")])
+    expect(section.textContent).toMatch(
+      /Windows.*X11.*Ctrl \+ Shift \+ F11.*Wayland.*系统共享指示器/,
+    );
+});
+
 it("keeps local credentials and device tokens separate when switching roles", () => {
   form.elements.token.value = join.token;
   form.elements.mode.value = "local";

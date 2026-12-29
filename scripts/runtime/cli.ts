@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { directory } from "../../server/local/config/storage";
 import { bindDirectory, bootstrap, installation, purge } from "./bootstrap";
 import { migrate } from "./migrate";
+import { preflight } from "../desktop/preflight";
 
 function output(data: unknown) {
   process.stdout.write(JSON.stringify(data) + "\n");
@@ -15,6 +16,8 @@ async function main() {
       "data-dir": { type: "string" },
       "install-dir": { type: "string" },
       "purge-data": { type: "boolean" },
+      existing: { type: "boolean" },
+      active: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -27,11 +30,14 @@ async function main() {
     return;
   }
   if (command === "bootstrap" && positionals.length === 2) {
+    if (action === "check" && options.config)
+      return output(preflight(options.config, !!values.existing, values.active));
     if (action === "get") return output(bootstrap(options));
     if (action === "set")
       return output(
         bindDirectory({
           ...options,
+          existing: values.existing,
           installDir: directory.optional().parse(values["install-dir"]),
         }),
       );

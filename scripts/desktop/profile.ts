@@ -69,3 +69,10 @@ export function desktopAccess(raw: string, enabled: boolean) {
   document.live_browser = { ...config.liveBrowser, desktop: enabled };
   return TOML.stringify(document);
 }
+
+export function validateDesktopProfile(raw: string) {
+  const config = parseConfig(raw);
+  if (!config.serverEnabled && !config.node.enabled) throw Error("No execution node");
+  const host = config.server.host ?? "127.0.0.1";
+  return !config.serverEnabled || !!config.auth || ["127.0.0.1", "localhost", "::1"].includes(host);
+}

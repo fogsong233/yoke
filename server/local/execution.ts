@@ -41,6 +41,7 @@ export type LocalExecution = {
   ): {
     signal: SurfacePeerEndpoint["pool"];
     readonly media?: boolean;
+    revokeDesktop(): Promise<void>;
     announce(): void;
     close(): void;
     handle(message: unknown): Promise<unknown> | void;

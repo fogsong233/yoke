@@ -98,6 +98,16 @@ function launch(base, request) {
   const lines = createInterface({ input: child.stdout });
   const reports = lines[Symbol.asyncIterator]();
   return {
+    async disable(request, fault = false) {
+      child.stdin.write(JSON.stringify({ type: "desktop_access", enabled: false, request }) + "\n");
+      const result = await this.next();
+      assert.deepEqual(result.receipt, {
+        request,
+        enabled: false,
+        outcome: fault ? "save_failed" : "applied",
+      });
+      assert.equal(result.desktop, false);
+    },
     async next() {
       const { value, done } = await reports.next();
       assert.ok(!done, "Sidecar exited without reporting status");
@@ -187,7 +197,8 @@ async function verify() {
   assert.equal(location.config_path, config);
   const marker = join(dirname(location.bootstrap), "desktop.json");
   const { prompt, expected } = recordedAgent();
-  const combined = launch(mkdtempSync(join(root, "combined-")), {
+  const combinedDir = mkdtempSync(join(root, "combined-"));
+  const combined = launch(combinedDir, {
     mode: "local",
     username: "probe",
     password,
@@ -197,7 +208,18 @@ async function verify() {
   assert.equal(ready.phase, "online");
   assert.equal(ready.execute, true);
   assert.equal(ready.desktop, false);
+  await combined.disable(1);
+  const combinedFile = join(combinedDir, "config.toml");
+  const valid = readFileSync(combinedFile, "utf8");
+  writeFileSync(combinedFile, "[malformed");
+  await combined.disable(2, true);
+  assert.equal(cli("bootstrap", "check", "--config", combinedFile, "--existing").status, 1);
+  writeFileSync(combinedFile, valid);
+  assert.equal(bootstrap("check", "--config", combinedFile, "--existing"), "busy");
+  assert.equal(bootstrap("get").config_path, config);
+  await combined.disable(3);
   await combined.close();
+  assert.equal(bootstrap("check", "--config", combinedFile, "--existing"), "ok");
   const first = launch(center, { mode: "local", username: "probe", password, execute: false });
   const local = await first.next();
   assert.equal(local.phase, "online");
@@ -291,6 +313,7 @@ async function verify() {
   assert.equal(status.phase, "online");
   assert.equal(status.origin, origin);
   assert.equal(status.desktop, false);
+  await agent.disable(4);
   const stored = bootstrap("get");
   assert.equal(stored.install_dir, dirname(runtime));
   assert.equal(stored.config_path, config);

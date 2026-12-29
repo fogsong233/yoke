@@ -32,11 +32,12 @@ function display(status) {
   byId("location").hidden = storage;
   byId("title").textContent = storage ? "选择数据目录" : labels[status.phase];
   byId("title").dataset.phase = status.phase;
-  form.hidden = storage || !["setup", "invalid"].includes(status.phase) || status.configured;
+  form.hidden =
+    storage || !["setup", "invalid", "stopped"].includes(status.phase) || status.configured;
   byId("status").hidden =
     storage || !form.hidden || (!status.configured && status.phase !== "failed");
-  if (form.hidden && status.phase !== "starting") {
-    stopCamera();
+  if (form.hidden) stopCamera();
+  if (!storage && status.configured) {
     form.reset();
     selectMode(form);
   }
@@ -60,12 +61,12 @@ function display(status) {
   byId("toggle").textContent = status.running ? "停止服务" : "启动服务";
   byId("studio").disabled = !status.origin;
   byId("screen").hidden = !status.execute;
+  byId("emergency").hidden = !status.execute;
   byId("desktop").checked = status.desktop;
   byId("login").hidden = typeof status.service !== "boolean";
   byId("service").checked = Boolean(status.service);
-  error.textContent = status.fault
-    ? "无法更新桌面授权，请检查配置文件。"
-    : status.phase === "invalid"
+  error.textContent =
+    status.phase === "invalid"
       ? !status.bound || status.configured
         ? "请检查配置路径、访问权限和文件内容。"
         : "请检查地址、设备 ID 和令牌，远程中心须使用 HTTPS。"
@@ -84,6 +85,7 @@ async function action(command, args) {
     await invoke(command, args);
     await refresh();
   } catch (e) {
+    await refresh().catch(() => {});
     error.textContent = String(e);
   } finally {
     busy = false;
@@ -211,10 +213,15 @@ byId("storage").onsubmit = async (event) => {
       folder: directory.value.trim(),
       existing: event.submitter?.id !== "create",
     });
+    form.reset();
+    selectMode(form);
     choosing = false;
     current = null;
     await refresh();
   } catch (e) {
+    choosing = false;
+    current = null;
+    await refresh().catch(() => {});
     error.textContent = String(e);
   } finally {
     busy = false;
@@ -225,10 +232,26 @@ byId("service").onchange = (event) => {
   event.target.checked = current.service;
   void action("service", { enabled });
 };
-byId("desktop").onchange = (event) => {
-  const enabled = event.target.checked;
-  event.target.checked = current.desktop;
-  void action("desktop", { enabled });
+byId("desktop").onchange = async (event) => {
+  const checkbox = event.target;
+  const enabled = checkbox.checked;
+  checkbox.checked = current.desktop;
+  if (busy) return;
+  busy = checkbox.disabled = true;
+  error.textContent = "";
+  try {
+    const receipt = await invoke("desktop", { enabled });
+    checkbox.checked = current.desktop = receipt.enabled;
+    if (receipt.outcome === "save_failed" && !enabled && !receipt.enabled)
+      error.textContent = "已停止桌面共享，保存配置失败。重启前请检查配置文件。";
+    else if (receipt.outcome !== "applied")
+      error.textContent = "桌面权限更改失败，请检查配置和运行环境。";
+  } catch (e) {
+    await refresh().catch(() => {});
+    error.textContent = String(e);
+  } finally {
+    busy = checkbox.disabled = false;
+  }
 };
 byId("quit").onclick = () => action("quit");
 byId("updates").onclick = async () => {
@@ -252,7 +275,7 @@ byId("updates").onclick = async () => {
 };
 async function poll() {
   try {
-    await refresh();
+    if (!busy) await refresh();
   } catch (e) {
     error.textContent = String(e);
   }
