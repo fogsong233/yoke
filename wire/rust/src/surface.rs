@@ -3,27 +3,48 @@
 pub const INPUT_SENT: i32 = 1;
 pub const INPUT_ARRIVE: i32 = 2;
 pub const INPUT_REVOKE: i32 = 3;
+pub const INPUT_TAKE: i32 = 4;
+pub const INPUT_DONE: i32 = 5;
 pub const INPUT_REJECT: i32 = -1;
 pub const INPUT_HOLD: i32 = 0;
 pub const INPUT_COMMIT: i32 = 1;
 pub const INPUT_CLEAR: i32 = 2;
 
-machine!(InputOrder { through, pending, closed });
+machine!(InputOrder { through, pending, closed, completed, running });
 
 impl InputOrder {
     pub fn step(&mut self, event: i32, seq: i64, _: i64, _: i64, _: i64) -> i32 {
         if event == INPUT_REVOKE {
             self.closed = 1;
             self.pending = 0;
+            self.running = 0;
             return INPUT_CLEAR;
         }
-        if self.closed != 0 || !(1..=i32::MAX as i64).contains(&seq) {
+        if self.closed != 0 {
+            return INPUT_REJECT;
+        }
+        if event == INPUT_TAKE {
+            if self.running != 0 || self.completed == self.through {
+                return INPUT_HOLD;
+            }
+            self.running = self.completed + 1;
+            return INPUT_COMMIT;
+        }
+        if event == INPUT_DONE {
+            if seq == 0 || seq != self.running {
+                return INPUT_REJECT;
+            }
+            self.completed = seq;
+            self.running = 0;
+            return INPUT_COMMIT;
+        }
+        if !(1..=i32::MAX as i64).contains(&seq) {
             return INPUT_REJECT;
         }
         let offset = seq - self.through - 1;
         match event {
             INPUT_SENT if offset == 0 => self.through = seq,
-            INPUT_ARRIVE if (0..32).contains(&offset) => {
+            INPUT_ARRIVE if (0..32).contains(&offset) && seq - self.completed <= 32 => {
                 let bit = 1_i64 << offset;
                 if self.pending & bit != 0 {
                     return INPUT_REJECT;

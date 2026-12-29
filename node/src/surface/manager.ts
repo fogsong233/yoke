@@ -78,7 +78,6 @@ type Control = {
   postFrame?: AbortController;
   humanRunning?: boolean;
   order: OrderedInput;
-  queued: number;
 };
 
 function remaining(control: Control) {
@@ -321,7 +320,6 @@ export class SurfaceManager<Action, Snapshot, Result> {
       deadline:
         performance.now() + Math.min(lease.expiresAt - now, lease.expiresAt - lease.grantedAt),
       order: new OrderedInput(),
-      queued: 0,
     };
     this.rememberLease(lease.leaseId);
     this.control = control;
@@ -391,9 +389,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
   private async humanInput(id: string, value: unknown) {
     const control = this.requireControl("human", id);
     const input = sanitizeSurfaceHumanInput(value, this.size);
-    if (control.queued >= 64) throw Error("Surface input queue is full");
     const operation = this.operation(control);
-    control.queued++;
     const pending = this.humanQueue.then(async () => {
       operation.check();
       control.humanRunning = true;
@@ -406,20 +402,16 @@ export class SurfaceManager<Action, Snapshot, Result> {
       }
     });
     this.humanQueue = pending.catch(() => {});
-    try {
-      await abortable(operation.signal, () => pending);
-      operation.check();
-      const overlay = humanOverlay(input);
-      if (overlay && this.watch)
-        this.output.overlay({
-          ...overlay,
-          surfaceId: this.info.id,
-          seq: ++this.seq,
-          timestamp: Date.now(),
-        });
-    } finally {
-      control.queued--;
-    }
+    await abortable(operation.signal, () => pending);
+    operation.check();
+    const overlay = humanOverlay(input);
+    if (overlay && this.watch)
+      this.output.overlay({
+        ...overlay,
+        surfaceId: this.info.id,
+        seq: ++this.seq,
+        timestamp: Date.now(),
+      });
   }
 
   private humanActivity() {

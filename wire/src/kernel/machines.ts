@@ -91,10 +91,12 @@ export class AgentSession extends Machine {
 }
 
 export class InputOrder extends Machine {
-  constructor() { super("stepInputOrder", 3); }
+  constructor() { super("stepInputOrder", 5); }
   get through() { return this.field(0); }
   get pending() { return this.field(1); }
   get closed() { return this.field(2); }
+  get completed() { return this.field(3); }
+  get running() { return this.field(4); }
 }
 
 export class MediaRecovery extends Machine {

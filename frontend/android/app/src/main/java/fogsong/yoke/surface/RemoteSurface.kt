@@ -333,11 +333,13 @@ internal class RemoteSurface(
         val version = geometry()
         require(!request.has("geometryEpoch") || request.integer("geometryEpoch") == version) { "Surface geometry changed" }
         val action = ScreenAction.parse(requireNotNull(request.optJSONObject("input")), human = true)
-        current.order.accept(requireNotNull(request.integer("inputSeq"))) { committed ->
+        val seq = requireNotNull(request.integer("inputSeq"))
+        current.order.accept(seq) { committed ->
             if (!committed || approved !== current || !leases.permits(permit) ||
                 !active.open || !extraLive() || geometry() != version || active.viewer.watch !== watch ||
                 active.inputs >= 32) {
                 reply(null, "Control ended or input no longer valid")
+                if (committed) current.order.completed(seq)
                 return@accept
             }
             active.inputs++
@@ -348,6 +350,7 @@ internal class RemoteSurface(
                 main.post {
                     active.inputs--
                     reply(null, if (ok == true && error == null) null else "Android did not accept the input")
+                    current.order.completed(seq)
                 }
             }
         }

@@ -10,10 +10,19 @@ internal class OrderedInput {
     private val pending = mutableMapOf<Long, (Boolean) -> Unit>()
 
     fun accept(seq: Long, submit: (Boolean) -> Unit) {
-        val before = order.through
         require(order.step(K.INPUT_ARRIVE, seq) != K.INPUT_REJECT) { "Invalid surface input sequence" }
         pending[seq] = submit
-        for (n in (before + 1)..order.through) pending.remove(n)?.invoke(true)
+        drain()
+    }
+
+    fun completed(seq: Long) {
+        if (order.step(K.INPUT_DONE, seq) == K.INPUT_COMMIT) drain()
+    }
+
+    private fun drain() {
+        if (order.step(K.INPUT_TAKE) == K.INPUT_COMMIT) {
+            checkNotNull(pending.remove(order.running)).invoke(true)
+        }
     }
 
     fun close() {

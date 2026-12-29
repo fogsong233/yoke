@@ -164,8 +164,11 @@ class DesktopVideoTest {
         order.accept(2) { if (it) seen.add("enter") }
         assertTrue(seen.isEmpty())
         order.accept(1) { if (it) seen.add("paste") }
-        order.accept(4) { seen.add(if (it) "stale" else "cleared") }
+        assertEquals(listOf("paste"), seen)
+        order.completed(1)
+        order.accept(3) { seen.add(if (it) "stale" else "cleared") }
         order.close()
+        order.completed(2)
         assertEquals(listOf("paste", "enter", "cleared"), seen)
         assertTrue(runCatching { order.accept(3) {} }.isFailure)
     }

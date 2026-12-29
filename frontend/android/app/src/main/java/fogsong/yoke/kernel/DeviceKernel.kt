@@ -155,6 +155,8 @@ internal object DeviceKernel {
     const val INPUT_SENT = 1
     const val INPUT_ARRIVE = 2
     const val INPUT_REVOKE = 3
+    const val INPUT_TAKE = 4
+    const val INPUT_DONE = 5
     const val INPUT_REJECT = -1
     const val INPUT_HOLD = 0
     const val INPUT_COMMIT = 1
@@ -329,13 +331,15 @@ internal class AgentSession {
 }
 
 internal class InputOrder {
-    private val state = LongArray(3)
+    private val state = LongArray(5)
     @Synchronized
     fun step(event: Int, a: Long = 0, b: Long = 0, c: Long = 0, d: Long = 0): Int =
         DeviceKernel.stepInputOrder(state, event, a, b, c, d)
     val through: Long get() = state[0]
     val pending: Long get() = state[1]
     val closed: Long get() = state[2]
+    val completed: Long get() = state[3]
+    val running: Long get() = state[4]
 }
 
 internal class MediaRecovery {

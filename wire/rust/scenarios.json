@@ -14,8 +14,15 @@
     ["INPUT_ARRIVE", [33], "INPUT_REJECT"],
     ["INPUT_ARRIVE", [1], "INPUT_COMMIT", { "through": 2, "pending": 0 }],
     ["INPUT_ARRIVE", [1], "INPUT_REJECT"],
+    ["INPUT_TAKE", [], "INPUT_COMMIT", { "running": 1 }],
+    ["INPUT_TAKE", [], "INPUT_HOLD"],
+    ["INPUT_DONE", [2], "INPUT_REJECT"],
+    ["INPUT_DONE", [1], "INPUT_COMMIT"],
+    ["INPUT_TAKE", [], "INPUT_COMMIT", { "running": 2 }],
     ["INPUT_ARRIVE", [4], "INPUT_HOLD"],
-    ["INPUT_REVOKE", [], "INPUT_CLEAR", { "pending": 0 }],
+    ["INPUT_REVOKE", [], "INPUT_CLEAR", { "pending": 0, "running": 0 }],
+    ["INPUT_DONE", [2], "INPUT_REJECT"],
+    ["INPUT_TAKE", [], "INPUT_REJECT"],
     ["INPUT_ARRIVE", [3], "INPUT_REJECT", { "through": 2 }]
   ],
   "MediaRecovery": [
