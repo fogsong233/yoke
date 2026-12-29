@@ -567,14 +567,17 @@ function useLineSelection(content: string) {
 function QuoteBar({
   picked,
   source,
+  resource,
   onAsk,
   clear,
 }: {
   picked: PickedLines;
   source: boolean;
+  resource: "file" | "diff";
   onAsk: () => void;
   clear: () => void;
 }) {
+  const snapshot = useContext(ReadingContext)?.[resource].current;
   return (
     <div className="yoke-quote-bar">
       <span>
@@ -583,6 +586,7 @@ function QuoteBar({
       </span>
       <button
         className="yoke-quote-ask"
+        disabled={!!snapshot && snapshot.revision === undefined}
         onMouseDown={(event) => event.preventDefault()}
         onClick={onAsk}
       >
@@ -801,6 +805,7 @@ function TextPreview({
         <QuoteBar
           picked={picked}
           source={shared}
+          resource="file"
           clear={selection.clear}
           onAsk={() => {
             onAsk({ ...picked, path, lang });
@@ -951,6 +956,7 @@ function SelectableDiff({ diff, path, onAsk }: { diff: FileDiff; path: string; o
         <QuoteBar
           picked={picked}
           source={false}
+          resource="diff"
           clear={clear}
           onAsk={() => {
             onAsk({ ...picked, path, lang: "diff" });

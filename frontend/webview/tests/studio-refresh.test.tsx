@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { catalog } from "../src/core/catalog";
 import { useWorkspaceControllers } from "../src/core/controllers/useWorkspaceControllers";
 import { useNavigation } from "../src/core/navigation";
+import type { Tab } from "../src/layout";
 import { ChangesPanel } from "../src/panels/ChangesTree";
 import type { Changes, ChangedFile } from "../src/panels/ChangesView";
 import { useTreeRevision, type TreeHandle } from "../src/panels/fileResources";
@@ -434,6 +435,88 @@ const archived = {
   projectLink: { projectId: "p", role: "worker" },
 };
 
+it.each(["file", "diff"] as const)(
+  "revalidates a revisited %s when an external edit leaves the Git dirty count unchanged",
+  async (kind) => {
+    const requests = serve();
+    const ask = vi.fn();
+    const path = "source.txt";
+    const props = { owner: session.id, onOpen: vi.fn(), onAsk: ask };
+    const changes = { top: session.cwd, against: "HEAD" };
+    const changed = { path, added: 1, removed: 0, status: "modified" as const };
+    const tabs: Tab[] = [
+      kind === "file"
+        ? { kind, owner: session.id, id: "1", ref: { path } }
+        : { kind, owner: session.id, id: "1", dir: ".", changes, file: changed },
+      { kind: "chat", id: "2", owner: session.id },
+    ];
+    function Reader({ active, compact = false }: { active: string; compact?: boolean }) {
+      const readings = useReadings("project", [{ kind: "group", id: 0, active, tabs }], [session]);
+      const revision = useTreeRevision(session, 1, 0);
+      if (compact || active !== "1") return null;
+      return (
+        <ReadingContext.Provider value={readings.get("1")}>
+          {kind === "file" ? (
+            <FileExplorer
+              {...props}
+              previewOnly
+              hostId={session.hostId}
+              target={{ path }}
+              onNotify={vi.fn()}
+              revision={revision}
+            />
+          ) : (
+            <ChangedPreview
+              {...props}
+              dir="."
+              changes={changes}
+              changed={changed}
+              revision={revision}
+            />
+          )}
+        </ReadingContext.Provider>
+      );
+    }
+    const body = (content: string) =>
+      kind === "file"
+        ? { kind: "text", path, content, size: content.length, truncated: false }
+        : { path, diff: `@@ -0,0 +1 @@\n+${content}`, binary: false, truncated: false };
+    const ui = render(<Reader active="1" />);
+    await requests[0].complete(body("before"));
+    const reader = () => ui.container.querySelector(kind === "file" ? ".code-view" : ".diff-view")!;
+    const select = () =>
+      fireEvent.click(reader().querySelector(kind === "file" ? ".code-gutter" : ".diff-add")!, {
+        clientY: 1,
+      });
+    const button = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Ask in chat" });
+    select();
+    ui.rerender(<Reader active="1" compact />);
+    ui.rerender(<Reader active="1" />);
+    expect(requests).toHaveLength(1);
+    expect(button()!.disabled).toBe(false);
+    for (const [index, content] of ["before", "after!"].entries()) {
+      ui.rerender(<Reader active="2" />);
+      ui.rerender(<Reader active="1" />);
+      expect(reader().textContent).toContain("before");
+      const check = watch(ui.container, reader());
+      expect(button()!.disabled).toBe(true);
+      fireEvent.click(button()!);
+      expect(ask).not.toHaveBeenCalled();
+      await requests[index + 1].complete(body(content));
+      check();
+      if (index === 0) expect(button()!.disabled).toBe(false);
+    }
+    expect(requests).toHaveLength(3);
+    expect(reader().textContent).toContain("after!");
+    expect(button()).toBeNull();
+    select();
+    fireEvent.click(button()!);
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({ text: kind === "file" ? "after!" : "+after!" }),
+    );
+  },
+);
+
 it("restores a hidden Markdown reader but drops its cached body on denial or workspace changes", async () => {
   const requests = serve();
   const target = { path: "notes.md" };
@@ -448,7 +531,14 @@ it("restores a hidden Markdown reader but drops its cached body on denial or wor
   }) {
     const readings = useReadings(
       "project",
-      [{ kind: "file", owner: session.id, id: "2", ref: target }],
+      [
+        {
+          kind: "group",
+          id: 1,
+          active: "2",
+          tabs: [{ kind: "file", owner: session.id, id: "2", ref: target }],
+        },
+      ],
       [{ ...session, cwd }],
     );
     return show ? (

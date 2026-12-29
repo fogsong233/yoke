@@ -83,7 +83,7 @@ export function mergeResource<T>(
 }
 
 export type Snapshot<T> = {
-  current?: { url: string; revision: TreeRevision; result: Resource<T> };
+  current?: { url: string; revision?: TreeRevision; result: Resource<T> };
 };
 
 export function useResource<T>(
@@ -108,6 +108,7 @@ export function useResource<T>(
     if (
       saved?.url === url &&
       "value" in saved.result &&
+      saved.revision !== undefined &&
       reconcile(saved.revision, revision) === saved.revision
     )
       return;
@@ -119,7 +120,8 @@ export function useResource<T>(
         // A stale response on transport failure should be retried next time.
         if ("value" in result || "error" in next)
           snapshot.current = { url, revision, result: next };
-        if (saved?.result !== next) setState({ url, result: next });
+        if (saved?.result !== next || (saved.revision === undefined && "value" in result))
+          setState({ url, result: next });
         return;
       }
       if (cache) cache.set(url, mergeResource(cache.get(url), result, merge));

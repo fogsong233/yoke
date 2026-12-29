@@ -45,7 +45,7 @@ export function Studio(app: StudioProps) {
   const dock = useDock(scope);
   const view = usePerspective(app, scope);
   const { canvas, close, plugin, pluginTitle, chat, standalone } = useDestinations(app, view, dock);
-  const readings = useReadings(canvas.scope, canvas.tabs, server.workspaces);
+  const readings = useReadings(canvas.scope, canvas.panes, server.workspaces);
   const mode = useColorMode();
   const trees = useTreeHandles();
   const [palette, setPalette] = useState<"quick" | "history">();

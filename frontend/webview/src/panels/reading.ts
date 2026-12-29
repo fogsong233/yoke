@@ -6,7 +6,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import type { Tab } from "../layout/content";
+import type { Group } from "../layout/model";
 import type { Workspace } from "../state/useServer";
 import type { FileDiff } from "./ChangesView";
 import type { Snapshot } from "./fileResources";
@@ -33,12 +33,12 @@ export const ReadingContext = createContext<Reading | undefined>(undefined);
 
 // Only retain loaded data for open tabs. Project and agent layouts reuse numeric
 // tab ids, so the scope must be part of the key. Contents never enter layout storage.
-export function useReadings(scope: string, tabs: Tab[], workspaces: Workspace[]) {
+export function useReadings(scope: string, panes: Group[], workspaces: Workspace[]) {
   const [scopes] = useState(() => new Map<string, Map<string, Reading>>());
   const owners = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
   const readings = useMemo(() => {
     const next = new Map<string, Reading>();
-    for (const tab of tabs) {
+    for (const tab of panes.flatMap((pane) => pane.tabs)) {
       if (tab.kind !== "file" && tab.kind !== "diff") continue;
       const owner = owners.get(tab.owner);
       if (!owner) continue;
@@ -75,8 +75,17 @@ export function useReadings(scope: string, tabs: Tab[], workspaces: Workspace[])
       }
     }
     return next;
-  }, [owners, tabs, scope, scopes]);
+  }, [owners, panes, scope, scopes]);
   useLayoutEffect(() => {
+    // A pane keeps its active tab when hidden by layout or perspective changes.
+    // Switching tabs invalidates freshness even if the Git dirty count hasn't moved.
+    for (const pane of panes) {
+      for (const tab of pane.tabs) {
+        if (pane.active === tab.id || (tab.kind !== "file" && tab.kind !== "diff")) continue;
+        const saved = readings.get(tab.id)?.[tab.kind].current;
+        if (saved) saved.revision = undefined;
+      }
+    }
     scopes.set(scope, readings);
     for (const [key, entries] of scopes) {
       for (const [id, record] of entries) {
@@ -86,7 +95,7 @@ export function useReadings(scope: string, tabs: Tab[], workspaces: Workspace[])
       }
       if (!entries.size) scopes.delete(key);
     }
-  }, [scopes, scope, readings, owners]);
+  }, [scopes, scope, readings, owners, panes]);
   return readings;
 }
 
