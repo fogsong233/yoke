@@ -332,11 +332,11 @@ function ProjectBoard({
             </button>
           </div>
         )}
-        {onBindFolder && project.taskProject && project.archivedAt == null && (
+        {onBindFolder && project.archivedAt == null && (
           <button
             className="yoke-board-icon"
-            aria-label={`Bind folder for ${project.name}`}
-            title="Bind folder"
+            aria-label={`${project.taskProject ? "Bind folder for" : "Manage folders for"} ${project.name}`}
+            title={project.taskProject ? "Bind folder" : "Project folders"}
             disabled={!server.connected}
             onClick={() => onBindFolder(project)}
           >

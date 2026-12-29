@@ -40,6 +40,21 @@ export interface BrowserConfig {
 }
 
 export const liveBrowser = z.strictObject({
+  desktop: z.boolean().optional(),
+  target_id: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{1,128}$/)
+    .optional(),
+  profiles: z
+    .array(
+      z
+        .string()
+        .regex(/^[a-z][a-z0-9_-]{0,30}$/)
+        .refine((v) => v !== "default"),
+    )
+    .max(8)
+    .optional(),
+  idle_seconds: z.int().min(15).max(86400).optional(),
   enabled: z.boolean().default(true),
   mode: z.enum(["isolated", "attach"]).default("isolated"),
   executable_path: z.string().min(1).optional(),

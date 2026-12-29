@@ -12,6 +12,7 @@ import type { ProjectManager, ProjectHost } from "../core/project/manager";
 import type { Objective } from "../core/project/objectives";
 import { Workspace, type Message, type WorkspaceCallbacks } from "../core/workspace/workspace";
 import { HostRegistry } from "agent-team-wire/protocol/host";
+import { backendForModel } from "agent-team-wire/presets";
 import { HistoryService } from "../local/workspace/history-service";
 import { closeHistory, historyFile, historyIndexFile, historyOf } from "../local/workspace/state";
 import { FakeHost, FakeSession } from "./fakes";
@@ -81,14 +82,17 @@ export function setupProjects() {
     },
     workspaces: () => workspaces.values(),
     workspace: (id) => workspaces.get(id),
-    createWorkspace: (name, cwd, link) => {
-      const w = new Workspace(`ws-${++n}`, name, "repo", "local", cwd, registry, cb);
+    createWorkspace: (name, cwd, link, hostId = "local") => {
+      const w = new Workspace(`ws-${++n}`, name, "repo", hostId, cwd, registry, cb);
       w.projectLink = link;
       workspaces.set(w.id, w);
       return w;
     },
     addAgent: (w, name, model, avatar, color, effort) => {
-      const agent = w.addAgent(name, model, avatar, color, { backend: "claude", effort });
+      const agent = w.addAgent(name, model, avatar, color, {
+        backend: backendForModel(model),
+        effort,
+      });
       manager.installTools(w, agent.id);
     },
     removeWorkspace: (id) => {
@@ -128,8 +132,7 @@ export function setupProjects() {
     session(w)
       .panelTools!.tools.find((x) => x.name === tool)!
       .handler(args);
-  // The first project in the repository; one folder per project, so any
-  // other gets a repository of its own beside it.
+  // Each project's primary folder needs a unique repository in the fixture.
   const create = (name: string) => {
     const taken = manager.list().some((p) => p.root === root);
     const at = taken ? path.join(base, `repo-${name}`) : root;

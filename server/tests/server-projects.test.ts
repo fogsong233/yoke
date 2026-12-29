@@ -991,6 +991,24 @@ describe("server restart with projects", () => {
     await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
   }, 20_000);
 
+  it("keeps independent backends' retry times when restoring the same reset", async () => {
+    const { base, web } = seed({ livePaused: 3600_000, liveCodex: true });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const slots = vi.spyOn(ProjectManager.prototype, "takeStartSlot");
+    const { stop } = await start(base, web);
+    try {
+      expect(slots.mock.calls).toHaveLength(2);
+      for (const [index, [earliest]] of slots.mock.calls.entries()) {
+        expect(slots).toHaveNthReturnedWith(index + 1, earliest);
+      }
+    } finally {
+      stop();
+      slots.mockRestore();
+      log.mockRestore();
+      await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("retries a turn whose limit has reset without waiting behind another's retry hours away", async () => {
     const { base, web } = seed({ livePaused: 3600_000, orphanPaused: -1000 });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});

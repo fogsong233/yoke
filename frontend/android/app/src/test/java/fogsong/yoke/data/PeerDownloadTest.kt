@@ -1,6 +1,7 @@
 package fogsong.yoke.data
 
 import fogsong.yoke.core.UiText
+import fogsong.yoke.core.json
 import fogsong.yoke.surface.ExecutorPeerScheduler
 import fogsong.yoke.surface.PeerBlock
 import fogsong.yoke.surface.PeerBlockChannel
@@ -68,6 +69,36 @@ class PeerDownloadTest {
     @Test fun largeDownloadStreamsAndVerifiesBeforePublishing() = transfer(false)
     @Test fun raw413RetriesViaRelayAndRejectsCorruption() = transfer(true)
 
+    @Test fun rejectsLossySizeAndWindowBeforeStartingADownload() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val file = File(ctx.cacheDir, "invalid-peer-" + System.nanoTime())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val target = TransferTarget(server.url("/api/transfer?ws=w"), "file")
+            val download = PeerDownload(ctx, OkHttpClient(), server.url("/").toString().trimEnd('/'), target,
+                { _, _, _, _ -> error("Unexpected peer connection") }, {})
+            val invalid = listOf(1.5, "1", 4294967297L).map { json("size" to it) } +
+                listOf(4294967300L, 4.5, "4", null).map { json("size" to 1, "transferWindow" to it) }
+            for (fields in invalid) {
+                val opened = fields.put("op", "open").put("id", "file").put("rtc", true).toString()
+                server.enqueue(MockResponse().setBody(opened))
+                server.enqueue(MockResponse().setBody("""{"op":"cancel"}"""))
+                assertThrows(opened, TransferFailure::class.java) {
+                    download.save(file) { _, _ -> error("Unexpected download progress") }
+                }
+                assertFalse(file.exists())
+                for (op in listOf("open", "cancel")) {
+                    val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+                    assertEquals(op, JSONObject(request.body.readUtf8()).getString("op"))
+                }
+            }
+        } finally {
+            server.shutdown()
+            file.delete()
+        }
+    }
+
     private fun transfer(corrupt: Boolean) {
         val ctx = RuntimeEnvironment.getApplication()
         val dir = File(ctx.cacheDir, "peer-" + System.nanoTime()).apply { mkdirs() }
@@ -77,7 +108,9 @@ class PeerDownloadTest {
         val expected = digest(source)
         val server = MockWebServer()
         if (corrupt) server.enqueue(MockResponse().setResponseCode(413))
-        server.enqueue(MockResponse().setBody("""{"op":"open","id":"file","size":$size,"rtc":true}"""))
+        val opened = json("op" to "open", "id" to "file", "size" to size, "rtc" to true)
+        if (!corrupt) opened.put("transferWindow", 4)
+        server.enqueue(MockResponse().setBody(opened.toString()))
         if (corrupt) server.enqueue(MockResponse().setResponseCode(502))
         for (op in listOf("offer", "accept", "cancel")) server.enqueue(MockResponse().setBody("""{"op":"$op"}"""))
         server.start()

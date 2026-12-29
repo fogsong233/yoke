@@ -12,7 +12,7 @@ import {
   type HostLike,
   type ProjectLike,
   type WorkspaceLike,
-} from "../src/panels/file-target";
+} from "../src/core/file-target";
 import type { HostInfo, Message, Project, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
 import { mockOutbox } from "./ack-store";
@@ -232,6 +232,22 @@ describe("resolveCrossDeviceFileOwner", () => {
         hosts: onlineHosts,
       }),
     ).toEqual({ kind: "workspace", workspaceId: "winWorker" });
+  });
+
+  it("opens an out-of-tree file on an online device before falling back to an offline source", () => {
+    const workspaces = [
+      mkWs("offline", { hostId: "winOffline", cwd: "D:/agent-team" }),
+      mkWs("online", { hostId: "win", cwd: "D:/checkout" }),
+    ];
+    expect(
+      resolveCrossDeviceFileOwner({
+        refPath: "C:/tmp/report.txt",
+        sourceWsId: "offline",
+        workspaces,
+        projects: [],
+        hosts: [...onlineHosts, { id: "winOffline", connected: false }],
+      }),
+    ).toEqual({ kind: "workspace", workspaceId: "online" });
   });
 
   it("falls back to same-OS workspaces outside repos, or reports unavailable", () => {

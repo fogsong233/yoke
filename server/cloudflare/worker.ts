@@ -14,12 +14,14 @@ import type {
 } from "@cloudflare/workers-types";
 import { z } from "zod";
 import { RemoteHost } from "../core/remote";
-import { BrowserPeers, browserAccess as peerAccess, browserPrincipal } from "../core/browser-peers";
+import { BrowserPeers } from "../core/transport/browser-peers";
+import { browserAccess as peerAccess, browserPrincipal } from "../core/transport/browser-access";
+import { NODE_ID_HEADER, NODE_KEEPALIVE_HEADER, NODE_PATH } from "agent-team-wire/kernel/bindings";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
-import { sharedDevice } from "../core/files";
+import { sharedDevice } from "../core/transfer/files";
 import { installFiles } from "../core/login-brand";
-import { remoteEndpoint } from "../core/workspace/transfer";
+import { remoteEndpoint } from "../core/transfer/copy";
 import { binary, resources, type RegisteredNodeEntry, type RegisteredNodesApi } from "./http";
 import { Panel } from "./panel";
 import { Store } from "./store";
@@ -117,8 +119,8 @@ export default {
     forwarded.delete("cookie");
     forwarded.delete(SESSION_HEADER);
     forwarded.delete(NODE_AUTH_HEADER);
-    if (url.pathname === "/api/node") {
-      const id = headers.get("x-agent-node") ?? "";
+    if (url.pathname === NODE_PATH) {
+      const id = headers.get(NODE_ID_HEADER) ?? "";
       let staticNodes: Map<string, string>;
       try {
         staticNodes = registry(env);
@@ -205,7 +207,10 @@ export class Center {
       state,
       env.PANEL_TOKEN,
       (socket) => this.panel.disconnect(socket),
-      (id) => this.peers.revoke(id),
+      (id) => {
+        this.panel.surfaces.router.revalidateDelegations();
+        return this.peers.revoke(id);
+      },
     );
     this.peers = new BrowserPeers(
       (id, access) => {
@@ -255,6 +260,7 @@ export class Center {
           tier,
         ),
       (socket) => this.auth.canConfirm(socket),
+      (socket) => this.auth.delegationAccess(socket),
     );
     this.nodesApi = {
       list: () => {
@@ -395,8 +401,8 @@ export class Center {
         this.nodesApi,
       );
     }
-    if (url.pathname === "/api/node") {
-      const id = request.headers.get("x-agent-node") ?? "";
+    if (url.pathname === NODE_PATH) {
+      const id = request.headers.get(NODE_ID_HEADER) ?? "";
       const authProof = request.headers.get(NODE_AUTH_HEADER) ?? "";
       if (!isValidNodeId(id)) return deny();
       if (this.staticNodes.has(id)) {
@@ -411,7 +417,7 @@ export class Center {
       // Channel acknowledgements, RPCs and the peer epoch live in memory.
       // A fresh handshake would reset the device and destroy its sessions.
       socket.accept();
-      host.channel.attach(new NodeSocket(socket));
+      host.channel.attachDevice(new NodeSocket(socket), request.headers.get(NODE_KEEPALIVE_HEADER));
       return new Response(null, { status: 101, webSocket: client });
     }
     const tags = this.auth.tags(request);

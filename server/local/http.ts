@@ -1,11 +1,12 @@
 import { projectNote } from "./project/local-files";
-import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer";
-import { browserAccess, type BrowserPeers } from "../core/browser-peers";
+import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer/http";
+import type { BrowserPeers } from "../core/transport/browser-peers";
+import { browserAccess } from "../core/transport/browser-access";
 import { peerClientHeader } from "agent-team-wire/transport/pool-signal";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
 import type { Libraries } from "../core/libraries";
-import { requestFile } from "../core/files";
+import { requestFile } from "../core/transfer/files";
 import { installFiles } from "../core/login-brand";
 import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "agent-team-wire/protocol/files";
 import type { RemoteHost } from "../core/remote";

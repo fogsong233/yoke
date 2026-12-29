@@ -1,6 +1,7 @@
 import { fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { FilesPanel, type FileRoot, type FileView } from "../src/panels/FilesPanel";
+import type { FileRoot } from "../src/core/file-target";
+import { FilesPanel, type FileView } from "../src/panels/FilesPanel";
 import type { TransferRequest } from "agent-team-wire/protocol/transfer";
 
 const limit = 10 * 1024 * 1024;

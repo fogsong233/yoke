@@ -198,6 +198,11 @@ export interface WorkspaceState {
 type CommandOutcome = string | { forward: string } | null;
 
 export interface AgentEntry {
+  surface?: {
+    runId: string;
+    tool: import("agent-team-wire/protocol/panel-tools").PanelTool;
+    stop(): void;
+  };
   revokeSearch?: () => void;
   info: AgentInfo;
   session: HostSessionHandle;
@@ -1121,6 +1126,7 @@ export class Workspace {
   // Stopped first, detached after: stopping closes the agent's open cards
   // through its own events.
   private releaseSession(agentId: string, entry: AgentEntry): void {
+    entry.surface?.stop();
     entry.revokeSearch?.();
     const host = this.hostRegistry.get(this.hostId);
     if (host) host.destroySession(agentId);
@@ -1765,7 +1771,7 @@ export class Workspace {
 
   // Runs whenever an agent becomes idle: promote the oldest queued message
   // for that agent and dispatch its stored prompt.
-  private get online() {
+  get online() {
     const host = this.hostRegistry.get(this.hostId);
     return host?.connected === true && (!this.task || !!host.getInfo().taskChat);
   }
@@ -1950,6 +1956,7 @@ export class Workspace {
     const entry = this.agents.get(agentId);
     if (!entry) return;
     const busy = this.hasWork(entry);
+    entry.surface?.stop();
     entry.revokeSearch?.();
     entry.session.abort();
     this.finalizeAbort(entry, busy);
@@ -1962,6 +1969,7 @@ export class Workspace {
       clearTimeout(entry.resumeTimer);
       delete entry.resumeTimer;
       const busy = this.hasWork(entry);
+      entry.surface?.stop();
       entry.revokeSearch?.();
       entry.session.abort(by);
       this.finalizeAbort(entry, busy, by);
@@ -2032,6 +2040,7 @@ export class Workspace {
     if (entry.session.isRunning) return false;
     if (this.hasWork(entry) && entry.input) entry.input.stopped = "user";
     this.dropRetry(entry);
+    entry.surface?.stop();
     entry.revokeSearch?.();
     entry.session.abort();
     entry.session.sessionId = null;

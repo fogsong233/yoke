@@ -10,12 +10,14 @@ export function useAndroidDevices() {
 
 export function DeviceSurfaces({
   hostId,
+  surfaceId,
   workspaceId,
   outsideHosts = [],
   empty,
   kind,
 }: {
   hostId?: string;
+  surfaceId?: string;
   workspaceId?: string;
   outsideHosts?: readonly { id: string }[];
   empty?: ReactNode;
@@ -25,6 +27,7 @@ export function DeviceSurfaces({
   const visible = surfaces.filter(
     (surface) =>
       (!kind || surface.kind === kind) &&
+      (!surfaceId || surface.id === surfaceId) &&
       (hostId
         ? surface.hostId === hostId
         : !outsideHosts.some((host) => host.id === surface.hostId)),

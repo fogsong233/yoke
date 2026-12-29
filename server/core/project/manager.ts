@@ -6,13 +6,16 @@ import {
 } from "agent-team-wire/protocol/plugin";
 import type { ProjectPlugins } from "./plugins";
 import { restrictedProjectTools } from "./task-tools";
+import { StartSlots } from "./start-slots";
 import { taskConfig, taskName, taskRequest, type TaskModel } from "agent-team-wire/protocol/task";
 import type { RemoteDevice } from "agent-team-wire/protocol/device";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
-import { copyFile } from "../workspace/transfer";
+import { copyFile } from "../transfer/copy";
 import type { HostInfo } from "agent-team-wire/protocol/host";
 import type { notesTool } from "./notes";
-import { checkToolAccess, withToolAccess } from "./tool-access";
+import { checkToolAccess } from "../permissions/tool-access";
+import type { Permissions } from "../permissions/service";
+import { bindAgentTools } from "./tool-permissions";
 import * as path from "path";
 import { randomBytes } from "node:crypto";
 
@@ -27,13 +30,15 @@ import type { EntryKind } from "../workspace/history-entries";
 import type { EntryInfo, HistoryAccess, SessionRow, SqlValue } from "../workspace/history";
 import {
   originLabel,
+  type AgentEntry,
   type Message,
   type MessageOrigin,
   type ProjectLink,
+  type TurnInput,
   type Workspace,
 } from "../workspace/workspace";
 import type { IssueStorage, ObjectiveStorage, ProjectRecords } from "./storage";
-import type { Project } from "./project";
+import type { Project, ProjectFolder } from "./project";
 import {
   LIMITS,
   OBJECTIVE_STATUSES,
@@ -85,7 +90,7 @@ const AGES_COUNTED = 40;
 export const LEAD_MODEL = "claude-opus-5-5";
 
 // A lead asked to start everything at once must not spawn a burst of CLI
-// sessions on the user's account: worker tasks go out this far apart.
+// sessions on the user's account: starts on one backend go out this far apart.
 export const START_SPACING_MS = 15_000;
 
 // A worker has had nothing to run for this long before the lead is told it
@@ -114,6 +119,12 @@ function usesFolder(w: Workspace, hostId: string, cwd: string) {
 function sameDir(a: string, b: string) {
   if (!a || !b) return false;
   return devicePath(a).relative(a, b) === "";
+}
+function projectFolders(project: Project): ProjectFolder[] {
+  return [
+    ...(project.root ? [{ hostId: project.hostId ?? "local", path: project.root }] : []),
+    ...(project.folders ?? []),
+  ];
 }
 function insideFolder(root: string, cwd: string) {
   const p = devicePath(root),
@@ -257,10 +268,17 @@ export interface ProjectStorage extends ProjectRecords {
 // projects' leads. Every message between sessions goes through the normal
 // send path, shown with its sender (Message.from).
 export class ProjectManager {
+  private access?: Permissions;
+  get permissions() {
+    return this.access;
+  }
+  setPermissions(permissions: Permissions) {
+    this.access = permissions;
+  }
+
   private boards = new Map<string, ObjectiveStorage>();
   private issueStores = new Map<string, IssueStorage>();
-  // Times handed out by takeStartSlot that are not long past.
-  private slots: number[] = [];
+  private readonly starts = new StartSlots(START_SPACING_MS);
   private peerLog = new Map<string, number[]>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private settling = new Map<string, ReturnType<typeof setTimeout>>();
@@ -489,12 +507,7 @@ export class ProjectManager {
     const pending = this.store.list().filter((p) => p.taskProject && p.leadWorkspaceId === w.id);
     const existing = pending[0];
     if (trimmedRoot) {
-      const taken = this.store
-        .list()
-        .find(
-          (p) =>
-            p.id !== existing?.id && p.root === trimmedRoot && (p.hostId ?? "local") === w.hostId,
-        );
+      const taken = this.folderOwner(w.hostId, trimmedRoot);
       if (taken) throw new Error(`${trimmedRoot} is already the project "${taken.name}"`);
       w.checkBindFolder(trimmedRoot);
       if (!this.host.loadWorkspace(w)) throw new Error(`History of "${w.name}" could not be read`);
@@ -563,14 +576,6 @@ export class ProjectManager {
         `Still busy: ${busy.map((w) => `"${w.name}"`).join(", ")}; wait until idle first`,
       );
     }
-    const remoteActive = members.filter(
-      (w) => w.id !== lead.id && w.task && !w.isArchived && w.hostId !== hostId,
-    );
-    if (remoteActive.length) {
-      throw new Error(
-        `Archive or remove task session(s) on another device first: ${remoteActive.map((w) => `"${w.name}"`).join(", ")}`,
-      );
-    }
     return { project, hostId, lead };
   }
 
@@ -578,17 +583,10 @@ export class ProjectManager {
     const { project, hostId, lead } = this.checkBindFolder(projectId);
     const trimmedRoot = root.trim();
     if (!trimmedRoot) throw new Error("Directory path is required");
-    const taken = this.store
-      .list()
-      .find(
-        (p) => p.id !== project.id && p.root === trimmedRoot && (p.hostId ?? "local") === hostId,
-      );
+    const taken = this.folderOwner(hostId, trimmedRoot);
     if (taken) throw new Error(`${trimmedRoot} is already the project "${taken.name}"`);
     const members = this.members(project.id);
     const sameHostTasks = members.filter((w) => w.id !== lead.id && w.task && w.hostId === hostId);
-    const otherHostArchived = members.filter(
-      (w) => w.id !== lead.id && w.task && w.hostId !== hostId && w.isArchived,
-    );
 
     lead.checkBindFolder(trimmedRoot);
     for (const w of sameHostTasks) w.checkBindFolder(trimmedRoot);
@@ -610,22 +608,90 @@ export class ProjectManager {
       w.bindFolder(trimmedRoot, project.name);
       this.host.saveWorkspaceNow(w);
     }
-    for (const w of otherHostArchived) {
-      w.projectLink = undefined;
-      for (const a of w.agents.values()) {
-        a.revokeSearch?.();
-        a.session.setPanelTools?.(null);
-      }
-      this.host.saveWorkspaceNow(w);
-    }
-
-    this.installTools(lead);
-    for (const w of sameHostTasks) this.installTools(w);
+    // A folder belongs to one device. Workers elsewhere keep their thread,
+    // reporting setting and restricted task tools, even after restoring.
+    for (const w of members) this.installTools(w);
 
     this.changed(project.id);
     this.host.workspaceChanged(lead);
-    for (const w of [...sameHostTasks, ...otherHostArchived]) this.host.workspaceChanged(w);
+    for (const w of sameHostTasks) this.host.workspaceChanged(w);
     return project;
+  }
+
+  private folderOwner(hostId: string, cwd: string) {
+    return this.store
+      .list()
+      .find((p) => projectFolders(p).some((f) => f.hostId === hostId && sameDir(f.path, cwd)));
+  }
+
+  projectRootFor(w: Workspace) {
+    const project = w.projectLink && this.store.get(w.projectLink.projectId);
+    if (!project || w.task) return;
+    const match = projectFolders(project)
+      .filter((folder) => folder.hostId === w.hostId && insideFolder(folder.path, w.cwd))
+      .sort((a, b) => b.path.length - a.path.length)[0];
+    return match?.path ?? ((project.hostId ?? "local") === w.hostId ? project.root : undefined);
+  }
+
+  // Only the user edits this list. A directory is resolved on its owning
+  // device, never created, and never substituted into a running session.
+  async editFolder(
+    projectId: string,
+    hostId: string,
+    input: string,
+    add: boolean,
+    live: () => boolean,
+  ) {
+    const project = this.targetForWorkspace(projectId);
+    const value = typeof input === "string" ? input.trim() : "";
+    if (
+      typeof hostId !== "string" ||
+      !hostId ||
+      !value ||
+      value.length > 4096 ||
+      value.includes("\0")
+    )
+      throw Error("Choose a device and a directory");
+    const before = project.folders;
+    const folders = before ?? [];
+    if (add) {
+      if (folders.length >= 64) throw Error("A project can have up to 64 additional folders");
+      const host = this.host.remote?.(hostId);
+      const connected = () =>
+        this.host.remote?.(hostId) === host &&
+        (host
+          ? host.connected && !host.libraryId
+          : hostId === "local" &&
+            (!this.host.devices ||
+              this.host.devices().some((h) => h.id === hostId && h.connected))) &&
+        !this.closed &&
+        live();
+      if (!connected()) throw Error("Select an online device managed by this center");
+      const cwd = host
+        ? (await host.request<{ cwd: string }>("resolve", { cwd: value })).cwd
+        : this.local.resolve(value);
+      if (!connected()) throw Error("Device or browser disconnected");
+      if (!cwd || typeof cwd !== "string" || cwd.length > 4096 || cwd.includes("\0"))
+        throw Error(`Not a directory: ${value}`);
+      const owner = this.folderOwner(hostId, cwd);
+      if (owner) throw Error(`Folder already belongs to "${owner.name}"`);
+      if (this.targetForWorkspace(projectId) !== project || project.folders !== before)
+        throw Error("Project folders changed. Review and try again.");
+      project.folders = [...folders, { hostId, path: cwd }];
+    } else {
+      if (this.closed || !live()) throw Error("Browser disconnected");
+      const remaining = folders.filter((f) => f.hostId !== hostId || f.path !== value);
+      if (remaining.length === folders.length) throw Error("Unknown additional folder");
+      if (remaining.length) project.folders = remaining;
+      else delete project.folders;
+    }
+    try {
+      this.store.save(project);
+    } catch (error) {
+      project.folders = before;
+      throw error;
+    }
+    this.changed(project.id);
   }
 
   // Updates a directory-backed workspace's active working directory (without
@@ -678,9 +744,7 @@ export class ProjectManager {
     if (!this.workerModels(hostId).includes(model)) {
       throw new Error(`Unknown model for a lead: ${model}`);
     }
-    const taken = this.store
-      .list()
-      .find((p) => p.root === root && (p.hostId ?? "local") === hostId);
+    const taken = this.folderOwner(hostId, root);
     if (taken) throw new Error(`${root} is already the project "${taken.name}"`);
     const project = this.store.create(name, root);
     project.hostId = hostId;
@@ -728,12 +792,9 @@ export class ProjectManager {
   // folder. The lead runs nothing until it is written to.
   ensureFor(cwd: string, name?: string, hostId = "local", resolved?: string): Project {
     const root = resolved ?? this.local.repositoryRoot(cwd);
-    const sameHost = this.store
-      .list()
-      .filter((p) => !p.taskProject && (p.hostId ?? "local") === hostId);
     const project =
-      sameHost.find((p) => sameDir(p.root, cwd)) ??
-      sameHost.find((p) => sameDir(p.root, root)) ??
+      this.folderOwner(hostId, cwd) ??
+      this.folderOwner(hostId, root) ??
       this.create(name?.trim() || path.win32.basename(root) || root, root, undefined, hostId);
     // Work there again brings an archived project back.
     if (project.archivedAt) this.setArchived(project.id, false);
@@ -761,17 +822,14 @@ export class ProjectManager {
     for (const [, list] of byRoot) {
       const hostId = list[0].hostId;
       const root = roots.get(list[0].cwd)!;
-      let project = this.store
-        .list()
-        .find((p) => p.root === root && (p.hostId ?? "local") === hostId);
+      let project = this.folderOwner(hostId, root);
       if (!project) {
         project = this.create(path.basename(root) || root, root, undefined, hostId);
         if (list.every((w) => w.isArchived)) this.setArchived(project.id, true);
       }
       for (const w of list) {
         w.projectLink = { projectId: project.id, role: "worker", unreported: true };
-        const tools = this.toolsFor(w);
-        for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+        this.installTools(w);
         this.host.saveWorkspaceNow(w);
       }
       this.changed(project.id);
@@ -837,8 +895,7 @@ export class ProjectManager {
     if (w.task || this.host.remote?.(w.hostId)) return;
     const project = this.ensureFor(w.cwd, undefined, w.hostId);
     w.projectLink = { projectId: project.id, role: "worker", unreported: true };
-    const tools = this.toolsFor(w);
-    for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+    this.installTools(w);
     this.host.saveWorkspaceNow(w);
     this.host.workspaceChanged(w);
   }
@@ -1099,35 +1156,33 @@ export class ProjectManager {
         tools: [...(tools?.tools ?? []), search],
       };
     }
-    if (!tools) {
-      if (w.task && agentId) w.agents.get(agentId)?.session.setPanelTools?.(null);
+    if (!tools && ![...w.agents.values()].some((entry) => entry.surface)) {
+      if (agentId) w.agents.get(agentId)?.session.setPanelTools?.(null);
       return;
     }
     const local = !this.host.remote?.(w.hostId);
     for (const [id, entry] of w.agents) {
       if (agentId !== undefined && agentId !== id) continue;
-      let assigned = tools;
-      if (local) {
-        // Local calls bypass RemoteHost's per-agent authorization.
-        const allowed = () => w.agents.get(id) === entry;
-        const bound = tools.tools.map((tool) => {
-          if (
-            !w.task &&
-            tool.name !== "start_session" &&
-            tool.name !== "send_file" &&
-            tool.name !== "list_device_dir" &&
-            tool.name !== "fetch_device_file" &&
-            tool.name !== "set_working_dir" &&
-            !isPluginTool(tool.name)
-          )
-            return tool;
-          const handler: typeof tool.handler = (args) =>
-            withToolAccess(allowed, () => tool.handler(args));
-          return { ...tool, handler };
-        });
-        assigned = { ...tools, tools: bound };
+      const base = tools;
+      const surface = entry.surface;
+      if (!base && !surface) {
+        entry.session.setPanelTools?.(null);
+        continue;
       }
-      entry.session.setPanelTools?.(assigned);
+      const assigned: PanelToolset = surface
+        ? {
+            ...base,
+            instructions: base?.instructions ?? "",
+            tools: [...(base?.tools ?? []), surface.tool],
+          }
+        : base!;
+      entry.session.setPanelTools?.({
+        ...assigned,
+        tools: bindAgentTools(
+          { projects: this, host: this.host, workspace: w, agentId: id, local },
+          assigned.tools,
+        ),
+      });
     }
   }
 
@@ -1144,8 +1199,8 @@ export class ProjectManager {
         ? plugins.scope(project)
         : undefined;
     for (const entry of workspace.agents.values()) entry.session.setPluginScope?.(scope);
-    if (!!workspace.task !== !!project?.taskProject) return null;
     if (!link || !project) return null;
+    if (!workspace.task && project.taskProject) return null;
     const tools =
       link.role === "lead"
         ? leadToolset(
@@ -1164,7 +1219,17 @@ export class ProjectManager {
           );
     if (workspace.task) {
       const lead = link.role === "lead";
-      const taskLead = this.taskLead(project);
+      if (!project.taskProject && (lead || workspace.hostId === (project.hostId ?? "local")))
+        return null;
+      const currentLead = () => {
+        const leader = this.leadOf(project.id);
+        return leader?.projectLink?.projectId === project.id &&
+          leader.projectLink.role === "lead" &&
+          !!leader.task === !!project.taskProject
+          ? leader
+          : undefined;
+      };
+      const taskLead = currentLead();
       if (!taskLead || (lead && taskLead !== workspace)) return null;
       return restrictedProjectTools(tools, {
         name: project.name,
@@ -1173,9 +1238,10 @@ export class ProjectManager {
           if (
             workspace.projectLink !== link ||
             this.host.workspace(workspace.id) !== workspace ||
+            !workspace.task ||
             workspace.isArchived ||
             this.store.get(project.id) !== project ||
-            this.taskLead(project) !== taskLead ||
+            currentLead() !== taskLead ||
             project.archivedAt
           )
             throw Error("Task permissions changed");
@@ -1311,6 +1377,7 @@ export class ProjectManager {
       const remote = this.host.remote?.(hostId);
       return () =>
         this.host.workspace(w.id) === w &&
+        !w.task &&
         w.projectLink === expected &&
         expected.projectId === project.id &&
         !expected.unreported &&
@@ -1590,7 +1657,9 @@ export class ProjectManager {
   // restart cut off, a notice that was still waiting) are checked again,
   // spaced out like starts so the leads do not all wake at once.
   recheckWorkers(): void {
-    let delay = SETTLE_MS;
+    // A check may turn out to have nothing to do. Space the checks without
+    // reserving real start slots, which a carry-on will take when it's due.
+    const checks = new StartSlots(START_SPACING_MS);
     for (const w of this.host.workspaces()) {
       const link = w.projectLink;
       if (link?.role !== "worker" || link.unreported || w.isArchived) continue;
@@ -1598,27 +1667,26 @@ export class ProjectManager {
       const messages = w.getMessages();
       const owed = w
         .lastDelivered()
-        .some((d) => fromLead(asked(messages, d.input), lead) && !d.answered);
-      if (!owed) continue;
-      this.settleAfter(w, delay);
-      delay += START_SPACING_MS;
+        .filter((d) => !d.answered && fromLead(asked(messages, d.input), lead));
+      if (!owed.length) continue;
+      // A restart can wake the interrupted worker itself or notify its lead.
+      // Multiple outstanding turns may do both, so keep those checks global.
+      const target = this.shouldCarryOn(owed[0].input, owed[0].stopped) ? w : lead;
+      const agent = owed.length === 1 ? target?.resolveAgent() : undefined;
+      this.settleAfter(w, checks.take(SETTLE_MS, agent));
     }
   }
 
-  // The first time `earliest` ms from now or later that is START_SPACING_MS
-  // clear of every other start: worker tasks, the lead's messages that wake
-  // a worker, rate-limit retries and a restart's queued messages each take
-  // one, so no two sessions start together. Returns its delay.
-  takeStartSlot(earliest = 0): number {
-    const now = Date.now();
-    this.slots = this.slots.filter((t) => t > now - START_SPACING_MS).sort((a, b) => a - b);
-    let at = now + earliest;
-    for (const t of this.slots) {
-      if (at <= t - START_SPACING_MS) break;
-      if (at < t + START_SPACING_MS) at = t + START_SPACING_MS;
-    }
-    this.slots.push(at);
-    return at - now;
+  // Worker tasks, messages that wake a worker, queued messages after a
+  // restart, reconnects and rate-limit retries share one schedule.
+  takeStartSlot(earliest = 0, agent?: AgentEntry | null): number {
+    return this.starts.take(earliest, agent);
+  }
+
+  private shouldCarryOn(input: Message, stopped: TurnInput["stopped"]): boolean {
+    return (
+      stopped === "restart" && input.from?.role !== "panel" && this.host.resumeInterrupted !== false
+    );
   }
 
   private settleAfter(w: Workspace, ms: number): void {
@@ -1662,11 +1730,7 @@ export class ProjectManager {
         continue;
       }
       // Carried on once already: someone has to look at what keeps cutting it.
-      if (
-        stopped === "restart" &&
-        got.from?.role !== "panel" &&
-        this.host.resumeInterrupted !== false
-      ) {
+      if (this.shouldCarryOn(got, stopped)) {
         this.carryOn(w, got);
         continue;
       }
@@ -1710,7 +1774,7 @@ export class ProjectManager {
   // the answer to that. Not if the user wrote to the worker meanwhile.
   private carryOn(w: Workspace, cut: { id: string }): void {
     if (this.carrying.has(w.id)) return;
-    const delay = this.takeStartSlot();
+    const delay = this.takeStartSlot(0, w.resolveAgent());
     if (delay === 0) return this.carryOnNow(w, cut);
     this.carrying.add(w.id);
     const t = this.later(delay, () => {
@@ -1895,10 +1959,20 @@ export class ProjectManager {
       `# ${project.name}`,
       `Repository: ${project.root}`,
       `Notes: ${this.store.notesDir(projectId)}`,
-      "",
-      "## Worktrees",
     ];
-    const sessions = this.workers(projectId);
+    if (project.folders?.length) {
+      out.push("", "## Project folders");
+      for (const folder of projectFolders(project)) {
+        const users = this.members(projectId).filter((w) =>
+          usesFolder(w, folder.hostId, folder.path),
+        );
+        out.push(
+          `- ${folder.hostId}: ${folder.path}${users.length ? " — in use by " + users.map((w) => w.id).join(", ") : ""}`,
+        );
+      }
+    }
+    out.push("", "## Worktrees");
+    const sessions = this.workers(projectId).filter((w) => !w.task || !w.projectLink?.unreported);
     const remote = this.host.remote?.(project.hostId);
     for (const h of this.host.devices?.() ?? [])
       out.push(
@@ -1937,6 +2011,12 @@ export class ProjectManager {
     out.push("", "## Sessions");
     if (sessions.length === 0) out.push("(none)");
     for (const w of sessions) {
+      // Joining a directory project does not expose a remote task's private
+      // transcript. Only its explicit reports and current state are shared.
+      if (w.task) {
+        out.push(`- ${w.id} "${w.name}" on ${w.hostId} — task, ${sessionState(w)}`);
+        continue;
+      }
       const last = w.messagesLoaded
         ? [...w.getMessages()].reverse().find((m) => m.kind === "agent")
         : this.host.lastReply?.(w);
@@ -2098,7 +2178,7 @@ export class ProjectManager {
       (agent.pausedUntil !== undefined && now < agent.pausedUntil) ||
       w.messages.some((m) => m.status === "queued" && m.queuedFor === agent.info.id);
     if (waits) return 0;
-    const delay = this.takeStartSlot();
+    const delay = this.takeStartSlot(0, agent);
     if (delay > 0) {
       const agentId = agent.info.id;
       w.pauseAgent(agentId, now + delay);

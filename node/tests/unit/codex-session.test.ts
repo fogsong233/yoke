@@ -403,6 +403,75 @@ describe("Codex task conversations", () => {
 });
 
 describe("Codex worker reporting", () => {
+  it("adds a turn-scoped tool to a running thread and transports an image outside the text", async () => {
+    const { session } = makeSession();
+    try {
+      session.setPanelTools(own);
+      await session.send("start");
+      server.startTurn();
+      server.completeTurn();
+      const handler = vi.fn(() =>
+        Promise.resolve(
+          JSON.stringify({ result: { image: "AQID", mime: "image/jpeg", title: "Status" } }),
+        ),
+      );
+      session.setPanelTools({
+        ...own,
+        tools: [
+          ...own.tools,
+          {
+            name: "view",
+            description: "Current target",
+            transient: true,
+            grantId: "one",
+            imageResult: true,
+            shape: {},
+            handler,
+          },
+        ],
+      });
+      await session.send("continue");
+      server.startTurn();
+      const { path } = bridge();
+      expect(
+        (await rpc(path, "tools/list", { _meta: { threadId: "thr_1" } })).tools?.map((t) => t.name),
+      ).toEqual(["view"]);
+      session.setPanelTools({
+        ...own,
+        instructions: "Rename",
+        tools: [
+          ...own.tools,
+          {
+            name: "view",
+            description: "Current target",
+            transient: true,
+            grantId: "one",
+            imageResult: true,
+            shape: {},
+            handler,
+          },
+        ],
+      });
+      const call = () =>
+        rpc(path, "tools/call", { name: "view", arguments: {}, _meta: { threadId: "thr_1" } });
+      expect(await call()).toMatchObject({
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ result: { mime: "image/jpeg", title: "Status" } }),
+          },
+          { type: "image", data: "AQID", mimeType: "image/jpeg" },
+        ],
+      });
+      session.setPanelTools(own);
+      expect((await call()).isError).toBe(true);
+      expect(handler).toHaveBeenCalledTimes(1);
+      server.completeTurn();
+    } finally {
+      session.abort();
+    }
+  });
+
   it("restores remote reporting on the original read-only thread and revokes its old bridge", async () => {
     report.mockClear();
     const dir = mkdtempSync(join(tmpdir(), "codex-remote-"));

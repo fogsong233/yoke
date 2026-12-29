@@ -7,6 +7,8 @@ import fogsong.yoke.ui.components.RemovalConfirmation
 import fogsong.yoke.data.model.drawerProjects
 import fogsong.yoke.data.model.parentFolder
 import fogsong.yoke.data.model.workerFolder
+import fogsong.yoke.data.model.workspaceHosts
+import androidx.compose.foundation.horizontalScroll
 import fogsong.yoke.data.model.FolderStart
 import fogsong.yoke.ui.components.BloomSelectPill
 import androidx.compose.animation.AnimatedVisibility
@@ -101,6 +103,7 @@ import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.data.model.RunState
 import fogsong.yoke.data.model.WorkspaceInfo
 import fogsong.yoke.logic.CenterClient
+import fogsong.yoke.ui.screens.permissions.PermissionEntryPoint
 import fogsong.yoke.ui.components.BloomActivityGlyph
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomUsagePanel
@@ -141,10 +144,12 @@ internal fun WorkspaceDrawerSheet(
     onCloseDrawer: () -> Unit = {},
     onOpenSurfaces: () -> Unit = {},
     onOpenSettings: () -> Unit,
+    onOpenPermissions: () -> Unit = {},
     onOpenBoard: (String) -> Unit,
     onPurgeArchived: (String?) -> Unit,
     onRenameProject: (String, String) -> Unit = { _, _ -> },
     onBindProjectFolder: (String, String) -> Unit = { _, _ -> },
+    onEditProjectFolder: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onListDirs: (String, String) -> Unit = { _, _ -> },
     onArchiveProject: (String, Boolean) -> Unit = { _, _ -> },
     onDeleteProject: (String) -> Unit = {},
@@ -286,6 +291,8 @@ internal fun WorkspaceDrawerSheet(
                     modifier = Modifier.weight(1f).height(38.dp),
                 )
             }
+
+            PermissionEntryPoint(state, onOpenPermissions)
 
             // 2. 1:1 Synchronized Horizontal Swipe Body across the 5 embedded panels.
             // Keep active + both circular neighbors mounted with stable key(slotIndex) so rolling
@@ -477,7 +484,7 @@ internal fun WorkspaceDrawerSheet(
     }
 
     // Long-press Project ActionSheet (`DrawerGroup.tsx#DrawerGroup`)
-    projectMenuTarget?.let { proj ->
+    projectMenuTarget?.let { state.projectById(it.id) }?.let { proj ->
         DrawerProjectActionSheet(
             project = proj,
             state = state,
@@ -486,6 +493,8 @@ internal fun WorkspaceDrawerSheet(
             onListDirs = onListDirs,
             onOpenBoard = { onOpenBoard(proj.id) },
             onBindFolder = { path -> onBindProjectFolder(proj.id, path) },
+            onEditFolder = { host, path, add -> onEditProjectFolder(proj.id, host, path, add) },
+            onStart = { host, path -> onNewFolder(FolderStart(path, host, proj.id, proj.name)) },
             onRename = { newName -> onRenameProject(proj.id, newName) },
             onArchive = { onArchiveProject(proj.id, true) },
             onRestore = { onArchiveProject(proj.id, false) },
@@ -1468,6 +1477,8 @@ private fun DrawerProjectActionSheet(
     onListDirs: (prefix: String, hostId: String) -> Unit,
     onOpenBoard: () -> Unit,
     onBindFolder: (String) -> Unit,
+    onEditFolder: (String, String, Boolean) -> Unit,
+    onStart: (String, String) -> Unit,
     onRename: (String) -> Unit,
     onArchive: () -> Unit,
     onRestore: () -> Unit,
@@ -1475,12 +1486,15 @@ private fun DrawerProjectActionSheet(
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    val canBind = project.taskProject && !project.isArchived
-    val hostId = project.hostId ?: "local"
-    val hostOnline = state.connected && (state.hostById(hostId)?.connected ?: true)
+    val canBind = !project.isArchived
+    val adding = !project.taskProject
+    var hostId by remember(project.id, adding) { mutableStateOf(project.hostId ?: "local") }
+    val devices = state.workspaceHosts(project.id)
+    val hostOnline = state.connected && if (adding) devices.any { it.id == hostId }
+        else (state.hostById(hostId)?.connected ?: true)
     var renaming by remember { mutableStateOf(false) }
     var bindingFolder by remember(project.id, initialBind) { mutableStateOf(initialBind && canBind) }
-    var bindPath by remember(project.id) { mutableStateOf("~/") }
+    var bindPath by remember(project.id, adding) { mutableStateOf(if (adding) "" else "~/") }
     var renameText by remember(project.name) { mutableStateOf(project.name) }
     var confirmingDelete by remember { mutableStateOf(false) }
 
@@ -1513,8 +1527,36 @@ private fun DrawerProjectActionSheet(
             )
 
             when {
-                bindingFolder -> {
-                    Text(UiText.bind_folder_hint, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+                bindingFolder && canBind -> {
+                    Text(if (adding) UiText.project_folders_hint else UiText.bind_folder_hint, style = MaterialTheme.typography.bodySmall, color = bloom.dim)
+                    if (adding) {
+                        project.allFolders.forEachIndexed { i, folder ->
+                            val device = state.hostById(folder.hostId)
+                            val available = state.connected && devices.any { it.id == folder.hostId }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${device?.label ?: folder.hostId} · ${folder.path}",
+                                    modifier = Modifier.weight(1f).clickable(enabled = available) {
+                                        onDismiss()
+                                        onStart(folder.hostId, folder.path)
+                                    }.padding(vertical = 10.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (available) bloom.ink else bloom.dim,
+                                )
+                                if (i > 0) BloomSelectPill(UiText.remove_project_folder, false) {
+                                    if (state.connected) onEditFolder(folder.hostId, folder.path, false)
+                                }
+                            }
+                        }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            devices.forEach { device ->
+                                BloomSelectPill(device.label, device.id == hostId) {
+                                    if (hostId != device.id) bindPath = ""
+                                    hostId = device.id
+                                }
+                            }
+                        }
+                    }
                     Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
                         Box(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                             if (bindPath.isEmpty()) Text(UiText.folder_path, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
@@ -1575,11 +1617,15 @@ private fun DrawerProjectActionSheet(
                         }
                         Button(
                             enabled = hostOnline && bindPath.isNotBlank(),
-                            onClick = { onBindFolder(bindPath.trim()); onDismiss() },
+                            onClick = {
+                                if (adding) onEditFolder(hostId, bindPath.trim(), true)
+                                else onBindFolder(bindPath.trim())
+                                onDismiss()
+                            },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                             modifier = Modifier.weight(1.3f).height(44.dp),
-                        ) { Text(UiText.bind_folder, fontWeight = FontWeight.SemiBold) }
+                        ) { Text(if (adding) UiText.add_project_folder else UiText.bind_folder, fontWeight = FontWeight.SemiBold) }
                     }
                 }
                 renaming -> {
@@ -1629,7 +1675,7 @@ private fun DrawerProjectActionSheet(
                 else -> {
                     val actions = buildList {
                         add(Triple("view_kanban", UiText.open_project_board) { onOpenBoard(); onDismiss() })
-                        if (canBind) add(Triple("folder_open", UiText.bind_folder) { bindingFolder = true })
+                        if (canBind) add(Triple("folder_open", if (adding) UiText.project_folders else UiText.bind_folder) { bindingFolder = true })
                         add(Triple("edit", UiText.rename_project) { renaming = true })
                         if (project.isArchived) add(Triple("unarchive", UiText.restore_project) { onRestore(); onDismiss() })
                         else add(Triple("archive", UiText.archive_project) { onArchive(); onDismiss() })

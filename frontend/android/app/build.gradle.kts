@@ -41,6 +41,32 @@ val resolvedVersionCode = providers.gradleProperty("versionCode").orNull
     ?.toIntOrNull()
     ?: 300
 
+val kernelSource = rootProject.file("../../wire/rust")
+val kernelJni = layout.buildDirectory.dir("generated/kernel/jniLibs")
+val kernelHost = layout.buildDirectory.dir("generated/kernel/host")
+fun kernelBuild(name: String, platform: String, output: Provider<Directory>) =
+    tasks.register<Exec>(name) {
+        val build = kernelSource.resolve("build.mjs")
+        inputs.files(build, kernelSource.resolve("src"), kernelSource.resolve("../src/kernel"),
+            file("src/main/java/fogsong/yoke/kernel/DeviceKernel.kt"))
+        outputs.dir(output)
+        commandLine("node", build, platform, output.get().asFile)
+    }
+val buildAndroidKernel = kernelBuild("buildAndroidKernel", "android", kernelJni.map { it.dir("arm64-v8a") })
+val buildHostKernel = kernelBuild("buildHostKernel", "host", kernelHost)
+tasks.named("preBuild").configure { dependsOn(buildAndroidKernel) }
+tasks.withType<Test>().configureEach {
+    dependsOn(buildHostKernel)
+    inputs.file(kernelHost.map { it.file(System.mapLibraryName("yoke_kernel")) })
+    systemProperty("java.library.path", kernelHost.get().asFile.absolutePath)
+    val vectors = kernelSource.resolve("vectors.json")
+    inputs.file(vectors)
+    systemProperty("yoke.kernel.vectors", vectors.absolutePath)
+    val scenarios = kernelSource.resolve("scenarios.json")
+    inputs.file(scenarios)
+    systemProperty("yoke.kernel.scenarios", scenarios.absolutePath)
+}
+
 val webview = rootProject.projectDir.resolveSibling("webview")
 val mathAssets = layout.buildDirectory.dir("generated/math/assets")
 val katexPackage = System.getenv("YOKE_KATEX_DIR")?.let { file(it) }
@@ -171,6 +197,7 @@ val verifyBloomIcons = tasks.register("verifyBloomIcons") {
 tasks.matching { it.name == "testDebugUnitTest" }.configureEach { dependsOn(verifyBloomIcons) }
 
 android {
+    sourceSets.getByName("main").jniLibs.srcDir(kernelJni)
     sourceSets.getByName("main").assets.srcDir(mathAssets)
     sourceSets.getByName("main").res.srcDir(bloomFontRes)
     sourceSets.getByName("main").res.srcDir(iconResources)
@@ -226,6 +253,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += "**/libyoke_kernel.so"
             keepDebugSymbols += "**/libcodex.so"
             keepDebugSymbols += "**/libcodexmode_host.so"
             keepDebugSymbols += "**/libpy*.so"

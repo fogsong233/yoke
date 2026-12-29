@@ -23,7 +23,7 @@ import type {
 } from "../shared/session-state";
 import { EventEmitter } from "events";
 import { claudeContextWindow, supportsAdaptiveThinking } from "../../models";
-import type { NativeToolset } from "../shared/tools";
+import { toolContent, type NativeToolset } from "../shared/tools";
 import { proxyEnv } from "../../proxy";
 import { sdkMcpServers, type NativeLaunch } from "../shared/launch";
 import type {
@@ -1909,7 +1909,7 @@ export class ClaudeSession extends EventEmitter {
           tools: panelTools.map((t) =>
             tool(t.name, t.description, t.shape, async (args: Record<string, unknown>) => {
               try {
-                return { content: [{ type: "text" as const, text: await t.handler(args) }] };
+                return { content: toolContent(t, await t.handler(args)) };
               } catch (e) {
                 const text = e instanceof Error ? e.message : String(e);
                 return { content: [{ type: "text" as const, text }], isError: true };

@@ -1,6 +1,6 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { it, expect, vi } from "vitest";
-import { nodeRtc } from "../../src/rtc";
+import { nodeRtc } from "../../src/transport/rtc";
 import { connectClient } from "agent-team-wire/transport/client";
 import { negotiate, RelayDenied, connectPeers } from "agent-team-wire/transport/center";
 import { PeerSession } from "agent-team-wire/transport/session";

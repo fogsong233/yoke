@@ -12,7 +12,9 @@ export async function onFetchPort(start: () => Promise<Worker>) {
       await fetch("http://127.0.0.1:" + worker.port + "/manifest.webmanifest", {
         method: "HEAD",
         redirect: "manual",
-        signal: AbortSignal.timeout(5000),
+        // The first local fetch also starts workerd and indexes static assets.
+        // This is a bootstrap deadline, independent of live RPC deadlines.
+        signal: AbortSignal.timeout(30_000),
       });
       return worker;
     } catch (error) {

@@ -1,16 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { setImmediate } from "node:timers/promises";
+import { describe, expect, it, vi } from "vitest";
 import {
+  BackgroundUpdater,
   BaseTurnHandle,
   NoopUpdater,
+  SlotStore,
   createAvionics,
   type Driver,
   type DriverCapabilities,
   type Session,
   type SessionSnapshot,
   type SessionSpec,
+  type SchedulingOptions,
   type UsageStats,
   type AvionicsEvent,
 } from "../src";
+import { ManagedSession } from "../src/update/managed-session";
 
 const EMPTY_USAGE: UsageStats = {
   inputTokens: 0,
@@ -161,4 +167,222 @@ describe("avionics facade", () => {
     const applied = await updater.apply("codex");
     expect(applied.applied).toBe(false);
   });
+});
+
+function fleet(scheduling?: SchedulingOptions, cleanup = Promise.resolve()) {
+  const context = new AsyncLocalStorage<string>();
+  const calls: string[] = [];
+  const turns = new Map<string, BaseTurnHandle>();
+  const closed: string[] = [];
+  const driver = (id: string): Driver => {
+    const source = makeFakeDriver(id, closed);
+    const track = (session: Session): Session => {
+      let current: BaseTurnHandle | undefined;
+      return {
+        ...session,
+        send(input) {
+          calls.push((context.getStore() ?? "") + input.text);
+          if (input.text === "fail") throw Error("start failed");
+          current = new BaseTurnHandle(input.inputId ?? input.text);
+          turns.set(input.text, current);
+          return current;
+        },
+        abort() {
+          current?.emit({ kind: "result", content: "", interrupted: true });
+          return cleanup;
+        },
+        close() {
+          current?.emit({ kind: "result", content: "", interrupted: true });
+          return session.close();
+        },
+      };
+    };
+    return {
+      ...source,
+      open: (spec) => track(source.open(spec)),
+      resume: (snapshot) => track(source.resume(snapshot)),
+    };
+  };
+  const avionics = createAvionics({ drivers: [driver("a"), driver("b")], scheduling });
+  return {
+    avionics,
+    context,
+    calls,
+    closed,
+    turns,
+    open: (driver = "a") => avionics.open({ driver, cwd: "/tmp" }),
+    finish: (text: string) => turns.get(text)!.emit({ kind: "result", content: text }),
+  };
+}
+
+describe("multi-agent dispatch", () => {
+  it("shares slots with send, rotates ready sessions and does not block unrelated drivers", async () => {
+    const { avionics, open, calls, finish } = fleet({ concurrency: 2, perDriver: { a: 1 } });
+    const a = open();
+    const peer = avionics.resume(a.snapshot());
+    const b = open("b");
+    const other = open("b");
+    expect(a.id).toBe(peer.id);
+    const first = a.send({ text: "first" });
+    const next = avionics.dispatch(a, { text: "next" });
+    const last = avionics.dispatch(a, { text: "last" });
+    expect(() => peer.send({ text: "cannot skip" })).toThrow(/concurrency/);
+    const second = avionics.dispatch(peer, { text: "peer" });
+    const independent = await avionics.dispatch(b, { text: "independent" });
+    const third = avionics.dispatch(other, { text: "other" });
+    expect(calls).toEqual(["first", "independent"]);
+    finish("first");
+    await first.result;
+    expect(calls).toEqual(["first", "independent", "other"]);
+    await third;
+    finish("independent");
+    await independent.result;
+    await second;
+    finish("peer");
+    await next;
+    finish("next");
+    await last;
+    expect(calls).toEqual(["first", "independent", "other", "peer", "next", "last"]);
+    await avionics.dispose();
+  });
+
+  it("preserves the waiting agent's async context and original turn stream after a failed start", async () => {
+    const { avionics, open, context, finish, turns, calls } = fleet({ concurrency: 1 });
+    const a = open();
+    const b = open();
+    const first = await context.run("A:", () => avionics.dispatch(a, { text: "one" }));
+    const failure = avionics.dispatch(b, { text: "fail" });
+    const next = context.run("B:", () =>
+      avionics.dispatch(b, { text: "two", inputId: "correlation" }),
+    );
+    finish("one");
+    await first.result;
+    await expect(failure).rejects.toThrow("start failed");
+    const turn = await next;
+    expect(calls).toEqual(["A:one", "fail", "B:two"]);
+    expect(turn).toBe(turns.get("two"));
+    expect(turn.id).toBe("correlation");
+    expect(() => b.send({ text: "race" })).toThrow(/busy/);
+    const left = turn[Symbol.asyncIterator]();
+    const right = turn[Symbol.asyncIterator]();
+    const pending = Promise.all([left.next(), right.next()]);
+    turns.get("two")!.emit({ kind: "text_delta", content: "partial" });
+    for (const event of await pending) expect(event.value).toMatchObject({ content: "partial" });
+    finish("two");
+    expect((await turn.result).content).toBe("two");
+    await avionics.dispose();
+  });
+
+  it("removes aborted requests, bounds waiting only and rejects closed or foreign sessions", async () => {
+    const { avionics, open, finish, calls } = fleet({ concurrency: 1, maxQueued: 1 });
+    const local = open();
+    const other = fleet();
+    const first = await avionics.dispatch(local, { text: "first" });
+    const stop = new AbortController();
+    const waiting = avionics.dispatch(local, { text: "cancel" }, { signal: stop.signal });
+    await expect(avionics.dispatch(open(), { text: "full" })).rejects.toThrow(/full/);
+    stop.abort(new Error("withdrawn"));
+    await expect(waiting).rejects.toThrow("withdrawn");
+    await expect(
+      avionics.dispatch(local, { text: "again" }, { signal: stop.signal }),
+    ).rejects.toThrow("withdrawn");
+    const abandoned = open();
+    const pending = avionics.dispatch(abandoned, { text: "closed" });
+    await abandoned.close();
+    await expect(pending).rejects.toThrow(/cancelled/);
+    await expect(avionics.dispatch(abandoned, { text: "closed" })).rejects.toThrow(/closed/);
+    await expect(avionics.dispatch(other.open(), { text: "foreign" })).rejects.toThrow(/another/);
+    const accepted = avionics.dispatch(local, { text: "accepted" });
+    finish("first");
+    await first.result;
+    await accepted;
+    expect(calls).toEqual(["first", "accepted"]);
+    await Promise.all([avionics.dispose(), other.avionics.dispose()]);
+  });
+
+  it("holds a slot until abort cleanup ends and removes signal listeners before reusing the session", async () => {
+    let complete!: () => void;
+    const cleanup = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    const { avionics, open, calls, finish } = fleet({ concurrency: 1 }, cleanup);
+    const session = open();
+    const active = new AbortController();
+    const first = await avionics.dispatch(session, { text: "first" }, { signal: active.signal });
+    const stopped = new AbortController();
+    const second = avionics.dispatch(session, { text: "second" }, { signal: stopped.signal });
+    active.abort();
+    expect((await first.result).interrupted).toBe(true);
+    expect(calls).toEqual(["first"]);
+    complete();
+    const next = await second;
+    finish("second");
+    await next.result;
+    const third = await avionics.dispatch(session, { text: "third" });
+    stopped.abort();
+    finish("third");
+    expect((await third.result).interrupted).toBe(false);
+    await avionics.dispose();
+  });
+
+  it("cancels queued work on abort and dispose without starting another agent", async () => {
+    const { avionics, open, calls, closed } = fleet({ concurrency: 1 });
+    const a = open();
+    const b = open();
+    await avionics.dispatch(a, { text: "one" });
+    const two = avionics.dispatch(a, { text: "two" });
+    await a.abort();
+    await expect(two).rejects.toThrow(/cancelled/);
+    await avionics.dispatch(a, { text: "three" });
+    const four = avionics.dispatch(b, { text: "four" });
+    await avionics.dispose();
+    await expect(four).rejects.toThrow(/cancelled/);
+    expect(calls).toEqual(["one", "three"]);
+    expect(closed).toHaveLength(2);
+  });
+
+  it("rejects invalid limits and accepts a zero-depth queue", async () => {
+    expect(() => fleet({ concurrency: 0 })).toThrow(RangeError);
+    expect(() => fleet({ perDriver: { a: 0.5 } })).toThrow(RangeError);
+    expect(() => fleet({ maxQueued: -1 })).toThrow(RangeError);
+    const { avionics, open } = fleet({ maxQueued: 0 });
+    const a = open();
+    await avionics.dispatch(a, { text: "one" });
+    await expect(avionics.dispatch(a, { text: "two" })).rejects.toThrow(/full/);
+    await avionics.dispatch(open(), { text: "other" });
+    await avionics.dispose();
+  });
+});
+
+it("resumes a managed session on turn completion without waiting for a polling tick", async () => {
+  const updater = new BackgroundUpdater({
+    store: new SlotStore("/unused"),
+    policy: { enabled: false },
+    harnesses: {},
+  });
+  const source = makeFakeDriver("a", []);
+  const slot = { version: "2", directory: "v2", entrypoint: "fixture", sha256: "" };
+  const current = vi.spyOn(updater, "current").mockReturnValue(undefined);
+  vi.spyOn(updater, "executable").mockReturnValue("fixture");
+  const turn = new BaseTurnHandle("one");
+  const driver = {
+    ...source,
+    open: (spec: SessionSpec) => ({ ...source.open(spec), send: () => turn }),
+    resume: (saved: SessionSnapshot) => ({
+      ...source.resume(saved),
+      ready: () => Promise.resolve(),
+    }),
+  };
+  const session = new ManagedSession(driver, updater, { driver: "a", cwd: "/tmp" }, {});
+  const first = session.send({ text: "one" });
+  await setImmediate();
+  current.mockReturnValue(slot);
+  const swap = session.switchVersion(slot, 5000);
+  await setImmediate();
+  turn.emit({ kind: "result", content: "done" });
+  await first.result;
+  await setImmediate();
+  expect(session.state().driverVersion).toBe("2");
+  await swap;
+  await session.close();
 });

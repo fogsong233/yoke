@@ -19,7 +19,7 @@ import type {
   SurfaceActionContext,
   SurfaceDriver,
   SurfaceOperation,
-} from "../surface";
+} from "../surface/manager";
 import { detectWslChromeUserDataDir, isWsl } from "../platform/wsl";
 import { cd4aConfigPath } from "./setup";
 
@@ -184,7 +184,14 @@ export type BrowserDriverOptions = {
   restrictDirectory: (path: string) => void;
 } & (
   | { mode?: "isolated"; executablePath?: string; headless?: boolean }
-  | { mode: "attach"; wsEndpoint?: string; token?: string; userDataDir?: string; homeDir?: string }
+  | {
+      mode: "attach";
+      targetId?: string;
+      wsEndpoint?: string;
+      token?: string;
+      userDataDir?: string;
+      homeDir?: string;
+    }
 );
 
 export type BrowserConnection =
@@ -265,7 +272,7 @@ function connectionFor(options: BrowserDriverOptions): BrowserConnection {
   };
 }
 
-function chromeExecutable() {
+export function chromeExecutable() {
   const windowsRoots = [
     process.env.ProgramFiles,
     process.env["ProgramFiles(x86)"],
@@ -274,13 +281,22 @@ function chromeExecutable() {
   const candidates =
     process.platform === "win32"
       ? windowsRoots.flatMap((root) =>
-          root ? [path.join(root, "Google", "Chrome", "Application", "chrome.exe")] : [],
+          root
+            ? [
+                path.join(root, "Google", "Chrome", "Application", "chrome.exe"),
+                path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"),
+                path.join(root, "Chromium", "Application", "chrome.exe"),
+              ]
+            : [],
         )
       : [
           "/usr/bin/google-chrome",
           "/usr/bin/google-chrome-stable",
           "/usr/bin/chromium",
           "/usr/bin/chromium-browser",
+          "/usr/bin/microsoft-edge",
+          "/opt/google/chrome/chrome",
+          "/snap/bin/chromium",
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         ];
   const executable = candidates.find((file) => existsSync(file));
@@ -480,6 +496,10 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
   private readonly refs = new Map<string, Reference>();
   private nextRef = 0;
   private revision = 0;
+  private observedRevision?: number;
+  checkObservation() {
+    if (this.revision !== this.observedRevision) throw Error("Page changed. Observe again.");
+  }
   private stopCast?: () => void;
   private castEnded?: Promise<unknown>;
   private active = true;
@@ -494,6 +514,7 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     private readonly sessionId: string,
     private readonly isolated: boolean,
     private readonly background: boolean,
+    private readonly borrowed: boolean,
   ) {
     this.offEvent = cdp.onEvent(({ method, params, sessionId }) => {
       if (
@@ -529,13 +550,22 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
   ): Promise<BrowserDriver> {
     const connection = connectionFor(options);
     const cdp = await connect(connection);
+    const selected = options.mode === "attach" ? options.targetId : undefined;
     let targetId: string | undefined;
     try {
       const background = connection.mode === "attach" || !connection.headless;
-      ({ targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
-        url: "about:blank",
-        background,
-      }));
+      if (selected) {
+        const { targetInfo: tab } = await cdp.send<{
+          targetInfo: { type: string; targetId: string; url: string };
+        }>("Target.getTargetInfo", { targetId: selected });
+        if (tab.type !== "page" || tab.targetId !== selected || !/^https?:\/\//.test(tab.url))
+          throw Error("Selected browser page unavailable");
+        targetId = selected;
+      } else
+        ({ targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
+          url: "about:blank",
+          background,
+        }));
       const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
         targetId,
         flatten: true,
@@ -546,13 +576,15 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
         sessionId,
         connection.mode === "isolated",
         background,
+        !!selected,
       );
       await driver.send("Page.enable");
       await driver.send("DOM.enable");
       return driver;
     } catch (error) {
       if (connection.mode === "isolated") await cdp.send("Browser.close").catch(() => {});
-      else if (targetId) await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+      else if (targetId && !selected)
+        await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
       cdp.close();
       throw error;
     }
@@ -577,7 +609,8 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     this.listeners.clear();
     try {
       if (this.isolated) await this.cdp.send("Browser.close");
-      else await this.cdp.send("Target.closeTarget", { targetId: this.targetId });
+      else if (!this.borrowed)
+        await this.cdp.send("Target.closeTarget", { targetId: this.targetId });
     } catch {
       // Chrome may close the connection before acknowledging its shutdown.
     } finally {
@@ -661,11 +694,13 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
           }),
         ]);
         operation.check();
-        if (revision === this.revision)
+        if (revision === this.revision) {
+          this.observedRevision = revision;
           return this.describe(
             page,
             trees.map((tree, index) => ({ ...tree, frameId: frames[index].frame.id })),
           );
+        }
       } catch (error) {
         operation.check();
         if (revision === this.revision) throw error;
@@ -963,6 +998,8 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     operation.check();
     this.lastInputAt = performance.now();
     switch (input.type) {
+      case "navigate":
+        return this.navigate(navigationUrl(input.url), operation);
       case "click":
         return this.pointerClick(input, operation);
       case "move":

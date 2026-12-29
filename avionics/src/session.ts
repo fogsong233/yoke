@@ -103,15 +103,15 @@ export class BaseTurnHandle implements TurnHandle {
   finish(result: TurnResult): void {
     if (this.closed) return;
     this.closed = true;
+    this.textParts.length = 0;
     this.resolveResult(result);
     this.wakeAll();
   }
 
   private wakeAll(): void {
-    for (const wake of [...this.waiters]) {
-      this.waiters.delete(wake);
-      wake();
-    }
+    if (!this.waiters.size) return;
+    for (const wake of this.waiters) wake();
+    this.waiters.clear();
   }
 
   [Symbol.asyncIterator](): AsyncIterator<AvionicsEvent> {

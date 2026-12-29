@@ -1,20 +1,20 @@
-import { pluginClientTypes } from "agent-team-wire/protocol/plugin";
-import { TaskSearches } from "../core/task-search";
+import { PanelClients } from "../core/panel-clients";
+import { TaskSearches } from "../core/search/tasks";
+import { NODE_ID_HEADER, NODE_KEEPALIVE_HEADER, NODE_PATH } from "agent-team-wire/kernel/bindings";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
-import { remoteEndpoint } from "../core/workspace/transfer";
+import { remoteEndpoint } from "../core/transfer/copy";
 import { iceProvider, type IceOptions } from "agent-team-wire/transport/ice";
 import type { IceProvider } from "agent-team-wire/transport/signal";
-import { sharedDevice } from "../core/files";
+import { sharedDevice } from "../core/transfer/files";
 import { ServerCore } from "../core/center";
+import { BrowserPeers } from "../core/transport/browser-peers";
 import {
-  BrowserPeers,
   browserAccess,
   browserPrincipal,
-  peerResourcesChanged,
   type BrowserSession,
-} from "../core/browser-peers";
-import { SurfaceSessions } from "../core/surface-sessions";
-import type { SurfaceRouter } from "../core/surface";
+} from "../core/transport/browser-access";
+import { SurfaceSessions } from "../core/surface/sessions";
+import type { SurfaceRouter } from "../core/surface/router";
 import { surfaceSnapshotReply } from "agent-team-wire/protocol/surface";
 import { historyOf } from "./workspace/state";
 import { localUploads } from "./uploads";
@@ -44,13 +44,26 @@ import type { LocalExecution, LocalExecutionFactory } from "./execution";
 // Protocol-level ping cadence; a client that misses one round is dropped.
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const HIDDEN_BROWSER_HEARTBEAT_MS = 120_000;
+// An open panel may listen on the LAN. Only accept direct loopback owners
+// without a login, and require a local Host as well as a local socket.
+function directLoopback(req: http.IncomingMessage) {
+  const address = req.socket.remoteAddress;
+  return (
+    (address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1") &&
+    /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host ?? "") &&
+    !Object.keys(req.headers).some(
+      (key) => key === "forwarded" || key.startsWith("x-forwarded-") || key === "x-real-ip",
+    )
+  );
+}
+
 export class LocalCenter extends LocalWorkspaces {
   private libraries?: Libraries;
   private readonly httpServer: http.Server;
   // The port it listens on, once it does: the one the system chose for 0.
   readonly listening: Promise<number>;
   private readonly wss: WebSocketServer;
-  private uiClients = new Set<WebSocket>();
+  private readonly uiClients: PanelClients<WebSocket>;
   private statusTimer: ReturnType<typeof setInterval> | null = null;
   private quotaTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -81,6 +94,25 @@ export class LocalCenter extends LocalWorkspaces {
   ) {
     super(baseDir, (limits) => this.execution?.quota.noteCodex(limits));
     this.ice = iceProvider(ice);
+    this.searches = new TaskSearches({
+      projects: this.projects,
+      tasks: this.workspaces,
+      remote: (id) => this.remote(id),
+      local: (id) =>
+        this.hostRegistry.get(id)?.type === "local" ? this.execution?.shares : undefined,
+      library: () => this.libraries,
+    });
+    this.uiClients = new PanelClients<WebSocket>({
+      projects: this.projects,
+      workspaces: this.workspaces,
+      plugins: this.plugins,
+      surfaces: this.surfaces,
+      searches: this.searches,
+      library: () => this.libraries,
+      resource: (id) => this.workspaces.get(id) ?? this.libraries?.resource(id, false),
+      resourcesChanged: () => this.peers?.revalidate(),
+      store: historyOf(baseDir),
+    });
     if (this.config.node.enabled) {
       if (!createExecution) throw Error("Local execution requires the combined build");
       const execution = (this.execution = createExecution({
@@ -105,14 +137,6 @@ export class LocalCenter extends LocalWorkspaces {
         console.error("[browser] setup failed:", e instanceof Error ? e.message : String(e));
       });
     }
-    this.searches = new TaskSearches({
-      projects: this.projects,
-      tasks: this.workspaces,
-      remote: (id) => this.remote(id),
-      local: (id) =>
-        this.hostRegistry.get(id)?.type === "local" ? this.execution?.shares : undefined,
-      library: () => this.libraries,
-    });
     this.initHosts();
     this.core = new ServerCore({
       workspaces: this.workspaces,
@@ -163,6 +187,7 @@ export class LocalCenter extends LocalWorkspaces {
           return {
             device: this.transferScope.signal,
             ice: this.ice,
+            ...(surface.media && { media: true as const }),
             pool: (owner, command) => surface.signal(owner, command),
           };
         return this.remote(id)?.surfacePeer();
@@ -218,8 +243,8 @@ export class LocalCenter extends LocalWorkspaces {
       perMessageDeflate: { threshold: 1024 },
     });
     this.httpServer.on("upgrade", (req, socket, head) => {
-      const node = req.url === "/api/node";
-      const id = String(req.headers["x-agent-node"] ?? "");
+      const node = req.url === NODE_PATH;
+      const id = String(req.headers[NODE_ID_HEADER] ?? "");
       const remote = node ? this.remote(id) : undefined;
       const hash = Object.hasOwn(this.config.nodes, id) && this.config.nodes[id].tokenHash;
       const token = /^Bearer ([-_a-zA-Z0-9]{43,})$/.exec(req.headers.authorization ?? "")?.[1];
@@ -229,7 +254,7 @@ export class LocalCenter extends LocalWorkspaces {
           token &&
           !req.headers.origin &&
           timingSafeEqual(Buffer.from(hash, "hex"), createHash("sha256").update(token).digest())
-        : !req.headers["x-agent-node"] &&
+        : !req.headers[NODE_ID_HEADER] &&
           !req.headers.authorization &&
           this.auth.isAuthenticated(req) &&
           (!req.headers.origin ||
@@ -241,10 +266,9 @@ export class LocalCenter extends LocalWorkspaces {
       const browserSession = !node && this.auth.transferSession(req);
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         if (remote) {
-          remote.channel.attach(ws, {
-            clientKeepalive: req.headers["x-agent-node-keepalive"] === "channel-ack",
-          });
-        } else if (browserSession) this.onConnect(ws, browserSession);
+          remote.channel.attachDevice(ws, req.headers[NODE_KEEPALIVE_HEADER]);
+        } else if (browserSession)
+          this.onConnect(ws, browserSession, !browserSession.shared || directLoopback(req));
         else ws.terminate();
       });
     });
@@ -302,12 +326,15 @@ export class LocalCenter extends LocalWorkspaces {
     this.surfaceDevice = undefined;
     const config = this.config.liveBrowser;
     const host = this.hostRegistry.getAll().find((host) => host.type === "local");
-    if (!config?.enabled || !host || !this.execution) return;
-    const surface = this.execution.openSurface(
-      host.id,
-      config,
-      (message) => this.surfaceDevice?.receive(message),
-      () => this.configureSurface(),
+    if (
+      (!config && !this.config.auth) ||
+      (config && !config.enabled && !config.desktop) ||
+      !host ||
+      !this.execution
+    )
+      return;
+    const surface = this.execution.openSurface(host.id, config, (message) =>
+      this.surfaceDevice?.receive(message),
     );
     this.localSurface = surface;
     this.surfaceDevice = this.surfaces.router.connectDevice({
@@ -318,6 +345,7 @@ export class LocalCenter extends LocalWorkspaces {
         else return result;
       },
       snapshot: async (message) => surfaceSnapshotReply.parse(await surface.handle(message)),
+      agent: async (message) => surface.handle(message),
       close: () => {
         this.localSurface = undefined;
         surface.close();
@@ -440,7 +468,7 @@ export class LocalCenter extends LocalWorkspaces {
   }
 
   protected broadcastUI(msg: unknown): void {
-    if (peerResourcesChanged(msg)) this.peers?.revalidate();
+    this.uiClients.changed(msg);
     if (this.uiClients.size === 0) return;
     const data = JSON.stringify(msg);
     for (const ws of this.uiClients) {
@@ -465,32 +493,21 @@ export class LocalCenter extends LocalWorkspaces {
     }
   }
 
-  private onConnect(ws: WebSocket, session: BrowserSession): void {
-    this.uiClients.add(ws);
-    this.surfaces.connect(
-      ws,
-      {
-        canWatch: () => session.allowed(),
-        canControl: (surface, _holder, workspaceId) => {
-          if (!session.allowed()) return false;
-          if (!workspaceId) return true;
-          const workspace =
-            this.workspaces.get(workspaceId) ?? this.libraries?.resource(workspaceId, false);
-          return workspace?.hostId === surface.hostId && !workspace.archivedAt;
-        },
-        bindPeer: (target, ref, tier) =>
-          this.peers.bindSurface(browserAccess(session, ref.page), target, ref, tier),
-      },
-      (message) =>
+  private onConnect(ws: WebSocket, session: BrowserSession, owner: boolean): void {
+    const reply: Reply = (body) => this.sendJson(ws, body);
+    const { authorized, capabilities } = this.uiClients.connect(ws, {
+      owner,
+      allowed: () => session.allowed(),
+      canConfirm: () => !session.shared,
+      reply,
+      bindPeer: (target, ref, tier) =>
+        this.peers.bindSurface(browserAccess(session, ref.page), target, ref, tier),
+      writeSurface: (message) =>
         new Promise<void>((resolve, reject) => {
-          if (!session.allowed() || ws.readyState !== WebSocket.OPEN) {
-            reject(Error("Browser connection closed"));
-            return;
-          }
           ws.send(JSON.stringify(message), (error) => (error ? reject(error) : resolve()));
         }),
-      () => ws.terminate(),
-    );
+      closeSurface: () => ws.terminate(),
+    });
     this.alive.add(ws);
     ws.on("pong", () => this.alive.add(ws));
     // ws emits 'error' for frames it cannot parse (invalid UTF-8, bad
@@ -513,22 +530,8 @@ export class LocalCenter extends LocalWorkspaces {
           }
           return;
         }
-        const reply: Reply = (body) => this.sendJson(ws, body);
-        const authorized = () =>
-          this.uiClients.has(ws) && ws.readyState === WebSocket.OPEN && session.allowed();
-        if (typeof msg.type === "string" && pluginClientTypes.has(msg.type)) {
-          const canConfirm = () => !session.shared && authorized();
-          void this.route(
-            reply,
-            () =>
-              this.libraries?.route(msg, reply, { authorized, canConfirm }) ??
-              this.plugins.receive(msg, authorized, reply, canConfirm),
-          );
-          return;
-        }
-        if (this.surfaces.route(ws, msg)) return;
-        if (this.searches.route(ws, msg, reply)) return;
-        const routed = this.libraries?.route(msg, reply);
+        const routed = this.uiClients.route(ws, msg);
+        if (routed === true) return;
         if (routed) void this.route(reply, () => routed);
         else if (
           msg.type === "send_message" &&
@@ -551,9 +554,7 @@ export class LocalCenter extends LocalWorkspaces {
     });
 
     ws.on("close", () => {
-      this.surfaces.disconnect(ws);
-      this.searches.close(ws);
-      this.uiClients.delete(ws);
+      this.uiClients.disconnect(ws);
       if (this.uiClients.size === 0) this.stopClientPolling();
     });
 
@@ -567,7 +568,7 @@ export class LocalCenter extends LocalWorkspaces {
           commands: this.commands,
           hosts: this.config.hosts,
           archiveAfterDays: this.config.workspace.archive_after_days,
-          capabilities: { browserVisibility: true, projectPlugins: true },
+          capabilities: { browserVisibility: true, ...capabilities },
         },
         this.libraries,
       ),
@@ -697,8 +698,10 @@ export class LocalCenter extends LocalWorkspaces {
           if (!this.config.nodes[id]) this.attachLibrary(this.remote(id)!);
         }
         const surfaceChanged =
-          JSON.stringify(this.config.liveBrowser) !== JSON.stringify(next.liveBrowser);
+          JSON.stringify(this.config.liveBrowser) !== JSON.stringify(next.liveBrowser) ||
+          (!next.liveBrowser && !!this.config.auth !== !!next.auth);
         this.config = next;
+        this.surfaces.router.revalidateDelegations();
         for (const host of this.localHosts) host.setIdleReapSeconds?.(next.node.idle_reap_sec);
         if (surfaceChanged) this.configureSurface();
         this.execution?.shares.configure(next.node.shares, this.transferScope.signal);
@@ -774,8 +777,7 @@ systemctl --user restart agent-team-server
 
   close(): void {
     this.stopClientPolling();
-    this.searches.close();
-    this.surfaces.close();
+    this.uiClients.close();
     this.peers.close();
     for (const h of this.hostRegistry.getAll()) {
       if (h instanceof RemoteHost) h.channel.close();

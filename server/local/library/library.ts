@@ -1,4 +1,4 @@
-import { bindSearch } from "../../core/project/task-search";
+import { bindSearch } from "../../core/search/delegate";
 import type { SearchFilter, SearchBinding } from "agent-team-wire/protocol/task-search";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
 import { createHash, randomUUID } from "node:crypto";
@@ -19,6 +19,8 @@ export const libraryWrites = new Set([
   "create_task",
   "promote_task",
   "bind_project_folder",
+  "add_project_folder",
+  "remove_project_folder",
   "create_workspace",
   "create_project",
   "rename_project",
@@ -53,6 +55,8 @@ const reads = new Set([
 const projectActions = new Set([
   "rename_project",
   "bind_project_folder",
+  "add_project_folder",
+  "remove_project_folder",
   "archive_project",
   "delete_project",
 ]);
@@ -88,6 +92,7 @@ export class Library extends LocalWorkspaces {
       noteQuota,
       (p) =>
         (p.hostId || "local") === "local" &&
+        !p.folders?.some((folder) => folder.hostId !== "local") &&
         !!p.leadWorkspaceId &&
         (index.leads.get(p.id) === p.leadWorkspaceId ||
           (p.taskProject === true &&
@@ -295,6 +300,8 @@ export class Library extends LocalWorkspaces {
       required("projectId");
       if (type === "rename_project") required("name");
       if (type === "bind_project_folder") required("path");
+      if (type === "add_project_folder" || type === "remove_project_folder")
+        required("hostId", "path");
     } else if (type === "purge_archived") {
       if (body.projectId !== null) required("projectId");
     } else if (type !== "search") {

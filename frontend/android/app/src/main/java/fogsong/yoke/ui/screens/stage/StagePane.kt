@@ -72,8 +72,7 @@ import fogsong.yoke.logic.FileTargetResolver
 import fogsong.yoke.logic.ResolvedFileTarget
 import fogsong.yoke.logic.markdown.FileRefMatcher
 import fogsong.yoke.logic.markdown.ParsedFileRef
-import fogsong.yoke.surface.PeerRoute
-import fogsong.yoke.surface.SurfacePeerViewer
+import fogsong.yoke.surface.watchRemoteSurface
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomFileIcon
 import fogsong.yoke.ui.components.HtmlFilePreview
@@ -98,13 +97,8 @@ import fogsong.yoke.ui.theme.BloomShape
 import fogsong.yoke.ui.theme.LocalBloomColors
 import fogsong.yoke.ui.theme.LocalSemanticColors
 import fogsong.yoke.ui.theme.bloomPressScale
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
@@ -1074,6 +1068,7 @@ private fun StageScreenContent(
         surface?.id,
         surface?.available,
         surface?.projection,
+        surface?.stream,
         lifecycle,
     ) {
         val target = surface ?: return@LaunchedEffect
@@ -1081,26 +1076,7 @@ private fun StageScreenContent(
             return@LaunchedEffect
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            client.bindSurface(target.hostId, target.id, "server")
-            launch {
-                while (isActive) {
-                    client.requestSurfaceSnapshot(target.hostId, target.id)
-                    delay(1500)
-                }
-            }
-            for (route in PeerRoute.entries) {
-                try {
-                    SurfacePeerViewer(client, target.hostId, target.id).stream(appContext, route)
-                } catch (failure: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    android.util.Log.w("StageSurface", "Route ${route.wire} failed: ${failure.javaClass.simpleName}")
-                } catch (failure: LinkageError) {
-                    android.util.Log.w("StageSurface", "WebRTC unavailable", failure)
-                    client.bindSurface(target.hostId, target.id, "server")
-                    break
-                }
-                client.bindSurface(target.hostId, target.id, "server")
-            }
+            watchRemoteSurface(appContext, client, target)
         }
     }
 

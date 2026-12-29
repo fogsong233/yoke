@@ -15,11 +15,12 @@ import { MdBlock } from "../chat/markdown";
 import { FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
 import { DRIVE, folderPath } from "../core/file-path";
 import type { ShareTarget } from "agent-team-wire/protocol/shares";
-import { fileQuery, resolveFileTarget, type FileRoot } from "./file-target";
+import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
 import { RAW_LIMIT } from "agent-team-wire/protocol/files";
-import { DownloadAction, FileTransfer, saveBlob } from "./FileTransfer";
+import { DownloadAction, FileTransfer } from "../transfer/FileTransfer";
+import { saveBlob } from "../transfer/file-transfer";
 import { HtmlPreview, isHtmlPath } from "./htmlPreview";
 import {
   ChangeCount,
@@ -32,8 +33,6 @@ import {
 } from "./ChangesView";
 import { pickLines, textOffset, useSelectedLines, type PickedLines } from "./selection";
 import { useScrollEdges } from "../ui/scrollEdges";
-
-export type { FileRoot } from "./file-target";
 
 // Lines picked out of a file or a diff, to ask about in the chat.
 export interface CodeQuote extends PickedLines {

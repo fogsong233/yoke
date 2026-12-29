@@ -37,7 +37,8 @@ async function probe() {
   server.on("connection", (socket, request) => {
     assert.equal(request.headers["x-agent-node"], host.id);
     assert.equal(request.headers.authorization, "Bearer " + "x".repeat(43));
-    host.channel.attach(socket);
+    assert.equal(request.headers["x-agent-node-keepalive"], "channel-ack");
+    host.channel.attachDevice(socket, request.headers["x-agent-node-keepalive"]);
   });
   await once(server, "listening");
   const address = server.address();
@@ -45,12 +46,19 @@ async function probe() {
   console.log(address.port);
   async function wait(test: () => boolean) {
     for (let n = 0; n < 500; n++) {
-      const error = frames.find((f) => f.type === "error" || f.status === "error");
+      const error = frames.find(
+        (f) => f.type === "error" || f.type === "surface_error" || f.status === "error",
+      );
       if (error) assert.fail(JSON.stringify(error));
       if (test()) return;
       await sleep(20);
     }
-    assert.fail(JSON.stringify(frames.slice(-6)));
+    assert.fail(
+      JSON.stringify([
+        ...frames.filter((frame) => frame.type.startsWith("surface_")).slice(-6),
+        ...frames.slice(-6),
+      ]),
+    );
   }
   try {
     await wait(() => host.connected);

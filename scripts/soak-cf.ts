@@ -304,7 +304,7 @@ async function run(
           const reply = "reply-" + content;
           expectedDrop = kind !== "normal";
           if (kind === "queue") {
-            local.node["delay"] = 1200;
+            for (let i = 0; i < 2; i++) local.node["channel"].recordFailure(0); // Allow at least a second to queue offline.
             local.node["channel"].disconnect();
             await wait("queue-offline", () => online.get(hostId) === false);
           }

@@ -984,6 +984,81 @@ void test("binds a folder to a task project and supports folder on promote_task 
   assert.equal(reopened.resource(direct.id, false)?.cwd, "/projects/direct");
 });
 
+void test("keeps task workers on another device when binding, then routes saved project folders by device", async (t) => {
+  const { state } = database(t);
+  const hosts = new Map(
+    ["desktop", "phone"].map((id) => {
+      const host = new RemoteHost(id, id, undefined, () => {});
+      Object.defineProperty(host, "connected", { value: true });
+      host.settings.taskChat = true;
+      t.mock.method(host, "request", (method: string, data: { cwd: string }) => {
+        if (method === "trees") return Promise.resolve([]);
+        assert.equal(method, "resolve");
+        return Promise.resolve({ cwd: data.cwd, root: data.cwd });
+      });
+      return [id, host] as const;
+    }),
+  );
+  const panel = new Panel(hosts, new Store(state));
+  const { manager } = panel.projects;
+  const model = "claude-opus-5-5";
+  const lead = manager.createTask({ name: "Lead", model, hostId: "desktop" });
+  const project = manager.promoteTask(lead.id, "Devices");
+  const worker = manager.createTask(
+    { name: "Research", model, hostId: "phone", projectId: project.id },
+    true,
+  );
+  const archived = manager.createTask({
+    name: "Notes",
+    model,
+    hostId: "phone",
+    projectId: project.id,
+  });
+  await panel.projects.handle({ type: "archive_workspace", workspaceId: archived.id }, () => true);
+  const session = worker.resolveAgent()!.session;
+  const primary = { projectId: project.id, path: "/src", hostId: "desktop" };
+  const second = { ...primary, hostId: "phone" };
+  await panel.projects.handle({ ...primary, type: "bind_project_folder" }, () => true);
+  assert.equal(lead.cwd, "/src");
+  assert.equal(worker.resolveAgent()!.session, session);
+  assert.equal(worker.task, true);
+  assert.equal(worker.cwd, "");
+  assert.equal(worker.projectLink?.projectId, project.id);
+  assert.equal(archived.projectLink?.projectId, project.id);
+  const status = await manager
+    .toolsFor(lead)!
+    .tools.find((tool) => tool.name === "project_status")!
+    .handler({});
+  assert.ok(status.includes(worker.id));
+  assert.ok(!status.includes(archived.id));
+  const tools = manager.toolsFor(worker)!.tools.map((tool) => tool.name);
+  assert.ok(tools.includes("finish_task"));
+  assert.ok(
+    !tools.includes("set_working_dir") &&
+      !tools.includes("send_file") &&
+      !tools.includes("search_history"),
+  );
+  await panel.projects.handle({ ...second, type: "add_project_folder" }, () => true);
+  assert.equal(manager.ensureFor("/src", undefined, "phone", "/src").id, project.id);
+  await assert.rejects(
+    manager.editFolder(project.id, "phone", "/src", true, () => true),
+    /already belongs/,
+  );
+  await assert.rejects(
+    manager.editFolder(project.id, "desktop", "/src", false, () => true),
+    /Unknown additional/,
+  );
+  const restored = new Panel(hosts, new Store(state));
+  assert.deepEqual(restored.projects.manager.get(project.id)?.folders, [
+    { hostId: "phone", path: "/src" },
+  ]);
+  assert.equal(restored.resource(worker.id, false)?.projectId, project.id);
+  assert.equal(restored.resource(archived.id, false)?.projectId, project.id);
+  await restored.projects.handle({ ...second, type: "remove_project_folder" }, () => true);
+  assert.equal(restored.projects.manager.get(project.id)?.folders, undefined);
+  assert.equal(restored.resource(worker.id, false)?.projectId, project.id);
+});
+
 void test("create_workspace with explicit projectId attaches to that project even for a non-git subfolder or other device", async (t) => {
   const { state } = database(t);
   const desktop = new RemoteHost("desktop", "Desktop", undefined, () => {});

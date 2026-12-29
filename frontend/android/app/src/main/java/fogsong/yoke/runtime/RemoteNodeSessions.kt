@@ -8,10 +8,11 @@ import fogsong.yoke.control.ToolScope
 import fogsong.yoke.core.CenterReply
 import fogsong.yoke.core.json
 import fogsong.yoke.core.jsonArray
-import fogsong.yoke.core.number
 import fogsong.yoke.core.requiredString
 import fogsong.yoke.core.sanitizeDiagnostic
 import fogsong.yoke.core.string
+import fogsong.yoke.kernel.AgentSession
+import fogsong.yoke.kernel.DeviceKernel as K
 
 import java.io.File
 import java.util.concurrent.CompletableFuture
@@ -19,6 +20,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
+
+private val actions = K.AGENT_ACTIONS.split('/')
+private fun Boolean.flag() = if (this) 1L else 0L
 
 // Center commands, snapshots and notifications are serialized on the node looper.
 // Each active turn gets a separate IO queue, process, tool grant and upload set.
@@ -40,29 +44,35 @@ internal class RemoteNodeSessions(
 ) {
     private val sessions = mutableMapOf<String, Entry>()
     private var limits = CodexLimits()
-    val busy get() = sessions.values.any { it.running != null }
+    val busy get() = sessions.values.any { it.machine.running != 0L }
 
-    private inner class Entry(val id: String, val workspace: String?, val state: JSONObject) {
+    private inner class Entry(val id: String, val workspace: String?, val state: JSONObject, val machine: AgentSession) {
         val controlSession = AiControlSession(owner(), id, workspace ?: id, remote = true)
         val config = state.getJSONObject("config").apply { remove("providerEnv") }
-        val task = config.opt("task") == true
+        val task get() = machine.task != 0L
         val usage get() = state.getJSONObject("usage")
-        var turn: Long? = null
         var context: JSONObject? = null
         @Volatile var tools: JSONObject? = null
         var running: Turn? = null
         var stopped = CompletableFuture.completedFuture(Unit)
 
-        fun publish(name: String? = null, arg: Any? = null) {
-            if (sessions[id] !== this || !connected()) return
+        fun publish(name: String? = null, arg: Any? = null, command: Int? = null) {
             val active = running
-            val runState = if (active != null) "working" else "idle"
-            val status = json("state" to JSONObject(state.toString()), "running" to (active != null),
-                "runState" to runState, "canSteer" to (active?.interrupt != true),
-                "interruptPending" to (active?.interrupt == true), "background" to JSONArray(),
+            val event = when {
+                command != null -> K.AGENT_REPLY
+                name == "runState" -> K.AGENT_SETTLED
+                else -> K.AGENT_STATUS
+            }
+            if (machine.step(event, machine.generation, (active != null).flag(), -1, command?.toLong() ?: 0L) != K.AGENT_EMIT ||
+                !connected()) return
+            val busy = machine.running != 0L
+            val interrupting = machine.interrupting != 0L
+            val status = json("state" to JSONObject(state.toString()), "running" to busy,
+                "runState" to if (busy) "working" else "idle", "nativeSteer" to true, "canSteer" to !interrupting,
+                "interruptPending" to interrupting, "background" to JSONArray(),
                 "effort" to (active?.selection?.effort ?: config.string("effort")))
             emit(json("id" to id, "status" to status).apply {
-                turn?.let { put("turn", it) }
+                if (machine.turn != 0L) put("turn", machine.turn)
                 if (name != null) put("name", name).put("args", JSONArray().put(arg))
             })
         }
@@ -73,14 +83,16 @@ internal class RemoteNodeSessions(
         when (method) {
             "restore", "restore_task" -> {
                 val state = request.getJSONObject("state")
-                val entry = Entry(id, request.string("workspaceId"), state)
-                require((method == "restore_task") == entry.task && state.optJSONObject("usage") != null) { "Invalid session" }
-                if (id !in sessions) sessions[id] = entry
+                val machine = sessions[id]?.machine ?: AgentSession()
+                val task = state.getJSONObject("config").opt("task") == true
+                when (machine.step(K.AGENT_RESTORE, (method == "restore_task").flag(), task.flag(),
+                    (state.optJSONObject("usage") != null).flag())) {
+                    K.AGENT_RESTORE -> sessions[id] = Entry(id, request.string("workspaceId"), state, machine)
+                    K.AGENT_IGNORE -> Unit
+                    else -> throw IllegalArgumentException("Invalid session")
+                }
             }
-            "destroy" -> sessions.remove(id)?.let {
-                it.running?.finish(null)
-                closeControl(it)
-            }
+            "destroy" -> sessions.remove(id)?.let { destroy(it, revoke = true) }
             "action" -> {
                 val entry = requireNotNull(sessions[id]) { "No such session" }
                 return action(entry, request.requiredString("action"), request.getJSONArray("args"), reply)
@@ -93,69 +105,90 @@ internal class RemoteNodeSessions(
     private fun action(s: Entry, action: String, args: JSONArray, reply: CenterReply) {
         val value = args.opt(0)
         val turn = s.running
-        val result: Any? = when (action) {
-            "send" -> {
-                check(turn == null) { "Session is busy" }
-                check(sessions.values.count { it.running != null } < 4) { "Android is already running four turns" }
-                check(s.config.string("backend") in listOf(null, "codex")) { "Android requires a Codex model" }
-                val text = requireNotNull(args.opt(0) as? String) { "Missing prompt" }
-                val files = if (args.isNull(1)) null else args.getJSONObject(1)
-                val number = args.getLong(2)
-                val next = Turn(s)
-                s.turn = number
-                s.running = next
-                aiControl?.turnStarted(next.controlTurn)
-                next.send(text, files)
-                s.publish("runState", "working")
+        val command = actions.indexOf(action)
+        val effect = when (command) {
+            K.AGENT_SEND -> {
+                require(value is String) { "Missing prompt" }
+                require(args.isNull(1) || args.optJSONObject(1) != null) { "Invalid uploads" }
+                val raw = args.opt(2) as? Number
+                val number = raw?.toLong()?.takeIf { it.toDouble() == raw.toDouble() } ?: 0L
+                val count = sessions.values.count { it.machine.running != 0L }
+                val backend = s.config.string("backend")
+                s.machine.step(command, number, count.toLong(), 4, (backend != null && backend != "codex").flag())
+            }
+            K.AGENT_STEER -> s.machine.step(command, ((value as? String)?.trim() == "/compact").flag(),
+                0, turn?.pending ?: 0L)
+            else -> s.machine.step(command)
+        }
+        val result: Any? = when (effect) {
+            K.AGENT_BUSY -> error("Session is busy")
+            K.AGENT_LIMIT -> error("Android is already running four turns")
+            K.AGENT_MODEL_UNAVAILABLE -> error("Android requires a Codex model")
+            K.AGENT_INVALID_TURN -> throw IllegalArgumentException("Invalid turn")
+            K.AGENT_STEER_LIMIT -> error("Too many pending messages")
+            K.AGENT_FALSE -> false
+            K.AGENT_TRUE -> true
+            K.AGENT_SEND -> {
+                try {
+                    val next = Turn(s)
+                    s.running = next
+                    aiControl?.turnStarted(next.controlTurn)
+                    next.send(value as String, args.optJSONObject(1))
+                } catch (error: Exception) {
+                    s.running?.finish(null)
+                    s.publish(command = command)
+                    throw error
+                }
+                s.publish("runState", "working", command)
                 progress()
                 return reply(null, null)
             }
-            "steer" -> {
-                if (turn == null || turn.interrupt || args.getString(0).trim() == "/compact") false
-                else return turn.steer(args.getString(0), args.getString(1), args.optJSONObject(2), reply)
+            K.AGENT_STEER -> return checkNotNull(turn).steer(args.getString(0), args.getString(1), args.optJSONObject(2), reply)
+            K.AGENT_INTERRUPT -> {
+                checkNotNull(turn).interrupt()
+                true
             }
-            "interrupt" -> {
-                if (turn == null) false else {
-                    turn.interrupt()
-                    true
-                }
-            }
-            "abort" -> {
+            K.AGENT_ABORT -> {
                 turn?.finish(null)
                 // Center also aborts idle sessions when archiving a workspace.
                 closeControl(s)
                 null
             }
-            "sessionId" -> {
-                check(turn == null)
+            K.AGENT_SESSION_ID -> {
                 if (s.state.string("sessionId") != value) closeControl(s)
                 s.state.put("sessionId", value as? String ?: JSONObject.NULL)
                 s.context = null
                 null
             }
-            "usage" -> { s.state.put("usage", args.getJSONObject(0)); null }
-            "model" -> {
+            K.AGENT_USAGE -> { s.state.put("usage", args.getJSONObject(0)); null }
+            K.AGENT_MODEL -> {
                 s.config.put("model", args.getString(0)).put("effort", args.opt(1) as? String).put("fast", args.optBoolean(2))
                 null
             }
-            "effort", "goal" -> { s.config.put(action, value as? String); null }
-            "fast" -> { s.config.put("fast", args.getBoolean(0)); null }
-            "tools" -> {
+            K.AGENT_EFFORT, K.AGENT_GOAL -> { s.config.put(action, value as? String); null }
+            K.AGENT_FAST -> { s.config.put("fast", args.getBoolean(0)); null }
+            K.AGENT_TOOLS -> {
                 // A revoke followed by a regrant cannot revive an earlier turn.
                 s.tools = args.optJSONObject(0)
-                return reply(null, null)
+                null
             }
-            "context" -> s.context?.let {
+            K.AGENT_CONTEXT -> s.context?.let {
                 val tokens = it.getLong("tokens")
                 val window = it.getLong("window")
                 json("totalTokens" to tokens, "maxTokens" to window, "percentage" to 100.0 * tokens / window,
                     "model" to s.config.string("model"))
             }
-            "info" -> limits.info()
+            K.AGENT_INFO -> limits.info()
             else -> error("Unsupported Codex action")
         }
-        s.publish()
+        s.publish(command = command)
         reply(result, null)
+    }
+
+    private fun destroy(entry: Entry, revoke: Boolean) {
+        if (entry.machine.step(K.AGENT_DESTROY) != K.AGENT_DESTROY) return
+        entry.running?.finish(null)
+        if (revoke) closeControl(entry) else aiControl?.closeSession(entry.controlSession)
     }
 
     private fun closeControl(entry: Entry) {
@@ -164,6 +197,7 @@ internal class RemoteNodeSessions(
     }
 
     private inner class Turn(val entry: Entry) {
+        private val generation = entry.machine.generation
         private val worker = Executors.newSingleThreadExecutor()
         private val started = System.currentTimeMillis()
         private val uploads = TurnUploads(uploadDir)
@@ -185,12 +219,12 @@ internal class RemoteNodeSessions(
         @Volatile private var runtime: RemoteRuntime? = null
         @Volatile private var threadId: String? = null
         @Volatile private var turnId: String? = null
-        @Volatile var interrupt = false
-            private set
+        @Volatile private var interrupt = false
+        val pending get() = mapper.pending.size.toLong()
 
         private fun valid() = live && connected()
         private fun schedule(block: () -> Unit) {
-            post { if (valid() && entry.running === this) block() }
+            post { if (connected() && entry.machine.step(K.AGENT_CURRENT, generation) == K.AGENT_TRUE) block() }
         }
 
         fun send(text: String, files: JSONObject?) {
@@ -283,12 +317,11 @@ internal class RemoteNodeSessions(
         }
 
         fun steer(text: String, id: String, files: JSONObject?, reply: CenterReply) {
-            check(mapper.pending.size < 16) { "Too many pending messages" }
             mapper.pending.add(id)
             worker.execute {
                 val accepted = runCatching {
                     val input = input(text, files)
-                    check(valid())
+                    check(valid() && !interrupt)
                     requireNotNull(runtime).request("turn/steer", json("threadId" to threadId, "expectedTurnId" to requireNotNull(turnId),
                         "clientUserMessageId" to id, "input" to input))
                 }.isSuccess
@@ -301,7 +334,6 @@ internal class RemoteNodeSessions(
         }
 
         fun interrupt() {
-            if (interrupt) return
             interrupt = true
             aiControl?.turnEnded(controlTurn)
             worker.execute {
@@ -366,10 +398,7 @@ internal class RemoteNodeSessions(
     fun disconnect() {
         val old = sessions.values.toList()
         sessions.clear()
-        old.forEach {
-            it.running?.finish(null)
-            aiControl?.closeSession(it.controlSession)
-        }
+        old.forEach { destroy(it, revoke = false) }
         limits = CodexLimits()
     }
 }

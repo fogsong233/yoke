@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { it, expect, vi, afterEach } from "vitest";
 import { latestTransfer } from "../src/state/peerStatus";
-import * as webRtc from "../src/panels/peer-transfer";
-import { resetTransferPeerCooldowns } from "../src/panels/FileTransfer";
+import * as webRtc from "../src/transport/peer-transfer";
+import { resetTransferPeerCooldowns } from "../src/transfer/file-transfer";
+import * as pool from "../src/transport/browser-peer-pool";
 import { FilesPanel, type FileView } from "../src/panels/FilesPanel";
 import type { TransferRequest } from "agent-team-wire/protocol/transfer";
 
@@ -75,7 +76,7 @@ it.each([
 
 function connected() {
   vi.stubGlobal("RTCPeerConnection", class {});
-  return vi.spyOn(webRtc, "hasReadyPeer").mockReturnValue(true);
+  return vi.spyOn(pool, "hasReadyPeer").mockReturnValue(true);
 }
 
 function peerRead(checksum = sha(data)) {
@@ -102,6 +103,87 @@ function stream() {
   );
   return output;
 }
+
+it("continues at the first unconfirmed download byte after a lost peer window and HTTP response", async () => {
+  connected();
+  const output = stream();
+  const bytes = new Uint8Array(chunk * 4 + 3).fill(91);
+  const read = vi.fn((offset: number, count: number) => {
+    if (offset) return Promise.reject(Error("WebRTC channel lost"));
+    return Promise.resolve({
+      offset,
+      data: bytes.slice(offset, offset + count),
+      sha256: undefined,
+    });
+  });
+  vi.spyOn(webRtc, "peerTransfer").mockReturnValue({
+    read,
+    write: vi.fn(),
+    close: vi.fn(),
+    roundTrip: vi.fn(),
+  });
+  let first = true;
+  const ui = panel({ ...book, size: bytes.length }, (q) => {
+    if (q.op === "open")
+      return { op: "open", id, size: bytes.length, rtc: true, transferWindow: 4 };
+    if (q.op === "read") {
+      if (first) {
+        first = false;
+        throw new TypeError("Network offline");
+      }
+      return {
+        op: "read",
+        data: Buffer.from(bytes.subarray(q.offset)).toString("base64"),
+        sha256: sha(bytes),
+      };
+    }
+    return { op: "cancel" };
+  });
+  fireEvent.click(await ui.findByRole("button", { name: "Download" }));
+  await waitFor(() => expect(output.close).toHaveBeenCalledOnce(), { timeout: 3000 });
+  expect(read.mock.calls).toEqual([
+    [0, 4 * chunk],
+    [4 * chunk, 3],
+  ]);
+  expect(output.abort).not.toHaveBeenCalled();
+  expect(output.write).toHaveBeenCalledTimes(2);
+  expect(ui.requests.filter((q) => q.op === "open")).toHaveLength(1);
+  expect(ui.requests.filter((q) => q.op === "read")).toEqual(
+    Array(2).fill({ op: "read", id, offset: chunk * 4, resume: true }),
+  );
+});
+
+it("keeps the same writer and hash when a peer upload falls back after a confirmed window", async () => {
+  connected();
+  const bytes = new Uint8Array(chunk * 4 + 3).fill(55);
+  const write = vi.fn((offset: number, data: Uint8Array) => {
+    if (offset) return Promise.reject(Error("WebRTC connection lost"));
+    return Promise.resolve({ offset: data.length });
+  });
+  vi.spyOn(webRtc, "peerTransfer").mockReturnValue({
+    read: vi.fn(),
+    write,
+    close: vi.fn(),
+    roundTrip: vi.fn(),
+  });
+  const ui = panel(dir, (q) => {
+    if (q.op === "create") return { op: q.op, id, rtc: true, transferWindow: 4 };
+    if (q.op === "write") return { op: q.op, offset: bytes.length };
+    if (q.op === "commit")
+      return { op: q.op, path: "docs/file.bin", size: bytes.length, sha256: sha(bytes) };
+  });
+  const input = await ui.findByLabelText("File to upload");
+  fireEvent.change(input, { target: { files: [new File([bytes], "file.bin")] } });
+  await waitFor(() => expect(ui.requests.some((q) => q.op === "commit")).toBe(true));
+  expect(write.mock.calls.map(([offset, bytes]) => [offset, bytes.length])).toEqual([
+    [0, 4 * chunk],
+    [4 * chunk, 3],
+  ]);
+  expect(ui.requests.slice(1)).toEqual([
+    { op: "write", id, offset: chunk * 4, resume: true, data: "Nzc3" },
+    { op: "commit", id, sha256: sha(bytes) },
+  ]);
+});
 
 afterEach(() => {
   resetTransferPeerCooldowns();
@@ -231,7 +313,7 @@ it.each([
   );
   fireEvent.click(await ui.findByRole("button", { name: "Download" }));
   await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
-  expect(webRtc.hasReadyPeer).toHaveBeenCalledWith("other", "device");
+  expect(pool.hasReadyPeer).toHaveBeenCalledWith("other", "device");
   expect(ui.requests).toEqual([
     { op: "open", path: absolute },
     { op: "cancel", id },

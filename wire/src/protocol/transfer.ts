@@ -2,8 +2,12 @@ import { route, signalCommand, signalReply, type IceProvider } from "../transpor
 import type { PoolCommand } from "../transport/pool-signal";
 import { z } from "zod";
 
-export const TRANSFER_CHUNK = 256 * 1024;
-export const TRANSFER_LIMIT = 1024 * 1024 * 1024;
+import {
+  blockSize as TRANSFER_CHUNK,
+  fileLimit as TRANSFER_LIMIT,
+  maxWindow,
+} from "../kernel/bindings";
+export { TRANSFER_CHUNK, TRANSFER_LIMIT };
 const id = z.uuid();
 const size = z.int().min(0).max(TRANSFER_LIMIT);
 const path = z.string().min(1).max(4096);
@@ -11,16 +15,33 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const data = z.string().max(4 * Math.ceil(TRANSFER_CHUNK / 3));
 export const transferRequest = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("open"), path }),
-  z.strictObject({ op: z.literal("read"), id, offset: size }),
+  z.strictObject({ op: z.literal("read"), id, offset: size, resume: z.literal(true).optional() }),
   z.strictObject({ op: z.literal("create"), dir: path, name: z.string().min(1).max(255), size }),
-  z.strictObject({ op: z.literal("write"), id, offset: size, data }),
+  z.strictObject({
+    op: z.literal("write"),
+    id,
+    offset: size,
+    data,
+    resume: z.literal(true).optional(),
+  }),
   z.strictObject({ op: z.literal("commit"), id, sha256: digest.optional() }),
   z.strictObject({ op: z.literal("cancel"), id }),
 ]);
 export const transferReply = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("open"), id, size, rtc: z.literal(true).optional() }),
+  z.strictObject({
+    op: z.literal("open"),
+    id,
+    size,
+    rtc: z.literal(true).optional(),
+    transferWindow: z.literal(maxWindow).optional(),
+  }),
   z.strictObject({ op: z.literal("read"), data, sha256: digest.optional() }),
-  z.strictObject({ op: z.literal("create"), id, rtc: z.literal(true).optional() }),
+  z.strictObject({
+    op: z.literal("create"),
+    id,
+    rtc: z.literal(true).optional(),
+    transferWindow: z.literal(maxWindow).optional(),
+  }),
   z.strictObject({ op: z.literal("write"), offset: size }),
   z.strictObject({ op: z.literal("commit"), path, size, sha256: digest }),
   z.strictObject({ op: z.literal("cancel") }),
@@ -44,6 +65,7 @@ export type RtcCommand = z.infer<typeof rtcCommand>;
 export type RtcResponse = z.infer<typeof rtcResponse>;
 export type RtcEndpoint = {
   device: object;
+  transferWindow?: typeof maxWindow;
   command: (op: RtcCommand) => Promise<RtcResponse>;
   ice: IceProvider;
   pool?: (owner: string, command: PoolCommand) => Promise<RtcResponse>;

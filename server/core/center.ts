@@ -61,7 +61,7 @@ export class ServerCore {
           !w.messages.some((m) => m.queuedFor === id && m.status === "queued")
         )
           continue;
-        w.resumeAfter(id, host.hasStarted(id) ? 0 : projects.takeStartSlot(250));
+        w.resumeAfter(id, host.hasStarted(id) ? 0 : projects.takeStartSlot(250, entry));
       }
     }
   }

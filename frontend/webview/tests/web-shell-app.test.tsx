@@ -5,6 +5,7 @@ import { setHideAgentCommands } from "../src/ui/commandPreference";
 import type { HostInfo, Message, Project, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
 import { mockOutbox } from "./ack-store";
+import { permissionRequest, type PermissionsState } from "agent-team-wire/protocol/permissions";
 
 const agent = {
   id: "a",
@@ -63,7 +64,7 @@ const workspaces = [
   }),
 ];
 
-function boot(entries = workspaces, hash = "#/workspace/lead") {
+function boot(entries = workspaces, hash = "#/workspace/lead", permissions = false) {
   history.replaceState(null, "", hash);
   const view = render(<App />);
   const socket = FakeSocket.instances.at(-1)!;
@@ -75,7 +76,7 @@ function boot(entries = workspaces, hash = "#/workspace/lead") {
     projects: [project],
     hosts,
     config: {
-      capabilities: { projectPlugins: true },
+      capabilities: { projectPlugins: true, permissions },
       presets: [],
       models: [],
       commands: [{ name: "compact", argumentHint: "", description: "Compact" }],
@@ -124,6 +125,233 @@ afterEach(() => {
 const rail = () => within(screen.getByRole("navigation", { name: "Primary navigation" }));
 const explorer = () => within(screen.getByRole("complementary", { name: "Explorer" }));
 const chat = () => within(screen.getByRole("region", { name: "Chat" }));
+
+function permissionsPanel(initial: Partial<PermissionsState> = {}, entries = workspaces) {
+  const { socket, receive } = boot(entries, entries.length ? "#/workspace/lead" : "#/", true);
+  const update = (changes: Partial<PermissionsState>) =>
+    receive({
+      type: "permissions_state",
+      revision: 5,
+      active: [],
+      pending: [],
+      rules: [],
+      ...changes,
+    } satisfies PermissionsState);
+  expect(socket.frames()).toContainEqual({ type: "permissions_list" });
+  update(initial);
+  fireEvent.click(rail().getByRole("button", { name: /^Permissions/ }));
+  const dialog = within(screen.getByRole("dialog", { name: "Permissions" }));
+  const click = (name: string) => fireEvent.click(dialog.getByRole("button", { name }));
+  const select = (name: string, value: string) =>
+    fireEvent.change(dialog.getByRole("combobox", { name }), { target: { value } });
+  const last = () => permissionRequest.parse(socket.frames().at(-1));
+  return { dialog, click, select, update, last, receive, socket };
+}
+
+const request = {
+  id: "5e55a3da-02a3-48ab-a761-f78bed92b8e2",
+  workspaceId: "worker",
+  agentId: "a",
+  agentName: "Architect",
+  hostId: "local",
+  action: "files" as const,
+  target: "/repo/src",
+  expiresAt: Date.now() + 45000,
+};
+
+it("manages approvals and revocations from the rail with no open session and drops stale grants offline", () => {
+  const { socket, dialog, click, update, last } = permissionsPanel({ pending: [request] }, []);
+  expect(rail().getByRole("button", { name: "Permissions · 1 pending" }).textContent).toBe("1");
+  expect(dialog.getByText("/repo/src")).toBeTruthy();
+  expect(dialog.getByText("Architect")).toBeTruthy();
+  expect(dialog.getByText("Windows")).toBeTruthy();
+  const active = { ...request, id: "51b2dc36-33ff-4c04-9328-53de2776591d" };
+  for (const [name, decision] of [
+    ["Allow once", "once"],
+    ["Allow 15 min", "15m"],
+    ["Deny", "deny"],
+  ]) {
+    const next = { ...request, id: crypto.randomUUID() };
+    update({ pending: [next] });
+    click(name);
+    expect(last()).toEqual({ type: "permissions_decide", id: next.id, decision });
+  }
+  update({ active: [active] });
+  expect(rail().getByRole("button", { name: "Permissions" }).textContent).toBe("");
+  click("Revoke");
+  expect(last()).toEqual({ type: "permissions_revoke", id: active.id });
+  update({ pending: [request], active: [active] });
+  click("Revoke all");
+  expect(last()).toEqual({ type: "permissions_revoke", id: "all" });
+  act(() => socket.drop());
+  expect(dialog.getByText("Reconnect to manage permissions.")).toBeTruthy();
+  expect(dialog.queryByText("Allow once")).toBeNull();
+});
+
+it("edits scoped policies with matching presets and never reuses a draft for another scope", () => {
+  const { click, select, last, update, dialog } = permissionsPanel();
+  click("Policies");
+  click("Ask first");
+  click("Save policy");
+  expect(last()).toEqual({
+    type: "permissions_set",
+    revision: 5,
+    rule: {
+      modes: {
+        input: "ask",
+        files: "ask",
+        transfer: "ask",
+        dispatch: "ask",
+        message: "ask",
+        history: "ask",
+        project: "ask",
+      },
+    },
+  });
+  select("Scope", "Device");
+  select("Target device", "remote");
+  click("Read only");
+  click("Save policy");
+  const rule = {
+    hostId: "remote",
+    modes: {
+      input: "deny",
+      transfer: "deny",
+      dispatch: "deny",
+      message: "deny",
+      project: "deny",
+    } as const,
+  };
+  expect(last()).toEqual({ type: "permissions_set", revision: 5, rule });
+  update({ revision: 6, rules: [rule] });
+  click("Default");
+  click("Remove policy");
+  expect(last()).toEqual({
+    type: "permissions_set",
+    revision: 6,
+    rule: { hostId: "remote", modes: {} },
+  });
+  select("Scope", "Project");
+  select("Edit project boards", "ask");
+  click("Save policy");
+  expect(last()).toEqual({
+    type: "permissions_set",
+    revision: 6,
+    rule: { projectId: "p", modes: { project: "ask" } },
+  });
+  select("Scope", "Session");
+  select("Session", "worker");
+  select("Message other agents", "deny");
+  click("Save policy");
+  expect(last()).toEqual({
+    type: "permissions_set",
+    revision: 6,
+    rule: { workspaceId: "worker", modes: { message: "deny" } },
+  });
+  select("Scope", "Agent");
+  select("Session", "worker");
+  select("Target device", "local");
+  click("Block all");
+  click("Save policy");
+  expect(last()).toEqual({
+    type: "permissions_set",
+    revision: 6,
+    rule: {
+      workspaceId: "worker",
+      agentId: "a",
+      hostId: "local",
+      modes: {
+        view: "deny",
+        input: "deny",
+        files: "deny",
+        transfer: "deny",
+        dispatch: "deny",
+        message: "deny",
+        history: "deny",
+        project: "deny",
+      },
+    },
+  });
+  update({ revision: 7 });
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Save policy" }).disabled).toBe(
+    true,
+  );
+  click("Reload");
+  expect(
+    dialog.getByRole<HTMLSelectElement>("combobox", { name: "Message other agents" }).value,
+  ).toBe("default");
+});
+
+it("inspects the requesting agent and keeps a failed save visible when the center sends fresh state", () => {
+  const { dialog, click, select, last, receive, update } = permissionsPanel({ pending: [request] });
+  click("Agent policy");
+  select("Search files and list folders", "ask");
+  click("Save policy");
+  expect(last()).toEqual({
+    type: "permissions_set",
+    revision: 5,
+    rule: {
+      workspaceId: "worker",
+      agentId: "a",
+      hostId: "local",
+      modes: { files: "ask" },
+    },
+  });
+  receive({ type: "permissions_error", message: "Storage unavailable" });
+  update({});
+  expect(dialog.getByRole("alert").textContent).toBe("Storage unavailable");
+  click("Refresh permissions");
+  expect(last()).toEqual({ type: "permissions_list" });
+});
+
+it("distinguishes duplicate agent names and explains inherited restrictions while reviewing approvals", () => {
+  const entries = [
+    workspace("lead", {
+      agents: [agent, { ...agent, id: "second" }],
+      projectLink: { projectId: "p", role: "lead" },
+    }),
+  ];
+  const { dialog, click, select, last } = permissionsPanel(
+    {
+      rules: [
+        { modes: { files: "ask" } },
+        { projectId: "p", modes: { transfer: "deny" } },
+        { hostId: "remote", modes: { dispatch: "deny" } },
+      ],
+    },
+    entries,
+  );
+  click("Policies");
+  select("Scope", "Agent");
+  expect(dialog.getByRole("option", { name: "Architect (second)" })).toBeTruthy();
+  select("Agent", "second");
+  select("Target device", "remote");
+  expect(dialog.getByText("Approval required by Global")).toBeTruthy();
+  expect(dialog.getByText("Blocked by Project · Yoke project")).toBeTruthy();
+  expect(dialog.getByText("Blocked by Device · Build host")).toBeTruthy();
+  select("Message other agents", "ask");
+  click("Access");
+  click("Policies");
+  click("Save policy");
+  expect(last()).toEqual({
+    type: "permissions_set",
+    revision: 5,
+    rule: { workspaceId: "lead", agentId: "second", hostId: "remote", modes: { message: "ask" } },
+  });
+});
+
+it("keeps the permission shield in the narrow chat header and sends no permission frame to older centers", () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(width < 900px)",
+    media: query,
+  }));
+  const { socket } = boot();
+  fireEvent.click(chat().getByRole("button", { name: "Permissions" }));
+  expect(screen.getByRole("dialog", { name: "Permissions" }).textContent).toContain(
+    "unavailable for this connection",
+  );
+  expect(socket.frames().some((item) => item.type === "permissions_list")).toBe(false);
+});
 
 it("uses one list for Open rows, the rail badge and project dots, with scoped temporary-chat fallbacks", () => {
   boot();

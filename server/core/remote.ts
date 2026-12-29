@@ -3,6 +3,7 @@ import {
   type PluginNodeRequest,
   type PluginScope,
 } from "agent-team-wire/protocol/plugin";
+import { maxWindow } from "agent-team-wire/kernel/bindings";
 import type { IceProvider } from "agent-team-wire/transport/signal";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
@@ -11,7 +12,7 @@ import { backendForModel } from "agent-team-wire/presets";
 import type { Host, HostSessionHandle } from "agent-team-wire/protocol/host";
 import type { SessionConfig, SessionState, StreamEvent } from "agent-team-wire/protocol/session";
 import type { PanelToolset } from "agent-team-wire/protocol/panel-tools";
-import { withToolAccess } from "./project/tool-access";
+import { withToolAccess } from "./permissions/tool-access";
 
 import {
   serializeTools,
@@ -26,7 +27,7 @@ import {
 } from "agent-team-wire/protocol/device";
 import { mergeLocalCommands } from "./workspace/commands";
 import { Channel, DeviceUnavailable } from "agent-team-wire/protocol/channel";
-import type { SurfaceRouter } from "./surface";
+import type { SurfaceRouter } from "./surface/router";
 import { NodeSync, type PersistNodeMessage } from "./workspace/node-sync";
 import type { SurfaceSnapshotReply } from "agent-team-wire/protocol/surface";
 import { rtcResponse, type RtcEndpoint } from "agent-team-wire/protocol/transfer";
@@ -48,6 +49,7 @@ export class RemoteHost implements Host, RemoteDevice {
   commands = mergeLocalCommands([]);
   readonly type = "remote" as const;
   private sessions = new Map<string, RemoteSession>();
+  private restorePending = false;
   readonly channel: Channel;
   private surfaces?: SurfaceRouter;
   private surfaceConnection?: ReturnType<SurfaceRouter["connectDevice"]>;
@@ -92,6 +94,7 @@ export class RemoteHost implements Host, RemoteDevice {
               grant: (message) => this.channel.call<void>(message.type, message, 32000),
               snapshot: (message) =>
                 this.channel.call<SurfaceSnapshotReply>(message.type, message, 10000),
+              agent: (message) => this.channel.call(message.type, message, 30000),
               close: () => this.channel.disconnect(),
             });
           }
@@ -125,6 +128,8 @@ export class RemoteHost implements Host, RemoteDevice {
             taskChat: data.taskChat === true ? true : undefined,
             codexOnly: data.codexOnly === true ? true : undefined,
             peerPool: data.peerPool === 1 ? 1 : undefined,
+            transferWindow:
+              data.peerPool === 1 && data.transferWindow === maxWindow ? maxWindow : undefined,
             peerMedia: data.peerMedia === true ? true : undefined,
             shares: sharedFolders.safeParse(data.shares).data,
             metrics: metrics.safeParse(data.metrics).data,
@@ -136,6 +141,12 @@ export class RemoteHost implements Host, RemoteDevice {
             quota: z.array(z.unknown()).parse(data.quota) as QuotaEntry[],
             models: z.array(modelOption).max(500).safeParse(data.models).data,
           };
+          // Channel sends the settings ACK before dispatch. Restore only
+          // after it, so a large project cannot fill the registration queue.
+          if (this.restorePending) {
+            for (const session of this.sessions.values()) session.restore();
+            this.restorePending = false;
+          }
           this.libraryId = libraryId;
           this.ready = !subscribe;
           if (subscribe) this.channel.notify("subscribe_library", { id: libraryId });
@@ -152,10 +163,17 @@ export class RemoteHost implements Host, RemoteDevice {
         };
         const s = this.sessions.get(id);
         if (!s) throw Error("No such session");
-        if (method === "tool") {
+        if (method === "tool" || method === "surface_tool") {
           const tools = s.tools;
           const tool = tools?.tools.find((t) => t.name === name);
-          if (!tool || s.grantPending) throw Error("Tool unavailable");
+          if (
+            !tool ||
+            s.grantPending ||
+            !!tool.transient !== (method === "surface_tool") ||
+            (tool.transient &&
+              (!tool.grantId || (payload as { grantId?: unknown }).grantId !== tool.grantId))
+          )
+            throw Error("Tool unavailable");
           return withToolAccess(
             () => this.sessions.get(id) === s && s.tools === tools,
             () => tool.handler(z.object(tool.shape).parse(args)),
@@ -190,12 +208,13 @@ export class RemoteHost implements Host, RemoteDevice {
           const surface = this.surfaceConnection;
           this.surfaceConnection = undefined;
           surface?.disconnect();
+          for (const session of this.sessions.values()) session.emit("deviceOffline");
           this.sync?.disconnect();
         }
         this.ready = false;
         // A replayed snapshot can precede this connection's settings and subscription.
         this.libraryId = undefined;
-        if (online && reset) for (const s of this.sessions.values()) s.restore();
+        if (online && reset) this.restorePending = true;
         changed();
       },
     );

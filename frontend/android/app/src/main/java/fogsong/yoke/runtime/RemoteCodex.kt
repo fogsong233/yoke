@@ -23,7 +23,7 @@ internal typealias ToolCall = (String, JSONObject, () -> Boolean) -> Completable
 
 // Keep in sync with wire/src/protocol/task-tools.ts.
 private val taskTools = setOf(
-    "find_files", "start_task", "list_tasks", "list_devices", "message_session", "stop_session", "archive_session",
+    "find_files", "use_surface", "start_task", "list_tasks", "list_devices", "message_session", "stop_session", "archive_session",
     "report_progress", "finish_task", "current_task", "list_objectives", "read_objective", "write_objective",
     "add_items", "update_item", "delete_objective", "list_issues", "read_issue", "write_issues",
     "write_issue_group", "close_issues", "project_notes",
@@ -37,6 +37,7 @@ internal class PanelGrant(
     private val call: ToolCall,
 ) {
     private val names = mutableSetOf<String>()
+    private val grants = mutableMapOf<String, String>()
     val schema = JSONArray()
     val instructions = tools.string("instructions").orEmpty()
 
@@ -47,6 +48,7 @@ internal class PanelGrant(
             val name = tool.requiredString("name")
             if (task && name !in taskTools) continue
             require(names.add(name))
+            if (name == "use_surface") grants[name] = tool.requiredString("grantId")
             val inputSchema = JSONObject(tool.getJSONObject("schema").toString()).apply { remove("\$schema") }
             schema.put(json("name" to name, "description" to tool.string("description").orEmpty(), "inputSchema" to inputSchema))
         }
@@ -54,7 +56,9 @@ internal class PanelGrant(
 
     fun invoke(name: String, args: JSONObject): String {
         check(name in names && valid()) { "Panel permission expired" }
-        val future = call("tool", json("id" to id, "name" to name, "args" to args), valid)
+        val request = json("id" to id, "name" to name, "args" to args)
+        grants[name]?.let { request.put("grantId", it) }
+        val future = call(if (name in grants) "surface_tool" else "tool", request, valid)
         return try {
             val text = future.get(61, TimeUnit.SECONDS)
             check(valid()) { "Panel permission expired" }

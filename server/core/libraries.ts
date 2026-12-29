@@ -27,7 +27,15 @@ const workspace = z.looseObject({
   messages: z.array(z.never()).optional(),
   pr: z.looseObject({ base: z.string().nullish() }).nullish(),
 });
-const project = z.looseObject({ id, root: z.string(), leadWorkspaceId: id.nullish() });
+const project = z.looseObject({
+  id,
+  root: z.string(),
+  leadWorkspaceId: id.nullish(),
+  folders: z
+    .array(z.object({ hostId: id, path: z.string().min(1).max(4096) }))
+    .max(64)
+    .optional(),
+});
 const directory = z.object({
   workspaces: z.array(workspace),
   projects: z.array(project),
@@ -164,6 +172,8 @@ export class Libraries {
       x.hostId = host.id;
     }
     const projects = new Set(list.projects.map((p) => p.id));
+    // Device-local IDs become center-local IDs just like the lead and workers.
+    for (const p of list.projects) for (const folder of p.folders ?? []) folder.hostId = host.id;
     for (const w of list.workspaces) {
       w.portable = true;
       w.messages = [];
@@ -376,6 +386,10 @@ export class Libraries {
       this.owner(projectId, true) !== o
     )
       throw Error("Project belongs to another device");
+    if (type === "add_project_folder" || type === "remove_project_folder") {
+      if (hostId !== o.host.id) throw Error("Project belongs to another device");
+      body.hostId = "local";
+    }
     if (creating) body.hostId = "local";
     return this.execute(o, body, send);
   }

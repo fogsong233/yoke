@@ -123,6 +123,7 @@ import androidx.compose.ui.unit.sp
 import fogsong.yoke.data.auth.AppearancePrefs
 import fogsong.yoke.data.media.ImageLoader
 import fogsong.yoke.data.model.CenterUiState
+import fogsong.yoke.ui.screens.permissions.PermissionEntryPoint
 import fogsong.yoke.data.model.WorkspaceInfo
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomSprite
@@ -163,6 +164,7 @@ internal fun ChatScreen(
     onClearHighlight: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onOpenDrawer: () -> Unit,
+    onOpenPermissions: () -> Unit = {},
     onOpenBoard: (String) -> Unit,
     onOpenFiles: (String, String?, Int) -> Unit,
     onOpenPluginView: (String) -> Unit = {},
@@ -485,6 +487,7 @@ internal fun ChatScreen(
                     } else null,
                 )
 
+                PermissionEntryPoint(state, onOpenPermissions, pendingOnly = true)
                 if (fullPage) {
                     HorizontalDivider(thickness = 1.dp, color = bloom.rule)
                 }

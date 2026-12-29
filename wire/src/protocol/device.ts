@@ -24,12 +24,17 @@ export function serializeTools({ instructions, workerReporting, tools }: PanelTo
   return {
     instructions,
     workerReporting,
-    tools: tools.map(({ name, description, shape, subagentRefusal }) => ({
-      name,
-      description,
-      subagentRefusal,
-      schema: z.toJSONSchema(z.object(shape)),
-    })),
+    tools: tools.map(
+      ({ name, description, shape, subagentRefusal, transient, imageResult, grantId }) => ({
+        ...(transient && { transient }),
+        ...(grantId && { grantId }),
+        ...(imageResult && { imageResult }),
+        name,
+        description,
+        subagentRefusal,
+        schema: z.toJSONSchema(z.object(shape)),
+      }),
+    ),
   };
 }
 
@@ -94,6 +99,7 @@ export type DeviceSettings = {
   pdfImages?: true;
   shares?: import("./shares").ShareInfo[];
   peerPool?: 1;
+  transferWindow?: typeof import("../kernel/bindings").maxWindow;
   peerMedia?: true;
   metrics?: z.infer<typeof metrics>;
   accounts: string[];

@@ -33,7 +33,7 @@ import {
   type Transport,
   type TurnError,
 } from "./app-server";
-import type { NativeToolset } from "../shared/tools";
+import { definitionKey, toolDefinitions, type NativeToolset } from "../shared/tools";
 import {
   codexContextWindow,
   codexFastTier,
@@ -93,6 +93,9 @@ export class CodexSession extends EventEmitter {
   private panelTools: NativeToolset | null = null;
   private initialInstructions?: string;
   private dynamicReporting = false;
+  // A successful thread/start is our only evidence of installed declarations.
+  // A restored session from disk has no such evidence and gets the full bridge.
+  private installed?: { threadId: string; definitions: ReadonlySet<string> };
   private bridge: { name: string; socket: NativeMcpSocket; revoked: boolean } | null = null;
 
   private busy = false;
@@ -243,8 +246,17 @@ export class CodexSession extends EventEmitter {
 
   // Revocation applies even to calls from a turn already in progress.
   setPanelTools(tools: NativeToolset | null): void {
+    const grant = tools?.tools.find((t) => t.transient)?.grantId;
+    const previous = this.panelTools?.tools.find((t) => t.transient)?.grantId;
+    const sameGrant =
+      !!grant && grant === previous && this.panelTools?.workerReporting === tools?.workerReporting;
     this.panelTools = tools;
-    if (this.bridge && (this.config.task || !tools?.workerReporting)) this.bridge.revoked = true;
+    if (
+      this.bridge &&
+      !sameGrant &&
+      (this.config.task || !tools?.workerReporting || grant !== previous)
+    )
+      this.bridge.revoked = true;
   }
 
   // What of the provider env is codex's: the server's carries other
@@ -375,7 +387,17 @@ export class CodexSession extends EventEmitter {
     this.initialInstructions = undefined;
     this.dynamicReporting = false;
     if (this.sessionId) {
-      const extra = this.needsBridge() ? await this.workerBridge(client, this.sessionId) : {};
+      const installed =
+        this.installed?.threadId === this.sessionId ? this.installed.definitions : undefined;
+      if (installed && this.panelTools?.workerReporting) {
+        this.dynamicReporting = !toolDefinitions(
+          this.panelTools.tools.filter((t) => !t.transient),
+          installed,
+        ).length;
+      }
+      const extra = this.needsBridge()
+        ? await this.workerBridge(client, this.sessionId, installed)
+        : {};
       try {
         const res = await this.resume(client, {
           threadId: this.sessionId,
@@ -404,15 +426,21 @@ export class CodexSession extends EventEmitter {
       }
     }
     this.context = undefined;
-    const dynamic = this.config.task ? null : this.panelTools;
+    // Keep per-turn grants out of the immutable tool set persisted on the thread.
+    const stable = this.panelTools?.tools.filter((t) => !t.transient);
+    const dynamic =
+      this.config.task || !stable?.length || !this.panelTools
+        ? null
+        : { ...this.panelTools, tools: stable };
     this.initialInstructions = dynamic?.instructions;
     this.dynamicReporting = !!dynamic?.workerReporting;
-    const config = this.config.task && this.panelTools ? await this.workerBridge(client, null) : {};
+    const config = this.needsBridge() ? await this.workerBridge(client, null) : {};
+    const definitions = toolDefinitions(dynamic?.tools ?? []);
     const res = await client.request<{ thread: CodexThread }>("thread/start", {
       ...this.threadParams(config),
       ...(dynamic && {
         developerInstructions: dynamic.instructions,
-        dynamicTools: [this.panelNamespace(dynamic)],
+        dynamicTools: [this.panelNamespace(definitions)],
       }),
       ...(!dynamic &&
         !this.config.task &&
@@ -420,6 +448,12 @@ export class CodexSession extends EventEmitter {
           developerInstructions: this.config.systemPrompt,
         }),
     });
+    if (this.client === client) {
+      this.installed = {
+        threadId: res.thread.id,
+        definitions: new Set(definitions.map(definitionKey)),
+      };
+    }
     return res.thread.id;
   }
 
@@ -448,13 +482,18 @@ export class CodexSession extends EventEmitter {
   private needsBridge() {
     return this.config.task
       ? !!this.panelTools
-      : !!this.panelTools?.workerReporting && !this.dynamicReporting;
+      : (!!this.panelTools?.workerReporting && !this.dynamicReporting) ||
+          !!this.panelTools?.tools.some((t) => t.transient);
   }
 
   // 0.177.3 restores the original dynamic tools and cannot replace them.
   // A resumed worker may have started read-only. The MCP namespace is
   // stable across resumes so the application context stays unchanged.
-  private async workerBridge(client: AppServerClient, threadId: string | null) {
+  private async workerBridge(
+    client: AppServerClient,
+    threadId: string | null,
+    installed?: ReadonlySet<string>,
+  ) {
     const name = this.config.task
       ? "panel"
       : "agent_team_" +
@@ -462,14 +501,24 @@ export class CodexSession extends EventEmitter {
           .update(threadId ?? "")
           .digest("hex")
           .slice(0, 16);
-    const socket = NativeMcpSocket.forCodex(threadId ?? (() => this.sessionId), () =>
-      client === this.client &&
-      (!threadId || threadId === this.sessionId) &&
-      this.bridge &&
-      !this.bridge.revoked &&
-      (this.config.task || this.panelTools?.workerReporting)
-        ? this.panelTools
-        : null,
+    const socket = NativeMcpSocket.forCodex(
+      threadId ?? (() => this.sessionId),
+      () =>
+        client === this.client &&
+        (!threadId || threadId === this.sessionId) &&
+        this.bridge &&
+        !this.bridge.revoked &&
+        (this.config.task ||
+          this.panelTools?.workerReporting ||
+          this.panelTools?.tools.some((t) => t.transient))
+          ? this.config.task || (this.panelTools?.workerReporting && !this.dynamicReporting)
+            ? this.panelTools
+            : this.panelTools && {
+                ...this.panelTools,
+                tools: this.panelTools.tools.filter((t) => t.transient),
+              }
+          : null,
+      installed,
     );
     this.bridge = { name, socket, revoked: false };
     socket.onSettled = this.reaper.refresh;
@@ -482,15 +531,12 @@ export class CodexSession extends EventEmitter {
     };
   }
 
-  private panelNamespace(tools: NativeToolset): Record<string, unknown> {
+  private panelNamespace(definitions: ReturnType<typeof toolDefinitions>): Record<string, unknown> {
     return {
       type: "namespace",
       name: PANEL_NAMESPACE,
       description: "The agent-team panel: its projects, sessions and board.",
-      tools: tools.tools.map((t) => {
-        const { $schema: _, ...schema } = z.toJSONSchema(z.object(t.shape));
-        return { type: "function", name: t.name, description: t.description, inputSchema: schema };
-      }),
+      tools: definitions.map((definition) => ({ type: "function", ...definition })),
     };
   }
 
@@ -556,11 +602,13 @@ export class CodexSession extends EventEmitter {
     if (tools?.instructions !== this.initialInstructions) this.initialInstructions = undefined;
     const context = this.config.task
       ? tools?.instructions || "No panel actions are authorized this turn."
-      : !this.initialInstructions && worker !== undefined && tools
+      : !this.initialInstructions &&
+          (worker !== undefined || tools?.tools.some((t) => t.transient)) &&
+          tools
         ? [
             "These current panel instructions supersede any earlier project role and tool permissions.",
             tools.instructions,
-            worker && this.bridge
+            this.bridge
               ? `For panel tools missing from panel use mcp__${this.bridge.name}. Never repeat a report through both namespaces.`
               : "",
           ].join("\n\n")
@@ -861,7 +909,7 @@ export class CodexSession extends EventEmitter {
     });
     const tool =
       call.namespace === PANEL_NAMESPACE && this.sessionId && call.threadId === this.sessionId
-        ? this.panelTools?.tools.find((t) => t.name === call.tool)
+        ? this.panelTools?.tools.find((t) => !t.transient && t.name === call.tool)
         : undefined;
     if (!tool) return reply(`${call.tool} is not available to this session.`, false);
     const args = z.object(tool.shape).safeParse(call.arguments ?? {});

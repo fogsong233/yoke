@@ -1,14 +1,13 @@
-import { pluginClientTypes } from "agent-team-wire/protocol/plugin";
+import { PanelClients } from "../core/panel-clients";
 import type { GitInfo } from "agent-team-wire/protocol/git";
 import { PluginStore, ProjectPlugins } from "../core/project/plugins";
-import { TaskSearches } from "../core/task-search";
+import { TaskSearches } from "../core/search/tasks";
 import { History } from "./history";
 import { Libraries } from "../core/libraries";
 import { hostedCache } from "./cache";
 import { ServerCore } from "../core/center";
-import { peerResourcesChanged } from "../core/browser-peers";
-import { SurfaceSessions } from "../core/surface-sessions";
-import type { SurfaceClientAccess } from "../core/surface";
+import { SurfaceSessions } from "../core/surface/sessions";
+import type { SurfaceClientAccess } from "../core/surface/router";
 import { Projects } from "./projects";
 import { Receipts } from "./receipts";
 import type { Uploads } from "./uploads";
@@ -52,7 +51,7 @@ const message = z.object({
 
 export class Panel {
   readonly surfaces = new SurfaceSessions<WorkerSocket>();
-  private clients = new Set<WorkerSocket>();
+  private readonly clients: PanelClients<WorkerSocket>;
   private workspaces: Map<string, Workspace>;
   private checkpoint = new Map<string, number>();
   private readonly searches: TaskSearches;
@@ -71,6 +70,7 @@ export class Panel {
     private resourceChanged: () => void = () => {},
     private bindSurface?: (socket: WorkerSocket) => SurfaceClientAccess["bindPeer"],
     private canConfirm: (socket: WorkerSocket) => boolean = () => false,
+    private delegationAccess?: (socket: WorkerSocket) => () => boolean,
   ) {
     this.receipts = new Receipts(store.state);
     this.workspaces = store.restore(hosts, this.callbacks);
@@ -119,6 +119,23 @@ export class Panel {
       this.plugins,
       (w) => this.scanWorkspace(w, true),
     );
+    this.searches = new TaskSearches({
+      projects: this.projects.manager,
+      tasks: this.workspaces,
+      remote: (id) => this.hosts.get(id),
+      library: () => this.libraries,
+    });
+    this.clients = new PanelClients<WorkerSocket>({
+      projects: this.projects.manager,
+      workspaces: this.workspaces,
+      plugins: this.plugins,
+      surfaces: this.surfaces,
+      searches: this.searches,
+      library: () => this.libraries,
+      resource: (id) => this.resource(id, false),
+      resourcesChanged: this.resourceChanged,
+      store,
+    });
     this.projects.initialize();
     for (const w of this.workspaces.values()) this.plugins.restore(w);
     this.core = new ServerCore({
@@ -130,10 +147,7 @@ export class Panel {
     });
     this.cwdTracker = new WorkspaceCwdTracker({
       workspace: (id) => this.workspaces.get(id),
-      projectRoot: (w) => {
-        const p = w.projectLink && this.projects.get(w.projectLink.projectId);
-        return p && p.hostId === w.hostId ? p.root : undefined;
-      },
+      projectRoot: (w) => this.projects.manager.projectRootFor(w),
       resolveDir: async (w, dir) => {
         const h = this.hosts.get(w.hostId);
         if (!h?.connected) return null;
@@ -168,12 +182,6 @@ export class Panel {
         return this.uploads.forDevice(images);
       },
     );
-    this.searches = new TaskSearches({
-      projects: this.projects.manager,
-      tasks: this.workspaces,
-      remote: (id) => this.hosts.get(id),
-      library: () => this.libraries,
-    });
     for (const host of this.hosts.values()) {
       host.attachSurfaces(this.surfaces.router, store.recordNodeMessage);
       this.searches.attach(host);
@@ -183,7 +191,7 @@ export class Panel {
     }
   }
 
-  private send(socket: WorkerSocket, body: object | string) {
+  private send(socket: WorkerSocket, body: unknown) {
     if (!this.clients.has(socket) || !this.authorized(socket)) return;
     if (socket.readyState !== 1) return this.disconnect(socket);
     const payload = typeof body === "string" ? body : JSON.stringify(body);
@@ -201,7 +209,7 @@ export class Panel {
   private broadcast<
     T extends { type: string; workspaceId?: string; message?: Message; messageId?: string },
   >(body: T) {
-    if (peerResourcesChanged(body)) this.resourceChanged();
+    this.clients.changed(body);
     const w = body.workspaceId && this.workspaces.get(body.workspaceId);
     if (
       w &&
@@ -266,9 +274,7 @@ export class Panel {
     this.broadcast({ type: "hosts_update", hosts: this.info() });
   }
   disconnect(socket: WorkerSocket) {
-    this.surfaces.disconnect(socket);
-    this.searches.close(socket);
-    this.clients.delete(socket);
+    this.clients.disconnect(socket);
   }
   async receive(socket: WorkerSocket, data: string | ArrayBuffer) {
     if (!this.clients.has(socket) || !this.authorized(socket)) return;
@@ -283,26 +289,18 @@ export class Panel {
     }
   }
   connect(socket: WorkerSocket, resumed = false) {
-    this.clients.add(socket);
-    this.surfaces.connect(
-      socket,
-      {
-        canWatch: () => this.authorized(socket),
-        canControl: (surface, _holder, workspaceId) => {
-          if (!this.authorized(socket)) return false;
-          if (!workspaceId) return true;
-          const workspace = this.resource(workspaceId, false);
-          return workspace?.hostId === surface.hostId && !workspace.archivedAt;
-        },
-        bindPeer: this.bindSurface?.(socket),
-      },
-      (message) => {
-        if (!this.authorized(socket) || socket.readyState !== 1)
-          throw Error("Browser connection closed");
+    const { capabilities } = this.clients.connect(socket, {
+      owner: true,
+      allowed: () => this.authorized(socket),
+      canConfirm: () => this.canConfirm(socket),
+      delegationAllowed: this.delegationAccess?.(socket),
+      bindPeer: this.bindSurface?.(socket),
+      reply: (body) => this.send(socket, body),
+      writeSurface: (message) => {
         socket.send(JSON.stringify(message));
       },
-      () => socket.close(1011, "Surface delivery failed"),
-    );
+      closeSurface: () => socket.close(1011, "Surface delivery failed"),
+    });
     if (resumed) return;
     for (const host of this.hosts.values()) this.scan(host);
     this.send(
@@ -310,7 +308,7 @@ export class Panel {
       this.core.init(
         this.info(),
         {
-          capabilities: { sendAck: true, projectPlugins: true },
+          capabilities: { sendAck: true, ...capabilities },
           commands: mergeLocalCommands([]),
           hosts: {},
         },
@@ -351,24 +349,8 @@ export class Panel {
   }
   private async handle(socket: WorkerSocket, data: string) {
     const raw: unknown = JSON.parse(data);
-    if (
-      raw &&
-      typeof raw === "object" &&
-      "type" in raw &&
-      typeof raw.type === "string" &&
-      pluginClientTypes.has(raw.type)
-    ) {
-      const authorized = () => this.clients.has(socket) && this.authorized(socket);
-      const canConfirm = () => authorized() && this.canConfirm(socket);
-      const reply = (body: unknown) => this.send(socket, JSON.stringify(body));
-      return (
-        this.libraries.route(raw, reply, { authorized, canConfirm }) ??
-        this.plugins.receive(raw, authorized, reply, canConfirm)
-      );
-    }
-    if (this.surfaces.route(socket, raw)) return;
-    if (this.searches.route(socket, raw, (body) => this.send(socket, body))) return;
-    const routed = this.libraries.route(raw, (body) => this.send(socket, body));
+    const routed = this.clients.route(socket, raw);
+    if (routed === true) return;
     if (routed) return routed;
     if (raw && typeof raw === "object" && "type" in raw && raw.type === "send_message") {
       const envelope = z.object({ workspaceId: string.min(1), clientId: z.uuid() }).safeParse(raw);

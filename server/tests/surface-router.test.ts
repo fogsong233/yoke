@@ -9,7 +9,11 @@ import {
   type SurfaceRegistration,
   type SurfaceSnapshotReply,
 } from "agent-team-wire/protocol/surface";
-import { SurfaceRouter, type SurfaceClientAccess, type SurfaceDeviceAccess } from "../core/surface";
+import {
+  SurfaceRouter,
+  type SurfaceClientAccess,
+  type SurfaceDeviceAccess,
+} from "../core/surface/router";
 
 const target = { hostId: "device", surfaceId: "browser:default" };
 const info: SurfaceRegistration = {
@@ -592,7 +596,7 @@ it("validates and strips fields from untrusted input", () => {
 it("bundles the center Surface router for a Worker with no Node or native imports", () => {
   const { metafile } = buildSync({
     absWorkingDir: path.resolve(__dirname, "../.."),
-    entryPoints: ["server/core/surface.ts"],
+    entryPoints: ["server/core/surface/router.ts"],
     alias: { "agent-team-wire": "./wire/src" },
     platform: "browser",
     bundle: true,
@@ -603,6 +607,6 @@ it("bundles the center Surface router for a Worker with no Node or native import
     Object.keys(metafile.inputs)
       .filter((file) => file.startsWith("server/") || file.startsWith("wire/"))
       .sort(),
-  ).toEqual(["server/core/surface.ts", "wire/src/protocol/surface.ts"]);
+  ).toEqual(["server/core/surface/router.ts", "wire/src/protocol/surface.ts"]);
   expect(Object.values(metafile.outputs).flatMap((output) => output.imports)).toEqual([]);
 });

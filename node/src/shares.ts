@@ -17,7 +17,7 @@ import {
   type DirEntry,
   type FileView,
 } from "agent-team-wire/protocol/files";
-import type { LocalEndpoint } from "./transfer";
+import type { LocalEndpoint } from "./transfer/endpoint";
 import { ScopedFolder, sameFile, revoked } from "./scoped-folder";
 
 function revision(version: string, path: string, stat: BigIntStats) {

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { PDF_BYTES, preparePdf, type SelectedPdf } from "agent-team-wire/protocol/task-pdf";
 import { transferRequest, type TransferEndpoint } from "agent-team-wire/protocol/transfer";
 import { peerOwner, poolCommand } from "agent-team-wire/transport/pool-signal";
-import type { LocalEndpoint } from "./transfer";
+import type { LocalEndpoint } from "./transfer/endpoint";
 import { sameFile } from "./scoped-folder";
 import type { PrivateFiles } from "./platform/files";
 import type { DeviceShares } from "./shares";

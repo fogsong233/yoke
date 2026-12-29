@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi, afterEach } from "vitest";
 import { AdaptivePath, LinkLost, type Route } from "agent-team-wire/transport/route";
-import * as rtc from "../../src/rtc";
+import * as rtc from "../../src/transport/rtc";
 import { Peer } from "agent-team-wire/transport/peer";
 import { localEndpoint } from "../../../scripts/device-runtime";
-import { copyFile } from "../../../server/core/workspace/transfer";
+import { copyFile } from "../../../server/core/transfer/copy";
 import { iceProvider } from "agent-team-wire/transport/ice";
-import { handleTransfer } from "../../../server/core/transfer";
+import { handleTransfer } from "../../../server/core/transfer/http";
 import { TRANSFER_CHUNK } from "agent-team-wire/protocol/transfer";
 
 afterEach(() => {
@@ -258,6 +258,51 @@ it("performs same-device delivery without a connection or credentials", async ()
     cleanup();
   }
 });
+
+it("pipelines four real RTC blocks and resumes a lost window over the same authorized handles", async () => {
+  const { root, dest, a, b, cleanup } = pair();
+  const window = 4 * TRANSFER_CHUNK;
+  const bytes = randomBytes(window * 2 + 17);
+  const ice = iceProvider({ AGENT_TEAM_STUN: "" });
+  const from = localEndpoint(root, root, a.signal, ice, "one", "a".repeat(64), true);
+  const to = localEndpoint(root, dest, b.signal, ice, "two", "b".repeat(64), true);
+  const source = Object.assign(vi.fn(from), { peer: from.peer });
+  const target = Object.assign(vi.fn(to), { peer: to.peer });
+  const pushes: number[][] = [];
+  const pool = from.peer!.pool!;
+  from.peer!.pool = async (owner, q) => {
+    const result = await pool(owner, q);
+    if (q.op === "push") {
+      pushes.push([q.offset, q.count ?? 1]);
+      if (q.offset === window && result.op === "sent") throw Error("WebRTC unavailable");
+    }
+    return result;
+  };
+  try {
+    writeFileSync(join(root, "source.bin"), bytes);
+    const receipt = await copyFile(source, target, "source.bin", () => {});
+    expect(pushes).toEqual([
+      [0, 4],
+      [window, 4],
+    ]);
+    expect(receipt.sha256).toEqual(createHash("sha256").update(bytes).digest("hex"));
+    expect(readFileSync(join(dest, receipt.path)).equals(bytes)).toBe(true);
+    expect(source.mock.calls.filter(([q]) => q.op === "open")).toHaveLength(1);
+    expect(target.mock.calls.filter(([q]) => q.op === "create")).toHaveLength(1);
+    expect(source.mock.calls.find(([q]) => q.op === "read")?.[0]).toMatchObject({
+      offset: window,
+      resume: true,
+    });
+    expect(target.mock.calls.find(([q]) => q.op === "write")?.[0]).toMatchObject({
+      offset: window,
+      resume: true,
+    });
+  } finally {
+    a.abort();
+    b.abort();
+    cleanup();
+  }
+}, 20000);
 
 it("rejects a revoked send before the next push and removes partial files", async () => {
   const { from, to, dest, cleanup } = pair();

@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import * as net from "net";
 import * as readline from "readline";
 import { z } from "zod";
-import type { NativeToolset } from "../drivers/shared/tools";
+import { toolContent, toolDefinitions, type NativeToolset } from "../drivers/shared/tools";
 
 export interface McpCallMeta {
   conversationId?: string;
@@ -74,6 +74,7 @@ export class NativeMcpSocket {
   private sockets = new Set<net.Socket>();
   private closed = false;
   private codexThreadId?: () => string | null;
+  private supplied?: ReadonlySet<string>;
   private pending = 0;
   onSettled?: () => void;
 
@@ -81,8 +82,13 @@ export class NativeMcpSocket {
     return this.pending > 0;
   }
 
-  static forCodex(threadId: string | (() => string | null), tools: () => NativeToolset | null) {
+  static forCodex(
+    threadId: string | (() => string | null),
+    tools: () => NativeToolset | null,
+    supplied?: ReadonlySet<string>,
+  ) {
     const socket = new NativeMcpSocket(tools);
+    socket.supplied = supplied;
     socket.codexThreadId = typeof threadId === "string" ? () => threadId : threadId;
     socket.alwaysLoad = false;
     return socket;
@@ -189,18 +195,13 @@ export class NativeMcpSocket {
         return {};
       case "tools/list":
         return {
-          tools: (this.tools()?.tools ?? []).map((t) => {
-            const { $schema: _, ...schema } = z.toJSONSchema(z.object(t.shape)) as Record<
-              string,
-              unknown
-            >;
-            return {
-              name: t.name,
-              description: t.description,
-              inputSchema: this.codexThreadId ? schema : forGemini(schema),
-              ...(this.alwaysLoad && { _meta: { "antigravity/alwaysLoad": true } }),
-            };
-          }),
+          tools: toolDefinitions(this.tools()?.tools ?? [], this.supplied).map((definition) => ({
+            ...definition,
+            inputSchema: this.codexThreadId
+              ? definition.inputSchema
+              : forGemini(definition.inputSchema),
+            ...(this.alwaysLoad && { _meta: { "antigravity/alwaysLoad": true } }),
+          })),
         };
       case "tools/call":
         return this.call(params);
@@ -233,7 +234,17 @@ export class NativeMcpSocket {
     const args = (this.codexThreadId ? schema : schema.loose()).safeParse(params.arguments ?? {});
     if (!args.success) return text(z.prettifyError(args.error), true);
     try {
-      return text(await callMetaStore.run(meta, () => tool.handler(args.data)));
+      const content = toolContent(
+        tool,
+        await callMetaStore.run(meta, () => tool.handler(args.data)),
+      );
+      this.onAnswer?.(
+        tool.name,
+        params.arguments,
+        content[0].type === "text" ? content[0].text : "",
+        false,
+      );
+      return { content };
     } catch (e) {
       return text(e instanceof Error ? e.message : String(e), true);
     }

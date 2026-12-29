@@ -12,6 +12,7 @@ import { AgentPopover } from "./AgentPopover";
 import { Composer } from "./Composer";
 import { ShellIcon } from "./icons";
 import { StartStage, WorkspaceDialogs, type WorkspaceOperation } from "./WorkspaceDialogs";
+import { PermissionsButton, PermissionsDialog } from "../permissions/Permissions";
 import { StreamView } from "./StreamView";
 import { UsagePopover } from "./UsagePopover";
 import { Toasts } from "../ui/overlays";
@@ -66,12 +67,14 @@ export function Shell(props: ShellProps) {
   const [mobileStage, setMobileStage] = useState<string>();
   const [palette, setPalette] = useState<"quick" | "history">();
   const [usage, setUsage] = useState<HTMLButtonElement>();
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [operation, setOperation] = useState<WorkspaceOperation | null>(null);
   const openDrawer = useFlag(nav, "drawer");
   const drawer = !!nav.route.drawer;
   const narrow = useNarrowScreen();
   const explorerOpen = drawer || expanded;
   const dialogOpen = !!(
+    permissionsOpen ||
     nav.route.settings ||
     nav.route.start ||
     nav.route.create ||
@@ -134,7 +137,8 @@ export function Shell(props: ShellProps) {
   }
 
   function openPlugin() {
-    if (binding) openStage({ kind: "plugin", viewId: binding.viewId, title: pluginTitle });
+    if (binding && ws)
+      openStage({ kind: "plugin", owner: ws.id, viewId: binding.viewId, title: pluginTitle });
   }
 
   function openBoard(projectId: string) {
@@ -242,6 +246,12 @@ export function Shell(props: ShellProps) {
     else nav.patch({ settings: "Appearance" });
   }
 
+  function showPermissions() {
+    setUsage(undefined);
+    if (drawer) hideNavigation();
+    setPermissionsOpen(true);
+  }
+
   const shortcuts = useRef<(event: KeyboardEvent) => void>(() => {});
   shortcuts.current = (event) => {
     if (
@@ -332,6 +342,7 @@ export function Shell(props: ShellProps) {
       run: () => setColorMode(mode === "dark" ? "light" : "dark"),
     },
     { id: "settings", title: "Settings", icon: "settings", run: () => settings() },
+    { id: "permissions", title: "Permissions", icon: "shield", run: showPermissions },
     { id: "files", title: "Show Files", icon: "folder", run: () => showPanel("Files") },
     { id: "changes", title: "Show Changes", icon: "changes", run: () => showPanel("Changes") },
     { id: "devices", title: "Show Devices", icon: "device", run: () => showPanel("Devices") },
@@ -367,11 +378,11 @@ export function Shell(props: ShellProps) {
     },
     {
       id: "bind-folder",
-      title: "Bind folder",
+      title: activeProject?.taskProject ? "Bind folder" : "Project folders",
       icon: "folder",
-      disabled: !operable || !activeProject?.taskProject || activeProject.archivedAt != null,
+      disabled: !operable || !activeProject || activeProject.archivedAt != null,
       run: () => {
-        if (activeProject?.taskProject && activeProject.archivedAt == null)
+        if (activeProject && activeProject.archivedAt == null)
           setOperation({ kind: "bind-folder", id: activeProject.id });
       },
     },
@@ -515,6 +526,15 @@ export function Shell(props: ShellProps) {
       ? [{ text: server.lastError, error: true, dismiss: server.clearError }]
       : []),
   ];
+  const permissionButton = (
+    <PermissionsButton
+      server={server}
+      rail={!narrow || drawer}
+      open={permissionsOpen}
+      onClick={showPermissions}
+    />
+  );
+  const mobilePermissions = narrow && !drawer && permissionButton;
 
   return (
     <div className="yoke-root">
@@ -527,6 +547,7 @@ export function Shell(props: ShellProps) {
         maximized={!standalone && !!tabs.maximized && !!selection}
         rail={
           <Rail
+            permissions={(!narrow || drawer) && permissionButton}
             panel={panel}
             expanded={explorerOpen}
             count={conversations.openIds.length}
@@ -564,7 +585,9 @@ export function Shell(props: ShellProps) {
               onOpenBoard={openBoard}
               onNewInProject={startInProject}
               onBindFolder={(id) => setOperation({ kind: "bind-folder", id })}
-              onOpenScreen={(hostId, title) => openStage({ kind: "screen", hostId, title })}
+              onOpenScreen={(hostId, title, surfaceId) =>
+                openStage({ kind: "screen", hostId, title, surfaceId })
+              }
               onDeviceFiles={() => openStage({ kind: "devices" })}
             />
           )
@@ -573,6 +596,7 @@ export function Shell(props: ShellProps) {
           standalone ? undefined : (
             <>
               <ChatHeader
+                permissions={!(selection && mobileStage === scope) && mobilePermissions}
                 props={props}
                 pluginTitle={pluginTitle}
                 onNavigation={showNavigation}
@@ -619,7 +643,7 @@ export function Shell(props: ShellProps) {
                 </>
               ) : (
                 <>
-                  <StartStage {...props} />
+                  <StartStage {...props} onDevices={() => showPanel("Devices")} />
                   <div className="chat-toast-anchor">
                     <Toasts items={toastItems} />
                   </div>
@@ -653,6 +677,7 @@ export function Shell(props: ShellProps) {
                   <ShellIcon name="back" size={15} />
                 </button>
                 <strong className="explorer-label">{pluginTitle}</strong>
+                {mobilePermissions}
               </header>
               <PluginWorkspace workspaceId={ws.id} state={pluginState} />
               <div className="stage-toast-anchor">
@@ -662,6 +687,7 @@ export function Shell(props: ShellProps) {
           ) : (
             selection && (
               <Stage
+                permissions={mobileStage === scope && mobilePermissions}
                 tabs={tabs}
                 scope={scope}
                 label={(tab) => tabTitle(tab, props)}
@@ -670,7 +696,7 @@ export function Shell(props: ShellProps) {
                 onClose={closeTabs}
               >
                 <StageBody
-                  key={JSON.stringify([scope, selection.id])}
+                  key={JSON.stringify([selection.kind === "tasks" ? scope : null, selection.id])}
                   {...props}
                   tab={selection}
                   revealChat={revealChat}
@@ -696,6 +722,14 @@ export function Shell(props: ShellProps) {
         />
       )}
       {usage && <UsagePopover {...props} anchor={usage} onClose={() => setUsage(undefined)} />}
+      {permissionsOpen && (
+        <PermissionsDialog
+          server={server}
+          workspace={ws}
+          agentId={session.member?.id}
+          onClose={() => setPermissionsOpen(false)}
+        />
+      )}
       {palette && (
         <QuickOpen
           {...props}

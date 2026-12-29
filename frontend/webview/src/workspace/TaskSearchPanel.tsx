@@ -3,7 +3,7 @@ import type { ShareTarget } from "agent-team-wire/protocol/shares";
 import { useEffect, useState } from "react";
 import { deviceLabel } from "../core/device-label";
 import { formatSize } from "../format";
-import { DeviceBrowser } from "../panels/DeviceBrowser";
+import { DeviceBrowser } from "../devices/DeviceBrowser";
 import type { CodeQuote } from "../panels/FilesPanel";
 import type { HostInfo, TaskSearch } from "../state/useServer";
 import { TaskSearchDialog } from "./TaskSearchDialog";

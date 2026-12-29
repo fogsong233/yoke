@@ -5,6 +5,7 @@ export type SurfaceRouteTier = "direct" | "relay" | "server";
 export type SurfaceControlMode = "idle" | "ai" | "human";
 
 export interface SurfaceLease {
+  runId?: string;
   leaseId: string;
   holder: Exclude<SurfaceControlMode, "idle">;
   workspaceId?: string;
@@ -21,6 +22,8 @@ export interface SurfaceInfo {
   height: number;
   available: boolean;
   /** On-demand capture can be available before the user approves projection. */
+  agentControl?: boolean;
+  controller?: { workspaceId: string; agentId: string; runId: string };
   projection?: "idle" | "requesting" | "active";
   stream?: "av" | "video";
   controlMode: SurfaceControlMode;
@@ -101,7 +104,7 @@ export const surfaceText = z
   .max(16_384)
   .refine((s) => printable(s.replace(/[\t\r\n]/g, "")));
 
-const humanInput = z.discriminatedUnion("type", [
+export const humanInput = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("click"),
     ...point,
@@ -127,6 +130,7 @@ const humanInput = z.discriminatedUnion("type", [
       .max(4)
       .optional(),
   }),
+  z.object({ type: z.literal("navigate"), url: z.string().min(1).max(8192) }),
   z.object({
     type: z.literal("nav"),
     action: z.enum(["back", "forward", "reload", "home", "recents"]),
@@ -167,11 +171,13 @@ export const surfaceRegistration = z.object({
   width: dimension,
   height: dimension,
   available: z.boolean(),
+  agentControl: z.boolean().optional(),
   projection: z.enum(["idle", "requesting", "active"]).optional(),
   stream: z.enum(["av", "video"]).optional(),
 });
 
 export const surfaceLease = z.object({
+  runId: z.uuid().optional(),
   leaseId: id,
   holder,
   workspaceId: id.optional(),
@@ -215,8 +221,35 @@ const input = z.object({
 });
 const snapshot = z.object({ type: z.literal("surface_snapshot"), ...target, requestId });
 
+export const delegateSurface = z.object({
+  type: z.literal("surface_delegate"),
+  ...target,
+  workspaceId: id,
+  agentId: id,
+  release: id.optional(),
+  readOnly: z.boolean().optional(),
+  ttlMs: z.int().min(1000).max(maxSurfaceLeaseMs),
+});
+export const surfaceOperation = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("observe"), screenshot: z.boolean().optional() }),
+  z.object({ type: z.literal("read"), selector: z.string().min(1).max(256) }),
+  z.object({ type: z.literal("activate"), ref: id }),
+  z.object({ type: z.literal("fill"), ref: id, text: surfaceText }),
+  z.object({ type: z.literal("input"), input: humanInput }),
+]);
+export const surfaceAgentMessage = z.object({
+  type: z.literal("surface_agent"),
+  ...target,
+  leaseId: id,
+  geometryEpoch,
+  operation: surfaceOperation,
+});
+export type SurfaceAgentMessage = z.infer<typeof surfaceAgentMessage>;
+export type DelegateSurface = z.infer<typeof delegateSurface>;
+
 export const surfaceClientMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("surface_list"), hostId: id.optional(), requestId }),
+  delegateSurface,
   watch.extend({ peer: surfacePeerRef.optional() }),
   unwatch,
   grant,

@@ -1,6 +1,8 @@
 package fogsong.yoke.ui.screens.surface
 
 import fogsong.yoke.core.UiText
+import fogsong.yoke.data.model.SurfaceGrant
+import fogsong.yoke.data.model.surfaceGrants
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -13,6 +15,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -53,6 +57,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,17 +81,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import fogsong.yoke.surface.PeerAnswer
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
 import fogsong.yoke.logic.CenterClient
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import fogsong.yoke.surface.PeerRoute
-import fogsong.yoke.surface.SurfacePeerViewer
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import fogsong.yoke.surface.watchRemoteSurface
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import androidx.compose.ui.draw.rotate
@@ -142,34 +146,12 @@ internal fun SurfaceScreen(
         if (state.connected) viewModel.listSurfaces()
     }
     LaunchedEffect(state.connected, activeSurface?.hostId, activeSurface?.id, activeSurface?.available,
-        activeSurface?.projection, lifecycle) {
+        activeSurface?.projection, activeSurface?.stream, lifecycle) {
         val target = activeSurface ?: return@LaunchedEffect
         if (!state.connected || !target.available ||
             (target.projection != null && target.projection != "active")) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val host = target.hostId
-            val id = target.id
-            client.bindSurface(host, id, "server")
-            // Keep showing snapshots during ICE negotiation and after a failed route.
-            launch {
-                while (isActive) {
-                    client.requestSurfaceSnapshot(host, id)
-                    delay(1500)
-                }
-            }
-            for (route in PeerRoute.entries) {
-                try {
-                    SurfacePeerViewer(client, host, id).stream(context, route)
-                } catch (failure: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    android.util.Log.w("SurfaceViewer", "Route " + route.wire + " failed: " + failure.javaClass.simpleName)
-                } catch (failure: LinkageError) {
-                    android.util.Log.w("SurfaceViewer", "WebRTC unavailable", failure)
-                    client.bindSurface(host, id, "server")
-                    break
-                }
-                client.bindSurface(host, id, "server")
-            }
+            watchRemoteSurface(context, client, target)
         }
     }
 
@@ -420,7 +402,14 @@ internal fun LiveViewportPane(
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalSemanticColors.current
-    val bitmap = remember(state.surfaceFrameBytes) {
+    val viewer by client.surfacePeer.collectAsState()
+    val peer = viewer?.takeIf { it.host == surface.hostId && it.surface == surface.id && state.connected }
+    val layout = peer?.video?.layout?.collectAsState()?.value
+    val video = peer?.video?.takeIf {
+        layout?.matches(surface.width, surface.height, state.surfaceGeometryEpoch) == true
+    }
+    val bitmap = remember(layout != null, state.surfaceFrameBytes) {
+        if (layout != null) return@remember null
         state.surfaceFrameBytes?.let { bytes ->
             runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
         }
@@ -428,7 +417,8 @@ internal fun LiveViewportPane(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var textInput by remember { mutableStateOf("") }
     val holdingHuman = surface.leaseHolder == "human" && !surface.leaseId.isNullOrBlank()
-    val aspect = remember(state.surfaceFrameWidth, state.surfaceFrameHeight, surface.width, surface.height) {
+    val aspect = remember(layout, state.surfaceFrameWidth, state.surfaceFrameHeight, surface.width, surface.height) {
+        if (layout != null && layout.height > 0) return@remember layout.width.toFloat() / layout.height
         val w = if (state.surfaceFrameWidth > 0) state.surfaceFrameWidth else surface.width
         val h = if (state.surfaceFrameHeight > 0) state.surfaceFrameHeight else surface.height
         if (w > 0 && h > 0) (w.toFloat() / h).coerceIn(0.4f, 2.5f) else 16f / 9f
@@ -445,7 +435,8 @@ internal fun LiveViewportPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StatusPill(
-                label = if (state.surfaceFrameTier == "server") UiText.snapshot_mode else state.surfaceFrameTier,
+                label = if (video != null && peer != null) peer.route.wire + " · Video"
+                    else if (state.surfaceFrameTier == "server") UiText.snapshot_mode else state.surfaceFrameTier,
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             )
@@ -467,13 +458,14 @@ internal fun LiveViewportPane(
                 },
             )
             Spacer(Modifier.weight(1f))
-            if (!holdingHuman && surface.leaseHolder != "ai") {
+            if (!holdingHuman && (surface.leaseHolder != "ai" || surface.agentControl)) {
                 FilledTonalButton(onClick = { client.grantSurfaceLease(surface.hostId, surface.id, "human") }) {
                     Icon(Icons.Rounded.PanTool, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(UiText.take_control)
                 }
-            } else {
+            }
+            if (holdingHuman || surface.controlMode == "ai") {
                 Button(
                     onClick = { client.revokeSurfaceLease(surface.hostId, surface.id, surface.leaseId) },
                     colors = ButtonDefaults.buttonColors(
@@ -488,6 +480,34 @@ internal fun LiveViewportPane(
             }
         }
 
+        if (surface.agentControl && (holdingHuman || surface.controlMode == "idle")) {
+            client.delegationWorkspace()?.takeIf { it.agents.isNotEmpty() }?.let { workspace ->
+                Column {
+                    Text(
+                        if (UiText.chinese) "委派给单个 Agent · 下一轮，最长 5 分钟" else "Delegate to one agent · Next turn, up to 5 min",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        workspace.agents.forEach { agent ->
+                            state.surfaceGrants(surface.hostId, workspace, agent).forEach { option ->
+                                key(workspace.id, agent.id, option.grant) {
+                                    FilledTonalButton(
+                                        enabled = option.enabled,
+                                        onClick = { client.delegateSurface(surface, workspace.id, agent.id, option.grant) },
+                                    ) {
+                                        val mode = when (option.grant) {
+                                            SurfaceGrant.READ_ONLY -> if (UiText.chinese) "只读" else "Read only"
+                                            SurfaceGrant.CONTROL -> if (UiText.chinese) "可操控" else "Control"
+                                        }
+                                        Text("${agent.name} · $mode")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         state.surfaceError?.let { err ->
             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
@@ -500,14 +520,14 @@ internal fun LiveViewportPane(
                 .background(Color.Black, BloomShape(18.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            if (bitmap == null) {
+            if (bitmap == null && video == null) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
                     Text(UiText.waiting_for_the_first_frame, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
                 }
             } else {
-                val coordW = if (surface.width > 0) surface.width else if (state.surfaceFrameWidth > 0) state.surfaceFrameWidth else bitmap.width
-                val coordH = if (surface.height > 0) surface.height else if (state.surfaceFrameHeight > 0) state.surfaceFrameHeight else bitmap.height
+                val coordW = if (surface.width > 0) surface.width else if (state.surfaceFrameWidth > 0) state.surfaceFrameWidth else bitmap?.width ?: 1
+                val coordH = if (surface.height > 0) surface.height else if (state.surfaceFrameHeight > 0) state.surfaceFrameHeight else bitmap?.height ?: 1
                 val epoch = state.surfaceGeometryEpoch
                 Box(
                     modifier = Modifier
@@ -559,7 +579,24 @@ internal fun LiveViewportPane(
                             )
                         },
                 ) {
-                    Image(
+                    if (video != null) key(video) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { context ->
+                                SurfaceViewRenderer(context).apply {
+                                    init(PeerAnswer.renderContext, null)
+                                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                                    contentDescription = surface.title
+                                    video.attach(this)
+                                }
+                            },
+                            onReset = null,
+                            onRelease = { renderer ->
+                                video.detach(renderer)
+                                renderer.release()
+                            },
+                        )
+                    } else if (bitmap != null) Image(
                         bitmap = bitmap.asImageBitmap(),
                         contentDescription = surface.title,
                         contentScale = ContentScale.Fit,
@@ -611,6 +648,18 @@ internal fun LiveViewportPane(
 
         // Human input bar when holding control lease
         if (holdingHuman) {
+            if (surface.kind == "browser") {
+                var address by remember(surface.leaseId) { mutableStateOf("") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = address, onValueChange = { address = it.trim().take(8192) },
+                        placeholder = { Text("https://") }, singleLine = true, modifier = Modifier.weight(1f))
+                    FilledTonalButton(enabled = address.isNotEmpty(), onClick = {
+                        val target = if ("://" in address) address else "https://$address"
+                        client.sendHumanInput(surface.hostId, surface.id, surface.leaseId!!, JSONObject().put("type", "navigate").put("url", target),
+                            geometryEpoch = state.surfaceGeometryEpoch)
+                    }) { Text(if (UiText.chinese) "前往" else "Go") }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

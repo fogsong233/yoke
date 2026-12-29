@@ -286,9 +286,10 @@ private class WebRtcConnectionAdapter(
     private val videoSender: RtpSender?,
     private val audioTrack: AudioTrack?,
     private val audioSource: AudioSource?,
-    private val onClosed: () -> Unit,
+    private val onActiveChanged: (Boolean) -> Unit,
 ) : PeerConnectionAdapter {
     private val closed = AtomicBoolean(false)
+    private var active = false
     @Volatile private var listener: PeerConnectionAdapter.Listener? = null
 
     override val localSdp: String?
@@ -305,6 +306,21 @@ private class WebRtcConnectionAdapter(
 
     override val hasAudioTrack: Boolean
         get() = audioTrack != null
+
+    @Synchronized
+    override fun setMediaActive(enabled: Boolean) {
+        if (closed.get() || enabled == active) return
+        val changed = runCatching {
+            check(videoTrack?.setEnabled(enabled) != false)
+            check(audioTrack?.setEnabled(enabled) != false)
+        }
+        if (changed.isFailure) {
+            close()
+            return
+        }
+        active = enabled
+        onActiveChanged(enabled)
+    }
 
     fun attachObserver(): PeerConnection.Observer = object : PeerConnection.Observer {
         override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
@@ -451,12 +467,15 @@ private class WebRtcConnectionAdapter(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         listener = null
+        synchronized(this) {
+            if (active) onActiveChanged(false)
+            active = false
+        }
         runCatching { pc.close() }
         runCatching { videoTrack?.dispose() }
         runCatching { audioTrack?.dispose() }
         runCatching { audioSource?.dispose() }
         runCatching { pc.dispose() }
-        onClosed()
     }
 
     companion object {
@@ -626,6 +645,7 @@ internal class WebRtcPeerFactory(
         try {
             if (sharedVideoSource != null) {
                 videoTrack = pcFactory.createVideoTrack("arteam-video", sharedVideoSource)
+                check(videoTrack.setEnabled(false))
                 val transceiver = pc.addTransceiver(
                     videoTrack,
                     RtpTransceiver.RtpTransceiverInit(
@@ -638,6 +658,7 @@ internal class WebRtcPeerFactory(
             if (useAudio) {
                 audioSource = pcFactory.createAudioSource(MediaConstraints())
                 audioTrack = pcFactory.createAudioTrack("arteam-audio", audioSource)
+                check(audioTrack.setEnabled(false))
                 pc.addTransceiver(
                     audioTrack,
                     RtpTransceiver.RtpTransceiverInit(
@@ -657,20 +678,15 @@ internal class WebRtcPeerFactory(
 
         val trackVideo = videoTrack != null
         val trackAudio = audioTrack != null
-        synchronized(lock) {
-            if (trackVideo) activeMediaPeers++
-            if (trackAudio) {
-                activeAudioPeers++
-                audioCapturer?.setActive(true)
-            }
-        }
-
-        adapter = WebRtcConnectionAdapter(pc, videoTrack, videoSender, audioTrack, audioSource) {
+        // Negotiation creates disabled tracks. Only a bound surface watch can
+        // enable them, even if another viewer already started MediaProjection.
+        adapter = WebRtcConnectionAdapter(pc, videoTrack, videoSender, audioTrack, audioSource) { enabled ->
+            val delta = if (enabled) 1 else -1
             synchronized(lock) {
-                if (trackVideo) activeMediaPeers = (activeMediaPeers - 1).coerceAtLeast(0)
+                if (trackVideo) activeMediaPeers = (activeMediaPeers + delta).coerceAtLeast(0)
                 if (trackAudio) {
-                    activeAudioPeers = (activeAudioPeers - 1).coerceAtLeast(0)
-                    if (activeAudioPeers == 0) audioCapturer?.setActive(false)
+                    activeAudioPeers = (activeAudioPeers + delta).coerceAtLeast(0)
+                    audioCapturer?.setActive(activeAudioPeers > 0)
                 }
             }
             syncVideoOutput()

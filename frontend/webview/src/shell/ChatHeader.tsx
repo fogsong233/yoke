@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { PluginProbes } from "../plugin/PluginView";
 import { copyText } from "../chat/clipboard";
 import { formatRelative } from "../format";
@@ -11,6 +12,7 @@ import type { ShellProps } from "./types";
 
 export function ChatHeader({
   onNavigation,
+  permissions,
   onShowStage,
   onNewConversation,
   onBoard,
@@ -21,6 +23,7 @@ export function ChatHeader({
   props,
 }: {
   onNavigation: () => void;
+  permissions?: ReactNode;
   onShowStage?: () => void;
   onNewConversation?: () => void;
   onBoard?: () => void;
@@ -100,6 +103,7 @@ export function ChatHeader({
           )}
         </div>
         <div className="chat-header-actions">
+          {permissions}
           {tree.canUpgrade && (
             <button
               className="shell-icon"

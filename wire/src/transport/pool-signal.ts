@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { maxWindow } from "../kernel/bindings";
 import { iceServers, mediaSdp, route, sdp } from "./signal";
 
 export { peerClientHeader, type PeerReply } from "./peer-reply";
@@ -57,6 +58,7 @@ export const poolCommand = z.discriminatedUnion("op", [
     channel,
     transfer,
     offset: z.int().min(0).max(0xffff_fffe),
+    count: z.int().min(1).max(maxWindow).optional(),
   }),
 ]);
 

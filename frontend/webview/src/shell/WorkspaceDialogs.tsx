@@ -1,9 +1,9 @@
-import { useEffect, useId, useRef, useState, type RefObject, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ShellProps } from "./types";
-import { useTransient } from "../core/navigation";
+import { OperationDialog } from "./OperationDialog";
 import type { HostInfo, Project, Workspace } from "../state/useServer";
 import { deviceLabel } from "../core/device-label";
-import { CreateWorkspaceDialog, useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
+import { CreateWorkspaceDialog } from "../workspace/dialogs";
 import { TaskDialog } from "../workspace/TaskDialog";
 import { FolderActivity } from "../workspace/FolderActivity";
 import { ShellIcon } from "./icons";
@@ -28,7 +28,7 @@ function StartActions({ controllers: { tree }, server }: ShellProps) {
   );
 }
 
-export function StartStage(props: ShellProps) {
+export function StartStage({ onDevices, ...props }: ShellProps & { onDevices: () => void }) {
   const {
     server,
     controllers: { inspector },
@@ -43,6 +43,10 @@ export function StartStage(props: ShellProps) {
             <h1>Start a workspace</h1>
             <StartActions {...props} />
             <div className="yoke-start-actions">
+              <button type="button" onClick={onDevices}>
+                <ShellIcon name="screen" />
+                <span>Live screens</span>
+              </button>
               <button type="button" onClick={() => inspector.setDevices(true)}>
                 <ShellIcon name="hosts" />
                 <span>Browse device files</span>
@@ -53,48 +57,6 @@ export function StartStage(props: ShellProps) {
         )}
       </div>
     </section>
-  );
-}
-
-function Dialog({
-  title,
-  focus,
-  onClose,
-  transient = false,
-  children,
-}: {
-  title: string;
-  focus: RefObject<HTMLElement | null>;
-  onClose: () => void;
-  transient?: boolean;
-  children: ReactNode;
-}) {
-  const label = useId();
-  const overlay = useOverlayDismiss(onClose);
-  useDialogKeys(focus, onClose);
-  useTransient(onClose, transient);
-  return (
-    <div className="dialog-overlay" {...overlay}>
-      <section
-        className="dialog yoke-operation-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={label}
-      >
-        <header className="yoke-dialog-heading">
-          <h2 id={label}>{title}</h2>
-          <button
-            type="button"
-            className="yoke-mini-button"
-            aria-label={`Close ${title}`}
-            onClick={onClose}
-          >
-            <ShellIcon name="close" size={13} />
-          </button>
-        </header>
-        {children}
-      </section>
-    </div>
   );
 }
 
@@ -115,7 +77,7 @@ function ConfirmAction({
 }) {
   const focus = useRef<HTMLButtonElement>(null);
   return (
-    <Dialog transient title={title} onClose={onClose} focus={focus}>
+    <OperationDialog transient title={title} onClose={onClose} focus={focus}>
       <p className="dialog-body">{description}</p>
       {!connected && (
         <p className="dialog-body" role="status">
@@ -138,7 +100,7 @@ function ConfirmAction({
           {confirmLabel}
         </button>
       </div>
-    </Dialog>
+    </OperationDialog>
   );
 }
 
@@ -158,7 +120,7 @@ function RenameProject({
   const value = name.trim();
   const valid = connected && value.length > 0 && value !== project.name;
   return (
-    <Dialog transient title="Rename project" focus={focus} onClose={onClose}>
+    <OperationDialog transient title="Rename project" focus={focus} onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -186,11 +148,11 @@ function RenameProject({
           </button>
         </div>
       </form>
-    </Dialog>
+    </OperationDialog>
   );
 }
 
-function BindProjectFolder({
+function ProjectFolders({
   project,
   hosts,
   workspaces,
@@ -198,6 +160,8 @@ function BindProjectFolder({
   onListDirs,
   dirSuggestions,
   onBind,
+  onEdit,
+  onStart,
   onClose,
 }: {
   project: Project;
@@ -207,9 +171,19 @@ function BindProjectFolder({
   onListDirs: (prefix: string, hostId?: string) => void;
   dirSuggestions: { hostId?: string; prefix: string; dirs: string[] };
   onBind: (path: string) => void;
+  onEdit: (hostId: string, path: string, add: boolean) => void;
+  onStart: (hostId: string, path: string) => void;
   onClose: () => void;
 }) {
-  const hostId = project.hostId ?? "local";
+  const primary = { hostId: project.hostId ?? "local", path: project.root };
+  const [hostId, selectHost] = useState(primary.hostId);
+  const lead = workspaces.find((w) => w.id === project.leadWorkspaceId);
+  const devices = hosts.filter((h) =>
+    lead?.portable
+      ? h.id === lead.hostId
+      : !workspaces.some((w) => w.portable && w.hostId === h.id),
+  );
+  const adding = !project.taskProject;
   const host = hosts.find((h) => h.id === hostId);
   const hostLabel = host ? deviceLabel(host, hosts) : hostId;
   const online = connected && !!host?.connected;
@@ -220,8 +194,7 @@ function BindProjectFolder({
   const sameHostWorkers = members.filter(
     (w) => w.hostId === hostId && w.projectLink?.role !== "lead",
   );
-  const remoteActive = members.filter((w) => w.hostId !== hostId && w.archivedAt == null);
-  const remoteArchived = members.filter((w) => w.hostId !== hostId && w.archivedAt != null);
+  const remoteTasks = members.filter((w) => w.hostId !== hostId);
   const formatRemote = (w: Workspace) => {
     const device = hosts.find((h) => h.id === w.hostId);
     return `${w.name} (${device ? deviceLabel(device, hosts) : w.hostId})`;
@@ -297,13 +270,13 @@ function BindProjectFolder({
   };
 
   const trimmed = dirPath.trim();
-  const needsReview = accessKey !== reviewedKey;
-  const valid = online && trimmed.length > 0 && remoteActive.length === 0 && !needsReview;
+  const needsReview = !adding && accessKey !== reviewedKey;
+  const valid = online && trimmed.length > 0 && !needsReview;
 
   return (
-    <Dialog
+    <OperationDialog
       transient
-      title={`Bind folder · ${project.name}`}
+      title={`${adding ? "Project folders" : "Bind folder"} · ${project.name}`}
       focus={focus}
       onClose={() => (suggestOpen && suggestions.length > 0 ? setSuggestOpen(false) : onClose())}
     >
@@ -311,16 +284,84 @@ function BindProjectFolder({
         onSubmit={(e) => {
           e.preventDefault();
           if (valid) {
-            onBind(trimmed);
+            if (adding) onEdit(hostId, trimmed, true);
+            else onBind(trimmed);
             onClose();
           }
         }}
       >
-        <p className="dialog-body">
-          The leader and workers on {hostLabel} start fresh sessions with folder access, Git and
-          plugins. Your chat history, board and notes stay available. Project tools can expose
-          earlier messages to workers.
-        </p>
+        {adding ? (
+          <>
+            <p className="dialog-body">
+              Pick a folder to start a conversation. Removing a folder keeps its files and existing
+              conversations.
+            </p>
+            <div className="project-folders">
+              {[primary, ...(project.folders ?? [])].map((folder, i) => {
+                const device = devices.find((h) => h.id === folder.hostId);
+                return (
+                  <div key={JSON.stringify([folder.hostId, folder.path])}>
+                    <button
+                      type="button"
+                      className="shell-action"
+                      disabled={!connected || !device?.connected}
+                      title={folder.path}
+                      onClick={() => {
+                        onClose();
+                        onStart(folder.hostId, folder.path);
+                      }}
+                    >
+                      <ShellIcon name="folder" size={14} />
+                      <span>
+                        <strong>
+                          {device ? deviceLabel(device, hosts) : folder.hostId}
+                          {i === 0 ? " · Primary" : ""}
+                        </strong>
+                        <span>{folder.path}</span>
+                      </span>
+                    </button>
+                    {i > 0 && (
+                      <button
+                        type="button"
+                        className="shell-icon"
+                        disabled={!connected}
+                        aria-label={`Remove folder ${folder.path} on ${folder.hostId}`}
+                        onClick={() => onEdit(folder.hostId, folder.path, false)}
+                      >
+                        <ShellIcon name="close" size={14} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <label className="dialog-field">
+              <span>Device</span>
+              <select
+                value={hostId}
+                onChange={(event) => {
+                  clearTimeout(debounceRef.current);
+                  selectHost(event.target.value);
+                  setDirPath("");
+                  setSuggestOpen(false);
+                }}
+              >
+                {devices.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {deviceLabel(h, hosts)}
+                    {h.connected ? "" : " · Offline"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        ) : (
+          <p className="dialog-body">
+            The leader and workers on {hostLabel} start fresh sessions with folder access, Git and
+            plugins. Your chat history, board and notes stay available. Project tools can expose
+            earlier messages to workers.
+          </p>
+        )}
         <label className="dialog-field path-field">
           <span>Folder path</span>
           <input
@@ -357,24 +398,18 @@ function BindProjectFolder({
             </div>
           )}
         </label>
-        {sameHostWorkers.length > 0 && (
+        {!adding && sameHostWorkers.length > 0 && (
           <p className="dialog-body">
             Workers gaining folder access on {hostLabel}:{" "}
             {sameHostWorkers.map((w) => w.name).join(", ")}.
           </p>
         )}
-        {remoteActive.length > 0 && (
-          <p className="dialog-body" role="alert">
-            Archive or remove conversations on other devices first:{" "}
-            {remoteActive.map(formatRemote).join(", ")}.
-          </p>
-        )}
-        {remoteArchived.length > 0 && (
+        {!adding && remoteTasks.length > 0 && (
           <p className="dialog-body">
-            {remoteArchived.map(formatRemote).join(", ")} will leave the project.
+            {remoteTasks.map(formatRemote).join(", ")} stay in this project without folder access.
           </p>
         )}
-        {needsReview && remoteActive.length === 0 && (
+        {needsReview && (
           <p className="dialog-body" role="status">
             Project members changed while this dialog was open.{" "}
             <button
@@ -397,11 +432,11 @@ function BindProjectFolder({
             Cancel
           </button>
           <button type="submit" className="btn-primary" disabled={!valid}>
-            Bind folder
+            {adding ? "Add folder" : "Bind folder"}
           </button>
         </div>
       </form>
-    </Dialog>
+    </OperationDialog>
   );
 }
 
@@ -471,7 +506,7 @@ export function WorkspaceDialogs({
       : undefined;
   const bindProject =
     operation?.kind === "bind-folder"
-      ? tree.projects.find((p) => p.id === operation.id && p.taskProject && p.archivedAt == null)
+      ? tree.projects.find((p) => p.id === operation.id && p.archivedAt == null)
       : undefined;
   const targetWorkspace =
     operation?.kind === "delete-workspace"
@@ -513,8 +548,8 @@ export function WorkspaceDialogs({
     );
   if (bindProject)
     return (
-      <BindProjectFolder
-        key={bindProject.id}
+      <ProjectFolders
+        key={JSON.stringify([bindProject.id, bindProject.taskProject])}
         project={bindProject}
         hosts={tree.hosts}
         workspaces={tree.workspaces}
@@ -522,6 +557,8 @@ export function WorkspaceDialogs({
         onListDirs={tree.listDirs}
         dirSuggestions={tree.dirSuggestions}
         onBind={(path) => tree.bindProjectFolder(bindProject.id, path)}
+        onEdit={(hostId, path, add) => server.editProjectFolder(bindProject.id, hostId, path, add)}
+        onStart={(hostId, path) => tree.onCreateWorkspaceIn(path, hostId, bindProject.id)}
         onClose={onCloseOperation}
       />
     );
@@ -540,7 +577,7 @@ export function WorkspaceDialogs({
 
   if (start === "choose") {
     return (
-      <Dialog title="New workspace" focus={cancel} onClose={closeStart}>
+      <OperationDialog title="New workspace" focus={cancel} onClose={closeStart}>
         <div className="dialog-body">
           {initialized ? (
             <StartActions {...props} />
@@ -553,7 +590,7 @@ export function WorkspaceDialogs({
             Cancel
           </button>
         </div>
-      </Dialog>
+      </OperationDialog>
     );
   }
   if (initialized && start === "conversation") {
@@ -614,6 +651,14 @@ export function WorkspaceDialogs({
           projectOnly={projectOnly}
           targetProjectId={targetProject?.id}
           targetProjectName={targetProject?.name}
+          folders={
+            targetProject?.folders?.length
+              ? [
+                  { hostId: targetProject.hostId ?? "local", path: targetProject.root },
+                  ...targetProject.folders,
+                ]
+              : undefined
+          }
           onClose={projectOnly ? closeStart : () => tree.setShowCreate(false)}
           onCreate={(name, path, hostId, projectName) =>
             openCreated(

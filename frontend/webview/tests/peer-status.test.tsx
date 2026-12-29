@@ -4,7 +4,7 @@ import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, it, vi, expect } from "vitest";
 import { SettingsDialog } from "../src/workspace/SettingsDialog";
 import { recordTransfer } from "../src/state/peerStatus";
-import { readRoundTrip } from "../src/panels/peer-transfer";
+import { readRoundTrip } from "../src/transport/peer-transfer";
 import { parseRoute, routeHash } from "../src/core/navigation";
 
 afterEach(() => vi.unstubAllGlobals());

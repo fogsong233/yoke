@@ -132,7 +132,14 @@ type = "local"
 # redact_network_headers = true
 # idle_timeout = "30m"
 
+# 在执行设备上配置，详见 docs/device-workbench.md。
 # [live_browser]
-# enabled = true
+# enabled = true                 # 浏览器自动发现。设为 false 可只提供桌面。
 # mode = "isolated"
 # executable_path = "/usr/bin/chromium"
+# profiles = ["work", "qa"]      # 独立浏览器目录，最多额外 8 个
+# idle_seconds = 300             # 无观看者和控制授权后回收浏览器
+# desktop = true                 # 明确允许整桌面控制，默认关闭
+# 指定现有调试连接时改用 mode = "attach"。
+# ws_endpoint = "ws://127.0.0.1:19222/cdp"
+# target_id = "EXACT_TAB_ID"     # 仅借用这个已打开的 HTTP(S) 标签页，省略则新建空白页

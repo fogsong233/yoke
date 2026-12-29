@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState, type MouseEventHandler, type ReactNode } from "react";
 import { deviceLabel } from "../core/device-label";
 import { readSetting, writeSetting } from "../core/settings";
-import { fileQuery } from "../panels/file-target";
+import { fileQuery } from "../core/file-target";
 import { gitUrl, useResource } from "../panels/fileResources";
 import type { ChangedFile, Changes } from "../panels/ChangesView";
 import { isAgentActive } from "../workspace/agents";
@@ -62,6 +62,7 @@ export function Rail({
   onQuickOpen,
   onUsage,
   onSettings,
+  permissions,
   usageOpen,
 }: {
   panel: ExplorerPanel;
@@ -72,6 +73,7 @@ export function Rail({
   onQuickOpen: () => void;
   onUsage: MouseEventHandler<HTMLButtonElement>;
   onSettings: () => void;
+  permissions?: ReactNode;
   usageOpen: boolean;
 }) {
   const mode = useColorMode();
@@ -111,6 +113,7 @@ export function Rail({
         )}
       </div>
       <div className="rail-tools">
+        {permissions}
         <button
           type="button"
           className="rail-button"
@@ -422,7 +425,7 @@ type ExplorerProps = ShellProps & {
   onOpenBoard: (id: string) => void;
   onNewInProject: (project: Project) => void;
   onBindFolder?: (id: string) => void;
-  onOpenScreen: (hostId: string, title: string) => void;
+  onOpenScreen: (hostId: string, title: string, surfaceId?: string) => void;
   onDeviceFiles: () => void;
 };
 
@@ -777,11 +780,11 @@ export function Explorer({
         <>
           {[...ids].map((id) => {
             const host = hosts.find((item) => item.id === id);
-            const screen = surfaces.find((surface) => surface.hostId === id);
+            const screens = surfaces.filter((surface) => surface.hostId === id);
             const online =
               (connected && !!host?.connected) ||
               surfaces.some((surface) => surface.hostId === id && surface.available);
-            const title = host ? deviceLabel(host, hosts) : (screen?.title ?? id);
+            const title = host ? deviceLabel(host, hosts) : (screens[0]?.title ?? id);
             return (
               <div className="explorer-device-card" key={id}>
                 <div className="explorer-device-title">
@@ -789,15 +792,23 @@ export function Explorer({
                   <strong className="explorer-label">{title}</strong>
                   <small>{online ? "Online" : "Offline"}</small>
                 </div>
-                {screen && (
+                {screens.map((screen) => (
                   <button
+                    key={screen.id}
                     type="button"
                     className="shell-action"
-                    onClick={() => onOpenScreen(id, title)}
+                    onClick={() =>
+                      onOpenScreen(
+                        id,
+                        screens.length > 1 ? `${title} · ${screen.title}` : title,
+                        screen.id,
+                      )
+                    }
                   >
-                    <ShellIcon name="screen" size={14} /> Open live screen
+                    <ShellIcon name="screen" size={14} />{" "}
+                    {screens.length > 1 ? screen.title : "Open live screen"}
                   </button>
-                )}
+                ))}
               </div>
             );
           })}

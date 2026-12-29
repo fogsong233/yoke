@@ -1,7 +1,7 @@
 import * as crypto from "crypto";
 import type * as http from "http";
 import type { AuthConfig } from "./config/config";
-import type { BrowserSession } from "../core/browser-peers";
+import type { BrowserSession } from "../core/transport/browser-access";
 import { loginBrand, loginHead } from "../core/login-brand";
 
 import { LOGIN_BODY_LIMIT } from "./config/settings";

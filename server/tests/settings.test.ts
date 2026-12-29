@@ -443,6 +443,9 @@ executable_path = "/usr/bin/chromium"
       { section: "node", values: { plugin_env_allowlist: "1INVALID" } },
       { section: "harness_proxy", values: { claude: "http://127.0.0.1:8080?x=1" } },
       { section: "live_browser", values: null },
+      { section: "live_browser", values: { desktop: true } },
+      { section: "live_browser", values: { target_id: "tab" } },
+      { section: "live_browser", values: { idle_seconds: 5 } },
     ]) {
       expect(() =>
         scopedSettings(dir, "all", { version: snap.version, changes: [change] }),

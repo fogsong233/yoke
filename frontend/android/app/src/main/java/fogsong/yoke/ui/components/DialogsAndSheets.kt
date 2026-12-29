@@ -420,13 +420,14 @@ internal fun NewProjectDialog(
 ) {
     val bloom = LocalBloomColors.current
     val targetProjectId = folder?.projectId
+    val projectFolders = targetProjectId?.let { state.projectById(it) }?.allFolders.orEmpty()
     val onlineHosts = remember(state.hosts, state.projects, state.workspaces, targetProjectId) {
         state.workspaceHosts(targetProjectId)
     }
     var name by remember(folder) { mutableStateOf("") }
     var path by remember(folder) { mutableStateOf(folder?.path ?: "~/") }
     var projectName by remember(folder) { mutableStateOf("") }
-    var hostId by remember(folder, onlineHosts) {
+    var hostId by remember(folder) {
         val preferred = folder?.hostId
         mutableStateOf(
             when {
@@ -487,6 +488,16 @@ internal fun NewProjectDialog(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     onlineHosts.forEach { h ->
                         BloomSelectPill(label = h.label, selected = h.id == hostId, onClick = { if (hostId != h.id) path = "~/"; hostId = h.id })
+                    }
+                }
+            }
+            if (projectFolders.size > 1) {
+                Text(UiText.project_folders, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
+                projectFolders.forEach { root ->
+                    val device = onlineHosts.find { it.id == root.hostId } ?: return@forEach
+                    BloomSelectPill("${device.label} · ${root.path}", hostId == root.hostId && path == root.path) {
+                        hostId = root.hostId
+                        path = root.path
                     }
                 }
             }

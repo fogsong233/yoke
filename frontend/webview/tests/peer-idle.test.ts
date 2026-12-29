@@ -5,10 +5,12 @@ import {
   hasReadyPeer,
   pooledTransfer,
   syncPeerWorkspaces,
-} from "../src/panels/browser-peer-pool";
+} from "../src/transport/browser-peer-pool";
 import type { PeerRequest } from "agent-team-wire/transport/pool-signal";
+import { blockSize, type Block } from "agent-team-wire/transport/peer";
 
 const paths = vi.hoisted(() => [] as { close(): void }[]);
+const exchanges = vi.hoisted(() => [] as number[][]);
 vi.mock("agent-team-wire/transport/multiplex", () => ({
   MultiplexPeer: class {
     available = true;
@@ -31,7 +33,17 @@ vi.mock("agent-team-wire/transport/multiplex", () => ({
       return {
         available: true,
         close() {},
-        exchange: (offset: number) => Promise.resolve({ data: Uint8Array.of(offset) }),
+        exchangeWindow: (blocks: readonly Block[]) => {
+          exchanges.push(blocks.map(({ offset }) => offset));
+          return Promise.resolve(
+            blocks.map(({ offset }, index) => ({
+              offset,
+              data: new Uint8Array(index === blocks.length - 1 ? 1 : blockSize).fill(
+                offset + index,
+              ),
+            })),
+          );
+        },
       };
     }
     close() {
@@ -45,6 +57,7 @@ vi.mock("agent-team-wire/transport/multiplex", () => ({
 afterEach(() => {
   closePeerConnections();
   paths.length = 0;
+  exchanges.length = 0;
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -92,6 +105,10 @@ it("binds only the winning link and shuts down a stalled direct accept", async (
     expect(offers).toHaveLength(2);
     expect((await read).data).toEqual(Uint8Array.of(42));
     expect((await file.read(43, 1)).data).toEqual(Uint8Array.of(43));
+    const next = await file.read(44, blockSize + 1);
+    expect(next.data[blockSize - 1]).toBe(44);
+    expect(next.data[blockSize]).toBe(45);
+    expect(exchanges).toEqual([[42], [43], [44, 44 + blockSize]]);
     expect(binds).toEqual([offers[1]]);
     expect(closed).toEqual([offers[0]]);
   } finally {
@@ -135,6 +152,7 @@ it.each(["connection", "channel"])("replaces only the lost %s on a rejected bind
   );
   try {
     expect((await file.read(42, 1)).data).toEqual(Uint8Array.of(42));
+    expect(exchanges).toEqual([[42]]);
     expect(binds).toHaveLength(2);
     expect(binds[0] === binds[1]).toBe(lost === "channel");
   } finally {

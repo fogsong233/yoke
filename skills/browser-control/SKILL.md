@@ -10,6 +10,8 @@ description: >-
 
 # Browser Control (`chrome-devtools` CLI)
 
+If the user delegated a Yoke browser through `use_surface`, use that tool for the target. Observe before acting. Stop when the user takes over or the grant expires. Do not reconnect to that target through the CLI.
+
 Automate and inspect the user's running Chrome through the `chrome-devtools` CLI bundled with `agent-team`. Required arguments are **positional** (no flag name); optional arguments use `--flag`.
 
 ## Shared-Browser Etiquette

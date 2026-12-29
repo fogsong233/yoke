@@ -73,6 +73,10 @@ export class MultiplexPeer {
     return this.link.describe(offer);
   }
 
+  addVideoTrack(track: unknown) {
+    this.link.addVideoTrack(track);
+  }
+
   accept(sdp: string) {
     return this.link.accept(sdp);
   }
@@ -85,11 +89,17 @@ export class MultiplexPeer {
     this.link.close();
   }
 
-  open(id: string, ended?: () => void, respond?: Respond, onNotify?: (data: Uint8Array) => void) {
+  open(
+    id: string,
+    ended?: () => void,
+    respond?: Respond,
+    onNotify?: (data: Uint8Array) => void,
+    priority?: "high",
+  ) {
     this.reserve(id);
     try {
       const channel = new BlockChannel(
-        this.link.channel(id),
+        this.link.channel(id, false, priority),
         () => {
           this.forget(id);
           ended?.();

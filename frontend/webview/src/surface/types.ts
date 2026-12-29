@@ -3,6 +3,8 @@ export type SurfaceRouteTier = "direct" | "relay" | "server";
 export type SurfaceControlMode = "idle" | "ai" | "human";
 
 export interface SurfaceInfo {
+  agentControl?: boolean;
+  controller?: { workspaceId: string; agentId: string; runId: string };
   id: string;
   hostId: string;
   kind: SurfaceKind;
@@ -49,6 +51,7 @@ export interface SurfaceOverlay {
 }
 
 export type SurfaceHumanInput =
+  | { type: "navigate"; url: string }
   | { type: "click"; x: number; y: number; button?: "left" | "right" | "middle" }
   | { type: "move"; x: number; y: number }
   | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
@@ -81,6 +84,7 @@ export type SurfaceAction =
 export type SurfacePeerRef = { page: string; link: string; channel: string };
 
 export type SurfaceRequest =
+  | import("agent-team-wire/protocol/surface").DelegateSurface
   | (SurfaceTarget &
       (
         | SurfaceAction

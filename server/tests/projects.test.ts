@@ -17,6 +17,28 @@ import { HostRegistry } from "agent-team-wire/protocol/host";
 import { setupProjects as setup, tick, tmpDir as tmp, withTask } from "./projectHarness";
 
 describe("ProjectStore", () => {
+  it("links existing directories without moving the lead or granting access to its session", async () => {
+    const { manager, base, create, call, session } = setup();
+    const { project, lead } = create("Primary");
+    const original = session(lead);
+    const extra = path.join(base, "assets");
+    await expect(manager.editFolder(project.id, "local", extra, true, () => true)).rejects.toThrow(
+      /Not a directory/,
+    );
+    fs.mkdirSync(extra);
+    await manager.editFolder(project.id, "local", extra, true, () => true);
+    expect(new ProjectStore(base).get(project.id)?.folders).toEqual([
+      { hostId: "local", path: extra },
+    ]);
+    expect(manager.ensureFor(extra).id).toBe(project.id);
+    expect(await call(lead, "project_status")).toContain(extra);
+    expect(() => manager.create("Other", extra)).toThrow(/already the project/);
+    await manager.editFolder(project.id, "local", extra, false, () => true);
+    expect(fs.existsSync(extra)).toBe(true);
+    expect(session(lead)).toBe(original);
+    expect(lead.cwd).toBe(project.root);
+    expect(new ProjectStore(base).get(project.id)?.folders).toBeUndefined();
+  });
   it("persists projects outside the repository and removes them whole", () => {
     const base = tmp();
     const store = new ProjectStore(base);
@@ -324,6 +346,52 @@ describe("ProjectManager", () => {
     expect(tools).toEqual(
       expect.arrayContaining(["start_session", "archive_session", "message_project"]),
     );
+  });
+
+  it("dispatches a chosen model on a saved remote folder and resumes that worker after unlinking", async () => {
+    const { host, registry, manager, create, call, workers, restart, session } = setup();
+    const linux = new FakeHost();
+    Object.defineProperty(linux, "id", { value: "linux" });
+    registry.register(linux);
+    host.devices = () => [registry.get("local")!.getInfo(), linux.getInfo()];
+    const remote = {
+      connected: true,
+      request<T>(method: string, data: unknown) {
+        if (method === "resolve") {
+          expect(data).toMatchObject({ cwd: "/home/build" });
+          return Promise.resolve({ cwd: "/home/build" } as T);
+        }
+        return Promise.reject(Error("Not implemented"));
+      },
+    };
+    host.remote = (id) => (id === linux.id ? remote : undefined);
+    const { project, lead } = create("Test");
+    await manager.editFolder(project.id, "linux", "/home/build", true, () => true);
+    expect(await call(lead, "project_status")).toContain("linux: /home/build");
+    await call(lead, "start_session", {
+      title: "Linux worker",
+      host_id: "linux",
+      cwd: "/home/build",
+      task: "Verify",
+      model: "claude-fable-5-2",
+      effort: "max",
+    });
+    const worker = workers()[0];
+    expect(linux.lastSession).toBe(session(worker));
+    expect(session(worker).sent).toEqual(["[From the project lead]\n\nVerify"]);
+    await manager.editFolder(project.id, "linux", "/home/build", false, () => true);
+    const restored = restart(worker);
+    expect(restored).toMatchObject({
+      id: worker.id,
+      hostId: "linux",
+      cwd: "/home/build",
+      projectLink: { role: "worker", projectId: project.id },
+    });
+    expect(session(restored).getState().config).toMatchObject({
+      cwd: "/home/build",
+      model: "claude-fable-5-2",
+      effort: "max",
+    });
   });
 
   it("starts a worker in a worktree folder and hands it the task", async () => {

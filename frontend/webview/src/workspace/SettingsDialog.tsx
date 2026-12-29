@@ -8,7 +8,7 @@ import { modelsForHost } from "./ModelPicker";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
 import { PeerStatus, type PeerWorkspace } from "./PeerStatus";
 import { Appearance } from "./Appearance";
-import { DeviceRegistry } from "../panels/DeviceRegistry";
+import { DeviceRegistry } from "../devices/DeviceRegistry";
 import { LocalAndroidSettings } from "../surface/LocalAndroidSettings";
 import "./settings.css";
 
@@ -794,7 +794,18 @@ export const SettingsDialog = memo(function SettingsDialog({
                 <div className="settings-group-head">
                   <strong>Live browser</strong>
                 </div>
-                {liveBrowser.check("enabled", "Enable live browser streaming", false)}
+                {liveBrowser.check("enabled", "Enable live browser streaming")}
+                {liveBrowser.field(
+                  "idle_seconds",
+                  "Close idle browser after (seconds)",
+                  "number",
+                  "300",
+                  { min: 15, max: 86400 },
+                )}
+                <p>
+                  Devices can discover Chrome or Edge automatically. Desktop control requires opt-in
+                  in the device’s local config.toml.
+                </p>
               </Surface>
               {sharesSection()}
             </>

@@ -542,7 +542,7 @@ describe("task projects", () => {
     });
   });
 
-  it("explains which conversations will gain folder access or leave the project", () => {
+  it("keeps remote members without giving them access to a different device's folder", () => {
     const lead = task("Leader", { projectLink: { projectId: "tp1", role: "lead" } });
     const worker = task("Design", { projectLink: { projectId: "tp1", role: "worker" } });
     const remote = task("Research", {
@@ -557,13 +557,16 @@ describe("task projects", () => {
     const dialog = within(screen.getByRole("dialog", { name: "Bind folder · TaskP" }));
     fireEvent.change(dialog.getByLabelText("Folder path"), { target: { value: "/study" } });
     const submit = dialog.getByRole<HTMLButtonElement>("button", { name: "Bind folder" });
-    expect(submit.disabled).toBe(true);
+    expect(submit.disabled).toBe(false);
     expect(dialog.getByText(/Design/)).toBeTruthy();
-    expect(dialog.getByText(/Archive.*Research.*Mac/)).toBeTruthy();
-    fireEvent.submit(submit.closest("form")!);
+    expect(
+      dialog.getByText(/Research.*Mac.*stay in this project without folder access/),
+    ).toBeTruthy();
     expect(sock.frames().some((f) => f.type === "bind_project_folder")).toBe(false);
     recv({ type: "workspace_archived", workspaceId: remote.id, archivedAt: NOW });
-    expect(dialog.getByText(/Research.*Mac.*leave the project/)).toBeTruthy();
+    expect(
+      dialog.getByText(/Research.*Mac.*stay in this project without folder access/),
+    ).toBeTruthy();
     expect(submit.disabled).toBe(true);
     fireEvent.click(dialog.getByRole("button", { name: "Confirm updated access" }));
     fireEvent.click(submit);

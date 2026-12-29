@@ -556,7 +556,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   };
   const interrupted = fetch(file, { headers, signal: AbortSignal.timeout(8000) });
   await wait(() => reading);
-  node["delay"] = 600;
+  node["channel"].recordFailure(0);
   channel.disconnect();
   try {
     assert.equal((await interrupted).status, 503);
@@ -566,7 +566,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   }
   await wait(() => connected() === true);
   assert.equal((await fetch(file, { headers })).status, 200);
-  node["delay"] = 1000;
+  for (let i = 0; i < 2; i++) node["channel"].recordFailure(0);
   node["channel"].disconnect();
   await wait(() => connected() === false);
   send("send_message", { workspaceId, content: "cancel" });

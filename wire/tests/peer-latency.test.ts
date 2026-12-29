@@ -1,8 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { PEER_IDLE_MS } from "../src/kernel/bindings";
 import {
   BlockChannel,
   RtcLink,
   blockSize,
+  peerNotifyOffset,
+  type Block,
   type Channel,
   type RtcFactory,
 } from "../src/transport/peer";
@@ -119,7 +122,10 @@ it("does not keep gathering if closed while applying the description", async () 
   await check;
 });
 
-function channel() {
+function channel(
+  respond?: (block: Block) => Promise<Block>,
+  onNotify?: (data: Uint8Array) => void,
+) {
   const send = vi.fn();
   const dc: Channel = {
     label: "",
@@ -133,9 +139,79 @@ function channel() {
     close: vi.fn(),
     send,
   };
-  const peer = new BlockChannel(dc, () => {});
+  const peer = new BlockChannel(dc, () => {}, respond, onNotify);
   return { peer, dc, send };
 }
+
+function header(offset: number, size: number, tag?: string) {
+  const bytes = new ArrayBuffer(tag ? 72 : 8);
+  const view = new DataView(bytes);
+  view.setUint32(0, offset);
+  view.setUint32(4, size);
+  if (tag) new Uint8Array(bytes, 8).set(new TextEncoder().encode(tag));
+  return bytes;
+}
+
+it("keeps fragmented notifications out of the ordered reply window and resets between blocks", async () => {
+  const notify = vi.fn();
+  const { peer, dc } = channel(undefined, notify);
+  const result = peer.exchangeWindow([
+    { offset: 0, data: Uint8Array.of(9) },
+    { offset: 4, data: new Uint8Array() },
+  ]);
+  await Promise.resolve();
+  const tag = "a".repeat(64);
+  for (const data of [
+    header(0, 0),
+    header(peerNotifyOffset, 2),
+    Uint8Array.of(1).buffer,
+    Uint8Array.of(2).buffer,
+    header(4, 3, tag),
+    Uint8Array.of(3, 4).buffer,
+    Uint8Array.of(5).buffer,
+  ])
+    dc.onmessage?.({ data });
+  expect(notify).toHaveBeenCalledWith(Uint8Array.of(1, 2));
+  expect(await result).toEqual([
+    { offset: 0, data: new Uint8Array() },
+    { offset: 4, data: Uint8Array.of(3, 4, 5), tag },
+  ]);
+  const failed = expect(peer.exchange(8)).rejects.toThrow(LinkLost);
+  await Promise.resolve();
+  dc.onmessage?.({ data: header(8, 1) });
+  dc.onmessage?.({ data: Uint8Array.of(1, 2).buffer });
+  await failed;
+  expect(peer.available).toBe(false);
+});
+
+it("rejects an early receipt while the last burst has not reached the data channel", async () => {
+  const { peer, dc, send } = channel();
+  const failed = expect(peer.exchange(11, new Uint8Array(blockSize))).rejects.toThrow(LinkLost);
+  await Promise.resolve();
+  expect(send.mock.calls.length).toBeLessThan(17);
+  dc.onmessage?.({ data: header(11, 0) });
+  await failed;
+  expect(peer.available).toBe(false);
+});
+
+it("queues an echo behind disk I/O without calling the request handler for it", async () => {
+  let finish!: (value: Block) => void;
+  const response = new Promise<Block>((resolve) => {
+    finish = resolve;
+  });
+  const respond = vi.fn(() => response);
+  const { peer, dc, send } = channel(respond);
+  dc.onmessage?.({ data: header(7, 0) });
+  dc.onmessage?.({ data: header(0xffffffff, 0) });
+  expect(send).not.toHaveBeenCalled();
+  finish({ offset: 7, data: new Uint8Array() });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls.map(([frame]) => new DataView(frame).getUint32(0))).toEqual([
+    7, 0xffffffff,
+  ]);
+  peer.close();
+});
 
 it("yields between file bursts, lets another channel send and cancels unsent data", async () => {
   const { peer, send } = channel();
@@ -154,7 +230,54 @@ it("yields between file bursts, lets another channel send and cancels unsent dat
   expect(send).toHaveBeenCalledTimes(sent);
 });
 
+it("does not replace a pending response drain with a duplex request", async () => {
+  vi.useFakeTimers();
+  const { peer, dc, send } = channel(({ offset }) =>
+    Promise.resolve({ offset, data: new Uint8Array() }),
+  );
+  dc.bufferedAmountLowThreshold = 0;
+  dc.bufferedAmount = blockSize;
+  dc.onmessage?.({ data: header(7, 0) });
+  await Promise.resolve();
+  const drain = dc.onbufferedamountlow;
+  expect(drain).toBeTypeOf("function");
+  const request = peer.exchange(9, new Uint8Array(blockSize));
+  await Promise.resolve();
+  expect(dc.onbufferedamountlow).toBe(drain);
+  expect(send).not.toHaveBeenCalled();
+  dc.bufferedAmount = 0;
+  drain!();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(send.mock.calls.slice(0, 2).map(([frame]) => new DataView(frame).getUint32(0))).toEqual([
+    7, 9,
+  ]);
+  dc.onmessage?.({ data: header(9, 0) });
+  await request;
+  expect(vi.getTimerCount()).toBe(0);
+  peer.close();
+});
+
+it("times out a stalled multi-burst response even when the low-water event never fires", async () => {
+  vi.useFakeTimers();
+  const { peer, dc } = channel(({ offset }) =>
+    Promise.resolve({ offset, data: new Uint8Array(blockSize) }),
+  );
+  dc.bufferedAmountLowThreshold = 0;
+  dc.send = (frame) => {
+    dc.bufferedAmount += frame.byteLength;
+  };
+  dc.onmessage?.({ data: header(7, 0) });
+  await vi.advanceTimersByTimeAsync(PEER_IDLE_MS - 1);
+  expect(peer.available).toBe(true);
+  expect(dc.onbufferedamountlow).toBeTypeOf("function");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(peer.available).toBe(false);
+  expect(dc.onbufferedamountlow).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("waits for a browser send queue to drain and preserves the exact original bytes", async () => {
+  vi.useFakeTimers();
   const { peer, dc } = channel();
   const packets: ArrayBuffer[] = [];
   dc.bufferedAmountLowThreshold = 0;
@@ -173,6 +296,7 @@ it("waits for a browser send queue to drain and preserves the exact original byt
   }
   dc.onmessage?.({ data: new ArrayBuffer(8) });
   await result;
+  expect(vi.getTimerCount()).toBe(0);
   peer.close();
   expect(initial).toBeLessThan(17);
   expect(dc.onbufferedamountlow).toBeNull();

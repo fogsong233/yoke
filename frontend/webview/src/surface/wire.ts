@@ -75,6 +75,12 @@ export function isSurfaceInfo(value: unknown): value is SurfaceInfo {
     typeof value.title === "string" &&
     dimensions(value) &&
     typeof value.available === "boolean" &&
+    (value.agentControl === undefined || typeof value.agentControl === "boolean") &&
+    (value.controller === undefined ||
+      (record(value.controller) &&
+        typeof value.controller.workspaceId === "string" &&
+        typeof value.controller.agentId === "string" &&
+        typeof value.controller.runId === "string")) &&
     (value.projection === undefined ||
       value.projection === "idle" ||
       value.projection === "requesting" ||

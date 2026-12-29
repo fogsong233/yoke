@@ -347,6 +347,17 @@ internal data class IssueModuleInfo(
     }
 }
 
+internal data class ProjectFolder(val hostId: String, val path: String) {
+    companion object {
+        fun parse(obj: JSONObject?): ProjectFolder? {
+            obj ?: return null
+            val hostId = obj.optStringOrNull("hostId") ?: return null
+            val path = obj.optStringOrNull("path") ?: return null
+            return ProjectFolder(hostId, path)
+        }
+    }
+}
+
 internal data class ProjectInfo(
     val id: String,
     val name: String,
@@ -357,7 +368,10 @@ internal data class ProjectInfo(
     val archivedAt: Long? = null,
     val objectives: List<ObjectiveInfo> = emptyList(),
     val taskProject: Boolean = false,
+    val folders: List<ProjectFolder> = emptyList(),
 ) {
+    val allFolders: List<ProjectFolder>
+        get() = if (root.isEmpty()) emptyList() else listOf(ProjectFolder(hostId ?: "local", root)) + folders
     val isArchived: Boolean get() = archivedAt != null && archivedAt > 0L
 
     companion object {
@@ -374,6 +388,7 @@ internal data class ProjectInfo(
                 archivedAt = obj.optLongOrNull("archivedAt"),
                 objectives = obj.optJSONArray("objectives")?.toObjects(ObjectiveInfo::parse).orEmpty(),
                 taskProject = obj.optBoolean("taskProject", false),
+                folders = obj.optJSONArray("folders")?.toObjects(ProjectFolder::parse).orEmpty(),
             )
         }
     }

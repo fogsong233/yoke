@@ -1,11 +1,7 @@
 package fogsong.yoke.surface
 
-import fogsong.yoke.core.json
-import fogsong.yoke.core.string
-import fogsong.yoke.runtime.http
-import fogsong.yoke.runtime.stream
-
 import android.content.Context
+import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.logic.CenterClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -19,19 +15,61 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
-// Receive the same ordered image/overlay channel as the web pooled surface.
+internal suspend fun watchRemoteSurface(context: Context, client: CenterClient, target: RemoteSurfaceInfo) =
+    coroutineScope {
+        client.bindSurface(target.hostId, target.id, "server")
+        launch {
+            while (isActive) {
+                client.requestSurfaceSnapshot(target.hostId, target.id)
+                delay(1500)
+            }
+        }
+        val modes = if (target.stream != null) listOf(true, false) else listOf(false)
+        routes@ for (video in modes) {
+            for (route in PeerRoute.entries) {
+                try {
+                    SurfacePeerViewer(client, target.hostId, target.id, route).stream(context, video)
+                } catch (failure: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    android.util.Log.w("SurfaceViewer", "Route " + route.wire + " failed: " + failure.javaClass.simpleName)
+                } catch (failure: LinkageError) {
+                    android.util.Log.w("SurfaceViewer", "WebRTC unavailable", failure)
+                    client.bindSurface(target.hostId, target.id, "server")
+                    break@routes
+                }
+                client.bindSurface(target.hostId, target.id, "server")
+            }
+        }
+    }
+
 // This process never requests local capture, microphone or camera access.
 internal class SurfacePeerViewer(
     private val client: CenterClient,
-    private val host: String,
-    private val surface: String,
+    val host: String,
+    val surface: String,
+    val route: PeerRoute,
 ) {
+    val video = SurfaceVideo { client.state.value.surfaceGeometryEpoch }
+    @Volatile private var input: PeerBlockChannel? = null
     private val origin = requireNotNull(client.currentOrigin)
     private val page = UUID.randomUUID().toString()
     private val link = UUID.randomUUID().toString()
     private val label = UUID.randomUUID().toString()
     private val packets = Channel<DecodedPeerPacket>(Channel.CONFLATED)
     private val http = client.httpClient.newBuilder().callTimeout(17, TimeUnit.SECONDS).build()
+
+    fun stop() {
+        input = null
+        packets.close()
+    }
+
+    fun sendInput(packet: JSONObject): Boolean {
+        val channel = input ?: return false
+        if (client.currentOrigin != origin || packet.optString("hostId") != host ||
+            packet.optString("surfaceId") != surface) return false
+        val encoded = PeerPacketCodec.encode(packet) ?: return false
+        return encoded.size <= PEER_FRAME_SIZE && channel.sendBlock(PeerBlock(PEER_NOTIFY_OFFSET, encoded))
+    }
 
     private suspend fun signal(op: String, body: JSONObject = JSONObject()) = runInterruptible(Dispatchers.IO) {
         check(client.currentOrigin == origin)
@@ -47,13 +85,16 @@ internal class SurfacePeerViewer(
         }
     }
 
-    suspend fun stream(context: Context, route: PeerRoute) = withContext(Dispatchers.IO) {
+    suspend fun stream(context: Context, wantVideo: Boolean) = withContext(Dispatchers.IO) {
         var pc: PeerConnection? = null
+        var track: VideoTrack? = null
         var control: PeerBlockChannel? = null
         var frames: PeerBlockChannel? = null
         val timer = ExecutorPeerScheduler()
         try {
-            val offer = signal("offer", JSONObject().put("route", route.wire))
+            val offer = signal("offer", JSONObject().put("route", route.wire).apply {
+                if (wantVideo) put("media", "video").put("surfaceId", surface)
+            })
             check(offer.getString("op") == "description")
             val session = PeerAnswer { packets.close() }
             val connection = session.create(context, offer, route)
@@ -65,6 +106,10 @@ internal class SurfacePeerViewer(
             control = PeerBlockChannel(WebRtcDataChannelAdapter(channel), timer, { packets.close() },
                 onBlock = { CompletableFuture.completedFuture(it) })
             val sdp = session.answer(connection, offer)
+            if (wantVideo) {
+                track = connection.receivers.firstNotNullOfOrNull { it.track() as? VideoTrack }
+                track?.addSink(video)
+            }
             check(signal("accept", JSONObject().put("sdp", sdp)).getString("op") == "ok")
             val ready = control.ready()
             runInterruptible { ready.get(10, TimeUnit.SECONDS) }
@@ -76,16 +121,43 @@ internal class SurfacePeerViewer(
             val opened = frames.ready()
             runInterruptible { opened.get(10, TimeUnit.SECONDS) }
             val ref = JSONObject().put("page", page).put("link", link).put("channel", label)
-            withContext(Dispatchers.Main.immediate) { client.bindSurface(host, surface, route.wire, ref) }
+            input = frames
+            withContext(Dispatchers.Main.immediate) {
+                check(client.currentOrigin == origin)
+                client.bindSurface(host, surface, route.wire, ref, this@SurfacePeerViewer)
+                check(client.surfacePeer.value === this@SurfacePeerViewer)
+            }
+            var lastImage = System.nanoTime()
             while (isActive) {
-                val packet = withTimeoutOrNull(9000) { packets.receive() } ?: break
+                val packet = withTimeoutOrNull(9000) { packets.receive() }
+                // A static desktop needs no fresh frames. A frame from an old
+                // rotation no longer counts, even if overlays keep arriving.
+                val state = client.state.value
+                val target = state.surfaces.firstOrNull { it.hostId == host && it.id == surface }
+                if (target != null && video.layout.value?.matches(
+                        target.width, target.height, state.surfaceGeometryEpoch,
+                    ) == true) lastImage = System.nanoTime()
+                else if (System.nanoTime() - lastImage >= 9_000_000_000L) break
+                if (packet == null) continue
                 val header = JSONObject(packet.header)
                 withContext(Dispatchers.Main.immediate) {
-                    client.receiveSurfacePacket(host, surface, header, packet.payload)
+                    if (client.surfacePeer.value === this@SurfacePeerViewer) {
+                        val previous = client.state.value.surfaceFrameBytes
+                        client.receiveSurfacePacket(host, surface, header, packet.payload)
+                        if (client.state.value.surfaceFrameBytes !== previous) {
+                            lastImage = System.nanoTime()
+                            video.imageReceived()
+                        }
+                    }
                 }
             }
         } finally {
-            packets.close()
+            stop()
+            withContext(Dispatchers.Main.immediate + NonCancellable) {
+                client.releaseSurfacePeer(this@SurfacePeerViewer)
+            }
+            track?.removeSink(video)
+            video.close()
             frames?.close()
             control?.close()
             pc?.dispose()

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileTarget, type FileRef } from "../../chat/fileRef";
-import { resolveCrossDeviceFileOwner } from "../../panels/file-target";
+import { resolveCrossDeviceFileOwner } from "../file-target";
 import { fileRoots, scopeSessions } from "../../panels/scope";
 import type { SessionInfo } from "../../shell/BoardStage";
 import { isAgentActive } from "../../workspace/agents";

@@ -62,6 +62,14 @@ export class ChannelLease {
     return response;
   }
 
+  async sendWindow(blocks: readonly Block[]) {
+    this.check();
+    if (!this.sender) throw new LinkLost();
+    const replies = await this.sender.exchangeWindow(blocks);
+    this.check();
+    return replies;
+  }
+
   renew() {
     this.signal.throwIfAborted();
     if (this.closed || (this.deadline && Date.now() >= this.deadline)) throw new LinkLost();
@@ -83,6 +91,8 @@ export class ChannelLease {
 export class DeviceLink {
   readonly peer: MultiplexPeer;
   media?: "av" | "video";
+  videoSurface?: string;
+  private releaseVideo?: () => void;
   private readonly channels = new Map<string, { owner: object; lease: ChannelLease }>();
   private readonly streams = new Map<string, ReturnType<MultiplexPeer["listen"]>>();
   private timer?: ReturnType<typeof peerTimer>;
@@ -96,6 +106,8 @@ export class DeviceLink {
   ) {
     this.peer = new MultiplexPeer(factory, route, servers, () => {
       clearTimeout(this.timer);
+      this.releaseVideo?.();
+      this.releaseVideo = undefined;
       for (const { lease } of this.channels.values()) lease.close();
       for (const stream of this.streams.values()) stream.close();
       ended();
@@ -105,6 +117,21 @@ export class DeviceLink {
 
   connected() {
     this.idle();
+  }
+
+  addVideoTrack(track: unknown) {
+    if (!this.videoSurface || !this.peer.available) throw new LinkLost();
+    this.peer.addVideoTrack(track);
+  }
+
+  async prepareVideo(id: string, prepare: PrepareVideo) {
+    this.videoSurface = id;
+    const release = await prepare(this);
+    if (!this.peer.available) {
+      release();
+      throw new LinkLost();
+    }
+    this.releaseVideo = release;
   }
 
   close() {
@@ -157,8 +184,11 @@ export class DeviceLink {
 
 export type MediaOfferRequest = { media: "av" | "video"; surfaceId?: string };
 
+type PrepareVideo = (link: DeviceLink) => (() => void) | Promise<() => void>;
+
 export class DevicePool {
   private readonly links = new Map<string, { owner: string } | DeviceLink>();
+  private readonly video = new Map<string, PrepareVideo>();
 
   constructor(
     private readonly factory: () => Promise<RtcFactory>,
@@ -168,6 +198,20 @@ export class DevicePool {
     },
   ) {
     signal.addEventListener("abort", () => this.close(), { once: true });
+  }
+
+  // Preparing an idle track is distinct from authorizing capture. Feed
+  // frames only after a watch binds this exact link to this surface.
+  registerVideo(surfaceId: string, prepare: PrepareVideo) {
+    this.signal.throwIfAborted();
+    if (this.video.has(surfaceId)) throw Error("Video surface already registered");
+    this.video.set(surfaceId, prepare);
+    return () => {
+      if (this.video.get(surfaceId) !== prepare) return;
+      this.video.delete(surfaceId);
+      for (const link of this.links.values())
+        if (link instanceof DeviceLink && link.videoSurface === surfaceId) link.close();
+    };
   }
 
   async negotiate(owner: string, q: PoolLinkCommand): Promise<RtcResponse> {
@@ -187,6 +231,10 @@ export class DevicePool {
     try {
       if (q.op === "offer" && q.media) {
         link.media = q.media;
+        if (q.surfaceId && owner.startsWith("browser:")) {
+          const prepare = this.video.get(q.surfaceId);
+          if (prepare) await link.prepareVideo(q.surfaceId, prepare);
+        }
         await this.options?.onMediaOffer?.(link, { media: q.media, surfaceId: q.surfaceId });
       }
       const sdp = await link.peer.describe(q.op === "answer" ? q.sdp : undefined);
@@ -241,6 +289,7 @@ export class DevicePool {
   }
 
   close() {
+    this.video.clear();
     for (const link of this.links.values()) if (link instanceof DeviceLink) link.close();
     this.links.clear();
   }

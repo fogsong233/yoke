@@ -3,7 +3,7 @@ import { localEndpoint, nativeFiles } from "./device-runtime";
 import { DeviceShares } from "../node/src/shares";
 import { LocalHost } from "../node/src/session/host";
 import { BrowserController } from "../node/src/browser/setup";
-import { DesktopSurface } from "../node/src/browser/surface";
+import { DeviceSurfaces } from "../node/src/surface/devices";
 import { ModelDiscovery } from "../node/src/models";
 import { QuotaMonitor } from "../node/src/quota";
 import { LocalCenter } from "../server/local/center";
@@ -54,14 +54,13 @@ export class Server extends LocalCenter {
           browser: new BrowserController(baseDir, nativeFiles, {
             skipGlobalSideEffects: Boolean(process.env.VITEST),
           }),
-          openSurface: (hostId, config, publish, failed) =>
-            new DesktopSurface(
+          openSurface: (hostId, config, publish) =>
+            new DeviceSurfaces(
               baseDir,
               hostId,
               config,
               scope,
               publish,
-              failed,
               nativeFiles.restrictDirectory,
             ),
         };

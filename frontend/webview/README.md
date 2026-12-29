@@ -11,6 +11,9 @@ Install dependencies at the repository root. Run `npm run dev:frontend -- --host
 | Content Stage and tabs                                       | `src/shell/Stage.tsx`, `src/shell/StageBody.tsx`, `src/shell/stageTabs.ts`         |
 | Server, drafts and conversation controllers                  | `src/state/`, `src/core/controllers/`                                              |
 | Files, Changes, project data, plugin sandbox and Live Screen | `src/panels/`, `src/project/`, `src/plugin/`, `src/surface/`                       |
+| Device registration, selection and browsing                  | `src/devices/`                                                                     |
+| WebRTC connections and file transfer                         | `src/transport/`, `src/transfer/`, `src/core/file-target.ts`                       |
+| Permission requests, grants and policy editor                | `src/permissions/Permissions.tsx`, `src/permissions/policy.ts`                     |
 
 Settings → Appearance controls the Dark and Light palettes, the default stage side and agent command visibility. The side chosen with **Swap panes** or **Alt+S** is saved per conversation. The Explorer width and split ratio are shared. Below 900px, the rail and Explorer open in a drawer and Chat and Stage each take the full width.
 

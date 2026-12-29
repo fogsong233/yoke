@@ -122,6 +122,7 @@ export function CreateWorkspaceDialog({
   initialHost,
   targetProjectId,
   targetProjectName,
+  folders,
   projectOnly = false,
   workspaces = [],
 }: {
@@ -137,6 +138,7 @@ export function CreateWorkspaceDialog({
   initialHost?: string;
   targetProjectId?: string;
   targetProjectName?: string;
+  folders?: { hostId: string; path: string }[];
   projectOnly?: boolean;
   workspaces?: readonly FolderSession[];
 }) {
@@ -264,6 +266,34 @@ export function CreateWorkspaceDialog({
             placeholder={projectOnly ? "Project name" : defaultName || "Workspace name..."}
           />
         </label>
+        {folders?.length ? (
+          <label className="dialog-field">
+            <span>Project folder</span>
+            <select
+              value={folders.findIndex((f) => f.hostId === hostId && f.path === dirPath)}
+              onChange={(event) => {
+                const folder = folders[Number(event.target.value)];
+                if (!folder) return;
+                clearTimeout(debounceRef.current);
+                setHostId(folder.hostId);
+                setDirPath(folder.path);
+                setSuggestOpen(false);
+              }}
+            >
+              <option value={-1} disabled>
+                Custom path
+              </option>
+              {folders.map((folder, index) => {
+                const device = hosts.find((h) => h.id === folder.hostId);
+                return (
+                  <option key={index} value={index} disabled={!device?.connected}>
+                    {device?.label ?? folder.hostId} · {folder.path}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+        ) : null}
         <label className="dialog-field path-field">
           <span>Path</span>
           <input

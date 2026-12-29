@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { DevicePicker } from "../src/panels/DevicePicker";
+import { DevicePicker } from "../src/devices/DevicePicker";
 
 type Host = Parameters<typeof DevicePicker>[0]["hosts"][number];
 

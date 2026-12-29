@@ -8,7 +8,7 @@ import type {
   WebSocket as WorkerSocket,
 } from "@cloudflare/workers-types";
 import { limitedBody } from "./http";
-import type { BrowserSession } from "../core/browser-peers";
+import type { BrowserSession } from "../core/transport/browser-access";
 import { loginBrand, loginHead } from "../core/login-brand";
 
 declare const Response: typeof ResponseClass;
@@ -208,6 +208,12 @@ export class BrowserSessions {
       id: tag === this.basic ? "basic:" + tag : (tag ?? ""),
       allowed: () => this.allow(socket),
     };
+  }
+
+  // A delegated turn can outlive its viewer, but never the login that authorized it.
+  delegationAccess(socket: WorkerSocket) {
+    const [tag] = this.state.getTags(socket);
+    return () => !!tag && (tag === this.basic || this.valid(tag));
   }
 
   canConfirm(socket: WorkerSocket) {

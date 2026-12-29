@@ -1,13 +1,16 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { decodePeerPacket } from "agent-team-wire/transport/peer-packet";
 import {
   closePeerConnections,
+  connectSurfacePeer,
   focusPeer,
   hasReadyPeer,
   pooledTransfer,
   syncPeerWorkspaces,
-} from "../src/panels/browser-peer-pool";
+} from "../src/transport/browser-peer-pool";
 
 const model = vi.hoisted(() => ({
+  notify: vi.fn<(data: Uint8Array) => boolean>(() => true),
   ready: undefined as (() => void) | undefined,
   disconnect: undefined as (() => void) | undefined,
 }));
@@ -27,6 +30,17 @@ vi.mock("agent-team-wire/transport/multiplex", () => ({
     }
     describe() {
       return Promise.resolve("answer");
+    }
+    open(_id: string, _closed: unknown, _respond: unknown, _notify: unknown, priority?: string) {
+      expect(priority).toBe("high");
+      return {
+        available: true,
+        ready: async () => {},
+        notify: model.notify,
+        close() {
+          this.available = false;
+        },
+      };
     }
     ready() {
       return new Promise<void>((resolve) => {
@@ -51,6 +65,48 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it("uses the pooled input channel for a browser on a device that also has a video screen", async () => {
+  vi.stubGlobal(
+    "RTCPeerConnection",
+    class {
+      iceConnectionState = "checking";
+    },
+  );
+  const offers: object[] = [];
+  const sdp =
+    "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 f\r\n";
+  vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+    if (typeof init.body !== "string") throw Error("Missing offer");
+    const q = JSON.parse(init.body) as { op: string };
+    if (q.op === "offer") offers.push(q);
+    return Promise.resolve(
+      Response.json(q.op === "offer" ? { op: "description", sdp, servers: [] } : { op: "ok" }),
+    );
+  });
+  syncPeerWorkspaces([], [{ id: "desktop", connected: true, peerMedia: true }], true);
+  const target = { hostId: "desktop", surfaceId: "browser:default" };
+  model.ready = undefined;
+  const connecting = connectSurfacePeer(target, vi.fn(), vi.fn(), new AbortController().signal);
+  await vi.waitFor(() => expect(model.ready).toBeDefined());
+  (model.ready as (() => void) | undefined)?.();
+  const peer = await connecting;
+  const input = {
+    ...target,
+    type: "surface_human_input",
+    leaseId: "human-1",
+    geometryEpoch: 7,
+    input: { type: "click", x: 7, y: 8 },
+  } as const;
+  expect(offers).toHaveLength(1);
+  expect(offers[0]).not.toHaveProperty("media");
+  expect(peer.sendInput?.(input)).toBe(true);
+  expect(decodePeerPacket(model.notify.mock.calls[0][0])?.header).toEqual(input);
+  model.notify.mockReturnValueOnce(false);
+  expect(peer.sendInput?.(input)).toBe(false);
+  peer.close();
+  expect(peer.sendInput?.(input)).toBe(false);
 });
 
 it.each([200, 401, 403])(

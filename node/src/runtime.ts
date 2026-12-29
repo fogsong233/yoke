@@ -5,7 +5,7 @@ import type { SearchBinding, SearchFilter } from "agent-team-wire/protocol/task-
 import type { ModelOption } from "agent-team-wire/presets";
 import type { PrivateFiles } from "./platform/files";
 import type { DeviceRepository } from "./repo/device-file";
-import type { LocalEndpoint } from "./transfer";
+import type { LocalEndpoint } from "./transfer/endpoint";
 
 export interface PortableSource {
   readonly id: string;

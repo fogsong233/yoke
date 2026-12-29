@@ -4,8 +4,8 @@ import type { Host } from "agent-team-wire/protocol/host";
 import type { RateLimitSnapshot } from "agent-team-wire/protocol/session";
 import type { ShareRef, SharedRead } from "agent-team-wire/protocol/shares";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
-import type { SurfacePeerEndpoint } from "../core/browser-peers";
-import type { ShareSearch } from "../core/task-search";
+import type { SurfacePeerEndpoint } from "../core/transport/browser-peers";
+import type { ShareSearch } from "../core/search/tasks";
 import type { IceProvider } from "agent-team-wire/transport/signal";
 import type { AppConfig } from "./config/config";
 
@@ -36,11 +36,11 @@ export type LocalExecution = {
   };
   openSurface(
     hostId: string,
-    config: LiveBrowserConfig,
+    config: LiveBrowserConfig | undefined,
     publish: (message: Record<string, unknown>) => void,
-    failed: () => void,
   ): {
     signal: SurfacePeerEndpoint["pool"];
+    readonly media?: boolean;
     announce(): void;
     close(): void;
     handle(message: unknown): Promise<unknown> | void;

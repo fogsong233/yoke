@@ -8,7 +8,7 @@ import { z } from "zod";
 import { MODEL_OPTIONS, backendForModel, effortLevelsForModel } from "agent-team-wire/presets";
 import { ProjectManager, type ProjectHost, type TaskFolderTarget } from "../core/project/manager";
 import { RemoteHost } from "../core/remote";
-import { remoteEndpoint } from "../core/workspace/transfer";
+import { remoteEndpoint } from "../core/transfer/copy";
 import { Workspace, type WorkspaceCallbacks, type ProjectLink } from "../core/workspace/workspace";
 import { ProjectData } from "./project-store";
 import { historyToolDescriptions } from "./history";
@@ -20,6 +20,8 @@ const action = z.object({
     "create_task",
     "promote_task",
     "bind_project_folder",
+    "add_project_folder",
+    "remove_project_folder",
     "set_workspace_cwd",
     "create_workspace",
     "create_project",
@@ -161,10 +163,7 @@ export class Projects {
       });
     }
     this.data.restore(leads);
-    for (const w of this.workspaces.values()) {
-      const tools = this.manager.toolsFor(w);
-      for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
-    }
+    for (const w of this.workspaces.values()) this.manager.installTools(w);
     this.manager.archiveShelved();
     this.manager.recheckWorkers();
   }
@@ -254,7 +253,7 @@ export class Projects {
       account,
     );
     const entry = this.member(w, info.id);
-    entry.session.setPanelTools?.(this.manager.toolsFor(w));
+    this.manager.installTools(w, info.id);
     this.emit({ type: "agent_added", workspaceId: w.id, agent: w.agentInfo(entry) });
   }
   private archive(w: Workspace) {
@@ -298,6 +297,17 @@ export class Projects {
       }
       case "bind_project_folder":
         return this.bindTaskFolder({ projectId: id.parse(m.projectId) }, id.parse(m.path), live);
+      case "add_project_folder":
+      case "remove_project_folder":
+        return this.manager
+          .editFolder(
+            id.parse(m.projectId),
+            id.parse(m.hostId),
+            id.parse(m.path),
+            m.type === "add_project_folder",
+            live,
+          )
+          .then(() => true);
       case "set_workspace_cwd":
         return this.manager
           .setWorkingDir(id.parse(m.workspaceId), id.parse(m.path), false)

@@ -94,13 +94,21 @@ export function StageBody({
         <p className="file-note">Changes workspace unavailable.</p>
       );
     case "plugin":
-      return ws?.view?.viewId === tab.viewId ? (
+      return ws?.id === tab.owner && ws.view?.viewId === tab.viewId ? (
         <PluginWorkspace
           workspaceId={ws.id}
           state={server.pluginStates?.[ws.id]}
           messages={ws.messages}
           onChat={revealChat}
         />
+      ) : server.workspaces.some((w) => w.id === tab.owner && w.view?.viewId === tab.viewId) ? (
+        <button
+          className="shell-action"
+          type="button"
+          onClick={() => session.openWorkspace(tab.owner)}
+        >
+          Open {tab.title} in its own conversation
+        </button>
       ) : (
         <p className="file-note">View unavailable.</p>
       );
@@ -108,6 +116,7 @@ export function StageBody({
       return (
         <DeviceSurfaces
           hostId={tab.hostId}
+          surfaceId={tab.surfaceId}
           workspaceId={ws?.hostId === tab.hostId && ws.archivedAt == null ? ws.id : undefined}
           empty={<p className="file-note">Live screen unavailable.</p>}
         />

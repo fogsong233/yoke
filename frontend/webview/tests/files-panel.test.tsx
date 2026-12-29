@@ -1,12 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, fireEvent, waitFor, act } from "@testing-library/react";
-import {
-  FilesPanel,
-  languageFor,
-  type CodeQuote,
-  type FileRoot,
-  type FileView,
-} from "../src/panels/FilesPanel";
+import { FilesPanel, languageFor, type CodeQuote, type FileView } from "../src/panels/FilesPanel";
+import type { FileRoot } from "../src/core/file-target";
 import { fileRoots } from "../src/panels/scope";
 import { FileOpenContext, fileTarget, inlineFileRef, parseFileRef } from "../src/chat/fileRef";
 import { MdBlock } from "../src/chat/markdown";

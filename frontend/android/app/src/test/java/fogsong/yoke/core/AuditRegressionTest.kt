@@ -48,6 +48,15 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONArray
+import fogsong.yoke.data.model.AccessAction
+import fogsong.yoke.data.model.AccessDecision
+import fogsong.yoke.data.model.AccessMode
+import fogsong.yoke.data.model.AccessPreset
+import fogsong.yoke.data.model.AccessRule
+import fogsong.yoke.data.model.AccessScope
+import fogsong.yoke.data.model.AgentPermissions
+import fogsong.yoke.data.model.SurfaceGrant
+import fogsong.yoke.data.model.RemoteSurfaceInfo
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -100,6 +109,115 @@ class AuditRegressionTest {
             .put("hosts", JSONArray())
             .put("projects", JSONArray())
             .toString()
+
+    @Test fun permissionPresetsRoundTripInEachScopeAndRejectUnknownActions() {
+        assertEquals(emptyMap<AccessAction, AccessMode>(), AccessPreset.DEFAULT.modes())
+        assertEquals(AccessAction.entries.toSet() - AccessAction.VIEW, AccessPreset.ASK_FIRST.modes().keys)
+        assertTrue(AccessPreset.ASK_FIRST.modes().values.all { it == AccessMode.ASK })
+        assertEquals(setOf(AccessAction.INPUT, AccessAction.TRANSFER, AccessAction.DISPATCH,
+            AccessAction.MESSAGE, AccessAction.PROJECT), AccessPreset.READ_ONLY.modes().keys)
+        assertEquals(8, AccessPreset.BLOCK_ALL.modes().size)
+        assertTrue(AccessPreset.BLOCK_ALL.modes().values.all { it == AccessMode.DENY })
+        for (scope in listOf(
+            AccessScope(), AccessScope("target"), AccessScope(projectId = "project"),
+            AccessScope("target", "project"), AccessScope(workspaceId = "w1"),
+            AccessScope("target", workspaceId = "w1", agentId = "a1"),
+        )) {
+            for (preset in AccessPreset.entries) {
+                val rule = AccessRule(scope, preset.modes())
+                val msg = rule.request(7)
+                assertEquals("permissions_set", msg.getString("type"))
+                assertEquals(7, msg.getInt("revision"))
+                assertEquals(rule, AccessRule.parse(msg.getJSONObject("rule")))
+            }
+        }
+        assertTrue(runCatching { AccessScope(agentId = "orphan") }.isFailure)
+        assertTrue(runCatching { AccessScope(projectId = "p", workspaceId = "w") }.isFailure)
+        val future = JSONObject().put("modes", JSONObject().put("future", "deny"))
+        val invalid = JSONObject().put("revision", 1).put("pending", JSONArray()).put("active", JSONArray())
+            .put("rules", JSONArray().put(future))
+        assertNull(AgentPermissions.parse(invalid))
+    }
+
+    @Test fun permissionsSyncDecideRevokeAndClearOnDisconnect() {
+        val server = MockWebServer()
+        val received = CopyOnWriteArrayList<JSONObject>()
+        lateinit var channel: WebSocket
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                channel = webSocket
+                val init = JSONObject(baseInitJson())
+                init.getJSONObject("config").getJSONObject("capabilities").put("permissions", true)
+                init.getJSONArray("workspaces").getJSONObject(0).put("agents", JSONArray().put(JSONObject().put("id", "a1")))
+                webSocket.send(init.toString())
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) { received.add(JSONObject(text)) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
+        }))
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()), Handler(Looper.getMainLooper()))
+        try {
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { received.any { it.optString("type") == "permissions_list" } }
+            val ids = List(4) { java.util.UUID.randomUUID().toString() }
+            fun entry(i: Int) = JSONObject().put("id", ids[i]).put("workspaceId", "w1")
+                .put("agentId", "a1").put("agentName", "Analyst").put("hostId", "h1").put("action", "files")
+                .put("target", "/docs").put("expiresAt", System.currentTimeMillis() + 60_000L)
+            val initial = JSONObject().put("type", "permissions_state").put("revision", 3)
+                .put("pending", JSONArray().put(entry(0)).put(entry(1)).put(entry(2)))
+                .put("active", JSONArray().put(entry(3))).put("rules", JSONArray())
+            channel.send(initial.toString())
+            awaitCondition { client.state.value.permissions?.pending?.size == 3 }
+            assertEquals("/docs", client.state.value.permissions!!.active.single().target)
+            client.setActiveWorkspace("w1")
+            val target = RemoteSurfaceInfo("screen", "h1", "desktop", "Desktop", 100, 100, true, "human",
+                leaseHolder = "human", leaseId = "test-lease", agentControl = true)
+            assertTrue(client.delegateSurface(target, "w1", "a1", SurfaceGrant.CONTROL))
+            assertFalse(client.decidePermission(ids[3], AccessDecision.ONCE))
+            assertFalse(client.revokePermission(ids[0]))
+            AccessDecision.entries.forEachIndexed { i, decision ->
+                assertTrue(client.decidePermission(ids[i], decision))
+            }
+            assertTrue(client.revokePermission(ids[3]))
+            assertTrue(client.revokePermission("all"))
+            val rule = AccessRule(AccessScope(hostId = "h1"), AccessPreset.READ_ONLY.modes())
+            assertFalse(client.setPermissionRule(2L, rule))
+            assertEquals(UiText.permissions_stale, client.state.value.permissionsError)
+            assertTrue(client.setPermissionRule(3L, rule))
+            awaitCondition { received.any { it.optString("type") == "permissions_set" } }
+            assertEquals(listOf("once", "15m", "deny"),
+                received.filter { it.optString("type") == "permissions_decide" }.map { it.getString("decision") })
+            assertEquals(listOf(ids[3], "all"),
+                received.filter { it.optString("type") == "permissions_revoke" }.map { it.getString("id") })
+            assertEquals(3L, received.single { it.optString("type") == "permissions_set" }.getLong("revision"))
+            channel.send(JSONObject().put("type", "permissions_error").put("message", "Changed").toString())
+            channel.send(initial.put("revision", 4).put("pending", JSONArray())
+                .put("rules", JSONArray().put(rule.request(3).getJSONObject("rule"))).toString())
+            awaitCondition { client.state.value.permissions?.revision == 4L }
+            assertEquals("Changed", client.state.value.permissionsError)
+            assertEquals(rule, client.state.value.permissions!!.rules.single())
+            assertFalse(client.decidePermission(ids[1], AccessDecision.ONCE))
+            // The UI may still be showing the control button from the preceding revision.
+            assertFalse(client.delegateSurface(target, "w1", "a1", SurfaceGrant.CONTROL))
+            assertTrue(client.delegateSurface(target, "w1", "a1", SurfaceGrant.READ_ONLY))
+            awaitCondition { received.count { it.optString("type") == "surface_delegate" } == 2 }
+            val grants = received.filter { it.optString("type") == "surface_delegate" }
+            assertFalse(grants.first().has("readOnly"))
+            assertTrue(grants.last().getBoolean("readOnly"))
+            assertEquals("test-lease", grants.last().getString("release"))
+            assertEquals("a1", grants.last().getString("agentId"))
+            assertEquals("w1", grants.last().getString("workspaceId"))
+            assertEquals(300_000, grants.last().getInt("ttlMs"))
+            client.configure(null)
+            awaitCondition { !client.state.value.connected }
+            assertNull(client.state.value.permissions)
+            assertFalse(client.revokePermission("all"))
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
 
     @Test fun creatingAConversationSelectsOnlyItsNewWorkspaceAndRespectsManualSwitches() {
         val context = RuntimeEnvironment.getApplication()
@@ -974,6 +1092,7 @@ class AuditRegressionTest {
             awaitCondition { received.count { it.optString("type") == "surface_snapshot" } == 2 }
             val meta = JSONObject().put("surfaceId", "s1").put("tier", "server").put("seq", 77).put("bytes", 3)
             val packet = JSONObject().put("type", "surface_frame").put("hostId", "h1").put("meta", meta)
+                .put("geometryEpoch", 7L)
                 .put("data", "AQID").put("requestId", received.last().getString("requestId"))
             channel.send(packet.toString())
             awaitCondition { client.state.value.surfaceFrameSeq == 77L }
@@ -995,16 +1114,29 @@ class AuditRegressionTest {
                 .put("hostId", "h1").put("surfaceId", "s1").toString())
             awaitCondition { client.state.value.surfaceError == UiText.takeover_denied }
             assertTrue(client.state.value.connected)
-            client.sendHumanInput(
+            assertFalse(client.sendHumanInput("h1", "s1", "lease-1", JSONObject(), geometryEpoch = 6L))
+            assertTrue(client.sendHumanInput(
                 "h1",
                 "s1",
                 "lease-1",
                 JSONObject().put("type", "tap").put("x", 540).put("y", 960),
                 geometryEpoch = 7L,
-            )
+            ))
             awaitCondition { received.any { it.optString("type") == "surface_human_input" } }
             val inputMsg = received.first { it.optString("type") == "surface_human_input" }
             assertEquals(7L, inputMsg.getLong("geometryEpoch"))
+            channel.send(JSONObject().put("type", "surface_state").put("geometryEpoch", 8)
+                .put("surface", JSONObject().put("hostId", "h1").put("id", "s1")
+                    .put("width", 1920).put("height", 1080).put("geometryEpoch", 8)).toString())
+            awaitCondition { client.state.value.surfaceGeometryEpoch == 8L }
+            assertNull(client.state.value.surfaceFrameBytes)
+            assertEquals(0, client.state.value.surfaceFrameWidth)
+            assertEquals(0, client.state.value.surfaceFrameHeight)
+            client.receiveSurfacePacket("h1", "s1", packet.put("hostId", "h1")
+                .put("meta", meta.put("tier", "server")), byteArrayOf(1, 2, 3))
+            assertNull(client.state.value.surfaceFrameBytes)
+            client.receiveSurfacePacket("h1", "s1", packet.put("geometryEpoch", 8), byteArrayOf(3, 2, 1))
+            assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(3, 2, 1)))
         } finally {
             client.close()
             shadowOf(Looper.getMainLooper()).idle()

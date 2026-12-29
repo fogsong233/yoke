@@ -3,8 +3,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { fromMsysPath } from "../platform/paths";
 
-// A project: one repository (with any worktrees, on any disk) that a lead
-// agent looks after. Its external memory lives here, in the server's data
+// A project: a lead and its sessions across devices and folders.
+// Its external memory lives here, in the server's data
 // directory, not in the repository: structured objectives (objectives.ts)
 // and free-form notes the lead (or its subagents) keep as markdown files.
 //
@@ -31,6 +31,17 @@ export class ProjectStore {
         if (p?.id !== id || typeof p.root !== "string" || typeof p.name !== "string")
           throw Error("Invalid project metadata");
         if (!p.hostId || p.hostId === "local") p.root = fromMsysPath(p.root);
+        if (p.folders !== undefined) {
+          if (
+            !Array.isArray(p.folders) ||
+            p.folders.some(
+              (f) =>
+                typeof f?.hostId !== "string" || !f.hostId || typeof f.path !== "string" || !f.path,
+            )
+          )
+            throw Error("Invalid project folders");
+          for (const f of p.folders) if (f.hostId === "local") f.path = fromMsysPath(f.path);
+        }
         if (include && !include(p)) continue;
         this.projects.set(p.id, p);
       } catch (e) {

@@ -1,4 +1,7 @@
 import { z } from "zod";
+import * as K from "../kernel/bindings";
+import { DeviceChannel, NodeLink } from "../kernel/machines";
+import { kernel } from "../kernel/runtime";
 import { unrefTimer } from "../timer";
 
 const hello = z.object({
@@ -16,6 +19,18 @@ const packet = z.union([
     error: z.string().optional(),
   }),
 ]);
+type Message = Exclude<z.infer<typeof packet>, { ack: number }>;
+const recovery = new Set<string>(K.CH_RECOVERY.split("/"));
+
+function packetKind(p: Message) {
+  const method = p.method;
+  if (!method) return p.id ? K.CH_DURABLE : K.CH_EPHEMERAL;
+  if (connectionScoped(method)) return K.CH_EPHEMERAL;
+  const action = (p.payload as { action?: unknown } | null)?.action;
+  const key = method === "action" && typeof action === "string" ? method + "." + action : method;
+  return recovery.has(key) ? K.CH_RESTORE : K.CH_DURABLE;
+}
+
 type Handler = (method: string, payload: unknown) => unknown;
 
 function connectionScoped(method: string) {
@@ -36,6 +51,7 @@ export class DeviceUnavailable extends Error {
 }
 
 type Frame = string | ArrayBuffer | Uint8Array | Uint8Array[];
+const clock = () => Math.floor(performance.now());
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const maxFrameBytes = 96 * 1024 * 1024;
 
@@ -77,49 +93,83 @@ export interface ChannelSocket {
 export class Channel {
   private epoch = crypto.randomUUID();
   private peer?: string;
-  private received = 0;
-  private sent = 0;
+  private readonly flow = new DeviceChannel();
+  private readonly link = new NodeLink();
+  private readonly deferred: Message[] = [];
   private outbox = new Map<number, string>();
   private waiting = new Map<
     string,
     { resolve: (v: unknown) => void; reject: (e: Error) => void; cancel?: () => void }
   >();
   private socket?: ChannelSocket;
-  connected = false;
+  get connected() {
+    return this.flow.negotiated === 1;
+  }
   constructor(
     private handle: Handler,
     private change: (online: boolean, reset: boolean) => void,
+    private registration?: { publish: () => void; ready?: () => void },
   ) {}
-  attach(ws: ChannelSocket, { clientKeepalive = false } = {}) {
+
+  recordFailure(jitter: number) {
+    const now = clock();
+    this.link.step(K.LINK_FAIL, now, jitter);
+    return this.link.due - now;
+  }
+
+  // Both center adapters pass the untrusted header without coercion.
+  attachDevice(ws: ChannelSocket, keepalive: unknown) {
+    this.attach(ws, { clientKeepalive: keepalive === K.NODE_KEEPALIVE });
+  }
+  attach(
+    ws: ChannelSocket,
+    {
+      clientKeepalive = false,
+      nodeProfile,
+    }: { clientKeepalive?: boolean; nodeProfile?: number } = {},
+  ) {
     this.disconnect();
     this.socket = ws;
     let alive = true;
     let idle: ReturnType<typeof setTimeout> | undefined;
+    const managed = clientKeepalive || nodeProfile !== undefined;
+    const { flow, link } = this;
+    flow.step(K.CH_OPEN, 0, Number(!!this.registration), 1);
     const beat =
-      !clientKeepalive && ws.ping
+      !managed && ws.ping
         ? unrefTimer(
             setInterval(() => {
               if (!alive || !this.connected) return ws.terminate();
               alive = false;
               ws.ping?.();
-            }, 15_000),
+            }, kernel().centerHandshakeMs()),
           )
         : undefined;
-    // Android sends idle Channel probes at most two minutes apart when its network is available.
-    // A server-side timeout still expires abandoned sockets without transmitting WebSocket pings.
-    const trackTraffic = () => {
-      if (!clientKeepalive || this.socket !== ws) return;
+    const schedule = () => {
+      if (!managed || this.socket !== ws) return;
       clearTimeout(idle);
       idle = unrefTimer(
         setTimeout(
           () => {
-            if (this.socket === ws) ws.terminate();
+            if (this.socket !== ws) return;
+            const action = link.step(K.LINK_TICK, clock(), flow.sent);
+            if (action === K.LINK_EXPIRED) return ws.terminate();
+            if (action === K.LINK_PROBE) this.enqueue({ payload: null }, { replay: false });
+            schedule();
           },
-          this.connected ? 180_000 : 15_000,
+          Math.max(0, link.due - clock()),
         ),
       );
     };
-    trackTraffic();
+    const traffic = () => {
+      if (!managed) return;
+      link.step(K.LINK_TRAFFIC, clock(), flow.registered, flow.acknowledged);
+      schedule();
+    };
+    if (managed) {
+      link.step(K.LINK_START, clock(), nodeProfile ?? K.LINK_CENTER);
+      schedule();
+    }
     ws.on("pong", () => {
       alive = true;
     });
@@ -129,86 +179,107 @@ export class Channel {
       clearTimeout(idle);
       if (this.socket === ws) this.disconnect();
     });
-    ws.send(JSON.stringify({ epoch: this.epoch, peer: this.peer, received: this.received }));
+    ws.send(JSON.stringify({ epoch: this.epoch, peer: this.peer, received: flow.received }));
     ws.on("message", (raw) => {
       if (ws !== this.socket) return;
       try {
         const data: unknown = JSON.parse(frameText(raw));
         if (!this.connected) {
           const h = hello.parse(data);
-          const reset = this.peer !== h.epoch || h.peer !== this.epoch;
-          if (reset) {
+          const result = flow.step(
+            K.CH_HELLO,
+            Number(this.peer === h.epoch),
+            Number(h.peer === this.epoch),
+            h.received,
+          );
+          if (result < 0) throw Error("Invalid replay cursor");
+          if (result === K.CH_RESET) {
             this.clear();
             this.peer = h.epoch;
           } else {
-            this.ack(h.received);
+            this.prune();
             for (const msg of this.outbox.values()) ws.send(msg);
           }
-          this.connected = true;
-          clearTimeout(idle);
-          idle = undefined;
-          trackTraffic();
-          this.change(true, reset);
-          return;
-        }
-        const p = packet.parse(data);
-        trackTraffic();
-        if ("ack" in p) return this.ack(p.ack);
-        if (p.seq > this.received + 1) throw Error("Sequence gap");
-        if (p.seq > this.received) {
-          this.received = p.seq;
-          if (p.method) {
-            const method = p.method;
-            const scoped = connectionScoped(method);
-            const peer = this.peer;
-            const reply = (payload: unknown, error?: string) => {
-              if (p.id && this.peer === peer && (!scoped || this.socket === ws)) {
-                try {
-                  this.enqueue({ id: p.id, payload, error }, { replay: !scoped });
-                } catch {
-                  this.enqueue(
-                    { id: p.id, error: "Device response too large" },
-                    { replay: !scoped },
-                  );
-                }
-              }
-            };
-            void Promise.resolve()
-              .then(() => {
-                if (!scoped || (this.socket === ws && this.connected))
-                  return this.handle(method, p.payload);
-              })
-              .then(
-                (v) => reply(v),
-                (e: unknown) => reply(null, e instanceof Error ? e.message : "Operation failed"),
-              );
-          } else if (p.id) {
-            const pending = this.waiting.get(p.id);
-            this.waiting.delete(p.id);
-            if (p.error) pending?.reject(new Error(p.error));
-            else pending?.resolve(p.payload);
+          this.change(true, result === K.CH_RESET);
+        } else {
+          const p = packet.parse(data);
+          if ("ack" in p) {
+            const result = flow.step(K.CH_ACK, p.ack);
+            if (result < 0) throw Error("Invalid acknowledgement");
+            this.prune();
+            if (result === K.CH_REGISTERED) {
+              this.registration?.ready?.();
+              for (const pending of this.deferred.splice(0)) this.deliver(ws, pending);
+            }
+          } else {
+            const result = flow.step(
+              K.CH_PACKET,
+              p.seq,
+              Number(!!p.method),
+              Number(!!p.id),
+              packetKind(p),
+            );
+            if (result < 0) throw Error("Invalid channel sequence");
+            if (result === K.CH_DEFER) this.deferred.push(p);
+            if (result === K.CH_DISPATCH || result === K.CH_RESOLVE) this.deliver(ws, p);
+            ws.send(JSON.stringify({ ack: flow.received }));
           }
         }
-        ws.send(JSON.stringify({ ack: this.received }));
+        if (flow.needSettings) this.registration?.publish();
+        traffic();
       } catch {
         ws.terminate();
       }
     });
   }
-  private ack(n: number) {
-    if (n > this.sent) throw Error("Invalid acknowledgement");
+  private deliver(ws: ChannelSocket, p: Message) {
+    if (p.method) {
+      const method = p.method;
+      const scoped = connectionScoped(method);
+      const peer = this.peer;
+      const reply = (payload: unknown, error?: string) => {
+        if (p.id && this.peer === peer && (!scoped || this.socket === ws)) {
+          try {
+            this.enqueue({ id: p.id, payload, error }, { replay: !scoped });
+          } catch {
+            this.enqueue({ id: p.id, error: "Device response too large" }, { replay: !scoped });
+          }
+        }
+      };
+      void Promise.resolve()
+        .then(() => {
+          if (!scoped || (this.socket === ws && this.connected))
+            return this.handle(method, p.payload);
+        })
+        .then(
+          (v) => reply(v),
+          (e: unknown) => reply(null, e instanceof Error ? e.message : "Operation failed"),
+        );
+    } else if (p.id) {
+      const pending = this.waiting.get(p.id);
+      this.waiting.delete(p.id);
+      if (p.error) pending?.reject(new Error(p.error));
+      else pending?.resolve(p.payload);
+    }
+  }
+  private prune() {
     for (const k of this.outbox.keys()) {
-      if (k > n) break;
+      if (k > this.flow.acknowledged) break;
       this.outbox.delete(k);
     }
   }
-  private enqueue(data: object, { rejectOnFailure = false, replay = true } = {}) {
+  private enqueue(data: object, { rejectOnFailure = false, replay = true, settings = false } = {}) {
     if (!replay && rejectOnFailure && !this.connected) throw new DeviceUnavailable(503);
-    const msg = JSON.stringify({ ...data, seq: this.sent + 1 });
+    const msg = JSON.stringify({ ...data, seq: this.flow.sent + 1 });
     if (tooLarge(msg)) throw Error("Device message exceeds 96 MiB");
-    const seq = ++this.sent;
+    const action = this.flow.step(
+      K.CH_SEND,
+      settings ? K.CH_SETTINGS : replay ? K.CH_DURABLE : K.CH_EPHEMERAL,
+    );
+    if (action < 0) throw Error("Channel window full");
+    const seq = this.flow.sent;
     this.outbox.set(seq, msg);
-    if (!replay) this.discard(seq);
+    if (action === K.CH_PLACEHOLDER) this.discard(seq);
     try {
       const ws = this.socket;
       if (this.connected && ws) {
@@ -231,7 +302,9 @@ export class Channel {
   notify(method: string, payload: unknown, options?: { replay?: boolean }) {
     this.enqueue(
       { method, payload },
-      connectionScoped(method) ? { replay: false, rejectOnFailure: true } : options,
+      connectionScoped(method)
+        ? { replay: false, rejectOnFailure: true }
+        : { ...options, settings: !!this.registration && method === "settings" },
     );
   }
   call<T>(method: string, payload: unknown, timeout?: number): Promise<T> {
@@ -244,7 +317,7 @@ export class Channel {
         this.waiting.set(id, { resolve: (v) => resolve(v as T), reject });
         return;
       }
-      const seq = this.sent;
+      const seq = this.flow.sent;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const cancel = (status: 503 | 504 = 503) => {
         if (!this.waiting.delete(id)) return;
@@ -270,10 +343,9 @@ export class Channel {
     const ws = this.socket;
     this.socket = undefined;
     for (const pending of this.waiting.values()) pending.cancel?.();
-    if (this.connected) {
-      this.connected = false;
-      this.change(false, false);
-    }
+    const connected = this.connected;
+    this.flow.step(K.CH_DROP);
+    if (connected) this.change(false, false);
     try {
       if (graceful && ws?.close) ws.close(1000);
       else ws?.terminate();
@@ -286,10 +358,12 @@ export class Channel {
       p.reject(Error("Peer restarted. Verify the previous result before retrying."));
     this.waiting.clear();
     this.outbox.clear();
-    this.sent = this.received = 0;
+    this.deferred.length = 0;
   }
   close(graceful = false) {
     this.disconnect(graceful);
+    this.link.step(K.LINK_STOP);
+    this.flow.step(K.CH_CLEAR);
     this.peer = undefined;
     this.clear();
   }

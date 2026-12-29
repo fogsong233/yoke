@@ -9,6 +9,7 @@
 ## 目录
 
 - `src/drivers/` 按 Harness 存放 SDK 或 CLI 适配、会话和续传实现，通用的工具事件格式及会话转换放在 `drivers/shared/`。
+- `src/scheduler.ts` 在同一 Avionics 实例内分配运行名额，协调多个驱动和会话的排队与取消。
 - `src/acp/` 实现 ACP 握手和通用驱动。JSON-RPC 请求管理位于 `src/transport/`。
 - `src/mcp/` 管理上游 MCP、回环和 socket 入口，以及会话期间的桥接生命周期。
 - `src/platform/` 封装子进程、进程组和 IPC 路径的跨平台差异。各 Harness 自己定位可执行文件。
@@ -43,6 +44,34 @@ await avionics.dispose();
 `Session.on()` 订阅整个会话，其中包括驱动在用户 Turn 之外发出的事件。快照通过 `SessionSnapshot.opaque` 持久化驱动的续传状态。恢复时重新注入 MCP 服务，代理配置也通过启动选项提供。
 
 显式请求执行策略时，驱动会拒绝自己无法强制执行的设置。宿主可通过受约束的启动环境运行子进程。
+
+## 多 Agent 调度
+
+用 `dispatch` 给同一实例打开或恢复的会话派发工作。它在驱动接受输入后返回原始 `TurnHandle`，可立即读取事件。等待 `turn.result` 才表示这一轮结束。
+
+```ts
+const team = createAvionics({
+  drivers: createBuiltinDrivers(),
+  scheduling: { concurrency: 4, perDriver: { codex: 2 }, maxQueued: 32 },
+});
+const reviewer = team.open({ driver: "codex", cwd: process.cwd() });
+const tester = team.open({ driver: "claude", cwd: process.cwd() });
+const stop = new AbortController();
+try {
+  const turns = await Promise.all([
+    team.dispatch(reviewer, { text: "检查接口变更。" }, { signal: stop.signal }),
+    team.dispatch(tester, { text: "运行相关单测。" }),
+  ]);
+  const results = await Promise.all(turns.map((turn) => turn.result));
+  console.log(results);
+} finally {
+  await team.dispose();
+}
+```
+
+同一会话按提交顺序执行。多个驱动和同驱动的不同会话轮流获得空闲名额，一个驱动达到上限时其他驱动仍可执行。默认不限制跨会话并发，最多等待 256 项。设置 `maxQueued: 0` 可让无法立即运行的请求直接失败。直接调用 `session.send` 和 `dispatch` 共享名额，`send` 保持同步返回，名额已满时抛错。
+
+调用 `stop.abort()` 只影响传入该信号的请求。排队时取消会拒绝对应的 `dispatch`，已经开始时会中止该轮并等待驱动清理。调用 `session.abort()` 或 `session.close()` 也会取消该会话的等待项。`team.dispose()` 关闭实例跟踪的全部会话。队列仅存于内存，实际执行时沿用目标会话的工具和权限配置。
 
 ## ACP 与 MCP
 

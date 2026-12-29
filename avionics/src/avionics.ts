@@ -1,8 +1,11 @@
-import type { Driver, DriverLaunchOptions, Session } from "./session";
+import type { Driver, DriverLaunchOptions, Session, TurnHandle } from "./session";
+import { TurnScheduler, type SchedulingOptions } from "./scheduler";
 import { BackgroundUpdater, NoopUpdater, type HarnessUpdater } from "./update/updater";
-import type { DriverId, DriverProbe, SessionSnapshot, SessionSpec } from "./types";
+import type { DriverId, DriverProbe, SessionSnapshot, SessionSpec, TurnInput } from "./types";
 import { ManagedSession } from "./update/managed-session";
 import { selectProxy, type ProxyOptions } from "./proxy";
+
+export type { SchedulingOptions } from "./scheduler";
 
 export interface Avionics {
   drivers(): readonly DriverId[];
@@ -10,6 +13,11 @@ export interface Avionics {
   probe(id?: DriverId): Promise<readonly DriverProbe[]>;
   open(spec: SessionSpec, launch?: DriverLaunchOptions): Session;
   resume(snapshot: SessionSnapshot, launch?: DriverLaunchOptions): Session;
+  dispatch(
+    session: Session,
+    input: TurnInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<TurnHandle>;
   readonly updater: HarnessUpdater;
   dispose(): Promise<void>;
 }
@@ -17,6 +25,7 @@ export interface Avionics {
 export interface AvionicsOptions extends ProxyOptions {
   readonly drivers: readonly Driver[];
   readonly updater?: HarnessUpdater;
+  readonly scheduling?: SchedulingOptions;
 }
 
 export function createAvionics(options: AvionicsOptions): Avionics {
@@ -28,7 +37,8 @@ export function createAvionics(options: AvionicsOptions): Avionics {
     registry.set(drv.id, drv);
   }
 
-  const active = new Set<Session>();
+  const scheduler = new TurnScheduler(options.scheduling);
+  const active = new Map<Session, ReturnType<TurnScheduler["attach"]>>();
   const updater = options.updater ?? new NoopUpdater([...registry.keys()]);
 
   const getDriver = (id: DriverId): Driver => {
@@ -40,8 +50,7 @@ export function createAvionics(options: AvionicsOptions): Avionics {
   };
 
   const track = (session: Session): Session => {
-    active.add(session);
-    const originalClose = session.close.bind(session);
+    const turns = scheduler.attach(session);
     const wrapped: Session = {
       get id() {
         return session.id;
@@ -55,13 +64,13 @@ export function createAvionics(options: AvionicsOptions): Avionics {
       get startupEpoch() {
         return session.startupEpoch;
       },
-      send: (input) => session.send(input),
+      send: turns.send,
       steer: (input) => session.steer(input),
       interrupt: () => session.interrupt(),
-      abort: (reason) => session.abort(reason),
+      abort: turns.abort,
       close: async () => {
-        active.delete(session);
-        await originalClose();
+        active.delete(wrapped);
+        await turns.close();
       },
       configure: (patch) => session.configure(patch),
       setMcpServers: (servers) => session.setMcpServers(servers),
@@ -72,6 +81,7 @@ export function createAvionics(options: AvionicsOptions): Avionics {
       on: (listener) => session.on(listener),
       ...(session.ready && { ready: () => session.ready!() }),
     };
+    active.set(wrapped, turns);
     return wrapped;
   };
 
@@ -105,9 +115,12 @@ export function createAvionics(options: AvionicsOptions): Avionics {
     },
     open: (spec, launch) => create(spec, launch),
     resume: (snapshot, launch) => create(snapshot.spec, launch, snapshot),
+    dispatch: (session, input, options) =>
+      active.get(session)?.dispatch(input, options?.signal) ??
+      Promise.reject(new Error("Session is closed or belongs to another Avionics instance")),
     updater,
     dispose: async () => {
-      const sessions = [...active];
+      const sessions = [...active.keys()];
       active.clear();
       await Promise.allSettled(sessions.map((s) => s.close()));
     },

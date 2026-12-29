@@ -1,6 +1,6 @@
 # 项目插件
 
-每个仓库项目可以在根目录的 `.agent-team/plugin.toml` 定义一个插件。示例目录包含 `/status`、原生计数器、沙箱仪表盘、本地 MCP、门控触发器和角色问询。[完整示例](../node/tests/fixtures/project-plugin/)
+每个目录项目可以在主目录的 `.agent-team/plugin.toml` 定义一个插件。添加其他设备或目录不会部署第二份插件，也不会把主机的 MCP 配置和登录凭据复制到其他设备。示例目录包含 `/status`、原生计数器、沙箱仪表盘、本地 MCP、门控触发器和角色问询。[完整示例](../node/tests/fixtures/project-plugin/)
 
 ## 部署与审批
 

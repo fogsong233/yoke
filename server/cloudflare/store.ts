@@ -1,3 +1,4 @@
+import type { PermissionPolicy } from "../core/permissions/policy";
 import type { Widget } from "agent-team-wire/protocol/plugin";
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import {
@@ -62,8 +63,25 @@ export class Store {
       created_at INTEGER NOT NULL,
       revoked_at INTEGER
     )`);
+    state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS permission_policy (
+      id INTEGER PRIMARY KEY CHECK(id = 1), body TEXT NOT NULL
+    )`);
     this.catalog = new HistoryCatalog(state);
     this.checkCapacity();
+  }
+
+  loadPermissions(): unknown {
+    const [row] = this.state.storage.sql.exec<{ body: string }>(
+      "SELECT body FROM permission_policy WHERE id=1",
+    );
+    return row && (JSON.parse(row.body) as unknown);
+  }
+
+  savePermissions({ revision, rules }: PermissionPolicy): void {
+    this.state.storage.sql.exec(
+      "INSERT INTO permission_policy VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+      JSON.stringify({ revision, rules }),
+    );
   }
 
   checkCapacity() {

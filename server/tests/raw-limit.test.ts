@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { deviceFile } from "../../node/src/repo/device-file";
 import { RAW_LIMIT, RAW_TOO_LARGE } from "agent-team-wire/protocol/files";
-import { requestFile } from "../core/files";
+import { requestFile } from "../core/transfer/files";
 
 const query = { op: "/api/file/raw", project: false, cwd: ".", query: { path: "book.pdf" } };
 

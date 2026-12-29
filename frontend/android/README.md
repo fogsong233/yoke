@@ -6,11 +6,19 @@
 
 应用与测试均从 `fogsong.yoke` 开始分包。根包保留清单注册的 Application、四个 Activity 和两个 Service。控屏与授权位于 `control/`，本机执行位于 `runtime/`，投屏和 WebRTC 位于 `surface/`，连接、IPC、存储与通用设置位于 `core/`。应用装配、数据、业务逻辑与界面分别位于 `app/`、`data/`、`logic/` 和 `ui/`。
 
+[共享设备运行时](../../wire/rust/README.md) 负责节点注册、重连、消息重放、Agent 回合、文件读写与 WebRTC 分帧。`core/CenterChannel.kt` 适配 JSON，`core/CenterConnection.kt` 负责 OkHttp 与 Android 网络、电源和定时器回调。`kernel/DeviceKernel.kt` 从 Rust 声明生成，`transfer/TransferRules.kt` 负责跨语言的数值检查。APK 携带 `arm64-v8a/libyoke_kernel.so`，JVM 测试加载主机版本并与 Wasm 端运行同一批事件和规则样例。
+
 字体与图标的生成脚本和输入数据位于 `tools/`。发布验证仍从本目录运行 `test-codex-host.py` 和 Gradle Wrapper。
 
 ## 创建会话与工作区
 
-侧栏项目的加号根据项目类型分流。目录项目预填设备和根目录，提交 `create_workspace`，由 Center 解析路径并确定所属项目。新目录可能同时生成新项目。没有 Agent 的工作区可从空白页打开添加面板，选择名称、模型和推理强度。目录创建协议不携带这些参数。
+目录项目的加号预填主目录及设备。长按项目，选择「项目目录」，可登记多个设备上的已有目录。新建工作区时点选已保存的目录，会同时选择对应设备。提交 `create_workspace` 时携带项目 ID，子目录和远端工作区都保留在该项目中。没有 Agent 的工作区可从空白页打开添加面板，选择名称、模型和推理强度。
+
+在设备抽屉里可直接查看屏幕与文件。固定文件、变更、看板和屏幕后，切换对话仍可打开它们。工作台在设备本地按中心地址保存布局和资源引用。临时共享文件、控屏授权和租约不会写入布局。插件视图始终绑定原会话。详见[项目目录和工作台](../../docs/distributed-hosts.md#项目目录和工作台)。
+
+抽屉顶部常驻「Agent 权限」。有请求时，聊天页也会显示待审批数。展开后可核对 Agent、会话、目标设备与具体操作，选择允许一次、允许 15 分钟或拒绝。临时授权可逐条撤销，也可以一次拒绝全部待审批请求并撤销所有临时授权，已保存的策略继续生效。
+
+在「权限策略」中可按目标设备、项目、会话或单个 Agent 设置限制。目标设备可以叠加在其他范围上。可选「默认」「重要操作先问」「只读」「全部禁止」预设，再逐项调整。重叠策略优先采用禁止，其次是先问，默认沿用角色权限。观察与操控屏幕仍需用户主动委派。这些策略仅限制 Center 提供的 Agent 工具，本机 Shell、系统授权和投屏确认仍由设备管理。
 
 任务型项目的加号和独立对话都提交 `create_task`，仅任务型 Worker 带 `projectId`。设备必须在线并支持 `taskChat`。在 Agent 面板切换模型、推理强度和快速模式时，客户端向选中的 Agent 定向发送 `/model`、`/effort`、`/fast`。目录补全和全局消息搜索分别使用 WebSocket 的 `list_dirs` 和 `search`。
 
@@ -36,10 +44,11 @@ Center 的搜索和目录响应只回显查询词或设备与路径，不含请�
 
 `:app:verifyBloomIcons` 检查索引和生成物，模拟图标清单增加一项再回退，并核对每个索引只有一个文件。该检查随 `:app:testDebugUnitTest` 运行。
 
-使用 JDK 22、Android SDK Platform 34、Build Tools 34.0.0 和 platform-tools。将 `ANDROID_HOME` 指向 SDK。Windows PowerShell 在仓库根目录执行以下命令。
+使用 Node.js 26、Rust（rustup）、JDK 22、Android SDK Platform 34、Build Tools 34.0.0 和 platform-tools。Gradle 会编译 Rust 原生库。离线构建前先装好 Android 目标，使用自定义 `RUSTC` 时需自行准备该目标。将 `ANDROID_HOME` 指向 SDK。Windows PowerShell 在仓库根目录执行以下命令。
 
 ```powershell
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+rustup target add aarch64-linux-android
 node scripts/fetch-codex-android.mjs
 python scripts/fetch-python-android.py
 Set-Location frontend/android
@@ -83,9 +92,9 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 AI 首次调用看屏、操作或应用管理工具时会等待手机确认。用户可允许本回合、本会话，或显式开启「以后默认允许」。Android 11 及以上优先通过无障碍服务截屏，控屏期间可从左上角悬浮按钮急停。远程用户手动接管仍走 Surface 授权。[Computer Use 工具与授权界面](COMPUTER-USE.md)
 
-原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center，内置加密持久化会话 Cookie、Bloom 表达性主题（五套色板，含高对比黑白，另有深浅色、Material You 动态取色和阅读字号设置）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕快照接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Yoke` 并经 `FileProvider` 打开或分享）。项目插件的 `web_app` 视图按需加载隔离 WebView。[项目插件](../../docs/project-plugins.md)
+原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center，内置加密持久化会话 Cookie、Bloom 表达性主题（五套色板，含高对比黑白，另有深浅色、Material You 动态取色和阅读字号设置）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕观看与接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Yoke` 并经 `FileProvider` 打开或分享）。项目插件的 `web_app` 视图按需加载隔离 WebView。[项目插件](../../docs/project-plugins.md)
 
-手机上线后自动登记 `android:screen`，设备面板显示「查看屏幕」入口。展开后才订阅观看。其他设备使用 Snapshot 模式，手机允许投屏后自动获取首帧，随后可手动刷新。收起预览会结束该观看者的订阅。注册信息、画面与输入使用 `geometryEpoch` 区分屏幕布局，旋转后丢弃旧画面与旧坐标。手机撤销控制权时通知 Center 释放相应租约。断链时回收远程观看和控制状态。
+手机上线后自动登记 `android:screen`，设备面板显示「查看屏幕」入口。展开后才订阅观看，手机允许投屏后开始传送画面。观看端为支持视频的桌面和手机请求 WebRTC 视频轨，协商失败时尝试数据通道图像，最后回退到 Center 快照。接管后输入优先走已绑定的直连或 TURN 数据通道。收起预览会结束该观看者的订阅。注册信息、画面与输入使用 `geometryEpoch` 区分屏幕布局，旋转后丢弃旧画面与旧坐标。手机撤销控制权时通知 Center 释放相应租约。断链时回收远程观看和控制状态。
 
 ## 在 Center 使用 Android 执行对话与项目
 

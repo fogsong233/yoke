@@ -52,6 +52,20 @@ internal fun screenSurface(
     if (lease != null && lease.permit.owner == recipient) put("lease", lease.wire())
 }
 
+internal fun remoteAgentInput(op: JSONObject): ScreenAction = when (op.requiredString("type")) {
+    "activate" -> ScreenAction.parse(json("action" to "click", "nodeId" to op.requiredString("ref")), human = false)
+    "fill" -> ScreenAction.parse(json("action" to "type", "nodeId" to op.requiredString("ref"),
+        "text" to op.requiredString("text"), "clear" to true), human = false)
+    "input" -> {
+        val input = op.getJSONObject("input")
+        val action = ScreenAction.parse(input, human = true)
+        if (action is ScreenAction.Key)
+            ScreenAction.parse(json("action" to "key", "key" to action.key), human = false)
+        else action
+    }
+    else -> throw IllegalArgumentException("Unsupported Android operation")
+}
+
 internal sealed interface ScreenAction {
     data class Click(val nodeId: String?, val point: ScreenPoint?) : ScreenAction
     data class DoubleTap(val point: ScreenPoint) : ScreenAction

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { peerId } from "agent-team-wire/transport/pooled-client";
-import { connectSurfacePeer } from "../panels/browser-peer-pool";
+import { connectSurfacePeer } from "../transport/browser-peer-pool";
 import { SurfaceContext } from "./surface-context";
 import { detectLocalNode } from "./local-node";
 import { createSurfaceTransport, type SurfaceCenter } from "./transport";
@@ -40,9 +40,13 @@ function packet(
 
 export function SurfaceProvider({
   center,
+  workspace,
+  permissions,
   children,
 }: {
   center?: SurfaceCenter;
+  workspace?: import("../state/useServer").Workspace;
+  permissions?: import("agent-team-wire/protocol/permissions").PermissionsState;
   children: ReactNode;
 }) {
   const [remote, setRemote] = useState<SurfaceInfo[]>([]);
@@ -119,7 +123,13 @@ export function SurfaceProvider({
   const value = useMemo(() => {
     const merged = new Map(remote.map((surface) => [key(surface), surface]));
     for (const surface of local) merged.set(key(surface), surface);
-    return { transport, surfaces: [...merged.values()].filter((surface) => surface.available) };
-  }, [local, remote, transport]);
+    return {
+      center,
+      workspace,
+      permissions,
+      transport,
+      surfaces: [...merged.values()].filter((surface) => surface.available),
+    };
+  }, [local, remote, transport, workspace, center, permissions]);
   return <SurfaceContext.Provider value={value}>{children}</SurfaceContext.Provider>;
 }

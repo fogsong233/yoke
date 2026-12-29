@@ -196,6 +196,7 @@ export function useWorkspaceTree(
   const projectFolders = useMemo(
     () => [
       ...projects.filter((p) => p.root).map((p) => ({ hostId: p.hostId ?? "local", cwd: p.root })),
+      ...projects.flatMap((p) => p.folders?.map((f) => ({ hostId: f.hostId, cwd: f.path })) ?? []),
       ...workspaces
         .filter((w) => w.projectLink && w.cwd)
         .map((w) => ({ hostId: w.hostId, cwd: w.cwd })),

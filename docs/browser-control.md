@@ -1,5 +1,7 @@
 # Browser Control
 
+用户在工作台选中浏览器并明确委派时，请使用 [设备控制工具](device-workbench.md) `use_surface`。下文介绍的 CLI 仅用于另行配置和授权的浏览器。不要用它另建连接接管已委派的标签页。
+
 `agent-team` bundles `chrome-devtools-mcp` (and its `chrome-devtools` CLI) together with the [`browser-control`](../skills/browser-control/SKILL.md) skill. Agents call the CLI only when a task actually involves the browser — no permanent MCP tool schemas in every turn, and all backends (Claude, Codex, Cursor, agy) share the same path and single Chrome remote-debugging approval via the CLI's background daemon.
 
 When `agent-team` starts:

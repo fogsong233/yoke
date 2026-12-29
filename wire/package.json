@@ -2,6 +2,12 @@
   "name": "agent-team-wire",
   "private": true,
   "version": "0.1.0",
+  "imports": {
+    "#device-kernel": {
+      "workerd": "./src/kernel/workerd.ts",
+      "default": "./src/kernel/embedded.ts"
+    }
+  },
   "exports": {
     "./*": "./src/*.ts"
   },

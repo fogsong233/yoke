@@ -196,6 +196,46 @@ class AndroidTransfersTest {
         }
     }
 
+    @Test fun rejectsOversizedResumedWritesWithoutAdvancingTheCursor() {
+        val ws = File(storage, "oversized").apply { mkdir() }
+        fun request(q: JSONObject) = transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to q))
+        val writer = request(json("op" to "create", "dir" to ".", "name" to "dest",
+            "size" to PEER_BLOCK_SIZE + 2)).getString("id")
+        fun write(bytes: Int) = request(json("op" to "write", "id" to writer, "offset" to 0,
+            "data" to Base64.getEncoder().encodeToString(ByteArray(bytes)), "resume" to true))
+        for (bytes in listOf(PEER_BLOCK_SIZE + 1, PEER_BLOCK_SIZE + 2)) {
+            val error = assertThrows(IllegalArgumentException::class.java) { write(bytes) }
+            assertEquals("Invalid transfer chunk", error.message)
+        }
+        assertEquals(PEER_BLOCK_SIZE, write(PEER_BLOCK_SIZE).getInt("offset"))
+        request(json("op" to "cancel", "id" to writer))
+    }
+
+    @Test fun replaysAWholeWindowOnTheSameGrantWithoutHashingOrWritingTwice() {
+        val ws = File(storage, "window").apply { mkdir() }
+        val payload = ByteArray(PEER_BLOCK_SIZE * 3 + 5) { (it / PEER_BLOCK_SIZE).toByte() }
+        File(ws, "source").writeBytes(payload)
+        fun request(q: JSONObject) = transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to q))
+        val reader = request(json("op" to "open", "path" to "source")).getString("id")
+        val writer = request(json("op" to "create", "dir" to ".", "name" to "dest", "size" to payload.size)).getString("id")
+        repeat(2) {
+            repeat(4) { i ->
+                val offset = i * PEER_BLOCK_SIZE
+                val block = request(json("op" to "read", "id" to reader, "offset" to offset, "resume" to true))
+                if (i == 3) assertEquals(sha256Hex(payload), block.getString("sha256"))
+                val receipt = request(json("op" to "write", "id" to writer, "offset" to offset,
+                    "data" to block.getString("data"), "resume" to true))
+                assertEquals(minOf(payload.size, offset + PEER_BLOCK_SIZE), receipt.getInt("offset"))
+            }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            request(json("op" to "write", "id" to writer, "offset" to 0, "data" to "AQ==", "resume" to true))
+        }
+        request(json("op" to "commit", "id" to writer, "sha256" to sha256Hex(payload)))
+        request(json("op" to "cancel", "id" to reader))
+        assertArrayEquals(payload, File(ws, "dest").readBytes())
+    }
+
     @Test fun chunkedRelayTransfersMultiBlockAndZeroByteFilesIntoInboxWithSha256Verification() {
         val ws = File(storage, "proj").apply { mkdir() }
         val payload = ByteArray(PEER_BLOCK_SIZE * 2 + 12345) { ((it * 31) and 0xFF).toByte() }
@@ -315,6 +355,51 @@ class AndroidTransfersTest {
             transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to json("op" to "read", "id" to openMut.getString("id"), "offset" to 0)))
         }
         assertEquals("Source changed", changedErr.message)
+    }
+
+    @Test fun replacingPendingBindFencesLateChannelEvenWhenTwoLinksShareALabel() {
+        val ws = File(storage, "rebind").apply { mkdir() }
+        File(ws, "source.txt").writeText("stable")
+        val principal = "a".repeat(64)
+        val owner = "browser:$principal"
+        val label = UUID.randomUUID().toString()
+        val transfer = transfers.handleTransfer(json(
+            "cwd" to ws.absolutePath, "principal" to principal,
+            "request" to json("op" to "open", "path" to "source.txt"),
+        )).getString("id")
+
+        fun command(request: JSONObject) = transfers.handlePeerPool(json(
+            "cwd" to ws.absolutePath, "principal" to principal, "owner" to owner, "command" to request,
+        ))
+        fun connect(): String {
+            val link = UUID.randomUUID().toString()
+            command(json("op" to "offer", "link" to link, "route" to "direct", "servers" to JSONArray())).join()
+            command(json("op" to "accept", "link" to link, "sdp" to "v=0\r\na=fingerprint:sha-256 55:66\r\n")).join()
+            return link
+        }
+        fun request(op: String, link: String) = command(json(
+            "op" to op, "link" to link, "channel" to label, "transfer" to transfer,
+        ))
+        fun arrive(pc: MemoryPeerConnection) = MemoryDataChannel(label).also {
+            pc.currentListener!!.onDataChannel(it)
+        }
+
+        val original = request("bind", connect())
+        assertFalse(original.isDone)
+        val replacement = connect()
+        val current = request("bind", replacement)
+        val live = arrive(factory.connections.last())
+        assertEquals("ok", current.get(5, TimeUnit.SECONDS).getString("op"))
+        val late = arrive(factory.connections.first())
+        assertTrue(original.isCompletedExceptionally)
+        assertTrue(late.closed)
+        assertFalse(live.closed)
+        assertEquals("ok", request("keep", replacement).get(5, TimeUnit.SECONDS).getString("op"))
+        // A failed duplicate reservation must not tear down the current grant.
+        assertTrue(request("bind", replacement).isCompletedExceptionally)
+        assertEquals("ok", request("keep", replacement).get(5, TimeUnit.SECONDS).getString("op"))
+        transfers.closeAll()
+        assertTrue(live.closed)
     }
 
     @Test fun pooledPeerPoolTransfersReceiveAndSendAndBrowserDownloadOverBlockChannels() {

@@ -6,7 +6,7 @@ import path from "node:path";
 import WebSocketClient, { WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 import { ExecutionNode } from "../../../scripts/device-runtime";
-import { nodeRtc } from "../../src/rtc";
+import { nodeRtc } from "../../src/transport/rtc";
 import { Server } from "../../../scripts/local-center";
 import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
 import { receivePeerPacket } from "agent-team-wire/transport/peer-packet";
@@ -357,6 +357,22 @@ it.each([
       );
 
       client.send({ type: "surface_unwatch", hostId, surfaceId });
+      client.send({ type: "surface_list", hostId, requestId: "after-unwatch" });
+      await client.waitFor((msg) => msg.requestId === "after-unwatch");
+      expect(cdp.clients.size).toBe(1);
+      expect(commands).not.toContain("Target.closeTarget");
+      client.send({ type: "surface_watch", hostId, surfaceId, tier: "server" });
+      client.send({ type: "surface_list", hostId, requestId: "after-rewatch" });
+      await client.waitFor((msg) => msg.requestId === "after-rewatch");
+      expect(commands.filter((c) => c === "Target.createTarget")).toHaveLength(1);
+      client.send({ type: "surface_unwatch", hostId, surfaceId });
+      if (node) {
+        node.close();
+        node = undefined;
+      } else {
+        center.close();
+        center = undefined;
+      }
       await vi.waitFor(() => expect(cdp.clients.size).toBe(0), { timeout: 6000 });
       expect(commands).toContain("Target.closeTarget");
     } finally {

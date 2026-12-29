@@ -1,5 +1,7 @@
 package fogsong.yoke.runtime
 
+import fogsong.yoke.kernel.DeviceKernel.RAW_LIMIT
+
 import fogsong.yoke.core.DocumentScope
 import fogsong.yoke.core.NodeStore
 import fogsong.yoke.core.ScopedDocuments
@@ -271,7 +273,6 @@ internal class AndroidWorkspaces(
         .joinToString("") { "%02x".format(it) }
 
     companion object {
-        private const val RAW_LIMIT = 10 * 1024 * 1024
         private const val TEXT_LIMIT = 1024 * 1024
         private const val DIR_LIMIT = 2000
         private val IMAGES = setOf("png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico")

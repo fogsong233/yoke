@@ -5,12 +5,13 @@ import type {
   Response as WorkerResponse,
   Response as ResponseClass,
 } from "@cloudflare/workers-types";
-import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer";
-import { browserAccess, type BrowserPeers, type BrowserSession } from "../core/browser-peers";
+import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer/http";
+import type { BrowserPeers } from "../core/transport/browser-peers";
+import { browserAccess, type BrowserSession } from "../core/transport/browser-access";
 import { peerClientHeader } from "agent-team-wire/transport/pool-signal";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import type { RemoteHost } from "../core/remote";
-import { requestFile } from "../core/files";
+import { requestFile } from "../core/transfer/files";
 import { RAW_TOO_LARGE, type FileQuery } from "agent-team-wire/protocol/files";
 import { isValidNodeId } from "./auth";
 

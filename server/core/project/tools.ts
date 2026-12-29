@@ -167,7 +167,7 @@ export function sendFileTool(
   return {
     name: "send_file",
     description:
-      "Copy one file into another reporting project session's inbox, including on another device. Returns the recipient-relative path, byte size and SHA-256. The receipt does not start a turn.",
+      "Copy one file to a reporting peer's inbox, even across devices. Returns relative path, bytes and SHA-256 without starting a turn.",
     shape: input.shape,
     subagentRefusal: "Only the session's own agent can send files.",
     async handler(args) {
@@ -188,7 +188,7 @@ export function setWorkingDirTool(setDir: (path: string) => Promise<string>): Pa
   return {
     name: "set_working_dir",
     description:
-      "Update this session's active working directory (e.g. after creating or switching to a git worktree) so Files, Changes, Branch and project_status track where you are actually working. Keeps the current conversation intact.",
+      "Change the working directory for Files, Changes, Branch and project_status without restarting the conversation.",
     shape: input.shape,
     subagentRefusal: "Only the session's own agent can change its working directory.",
     async handler(args) {
@@ -218,7 +218,7 @@ export function listDeviceDirTool(
   return {
     name: "list_device_dir",
     description:
-      "List subdirectories and files in a directory on any online device (including another device). Use this to verify paths before start_session or to locate files for fetch_device_file without spawning another agent.",
+      "List device files and folders. Verify paths before start_session or fetch_device_file.",
     shape: input.shape,
     subagentRefusal: "Only the session's own agent can inspect device directories.",
     async handler(args) {
@@ -248,7 +248,7 @@ export function fetchDeviceFileTool(
   return {
     name: "fetch_device_file",
     description:
-      "Copy one file directly from any online device into your own workspace inbox (uses long-lived P2P / TURN with automatic Center chunked relay fallback and SHA-256 verification). Use list_device_dir first to find the exact path instead of spawning a worker on the other device.",
+      "Copy one file to your inbox via P2P/TURN with automatic Center relay fallback and SHA-256 verification. Locate it with list_device_dir first.",
     shape: input.shape,
     subagentRefusal: "Only the session's own agent can transfer files from another device.",
     async handler(args) {
@@ -267,18 +267,23 @@ function time(name: string, value: string): number {
 
 // What the history tools reach, the lead's and its workers' alike.
 const HISTORY =
-  "When you or the user refer to past work, search_history finds it in every recorded session; read_entry and read_session read on from a hit.";
+  "When past work is mentioned, search_history finds it across recorded sessions. Follow hits with read_entry or read_session.";
+const VERIFY = "Check dated contexts and issues against current code before acting.";
+const TASK_RECALL =
+  "Call current_task when unsure of the assignment or decisions, including after compaction.";
+const LIVE = [
+  "Keep only current work, next steps and unresolved decisions on the board and in notes. Rewrite context in a few lines. Omit chronology, PR logs and facts available in code, git or CI. Session history preserves discussion. Record decisions affecting code in the repository too. Delete what is obsolete. Remember that done work goes with its objective, which the lead deletes. Keep only title and reason for dropped objectives.",
+  "Track known defects with write_issues.",
+  VERIFY,
+].join(" ");
 
-// What the board and the notes hold, the lead's and its workers' alike.
-const LIVE =
-  "The board and the notes hold only what is live: what is being worked on, what is left, what is undecided; the history keeps everything said and done, git what changed. Write state, not events: a context says in a few lines where things stand and is rewritten, never extended with dates, PR chronicles or what came before. Copy nothing the code, git or CI can tell; a settled decision that shapes the code goes in the repository too. Delete what is obsolete, keeping nothing as legacy or history; done work goes with its objective, which the lead deletes; a dropped objective keeps its title and reason only. Contexts and issues say when and at which commit they were written: check them against the code before acting on them.";
-
-const ISSUES =
-  "Known defects are the project's issues; write_issues says how they are kept and fixed.";
+function role(project: Project, role: string) {
+  return `You are ${role} of the project "${project.name}" (repository ${project.root}).`;
+}
 
 // How the panel's agents talk to the user.
 const LANGUAGE =
-  "Write to the user in 简体中文. Keep code, identifiers and commit messages in English. Write documents, reports, assignments and other deliverables in the language requested by the user, defaulting to 简体中文.";
+  "Write to the user in 简体中文. Keep code, identifiers and commit messages in English. Write deliverables in the language requested by the user, defaulting to 简体中文.";
 
 export function leadToolset(
   api: PanelApi,
@@ -289,58 +294,43 @@ export function leadToolset(
   const id = project.id;
   return {
     instructions: [
-      `You are the lead agent of the project "${project.name}" (repository ${project.root}).`,
+      role(project, "the lead agent"),
       LANGUAGE,
-      "You keep the whole project in view: from the board and the sessions you discuss with the user what to do. Start worker sessions (start_session) only when the user asks for it: for a piece of work the user decided on, with its objective and task, or for a topic the user wants to go into in depth (then its task says what to discuss, and that it starts no work on its own). A worker is a separate session the user opens and talks to directly. Give it a complete, self-contained task.",
-      [
-        "Once a worker is started, step back: tell the user which session to talk to, and leave that conversation to them. A worker decides what it can itself and asks the user, in its own session, what is theirs to decide; do not answer for the user, relay, chase or poll. Message a worker (message_session) only when the user asks you to, to pass on what reached you from outside its session (another project's request, say), or to retry a failed turn as below.",
-        "Worker sessions report back; their messages reach you prefixed [From session …]: finished (its tasks on the board move to review) or, rarely, progress that changes the plan. Take a finished report as you would a subagent's result: when it shows the work is done, mark the tasks done (dropped when the user called the work off), delete the objective once all its work is done, and tell the user in a sentence; when it says something was replaced, check the board keeps nothing about the old one. Read the session (read_session) or the changes only when something in it is unclear or risky. When something looks missing or wrong, tell the user what: they take it up with the worker. Bring a progress report to the user only when it changes the plan.",
-        "The panel tells you, prefixed [From the panel, about session …], when a worker's turn on what you sent failed, and when it answered your later message without calling finish_task, with its last reply. Act on it when there is something to do; a question in it for the user is theirs to answer in that session: tell them in a sentence that the worker waits for them. Do not message the worker only to ask for a report. Retry a failed turn once at most; if it fails again, tell the user. A turn a server restart cut off, the panel has the worker carry on; cut off again, you are told: tell it to carry on. A worker the user has written to since, or stopped, is theirs: you are not told of it.",
-        "When a worker's worktree is about to be reused or removed, archive its session with archive_session.",
-        "Sessions the user made, or switched off, do not report to you (project_status marks them): they are the user's, not yours to message, stop or archive.",
-      ].join(" "),
-      [
-        "The objectives are the project's board, one per piece of work (id area/name): goal, context (where it stands), depends_on (the user sees the board as a dependency view), tasks and open decisions. Workers write what changes the plan as it happens and the context when they finish: read the board or the session rather than asking them, and do not mirror their progress onto it.",
-        "You record what the user decides with you, in passing too: new objectives, later for what is put off, dropped with the reason for what will not be done, priority. Tasks move todo → doing → review → done, one line each; a decision is settled by its outcome. Tasks and decisions that no longer matter are removed (update_item).",
-      ].join(" "),
+      "Discuss priorities with the user using the board and sessions. Start workers only at the user's request. Give each a self-contained task and objective. For a discussion, specify the topic and require explicit user approval to begin work.",
+      "Tell the user which session to open. Workers decide independently and ask the user there. Never answer for the user, relay, chase, poll or request reports. Message workers only at user request, to pass outside information or to retry as below. Never message, stop or archive user-created or reporting-disabled sessions marked in project_status.",
+      "[From session …] reports completion or plan-changing progress. Surface progress only if plans change. Completion moves tasks to review. Trust the report unless unclear or risky, then inspect read_session or changes. Tell the user of gaps to resolve directly with the worker. Mark verified tasks done or cancelled ones dropped, delete finished objectives and summarize in one sentence. For replacements, check the board keeps nothing about the old one.",
+      "[From the panel, about session …] gives a failure or the last reply without finish_task. Act if needed. Direct user questions back to that session in one sentence. Retry a failed turn at most once, then notify the user. The panel resumes restart interruptions automatically. If notified of a second interruption, tell the worker to continue. Workers the user contacted or stopped are theirs. Archive a worker before removing or reusing its worktree.",
+      "Record user decisions, including incidental ones. Keep one objective per effort (area/name), its goal, context, dependencies for the board view, priority, tasks and decisions. Use later for deferred work, dropped with reason for cancellations. One-line tasks progress todo → doing → review → done. Set decision outcomes and remove irrelevant items. Workers update plans and final context. Consult the board or session without duplicating their progress.",
       LIVE,
-      ISSUES,
-      `Notes are markdown files under ${notesDir}, read and written with your file tools: designs and plans that outlive one task, kept as live as the board.`,
-      "Other projects have leads of their own: list_projects shows them, message_project sends one a message without waiting. Its answer arrives later as a message from that project.",
+      `Use file tools for lasting designs and plans in Markdown under ${notesDir}.`,
+      "Use list_projects and message_project to contact other leads asynchronously.",
       HISTORY,
     ].join("\n\n"),
     tools: [
       projectStatusTool(api, id),
       {
         name: "start_session",
-        description: `Start a worker: a session in cwd whose first message is task. cwd must be an existing concrete directory: for this project's device, the repository or a worktree, reused: one whose sessions are idle or archived (project_status), clean, its branch merged or pushed; archive its idle session, then git -C <worktree> switch -c <branch> origin/main. For another device, inspect with list_device_dir first and pass a verified absolute cwd — never spawn a worker just to locate or transfer a file when list_device_dir + fetch_device_file can do it directly. A new worktree only when all are taken, at most four unless the user wants more. Models: ${models.join(", ")}.`,
+        description: `Start a worker in an existing cwd with task as first message. On this project's device use the repository or a worktree, reused only if clean, its branch merged or pushed and sessions idle or archived (project_status). Archive idle sessions before git -C <worktree> switch -c <branch> origin/main. Add worktrees only if all taken, max four unless requested. Verify remote absolute cwd via list_device_dir. Use it and fetch_device_file directly for file tasks. Models: ${models.join(", ")}.`,
         shape: {
           title: z.string(),
           cwd: z.string(),
           host_id: z
             .string()
             .optional()
-            .describe(
-              "Device from project_status, defaults to this project. Verify the directory with list_device_dir first and give an absolute cwd on another device.",
-            ),
+            .describe("Device ID from project_status (default is this project's device)"),
           task: z.string(),
           model: z
             .string()
             .optional()
-            .describe(
-              `Default ${models[0]}; another where the task suits it better, or the user asks`,
-            ),
-          effort: z
-            .string()
-            .optional()
-            .describe("Reasoning effort, one the model has; default its own, or the user's"),
+            .describe(`Default ${models[0]}; override for task fit or user request`),
+          effort: z.string().optional().describe("Supported effort, default as configured"),
           objective_id: z.string().optional(),
           task_id: z.string().optional().describe("Doing now, review when it finishes"),
           isolated: z
             .boolean()
             .optional()
             .describe(
-              "For one self-contained task: the worker gets only report_progress, finish_task and current_task, sees its own tasks and nothing else of the project, and writes no context: you keep its objective's",
+              "One task only. Worker sees its tasks via current_task and can only report_progress or finish_task. You maintain objective context.",
             ),
         },
         handler: (a) =>
@@ -362,7 +352,7 @@ export function leadToolset(
       {
         name: "message_session",
         description:
-          "Message a worker (queued if busy by default; set delivery='steer' to interrupt a busy turn and pivot immediately while keeping context), in the cases your instructions name; its answer comes back as a report or a notice from the panel.",
+          "Message a worker only as instructed. Replies arrive as reports or panel notices.",
         shape: {
           session_id: z.string(),
           message: z.string(),
@@ -370,7 +360,7 @@ export function leadToolset(
             .enum(["queue", "steer"])
             .optional()
             .describe(
-              "Defaults to 'queue' (wait for the current turn, or steer natively if supported). Set 'steer' when the worker must stop its current direction and act on this message immediately.",
+              "queue waits or uses native steering. steer redirects immediately while retaining context.",
             ),
         },
         handler: (a) =>
@@ -400,7 +390,7 @@ export function leadToolset(
       {
         name: "delete_objective",
         description:
-          "Delete an objective that is done, a duplicate or a mistake; depends_on and issue links lose it, its text comes back in the result. Work that will not be done is dropped instead.",
+          "Delete completed, duplicate or mistaken objectives, unlink dependencies and issues, return text. Drop cancelled work instead.",
         shape: { id: z.string() },
         handler: (a) => run(() => api.deleteObjective(id, String(a.id))),
       },
@@ -423,8 +413,7 @@ export function leadToolset(
 function projectStatusTool(api: PanelApi, id: string): PanelTool {
   return {
     name: "project_status",
-    description:
-      "Worktrees, worker sessions, active objectives, issues, and the size of the board and notes.",
+    description: "Worktrees, workers, active objectives, issues and board/notes sizes.",
     shape: {},
     handler: () => run(() => api.projectStatus(id)),
   };
@@ -442,7 +431,7 @@ function historyTools(api: PanelApi, id: string): PanelTool[] {
     {
       name: "read_session",
       description:
-        "A session's messages, any project's, live or archived: the last ones, the first (start) or those around a message id; with tools, their tool calls by entry.",
+        "Any live or archived session. Read latest, earliest (start) or around a message ID. tools includes calls by entry.",
       shape: {
         session_id: z.string(),
         last: z.number().int().min(1).max(50).optional().describe("How many (6)"),
@@ -465,7 +454,7 @@ function historyTools(api: PanelApi, id: string): PanelTool[] {
     {
       name: "search_history",
       description:
-        "Grep the project's recorded sessions, newest first: a hit is an entry with its matching lines and the ids for read_entry and read_session. Without words or a pattern it lists entries.",
+        "Search recorded sessions newest first. Returns matching lines and read_entry/read_session IDs. No pattern lists entries.",
       shape: {
         query: z
           .string()
@@ -519,8 +508,7 @@ function historyTools(api: PanelApi, id: string): PanelTool[] {
     },
     {
       name: "read_entry",
-      description:
-        "An entry in full, or some of its lines; from_char reads on in a line that was cut.",
+      description: "Full entry or line range. Resume truncated lines with from_char.",
       shape: {
         entry: z.number().int(),
         from_line: z.number().int().min(1).optional(),
@@ -541,9 +529,9 @@ function historyTools(api: PanelApi, id: string): PanelTool[] {
     {
       name: "query_history",
       description: [
-        "One read-only SQLite statement over the sessions search_history reaches, at most 200 rows: for counts, grouping, listing sessions.",
+        "One read-only SQLite query on search_history sessions, max 200 rows.",
         "Tables: sessions(id, name, cwd, project, role, created_at, last_active, archived_at); entries(id, session, message, ts, kind, role, tool, depth, lines, call, duration_ms, text), call being a tool_output's tool_call id; messages(session, id, seq, ts, kind, status, hash, body JSON).",
-        "entries_fts: trigram index of entries.text, rowid = entries.id, for words of 3+ characters (shorter: instr). regexp(pattern, text) and iregexp take JavaScript patterns. Times: ms since the epoch.",
+        "entries_fts indexes entries.text trigrams, rowid=entries.id. Use instr below 3 characters. regexp(pattern,text) and iregexp use JS syntax. Epoch ms.",
       ].join(" "),
       shape: { sql: z.string(), project: PROJECT_SCOPE },
       handler: (a) =>
@@ -565,7 +553,7 @@ function boardTools(api: PanelApi, id: string, sessionId?: string): PanelTool[] 
     {
       name: "list_objectives",
       description:
-        "The board by area: status, priority, progress, open decisions, blockers; archived lists the old archive, read-only (delete_objective clears it).",
+        "Board by area with status, priority, progress, decisions and blockers. archived reads the old archive, cleared via delete_objective.",
       shape: {
         area: z.string().optional(),
         status: z.enum(OBJECTIVE_STATUSES).optional(),
@@ -589,7 +577,7 @@ function boardTools(api: PanelApi, id: string, sessionId?: string): PanelTool[] 
     {
       name: "write_objective",
       description:
-        'Create an objective (title, goal) or change one: only the fields given change, "" clears. Dropped, with its reason, keeps only its title and the reason.',
+        'Create with title and goal or patch supplied fields. "" clears. Dropping retains only title and reason.',
       shape: {
         id: z.string().describe("area/name"),
         title: z.string().optional(),
@@ -644,7 +632,7 @@ function boardTools(api: PanelApi, id: string, sessionId?: string): PanelTool[] 
     {
       name: "update_item",
       description:
-        'Change a task (text, state) or a decision (text, outcome; "" reopens), or remove one that no longer matters.',
+        'Edit task text/state or decision text/outcome ("" reopens). Remove obsolete items.',
       shape: {
         objective_id: z.string(),
         item_id: z.string().describe("t1… or d1…"),
@@ -736,8 +724,8 @@ function issueTools(api: PanelApi, id: string, sessionId?: string): PanelTool[] 
     {
       name: "write_issues",
       description: [
-        "Create or change issues, all or none: only the fields given change. Issues are known defects, one file per module, grouped by what one fix settles.",
-        "State: open, decision (whether it is a defect is the user's call), accepted (not fixed until a real user hits it). Evidence: R script repro, V probe, H code reading, S still there on an earlier re-test, C another agent's, unchecked. Confirm H or C and raise its evidence before fixing; a fix brings a regression test.",
+        "Atomically create or patch supplied fields. One file per module. Group defects sharing one fix.",
+        "States include open, decision (user decides if defect), accepted (wait for a real user hit). Evidence R scripted repro, V probe, H code reading, S still present on retest, C unverified agent report. Confirm and upgrade H/C before fixing. Add a regression test.",
       ].join(" "),
       shape: { issues: z.array(z.object(ISSUE_FIELDS).strict()) },
       handler: (a) =>
@@ -762,7 +750,7 @@ function issueTools(api: PanelApi, id: string, sessionId?: string): PanelTool[] 
     {
       name: "write_issue_group",
       description:
-        "Create or change a module (no group) or a group: title (a new one needs it), notes on what its issues share, objectives for all of them; remove drops an empty one.",
+        "Patch module (omit group) or group. Title required on creation. Notes and objectives apply to all issues. Remove only if empty.",
       shape: {
         module: z.string(),
         group: z.string().optional(),
@@ -785,8 +773,7 @@ function issueTools(api: PanelApi, id: string, sessionId?: string): PanelTool[] 
     },
     {
       name: "close_issues",
-      description:
-        "Delete issues whose fix is merged, or that no longer hold; their text comes back in the result.",
+      description: "Delete issues when obsolete or their fix is merged. Returns issue text.",
       shape: {
         ids: z.array(z.string()),
         fixed_by: z.string().describe("The PR or commit, or why they no longer hold"),
@@ -810,18 +797,18 @@ const REPORT_REFUSAL =
 // the notes and the history.
 function projectView(notesDir: string): string[] {
   return [
-    "A board task the lead started you on is doing already; one you take up, set to doing (it becomes yours). finish_task writes the context you pass it and moves your doing tasks to review; before it, delete what your work made obsolete (your own tasks stay). In between, write only when the plan changes: a task found or no longer needed, a decision the user settles with you, new work the user decides on with you, what your work showed elsewhere on the board.",
-    "When your work replaces something (a build system, a module, a test suite, an API, a workflow), it is done only when the old one is gone wherever it is described: docs, AGENTS.md, skills, scripts, comments, tasks, issues, notes, and objectives (name those in finish_task: the lead deletes them). Search by its names; delete what applied only to the old one and keep what still holds. That is part of the task, not scope creep.",
+    "Lead-assigned tasks already show doing. Set newly claimed tasks to doing. Update the board only for plan changes, new or obsolete tasks, user decisions and effects on other work. finish_task saves your context and moves doing tasks to review. First remove obsolete items (your own tasks stay).",
+    "When your work replaces something, search its names. Remove obsolete references from docs, AGENTS.md, skills, scripts, comments, tasks, issues, notes and objectives (name those in finish_task: the lead deletes them). Preserve still-valid material.",
     LIVE,
-    ISSUES,
-    `The project's notes are markdown files under ${notesDir}. When unsure what exactly the task is or what was decided (a long task, a compacted context), call current_task. When your work touches what another session did, read it (project_status, read_session) rather than asking the user.`,
+    TASK_RECALL,
+    `Project notes are Markdown under ${notesDir}. Check related sessions with project_status and read_session before asking the user.`,
     HISTORY,
   ];
 }
 
 // What an isolated worker is told instead.
 const OWN_TASK =
-  "You work on this one task alone, from what the task, the repository and the messages here say. The project's board, notes, issues, history and other sessions are not yours to look at, through tools or through the files behind them. When unsure what exactly the task is (a long task, a compacted context), call current_task. finish_task moves your tasks on the board to review. When your work replaces something (a module, an API, a workflow), it is done only when its traces are gone from the repository (docs, AGENTS.md, skills, scripts, comments); name in finish_task what it replaced.";
+  "Use only this task, conversation and repository. The board, notes, issues, history and other sessions are not yours to look at via tools or files. finish_task moves your tasks to review. Remove obsolete references to replaced work from docs, AGENTS.md, skills, scripts and comments.";
 
 // A worker's tools; an isolated one, kept to its own task, gets only those
 // that report to the lead and recall the task. One that does not report
@@ -838,12 +825,12 @@ export function workerToolset(
   return {
     workerReporting: true,
     instructions: [
-      `You are a session of the project "${project.name}" (repository ${project.root}). Its lead agent coordinates the work there and may have started you with a task; the user may also talk to you directly.`,
+      role(project, "a session"),
       LANGUAGE,
-      "The task is yours: decide what you can yourself. What is the user's to decide, ask the user, not the lead, here in your reply, and stop: they come to this session to talk it over with you. A task to discuss something with the user is that discussion: start work only when they ask for it.",
-      "When the task is done, or the user calls it off, call finish_task once with a concise summary for the lead: what changed, where (branch, commits, PR), what is left, and what your work replaced and where its traces were removed. Use report_progress only for what changes the lead's plans before you finish (the scope changed, the plan proved wrong, a finding that affects other work), not for milestones.",
-      "The lead's messages reach you prefixed [From the project lead], the panel's [From the panel]; the rest is the user's. When the lead asks you something after the task, just answer: your reply reaches it once you stop, or at once with report_progress while background work or a scheduled wake-up keeps you going. When the user changes the lead's task, say so in your finish_task summary. Work the lead sends after you finished ends with finish_task too; what the user asks after that needs one only if what you reported no longer holds.",
-      ...(isolated ? [OWN_TASK] : projectView(notesDir)),
+      "The lead coordinates work. Decide what you can. Ask the user directly here for their decisions and stop. A discussion task authorizes discussion only until the user requests work.",
+      "Call finish_task once on completion or cancellation. Summarize changes, branch, commits, PR, remaining work, replacements and cleanup, including any user changes to the assignment. Use report_progress only for findings, scope or plan changes affecting the lead before completion.",
+      "Messages marked [From the project lead] or [From the panel] identify their sender. Others are from the user. After completion, answer lead questions normally. Replies reach the lead when you stop. Use report_progress for immediate answers during background work or scheduled wake-ups. Finish new lead assignments with finish_task. Report later user work only if it invalidates the last report.",
+      ...(isolated ? [OWN_TASK, TASK_RECALL] : projectView(notesDir)),
     ].join("\n\n"),
     tools: [
       ...reportTools(api, workspaceId, isolated),
@@ -882,9 +869,11 @@ function ownSessionToolset(api: PanelApi, project: Project, notesDir: string): P
   return {
     workerReporting: false,
     instructions: [
-      `You are a session of the project "${project.name}" (repository ${project.root}). The user works with you here directly: you do not report to the project's lead and take no work from it.`,
+      role(project, "a session"),
       LANGUAGE,
-      `You may read the project: its board (list_objectives, read_objective), its issues (list_issues, read_issue), its sessions (project_status) and their history; you do not write to the board or the issues. The project's notes are markdown files under ${notesDir}. Contexts and issues say when and at which commit they were written: check them against the code before acting on them.`,
+      "Work directly with the user. You do not report to the project's lead or accept its assignments.",
+      `Board, issues, sessions and history are read-only. Project notes are Markdown under ${notesDir}.`,
+      VERIFY,
       HISTORY,
     ].join("\n\n"),
     tools: [
@@ -910,8 +899,7 @@ function reportTools(api: PanelApi, workspaceId: string, isolated: boolean): Pan
     },
     {
       name: "finish_task",
-      description:
-        "Report the task done, or called off, to the lead, once per task; moves your doing tasks to review.",
+      description: "Report completion or cancellation once per task. Moves doing tasks to review.",
       shape: {
         summary: z.string(),
         ...(!isolated && {
@@ -934,8 +922,8 @@ function reportTools(api: PanelApi, workspaceId: string, isolated: boolean): Pan
     {
       name: "current_task",
       description: isolated
-        ? "Your task, the lead's later messages and your tasks on the board as they stand."
-        : "Your task, the lead's later messages and your objectives as they stand; objective_id reads another objective in full.",
+        ? "Your assignment, lead updates and current board tasks."
+        : "Assignment, lead updates and objectives. objective_id reads another objective in full.",
       shape: isolated ? {} : { objective_id: z.string().optional() },
       handler: (a) =>
         run(() =>

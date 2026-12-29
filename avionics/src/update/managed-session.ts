@@ -176,11 +176,25 @@ export class ManagedSession implements Session, UpdateSession {
       if (this.closed || this.slot?.directory === slot?.directory || !isTarget()) return;
       const deadline = Date.now() + Math.max(0, drainTimeoutMs);
       while (!this.closed && (this.active || this.inner.state().isRunning)) {
-        if (Date.now() >= deadline) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
           await this.abortActive("swap");
           break;
         }
-        await delay(Math.min(25, deadline - Date.now()));
+        // A driver may wake on its own, without a managed turn handle.
+        if (!this.active) {
+          await delay(Math.min(25, remaining));
+          continue;
+        }
+        const timer = new AbortController();
+        try {
+          await Promise.race([
+            this.active.handle.result,
+            delay(Math.min(remaining, 2_147_483_647), undefined, { signal: timer.signal }),
+          ]);
+        } finally {
+          timer.abort();
+        }
       }
       if (this.closed || !isTarget()) return;
       const old = this.inner;

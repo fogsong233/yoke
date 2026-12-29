@@ -19,7 +19,7 @@ import type {
   StreamEvent,
   UsageStats,
 } from "../shared/session-state";
-import type { NativeToolset } from "../shared/tools";
+import { toolContent, toolDefinition, type NativeToolset } from "../shared/tools";
 import { cursorModel, defaultEffortForModel } from "../../models";
 import { proxyEnv } from "../../proxy";
 import { sdkMcpServers, type NativeLaunch } from "../shared/launch";
@@ -413,10 +413,10 @@ export class CursorSession extends EventEmitter {
     return Object.fromEntries(
       this.panelTools.tools.map((t) => {
         const shape = z.object(t.shape);
-        const { $schema: _, ...schema } = z.toJSONSchema(shape) as Obj;
+        const { description, inputSchema } = toolDefinition(t, shape);
         const tool: SDKCustomTool = {
-          description: t.description,
-          inputSchema: schema as Record<string, SDKJsonValue>,
+          description,
+          inputSchema: inputSchema as Record<string, SDKJsonValue>,
           execute: async (args, context) => {
             // A subagent calls with a session id of its own.
             if (t.subagentRefusal && context.sessionId && context.sessionId !== this.sessionId) {
@@ -425,7 +425,8 @@ export class CursorSession extends EventEmitter {
             const parsed = shape.safeParse(args);
             if (!parsed.success) return failed(z.prettifyError(parsed.error));
             try {
-              return await t.handler(parsed.data);
+              const value = await t.handler(parsed.data);
+              return t.imageResult ? { content: toolContent(t, value) } : value;
             } catch (e) {
               return failed(e instanceof Error ? e.message : String(e));
             }

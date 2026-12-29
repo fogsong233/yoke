@@ -78,6 +78,12 @@ class FileTargetResolverTest {
     )
 
     @Test
+    fun outsideTheCheckoutPreferAnOnlineHostToAnOfflineSource() {
+        val result = FileTargetResolver.resolve("C:/tmp/report.txt", "ws-offline", state)
+        assertEquals("ws-wt", (result as ResolvedFileTarget.Open).rootId)
+    }
+
+    @Test
     fun absolutePathResolvesDeepestConnectedWorkspaceAcrossWorktreesAndHosts() {
         val mainTarget = FileTargetResolver.resolve(
             "d:\\agent-team\\server\\local\\library\\library.ts#L10-L20",

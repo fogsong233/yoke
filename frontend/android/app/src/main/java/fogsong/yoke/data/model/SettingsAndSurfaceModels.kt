@@ -86,6 +86,9 @@ internal data class RemoteSurfaceInfo(
     val leaseId: String? = null,
     val leaseExpiresAt: Long? = null,
     val projection: String? = null,
+    val agentControl: Boolean = false,
+    val stream: String? = null,
+    val geometryEpoch: Long? = null,
 ) {
     companion object {
         fun parse(obj: JSONObject?): RemoteSurfaceInfo? {
@@ -101,6 +104,9 @@ internal data class RemoteSurfaceInfo(
                 height = obj.optInt("height", 0),
                 available = obj.optBoolean("available", false),
                 projection = obj.optStringOrNull("projection"),
+                agentControl = obj.optBoolean("agentControl"),
+                stream = obj.optStringOrNull("stream")?.takeIf { it == "av" || it == "video" },
+                geometryEpoch = obj.optLongOrNull("geometryEpoch"),
                 controlMode = obj.optString("controlMode", "idle"),
                 leaseHolder = lease?.optStringOrNull("holder") ?: obj.optStringOrNull("leaseHolder"),
                 leaseId = lease?.optStringOrNull("leaseId"),
@@ -191,6 +197,9 @@ internal data class CenterUiState(
     val surfaceError: String? = null,
     val projectPlugins: Boolean = false,
     val pluginStates: Map<String, PluginWorkspaceState> = emptyMap(),
+    val permissionsSupported: Boolean = false,
+    val permissions: AgentPermissions? = null,
+    val permissionsError: String? = null,
 ) {
     fun workspaceById(id: String?): WorkspaceInfo? = id?.let { target -> workspaces.firstOrNull { it.id == target } }
     fun projectById(id: String?): ProjectInfo? = id?.let { target -> projects.firstOrNull { it.id == target } }

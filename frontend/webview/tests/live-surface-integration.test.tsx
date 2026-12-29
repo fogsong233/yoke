@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { closePeerConnections } from "../src/panels/browser-peer-pool";
-import { DevicePicker } from "../src/panels/DevicePicker";
+import { closePeerConnections } from "../src/transport/browser-peer-pool";
+import { DevicePicker } from "../src/devices/DevicePicker";
 import { useServer } from "../src/state/useServer";
 import { DeviceSurfaces } from "../src/surface/DeviceSurfaces";
 import { SurfaceProvider } from "../src/surface/SurfaceProvider";

@@ -2,9 +2,10 @@ import { restrictDirectory } from "../../../server/local/platform/private-files"
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BrowserPeers, browserAccess } from "../../../server/core/browser-peers";
+import { BrowserPeers } from "../../../server/core/transport/browser-peers";
+import { browserAccess } from "../../../server/core/transport/browser-access";
 import { RemoteHost } from "../../../server/core/remote";
-import { DesktopSurface } from "../../src/browser/surface";
+import { LiveSurface } from "../../src/surface/live";
 import { surfaceRegistration } from "agent-team-wire/protocol/surface";
 import { DevicePool } from "agent-team-wire/transport/device-pool";
 import {
@@ -463,16 +464,15 @@ describe("DataChannel notify framing, DevicePool hook, and peer input guard", ()
 
   it("rejects unbound or unauthorized DataChannel surface_human_input packets", () => {
     const controller = new AbortController();
-    const surface = new DesktopSurface(
+    const surface = new LiveSurface(
       process.cwd(),
       "host-1",
       { enabled: true, mode: "isolated" },
       controller.signal,
       () => {},
-      () => {},
       restrictDirectory,
     );
-    const fakeMedia = {} as Parameters<DesktopSurface["handlePeerInput"]>[1];
+    const fakeMedia = {} as Parameters<LiveSurface["handlePeerInput"]>[1];
     const packet = encodePeerPacket({
       type: "surface_human_input",
       hostId: "host-1",

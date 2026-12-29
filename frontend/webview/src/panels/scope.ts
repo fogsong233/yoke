@@ -1,6 +1,6 @@
 import type { Objective, ObjectiveTask, Project, Workspace } from "../state/useServer";
 import { agentState } from "../workspace/agents";
-import type { FileRoot } from "./file-target";
+import type { FileRoot } from "../core/file-target";
 
 // What the side panels cover: every session of the active workspace's
 // project (lead first, then the most recently active), or the workspace on

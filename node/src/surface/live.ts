@@ -1,0 +1,340 @@
+import type { LiveBrowserConfig } from "agent-team-wire/config";
+import {
+  surfaceCaptureProfiles,
+  surfaceNodeMessage,
+  surfaceAgentMessage,
+  type SurfaceAgentMessage,
+  surfacePeerInputMessage,
+  type SurfaceNodeMessage,
+  type SurfacePeerBinding,
+  type SurfaceRegistration,
+} from "agent-team-wire/protocol/surface";
+import type { PoolLinkCommand } from "agent-team-wire/transport/pool-signal";
+import { decodePeerPacket, encodePeerPacket } from "agent-team-wire/transport/peer-packet";
+import { untilAborted } from "agent-team-wire/transport/pool";
+import { devicePeerPool } from "../transport/device-pool";
+import { SurfaceManager, type SurfaceDriver } from "./manager";
+import { SurfaceMedia } from "./media";
+import { BrowserDriver } from "../browser/driver";
+import { DesktopDriver, desktopAction } from "../desktop/driver";
+import { DesktopVideo } from "../desktop/video";
+
+export class LiveSurface {
+  private readonly manager;
+  private control;
+  private readonly pool;
+  private readonly media = new Map<string, SurfaceMedia>();
+  private readonly video?: DesktopVideo;
+  private driver?: Promise<BrowserDriver | DesktopDriver>;
+  private readonly lifetime = new AbortController();
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  private readonly idleMs: number;
+  private watching = false;
+  private lease?: { leaseId: string; expiresAt: number };
+  private geometryEpoch = 0;
+  private closing: Promise<void> = Promise.resolve();
+  private configuredPeers = false;
+  private registration: SurfaceRegistration;
+
+  constructor(
+    baseDir: string,
+    hostId: string,
+    config: LiveBrowserConfig,
+    signal: AbortSignal,
+    private readonly publish: (event: { type: string } & Record<string, unknown>) => void,
+    restrictDirectory: (path: string) => void,
+    resource?: { id: string; title: string; onEmergencyStop(): void },
+  ) {
+    const desktop = resource?.id === "desktop:primary";
+    this.idleMs = desktop ? 0 : (config.idle_seconds ?? 300) * 1000;
+    this.registration = {
+      id: resource?.id ?? "browser:default",
+      hostId,
+      kind: desktop ? "desktop" : "browser",
+      title: resource?.title ?? "Browser",
+      agentControl: true,
+      ...(desktop && { stream: "video" as const }),
+      width: 1280,
+      height: 720,
+      available: true,
+    };
+    this.pool = devicePeerPool(signal);
+    const options =
+      config.mode === "attach"
+        ? {
+            baseDir,
+            mode: config.mode,
+            wsEndpoint: config.ws_endpoint,
+            targetId: config.target_id,
+            token: config.token,
+            userDataDir: config.user_data_dir,
+          }
+        : { baseDir, mode: config.mode, executablePath: config.executable_path };
+    const get = (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      if (!this.driver) {
+        const opening: Promise<DesktopDriver | BrowserDriver> = this.closing.then<
+          DesktopDriver | BrowserDriver
+        >(() => {
+          if (this.driver !== opening) throw Error("Surface disconnected");
+          if (desktop)
+            return DesktopDriver.open({
+              signal: this.lifetime.signal,
+              onEmergencyStop: () => resource.onEmergencyStop(),
+            });
+          return BrowserDriver.open({ ...options, restrictDirectory });
+        });
+        this.driver = opening;
+        this.checkIdle();
+        void opening.then(
+          (driver) => {
+            driver.onDisconnect(() => {
+              if (this.driver === opening) {
+                if (desktop || (config.mode === "attach" && config.target_id)) this.disable();
+                else this.resetDriver();
+              }
+            });
+          },
+          () => {
+            if (this.driver === opening) {
+              this.driver = undefined;
+              for (const stream of this.media.values()) stream.close();
+            }
+          },
+        );
+      }
+      return untilAborted(this.driver, signal);
+    };
+    if (desktop) {
+      this.video = new DesktopVideo(this.pool, this.registration.id, async (signal) => {
+        const host = await get(signal);
+        if (!(host instanceof DesktopDriver)) throw Error("Desktop driver unavailable");
+        return host;
+      });
+    }
+    const driver: SurfaceDriver<SurfaceAgentMessage["operation"], unknown, unknown> = {
+      snapshot: async (op, screenshot) => {
+        const driver = await get(op.signal);
+        if (driver instanceof BrowserDriver) {
+          const observation = await driver.snapshot(op);
+          if (!screenshot) return observation;
+          const { data, ...frame } = await driver.captureFrame(
+            surfaceCaptureProfiles.server,
+            op.signal,
+          );
+          driver.checkObservation();
+          return { ...observation, ...frame, image: Buffer.from(data).toString("base64") };
+        }
+        const { data, ...frame } = await driver.snapshot(op);
+        return { ...frame, image: Buffer.from(data).toString("base64") };
+      },
+      execute: async (action, op) => {
+        const driver = await get(op.signal);
+        op.check();
+        if (driver instanceof BrowserDriver) {
+          driver.checkObservation();
+          switch (action.type) {
+            case "read":
+              return driver.execute(
+                { type: "eval", query: { read: "text", selector: action.selector } },
+                op,
+              );
+            case "activate":
+              return driver.execute({ type: "click", ref: action.ref }, op);
+            case "fill":
+              return driver.execute({ type: "type", ref: action.ref, text: action.text }, op);
+            case "input": {
+              if (action.input.type === "navigate") return driver.execute(action.input, op);
+              op.overlay({ action: "wait", label: "Browser input" });
+              return driver.humanInput(action.input, op);
+            }
+          }
+        } else if (action.type === "input")
+          return driver.execute(desktopAction.parse(action.input), op);
+        throw Error("Unsupported surface action");
+      },
+      humanInput: async (input, op) => {
+        const driver = await get(op.signal);
+        op.check();
+        if (driver instanceof BrowserDriver) return driver.humanInput(input, op);
+        return driver.humanInput(desktopAction.parse(input), op);
+      },
+      captureFrame: async (profile, signal) => (await get(signal)).captureFrame(profile, signal),
+      startScreencast: async (profile, deliver, signal) => {
+        const host = await get(signal);
+        if (host instanceof DesktopDriver)
+          return host.startScreencast(
+            profile,
+            deliver,
+            signal,
+            () => !this.media.size || [...this.media.values()].some((stream) => !stream.hasVideo),
+          );
+        return host.startScreencast(profile, deliver, signal);
+      },
+    };
+    this.manager = new SurfaceManager(this.registration, driver, {
+      geometry: (size, geometryEpoch) => {
+        this.geometryEpoch = geometryEpoch;
+        this.registration = { ...this.registration, ...size };
+        this.announce(geometryEpoch);
+      },
+      frame: (meta, bytes, geometryEpoch) => {
+        const packet = { type: "surface_frame", hostId, meta, geometryEpoch };
+        this.push(packet, bytes);
+        if (!this.configuredPeers)
+          this.publish({ ...packet, data: Buffer.from(bytes).toString("base64") });
+      },
+      overlay: (overlay) => {
+        const packet = { type: "surface_overlay", hostId, overlay };
+        this.push(packet);
+        this.publish(packet);
+      },
+    });
+    this.control = this.manager.connect();
+  }
+
+  announce(geometryEpoch = this.geometryEpoch) {
+    this.publish({ type: "surface_register", surface: this.registration, geometryEpoch });
+  }
+
+  signal(owner: string, command: PoolLinkCommand) {
+    return this.pool.negotiate(owner, command);
+  }
+
+  handle(raw: unknown) {
+    if (raw && typeof raw === "object" && "type" in raw && raw.type === "surface_agent")
+      return this.agent(surfaceAgentMessage.parse(raw));
+    const message: SurfaceNodeMessage = surfaceNodeMessage.parse(raw);
+    if (message.hostId !== this.registration.hostId || message.surfaceId !== this.registration.id)
+      throw Error("Wrong device surface");
+    const reply = this.control.handle(message);
+    if (message.type === "surface_watch") {
+      this.watching = true;
+      this.reconcile(message.peers ?? []);
+    }
+    if (message.type === "surface_lease_grant") this.lease = message.lease;
+    if (message.type === "surface_lease_revoke" && message.leaseId === this.lease?.leaseId)
+      this.lease = undefined;
+    if (message.type === "surface_unwatch") {
+      this.watching = false;
+      this.reconcile([]);
+    }
+    this.checkIdle();
+    return reply;
+  }
+
+  private async agent(message: SurfaceAgentMessage) {
+    const { leaseId, operation, hostId, surfaceId, geometryEpoch } = message;
+    if (hostId !== this.registration.hostId || surfaceId !== this.registration.id)
+      throw Error("Wrong agent surface");
+    if (operation.type === "observe") return this.manager.snapshotAi(leaseId, operation.screenshot);
+    if (geometryEpoch !== undefined && geometryEpoch !== this.geometryEpoch)
+      throw Error("Surface geometry changed");
+    const { result } = await this.manager.executeAi(leaseId, operation);
+    return { ok: true, result };
+  }
+
+  private checkIdle() {
+    clearTimeout(this.idleTimer);
+    if (this.watching || !this.driver) return;
+    const remaining = (this.lease?.expiresAt ?? 0) - Date.now();
+    this.idleTimer = setTimeout(
+      () => {
+        if (this.watching) return;
+        if ((this.lease?.expiresAt ?? 0) > Date.now()) return this.checkIdle();
+        this.closeDriver();
+      },
+      Math.max(remaining, 0) + this.idleMs,
+    );
+    this.idleTimer.unref();
+  }
+
+  private resetDriver() {
+    // Terminate this target's leases and viewers without disconnecting other agents.
+    clearTimeout(this.idleTimer);
+    this.driver = undefined;
+    this.watching = false;
+    this.lease = undefined;
+    this.reconcile([]);
+    this.control = this.manager.connect();
+    this.registration = { ...this.registration, available: false };
+    this.announce();
+    if (this.lifetime.signal.aborted) return;
+    this.registration = { ...this.registration, available: true };
+    this.announce();
+  }
+
+  disable() {
+    this.close();
+    this.registration = { ...this.registration, available: false };
+    this.announce();
+  }
+
+  private push(header: object, bytes?: Uint8Array) {
+    if (!this.media.size) return;
+    const packet = encodePeerPacket(header, bytes);
+    if (packet) for (const stream of this.media.values()) stream.push(packet, !!bytes);
+  }
+
+  handlePeerInput(channel: string, sender: SurfaceMedia, packet: Uint8Array) {
+    if (this.media.get(channel) !== sender) return;
+    const decoded = decodePeerPacket(packet);
+    if (!decoded || decoded.payload) return;
+    const parsed = surfacePeerInputMessage.safeParse(decoded.header);
+    if (
+      !parsed.success ||
+      parsed.data.hostId !== this.registration.hostId ||
+      parsed.data.surfaceId !== this.registration.id
+    )
+      return;
+    try {
+      void Promise.resolve(this.control.handle(parsed.data)).catch(() => {});
+    } catch {
+      // Stale, expired, or unauthorized DataChannel inputs are rejected silently.
+    }
+  }
+
+  private reconcile(peers: SurfacePeerBinding[]) {
+    this.configuredPeers = peers.length > 0;
+    const labels = new Map(peers.map((peer) => [peer.channel, peer]));
+    for (const [channel, stream] of this.media)
+      if (!stream.matches(labels.get(channel))) stream.close();
+    for (const binding of peers) {
+      const { owner, link, channel } = binding;
+      if (this.media.has(channel)) continue;
+      try {
+        const holder: { entry?: SurfaceMedia } = {};
+        const peer = this.pool.link(link, owner);
+        const stream = peer.stream(
+          channel,
+          () => {
+            if (this.media.get(channel) === holder.entry) this.media.delete(channel);
+            holder.entry?.close();
+          },
+          (data) => {
+            if (holder.entry) this.handlePeerInput(channel, holder.entry, data);
+          },
+        );
+        holder.entry = new SurfaceMedia(stream, binding, () => this.video?.bind(peer));
+        this.media.set(channel, holder.entry);
+      } catch {
+        // A peer may have closed before the device receives its watch update.
+      }
+    }
+  }
+
+  private closeDriver() {
+    if (!this.driver) return;
+    this.closing = this.driver.then((driver) => driver.close()).catch(() => {});
+    this.driver = undefined;
+  }
+
+  close() {
+    clearTimeout(this.idleTimer);
+    this.manager.close();
+    this.reconcile([]);
+    this.video?.close();
+    this.closeDriver();
+    this.lifetime.abort();
+  }
+}

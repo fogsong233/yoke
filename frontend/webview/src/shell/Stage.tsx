@@ -32,6 +32,7 @@ export function Stage({
   onSwap,
   onBack,
   onClose,
+  permissions,
   children,
 }: {
   tabs: StageTabs;
@@ -40,6 +41,7 @@ export function Stage({
   onSwap?: () => void;
   onBack: () => void;
   onClose: (action: CloseAction, id?: string) => void;
+  permissions?: ReactNode;
   children: ReactNode;
 }) {
   const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement; scope: string }>();
@@ -208,6 +210,19 @@ export function Stage({
           </div>
         </div>
         <div className="stage-actions">
+          {permissions}
+          {selection && selection.kind !== "trace" && selection.kind !== "search" && (
+            <button
+              className="shell-icon"
+              type="button"
+              aria-pressed={!!selection.pinned}
+              aria-label={selection.pinned ? "Unpin from workbench" : "Pin across conversations"}
+              title={selection.pinned ? "Unpin from workbench" : "Pin across conversations"}
+              onClick={() => tabs.pin(selection.id)}
+            >
+              <ShellIcon name="pin" size={14} />
+            </button>
+          )}
           {onSwap && (
             <button
               className="shell-icon shell-desktop"

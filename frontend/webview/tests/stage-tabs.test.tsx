@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { Stage } from "../src/shell/Stage";
 import { useStageTabs } from "../src/shell/stageTabs";
@@ -66,4 +66,71 @@ it("isolates tabs between conversations and reuses an existing destination", () 
   rerender(<Harness />);
   expect(screen.getByRole("tab", { name: "tasks", selected: true })).toBeTruthy();
   expect(screen.queryByRole("tab", { name: "devices" })).toBeNull();
+});
+
+it("restores screen pins by device and surface even without a workspace, keeping private tabs scoped", () => {
+  const { result, rerender, unmount } = renderHook((scope: string) => useStageTabs(scope), {
+    initialProps: "",
+  });
+  const desktop = {
+    kind: "screen" as const,
+    hostId: "linux",
+    title: "Desktop",
+    surfaceId: "screen",
+  };
+  const browser = { ...desktop, surfaceId: "browser", title: "Browser" };
+  act(() => result.current.open(desktop));
+  act(() => result.current.pin(result.current.active!));
+  rerender("a");
+  act(() => result.current.open(browser));
+  act(() => result.current.open({ ...browser, title: "Review" }));
+  expect(result.current.tabs).toHaveLength(2);
+  act(() => result.current.pin(result.current.active!));
+  act(() => result.current.open({ kind: "file", owner: "a", ref: { path: "README.md" } }));
+  act(() =>
+    result.current.open({
+      kind: "trace",
+      trace: { id: "1", title: "Output", output: "sensitive-output" },
+    }),
+  );
+  expect(localStorage.getItem("agent-team.stage.tabs.v1")).not.toContain("sensitive-output");
+  unmount();
+  const restored = renderHook((scope: string) => useStageTabs(scope), { initialProps: "b" });
+  const stage = () => restored.result.current;
+  expect(stage().tabs).toMatchObject([desktop, { ...browser, title: "Review" }]);
+  act(() => stage().close("tab", stage().tabs[0].id));
+  restored.rerender("");
+  expect(stage().selection).toMatchObject({ surfaceId: "browser" });
+  act(() => stage().pin(stage().active!));
+  restored.rerender("a");
+  expect(stage().tabs).toMatchObject([{ kind: "file", owner: "a" }]);
+});
+
+it("restores the active file and unrelated pins when the computed tab ID exceeds path limits", () => {
+  const owner = "normal-workspace";
+  const path = "a/".repeat(2033) + "a.txt";
+  const { result, unmount } = renderHook(() => useStageTabs(owner));
+  act(() => result.current.open({ kind: "board", projectId: "p" }));
+  act(() => result.current.pin(result.current.active!));
+  act(() => result.current.open({ kind: "file", owner, ref: { path } }));
+  expect(result.current.active!.length).toBeGreaterThan(4096);
+  unmount();
+  const restored = renderHook(() => useStageTabs(owner));
+  expect(restored.result.current.tabs.some((tab) => tab.pinned && tab.kind === "board")).toBe(true);
+  expect(restored.result.current.selection).toMatchObject({ kind: "file", owner, ref: { path } });
+});
+
+it("skips unsupported saved tabs without dropping other devices or workspaces", () => {
+  localStorage.setItem(
+    "agent-team.stage.tabs.v1",
+    JSON.stringify({
+      pins: [{ kind: "newer-type" }, { kind: "devices" }],
+      groups: [["a", { tabs: [{ kind: "tasks" }, { kind: "file", ref: {} }] }]],
+    }),
+  );
+  const restored = renderHook(() => useStageTabs("a"));
+  expect(restored.result.current.tabs).toMatchObject([
+    { kind: "devices", pinned: true },
+    { kind: "tasks" },
+  ]);
 });

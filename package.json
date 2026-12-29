@@ -12,6 +12,7 @@
     "frontend/webview"
   ],
   "scripts": {
+    "build:kernel": "node wire/rust/build.mjs",
     "build": "npm run build -w avionics && npm run build:frontend && node scripts/build.mjs",
     "start": "node dist/server.js",
     "build:node": "npm run build -w avionics && node scripts/build.mjs --node && npm install --prefix dist/node --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
@@ -29,7 +30,7 @@
     "lint": "node --max-old-space-size=4096 ./node_modules/eslint/bin/eslint.js .",
     "fmt": "prettier --write .",
     "fmt:check": "prettier --check .",
-    "check": "npm run typecheck && npm run lint && npm run fmt:check",
+    "check": "node wire/rust/build.mjs check && npm run typecheck && npm run lint && npm run fmt:check",
     "capture": "tsx scripts/capture-sdk.ts",
     "summarize": "tsx scripts/summarize-capture.ts",
     "demo": "tsx scripts/seed-demo.ts",

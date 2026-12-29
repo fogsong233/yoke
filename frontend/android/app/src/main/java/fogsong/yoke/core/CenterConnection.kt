@@ -1,5 +1,7 @@
 package fogsong.yoke.core
 
+import fogsong.yoke.kernel.DeviceKernel
+import fogsong.yoke.kernel.NodeLink
 import fogsong.yoke.runtime.CodexSelection
 import fogsong.yoke.runtime.http
 import fogsong.yoke.runtime.stream
@@ -27,7 +29,7 @@ import org.json.JSONObject
 internal const val RECOMMENDED_CENTER = "https://agent-team-center.fogsong233.workers.dev"
 
 internal data class CenterAddress(val url: String, val origin: String) {
-    val nodeUrl get() = origin.replaceFirst("http", "ws") + "/api/node"
+    val nodeUrl get() = origin.replaceFirst("http", "ws") + DeviceKernel.NODE_PATH
     val isLoopback get() = URI(origin).host in setOf("127.0.0.1", "localhost")
 
     companion object {
@@ -52,8 +54,8 @@ internal data class CenterConfig(val address: CenterAddress?, val id: String, va
     fun request(): Request {
         require(configured)
         return Request.Builder().url(requireNotNull(address).nodeUrl)
-            .header("X-Agent-Node", id)
-            .header("X-Agent-Node-Keepalive", "channel-ack")
+            .header(DeviceKernel.NODE_ID_HEADER, id)
+            .header(DeviceKernel.NODE_KEEPALIVE_HEADER, DeviceKernel.NODE_KEEPALIVE)
             .header("Authorization", "Bearer $token")
             .build()
     }
@@ -100,21 +102,15 @@ internal data class CenterStatus(val phase: CenterPhase = CenterPhase.UNCONFIGUR
     fun wire() = json("state" to phase.name.lowercase(Locale.ROOT), "label" to phase.label, "detail" to detail)
 }
 
-internal enum class CenterPowerProfile(val heartbeatMs: Long, private val retryBaseMs: Long, private val retryMaxMs: Long) {
-    ACTIVE(30_000, 500, 15_000),
-    BACKGROUND(90_000, 4_000, 120_000),
-    QUIET(120_000, 10_000, 300_000);
-
-    fun retryDelay(failures: Int, jitter: Double): Long {
-        val base = retryBaseMs * (1L shl (failures - 1).coerceIn(0, 10))
-        return (base.coerceAtMost(retryMaxMs) * (0.5 + jitter * 0.5)).toLong()
-    }
+internal enum class CenterPowerProfile(val code: Int) {
+    ACTIVE(DeviceKernel.NODE_ACTIVE), BACKGROUND(DeviceKernel.NODE_BACKGROUND), QUIET(DeviceKernel.NODE_QUIET)
 }
 
 internal fun centerCapabilities(selection: CodexSelection, quota: JSONObject? = null) = json(
     "taskChat" to true,
     "codexOnly" to true,
     "peerPool" to 1,
+    "transferWindow" to fogsong.yoke.surface.PEER_TRANSFER_WINDOW,
     "peerMedia" to true,
     "accounts" to jsonArray(emptyList()),
     "defaultAccount" to null,
@@ -122,149 +118,11 @@ internal fun centerCapabilities(selection: CodexSelection, quota: JSONObject? = 
     "quota" to jsonArray(listOfNotNull(quota)),
 )
 
-internal data class CenterCall(
-    val method: String, val payload: JSONObject?, val id: String?, val live: () -> Boolean = { true },
-)
-internal data class CenterReceipt(val outgoing: List<JSONObject> = emptyList(), val call: CenterCall? = null,
-    val response: JSONObject? = null, val restores: List<CenterCall> = emptyList())
-internal typealias CenterReply = (Any?, String?) -> Unit
-
 internal fun centerHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .followRedirects(false)
     .followSslRedirects(false)
-    .connectTimeout(10, TimeUnit.SECONDS)
+    .connectTimeout(DeviceKernel.NODE_CONNECT_MS.toLong(), TimeUnit.MILLISECONDS)
     .build()
-
-// The Center marks a device ready only after it processes the settings notification.
-internal class CenterChannel(private val epoch: String = UUID.randomUUID().toString()) {
-    private var peer: String? = null
-    private var received = 0L
-    private var sent = 0L
-    private val outbox = linkedMapOf<Long, JSONObject>()
-    private var settingsSeq: Long? = null
-    private var pendingSettings = false
-    var registered = false
-        private set
-    var negotiated = false
-        private set
-    var acknowledged = 0L
-        private set
-    private val restores = mutableListOf<CenterCall>()
-    val canStream get() = outbox.size < MAX_WINDOW - 32
-    val windowFull: Boolean
-        get() = outbox.size >= MAX_WINDOW
-
-    fun open(): JSONObject {
-        restores.clear()
-        negotiated = false
-        registered = false
-        settingsSeq = null
-        pendingSettings = false
-        return json("epoch" to epoch, "received" to received).apply { peer?.let { put("peer", it) } }
-    }
-
-    fun settings(capabilities: JSONObject): JSONObject {
-        val packet = notify("settings", capabilities)
-        if (settingsSeq == null) settingsSeq = packet.getLong("seq")
-        return packet
-    }
-
-    fun notify(method: String, payload: JSONObject) =
-        send(json("method" to method, "payload" to payload))
-
-    fun call(id: String, method: String, payload: JSONObject) =
-        send(json("id" to id, "method" to method, "payload" to payload))
-
-    // A replay placeholder requests a Channel acknowledgement without dispatching an RPC.
-    fun probe() = send(json("payload" to null))
-
-    fun reply(id: String, value: Any?, error: String?) = send(json("id" to id).apply {
-        if (error == null) put("payload", value ?: JSONObject.NULL) else put("error", error)
-    })
-
-    fun receive(packet: JSONObject, capabilities: () -> JSONObject): CenterReceipt {
-        if (!negotiated) {
-            val nextPeer = uuid(packet.requiredString("epoch"))
-            val mark = requireNotNull(packet.integer("received")).also { require(it >= 0) }
-            val knownByPeer = packet.string("peer")?.let(::uuid)
-            if (peer != nextPeer || knownByPeer != epoch) {
-                peer = nextPeer
-                received = 0
-                sent = 0
-                acknowledged = 0
-                outbox.clear()
-            } else acknowledge(mark)
-            val replay = outbox.values.toList()
-            negotiated = true
-            return if (outbox.size < MAX_WINDOW) {
-                pendingSettings = false
-                CenterReceipt(replay + settings(capabilities()))
-            } else {
-                // Window is full: replay placeholders first and emit settings as soon as an ack frees a slot.
-                pendingSettings = true
-                CenterReceipt(replay)
-            }
-        }
-        if (packet.has("ack")) {
-            val mark = requireNotNull(packet.integer("ack"))
-            acknowledge(mark)
-            val outgoing = mutableListOf<JSONObject>()
-            if (pendingSettings && outbox.size < MAX_WINDOW) {
-                pendingSettings = false
-                outgoing.add(settings(capabilities()))
-            }
-            if (settingsSeq?.let { mark >= it } == true) registered = true
-            if (registered && restores.isNotEmpty()) {
-                return CenterReceipt(outgoing, restores = restores.toList()).also { restores.clear() }
-            }
-            return CenterReceipt(outgoing)
-        }
-        val seq = requireNotNull(packet.integer("seq"))
-        require(seq in 1..received + 1) { "Center sequence gap" }
-        val id = packet.string("id")?.let(::uuid)
-        val method = packet.string("method")
-        var call: CenterCall? = null
-        var response: JSONObject? = null
-        if (seq > received) {
-            received = seq
-            val payload = packet.optJSONObject("payload")
-            when {
-                registered && method != null -> call = CenterCall(method, payload, id)
-                registered && id != null -> response = packet
-                // RemoteHost restores sessions before acknowledging the settings frame.
-                method == "restore" || method == "restore_task" ||
-                    (method == "action" && payload?.string("action") == "tools") -> {
-                    require(restores.size < 4096)
-                    restores.add(CenterCall(method, payload, id))
-                }
-            }
-        }
-        return CenterReceipt(listOf(json("ack" to received)), call, response)
-    }
-
-    private fun send(packet: JSONObject): JSONObject {
-        require(outbox.size < MAX_WINDOW) { "Center acknowledgement window is full" }
-        packet.put("seq", ++sent)
-        // Center commands, frames and responses belong to the active socket; only sequence placeholders replay.
-        outbox[sent] = json("seq" to sent, "payload" to null)
-        return packet
-    }
-
-    private fun acknowledge(mark: Long) {
-        require(mark in 0..sent) { "Invalid Center acknowledgement" }
-        acknowledged = maxOf(mark, acknowledged)
-        val entries = outbox.keys.iterator()
-        while (entries.hasNext() && entries.next() <= mark) entries.remove()
-    }
-
-    private fun uuid(value: String): String = value.also {
-        require(UUID.fromString(it).toString().equals(it, ignoreCase = true)) { "Invalid Center channel ID" }
-    }
-
-    companion object {
-        const val MAX_WINDOW = 128
-    }
-}
 
 internal class CenterConnection(
     private val main: Handler,
@@ -293,29 +151,17 @@ internal class CenterConnection(
     private val events = ArrayDeque<JSONObject>()
     private var networkAvailable = true
     private var profile = CenterPowerProfile.BACKGROUND
-    private var consecutiveFailures = 0
-    private var failedAt: Long? = null
-    private var retryJitter = 0.0
-    private val retry = Runnable(::connect)
-    private val deadline = Runnable {
-        if (channel.windowFull) channel = CenterChannel()
-        failed(UiText.center_did_not_confirm_registration)
-    }
-    private var lastReceived = 0L
-    private var probeSeq: Long? = null
-    private val heartbeat = Runnable { checkIdleConnection() }
-    private val probeDeadline = Runnable { failed(UiText.connection_unconfirmed_reconnecting) }
+    private val link = NodeLink()
+    private val wake = Runnable { tick(DeviceKernel.LINK_TICK) }
     private var status = CenterStatus()
 
     val isLinkAlive: Boolean
         get() = active?.alive?.get() == true
 
     fun configure(next: CenterConfig) {
-        val previous = config
         resetSocket()
-        if (previous?.address?.origin != next.address?.origin || previous?.id != next.id) channel = CenterChannel()
         config = next
-        consecutiveFailures = 0
+        link.step(DeviceKernel.LINK_STOP)
         if (next.configured) connect() else change(CenterStatus())
     }
 
@@ -325,20 +171,21 @@ internal class CenterConnection(
         if (config?.configured != true || config?.address?.isLoopback == true) return
         if (!available) {
             resetSocket()
+            link.step(DeviceKernel.LINK_STOP)
             change(CenterStatus(CenterPhase.ERROR, UiText.waiting_for_network))
         } else if (active == null) {
-            consecutiveFailures = 0
+            link.step(DeviceKernel.LINK_STOP)
             connect()
         } else if (handoff) {
-            sendProbe()
+            tick(DeviceKernel.LINK_HANDOFF)
         }
     }
 
     fun setPowerProfile(next: CenterPowerProfile) {
         if (profile == next) return
         profile = next
-        scheduleRetry()
-        scheduleHeartbeat()
+        link.step(DeviceKernel.LINK_PROFILE, now(), next.code.toLong())
+        schedule()
     }
 
     fun publishCapabilities() {
@@ -405,15 +252,15 @@ internal class CenterConnection(
     private fun connect() {
         val next = config?.takeIf { it.configured } ?: return
         if (active != null) return
-        main.removeCallbacks(retry)
-        failedAt = null
+        main.removeCallbacks(wake)
         val local = next.address?.isLoopback == true
         if (!local && !networkAvailable) {
             change(CenterStatus(CenterPhase.ERROR, UiText.waiting_for_network))
             return
         }
         change(CenterStatus(CenterPhase.CONNECTING))
-        main.postDelayed(deadline, 12_000)
+        link.step(DeviceKernel.LINK_START, now(), profile.code.toLong())
+        schedule()
         val client = if (local) loopback else http
         val holder = ActiveSocket()
         active = holder
@@ -442,19 +289,12 @@ internal class CenterConnection(
                 val receipt = channel.receive(packet) {
                     capabilities().also { lastCapabilities = it.toString() }
                 }
-                lastReceived = SystemClock.elapsedRealtime()
                 receipt.outgoing.forEach { transmit(webSocket, it) }
+                link.step(DeviceKernel.LINK_TRAFFIC, now(), if (channel.registered) 1 else 0, channel.acknowledged)
+                schedule()
                 if (!wasRegistered && channel.registered) {
-                    main.removeCallbacks(deadline)
-                    consecutiveFailures = 0
                     change(CenterStatus(CenterPhase.ONLINE))
                     publishCapabilities()
-                    scheduleHeartbeat()
-                }
-                if (probeSeq?.let { channel.acknowledged >= it } == true) {
-                    probeSeq = null
-                    main.removeCallbacks(probeDeadline)
-                    scheduleHeartbeat()
                 }
                 val delivered = receipts.keys.takeWhile { it <= channel.acknowledged }.mapNotNull(receipts::remove)
                 delivered.forEach { it() }
@@ -563,45 +403,30 @@ internal class CenterConnection(
     private fun failed(reason: String) {
         resetSocket()
         change(CenterStatus(CenterPhase.ERROR, reason))
-        consecutiveFailures++
-        failedAt = SystemClock.elapsedRealtime()
-        retryJitter = Random.nextDouble()
-        scheduleRetry()
+        link.step(DeviceKernel.LINK_FAIL, now(), Random.nextInt(1001).toLong())
+        schedule()
     }
 
-    private fun scheduleRetry() {
-        main.removeCallbacks(retry)
-        val failure = failedAt ?: return
-        if (!networkAvailable && config?.address?.isLoopback != true) return
-        val delay = profile.retryDelay(consecutiveFailures, retryJitter)
-        main.postDelayed(retry, (failure + delay - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+    private fun now() = SystemClock.elapsedRealtime()
+
+    private fun schedule() {
+        main.removeCallbacks(wake)
+        if (link.due == 0L || (!networkAvailable && config?.address?.isLoopback != true)) return
+        main.postDelayed(wake, (link.due - now()).coerceAtLeast(0L))
     }
 
-    private fun heartbeatRemaining() =
-        (lastReceived + profile.heartbeatMs - SystemClock.elapsedRealtime()).coerceAtLeast(0)
-
-    private fun scheduleHeartbeat() {
-        main.removeCallbacks(heartbeat)
-        if (status.phase == CenterPhase.ONLINE && isLinkAlive && probeSeq == null) {
-            main.postDelayed(heartbeat, heartbeatRemaining())
+    private fun tick(event: Int) {
+        when (link.step(event, now(), channel.sent)) {
+            DeviceKernel.LINK_RECONNECT -> return connect()
+            DeviceKernel.LINK_EXPIRED -> return failed(if (channel.registered)
+                UiText.connection_unconfirmed_reconnecting else UiText.center_did_not_confirm_registration)
+            DeviceKernel.LINK_PROBE -> {
+                val ws = active?.takeIf { it.alive.get() }?.ws ?: return
+                runCatching { transmit(ws, channel.probe()) }
+                    .onFailure { return failed(UiText.connection_unconfirmed_retrying) }
+            }
         }
-    }
-
-    private fun checkIdleConnection() {
-        if (heartbeatRemaining() > 0) scheduleHeartbeat() else sendProbe()
-    }
-
-    private fun sendProbe() {
-        val source = active?.takeIf { it.alive.get() } ?: return
-        val ws = source.ws ?: return
-        if (status.phase != CenterPhase.ONLINE || probeSeq != null) return
-        main.removeCallbacks(heartbeat)
-        runCatching {
-            val packet = channel.probe()
-            transmit(ws, packet)
-            probeSeq = packet.getLong("seq")
-            main.postDelayed(probeDeadline, 12_000)
-        }.onFailure { failed(UiText.connection_unconfirmed_retrying) }
+        schedule()
     }
 
     private fun change(next: CenterStatus) {
@@ -611,12 +436,7 @@ internal class CenterConnection(
     }
 
     private fun resetSocket() {
-        main.removeCallbacks(retry)
-        main.removeCallbacks(deadline)
-        main.removeCallbacks(heartbeat)
-        main.removeCallbacks(probeDeadline)
-        failedAt = null
-        probeSeq = null
+        main.removeCallbacks(wake)
         val old = synchronized(socketLock) {
             active.also {
                 if (it?.alive?.getAndSet(false) == true) onLinkLost()
@@ -636,6 +456,7 @@ internal class CenterConnection(
 
     override fun close() {
         resetSocket()
+        link.step(DeviceKernel.LINK_STOP)
         outgoing.shutdownNow()
         http.connectionPool.evictAll()
         http.dispatcher.executorService.shutdown()

@@ -169,7 +169,17 @@ internal class LocalMcpServer(
                 }
             }
             val content = if (panel != null) {
-                listOf(textContent(panel.invoke(name, arguments)))
+                val output = panel.invoke(name, arguments)
+                if (name == "use_surface") {
+                    val value = JSONObject(output)
+                    val result = value.optJSONObject("result")
+                    val image = result?.remove("image") as? String
+                    listOfNotNull(textContent(value.toString()), image?.let {
+                        val mime = requireNotNull(result).getString("mime")
+                        require(mime in setOf("image/jpeg", "image/png", "image/webp"))
+                        json("type" to "image", "mimeType" to mime, "data" to it)
+                    })
+                } else listOf(textContent(output))
             } else when (name) {
                 "android_snapshot" -> {
                     val width = if (arguments.has("maxWidth")) requireNotNull(arguments.integer("maxWidth")

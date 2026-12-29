@@ -1,6 +1,9 @@
 import type { z } from "zod";
 
 export interface PanelTool {
+  transient?: boolean;
+  grantId?: string;
+  imageResult?: boolean;
   name: string;
   description: string;
   shape: z.ZodRawShape;

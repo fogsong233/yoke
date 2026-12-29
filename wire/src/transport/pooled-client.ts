@@ -1,5 +1,5 @@
 import type { MultiplexPeer } from "./multiplex";
-import type { BlockChannel } from "./peer";
+import type { Block, BlockChannel } from "./peer";
 import { untilAborted, type PeerPool } from "./pool";
 import { LinkLost, type StatusCallback } from "./route";
 
@@ -50,23 +50,27 @@ export function channelClient<
 
   signal.addEventListener("abort", close, { once: true });
   if (signal.aborted) close();
+  async function exchangeWindow(blocks: readonly Block[]) {
+    for (let attempt = 0; ; attempt++) {
+      check();
+      const path = await lease.ready(changed, signal);
+      check();
+      try {
+        const channel =
+          bound?.path === path && bound.channel.available ? bound.channel : await open(path);
+        return await channel.exchangeWindow(blocks);
+      } catch (error) {
+        detach();
+        check();
+        if (!(error instanceof LinkLost) || attempt >= 1) throw error;
+      }
+    }
+  }
   return {
     close,
-    async exchange(offset: number, data?: Uint8Array) {
-      for (let attempt = 0; ; attempt++) {
-        check();
-        const path = await lease.ready(changed, signal);
-        check();
-        try {
-          const channel =
-            bound?.path === path && bound.channel.available ? bound.channel : await open(path);
-          return await channel.exchange(offset, data);
-        } catch (error) {
-          detach();
-          check();
-          if (!(error instanceof LinkLost) || attempt >= 1) throw error;
-        }
-      }
+    exchangeWindow,
+    async exchange(offset: number, data: Uint8Array = new Uint8Array(0)) {
+      return (await exchangeWindow([{ offset, data }]))[0];
     },
   };
 }

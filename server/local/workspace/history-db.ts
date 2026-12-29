@@ -1,3 +1,4 @@
+import type { PermissionPolicy } from "../../core/permissions/policy";
 import { PluginStore } from "../../core/project/plugins";
 import { prepareDatabase, makePrivate } from "../platform/private-files";
 import { createHash } from "crypto";
@@ -39,7 +40,29 @@ export class HistoryDb {
         primary key (session, id)
       );
       create index if not exists messages_order on messages (session, seq);
+      create table if not exists permission_policy (
+        id integer primary key check(id = 1), body text not null
+      );
     `);
+  }
+
+  loadPermissions(): unknown {
+    const row = this.db.prepare("SELECT body FROM permission_policy WHERE id=1").get() as
+      { body: string } | undefined;
+    return row && (JSON.parse(row.body) as unknown);
+  }
+
+  savePermissions({ revision, rules }: PermissionPolicy): void {
+    this.db.exec("PRAGMA synchronous = FULL");
+    try {
+      this.db
+        .prepare(
+          "INSERT INTO permission_policy VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        )
+        .run(JSON.stringify({ revision, rules }));
+    } finally {
+      this.db.exec("PRAGMA synchronous = NORMAL");
+    }
   }
 
   private pluginData?: PluginStore;

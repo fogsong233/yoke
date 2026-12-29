@@ -75,6 +75,27 @@ describe("CreateWorkspaceDialog", () => {
     expect(onCreate).toHaveBeenCalledWith("clice", "/home/ykiko/clice", "local", undefined);
   });
 
+  it("chooses the device with the saved folder, including matching paths on different devices", () => {
+    const onCreate = vi.fn();
+    const { getByLabelText, getByText } = render(
+      <CreateWorkspaceDialog
+        hosts={[...hosts, { id: "linux", type: "remote", connected: true, label: "Linux" }]}
+        targetProjectId="p"
+        folders={[
+          { hostId: "local", path: "/src" },
+          { hostId: "linux", path: "/src" },
+        ]}
+        onClose={() => {}}
+        onCreate={onCreate}
+        onListDirs={() => {}}
+        dirSuggestions={{ prefix: "", dirs: [] }}
+      />,
+    );
+    fireEvent.change(getByLabelText("Project folder"), { target: { value: "1" } });
+    fireEvent.click(getByText("Create"));
+    expect(onCreate).toHaveBeenCalledWith("src", "/src", "linux", undefined);
+  });
+
   it("names the project a folder outside every project starts, and only that", () => {
     const onCreate = vi.fn();
     const { getByPlaceholderText, queryByLabelText, getByLabelText, getByText } = render(

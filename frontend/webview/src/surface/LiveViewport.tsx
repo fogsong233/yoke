@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { canHandBackToAI } from "./control";
 import { SurfaceCanvas } from "./SurfaceCanvas";
+import { AgentControl, AddressBar } from "./AgentControl";
 import type { SurfaceTransport } from "./transport";
 import type { SurfaceHumanInput, SurfaceInfo, SurfaceRouteTier } from "./types";
 import { useLiveSurface } from "./useLiveSurface";
@@ -197,16 +198,18 @@ export function LiveViewport({
         <div className="live-viewport-tools" role="group" aria-label="Screen controls">
           {canControl &&
             (leaseId ? (
-              <button
-                type="button"
-                className="live-viewport-takeover"
-                onClick={live.handBack}
-                disabled={!!live.pending}
-              >
-                {canHandBackToAI(info, workspaceId, live.local)
-                  ? "Return to AI"
-                  : "Release control"}
-              </button>
+              info.agentControl && !live.local ? null : (
+                <button
+                  type="button"
+                  className="live-viewport-takeover"
+                  onClick={live.handBack}
+                  disabled={!!live.pending}
+                >
+                  {canHandBackToAI(info, workspaceId, live.local)
+                    ? "Return to AI"
+                    : "Release control"}
+                </button>
+              )
             ) : (
               <button
                 type="button"
@@ -280,6 +283,25 @@ export function LiveViewport({
           )}
         </div>
       </div>
+      {info.agentControl && !live.local && canControl && (
+        <AgentControl
+          surface={info}
+          release={leaseId}
+          ready={
+            ready &&
+            !!live.connected &&
+            !!live.tier &&
+            !live.pending &&
+            !live.waitingForControlState
+          }
+        />
+      )}
+      {leaseId && info.kind === "browser" && (
+        <AddressBar
+          key={leaseId}
+          navigate={(url) => !!live.sendInput({ type: "navigate", url }, leaseId)}
+        />
+      )}
       {status && (
         <div className="live-viewport-hint" role="status">
           {status}

@@ -216,6 +216,8 @@ changes shape, re-record rather than guess.
 
 ## Configuration
 
+[设备、工作台与统一权限](docs/device-workbench.md) 介绍 Linux、Windows 和 Android 的接入方式、浏览器会话、跨设备协作和审批。
+
 [分布式执行与设备注册](docs/distributed-hosts.md) 包括纯中心、纯执行设备和本机两种角色同时启用的配置。使用 Workers 托管中心时，参见 [Cloudflare 部署、版本标签与功能范围](server/cloudflare/README.md)。
 
 Everything lives in `config.toml` (gitignored — `config.example.toml` is the
@@ -317,14 +319,16 @@ detached from the caller; it logs to `~/.cache/agent-team-deploy.log`.
 
 ## Layout
 
-See [backend architecture](docs/architecture.md) for entry points, ownership of portable data and platform boundaries.
+[项目结构与依赖](docs/architecture.md) covers feature entry points, package boundaries and build targets. See the [device and workspace guide](docs/device-workbench.md) for setup and permissions. The [device kernel](wire/rust/README.md) shares decisions across runtimes. The [agent performance notes](docs/agent-performance.md) cover dispatch and tool costs.
 
 ```
 avionics/         standalone multi-harness drivers
-wire/             protocol schemas, Channel, P2P primitives and presets
-node/             execution, model discovery, quota, Surface, browser and device files
+wire/
+  rust/           device, session and transfer state machines compiled to Wasm and Android JNI
+  src/            protocol schemas, Channel, P2P primitives and generated kernel bindings
+node/             execution, sessions, browser and desktop drivers, transport and files
 server/
-  core/           shared center, projects, workspace history and remote devices
+  core/           shared center, projects, workspaces, permissions, surfaces and transfers
   local/          self-hosted center, local workspaces and filesystem adapters
   cloudflare/     Worker and Durable Objects using the shared center
 frontend/

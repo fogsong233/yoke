@@ -890,7 +890,7 @@ internal class AndroidNodeService(
         val request = requireNotNull(call.payload) { "Invalid Android node request" }
         when (call.method) {
             "surface_watch", "surface_unwatch", "surface_lease_grant", "surface_lease_revoke",
-            "surface_human_input", "surface_snapshot" -> remote.handle(call, request, reply)
+            "surface_human_input", "surface_snapshot", "surface_agent" -> remote.handle(call, request, reply)
             "surface_peer_pool" -> {
                 val owner = request.requiredString("owner", 128)
                 val command = requireNotNull(request.optJSONObject("command")) { "Invalid peer pool command" }

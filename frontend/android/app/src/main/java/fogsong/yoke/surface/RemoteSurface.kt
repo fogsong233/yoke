@@ -1,6 +1,7 @@
 package fogsong.yoke.surface
 
 import fogsong.yoke.control.AiControlOverlayContract
+import fogsong.yoke.control.AiControlCall
 import fogsong.yoke.control.AndroidDriver
 import fogsong.yoke.control.ControlLease
 import fogsong.yoke.control.ControlLeases
@@ -20,7 +21,7 @@ import android.os.SystemClock
 import java.util.UUID
 import org.json.JSONObject
 
-internal data class CenterLeaseOffer(val id: String, val holder: LeaseHolder, val workspace: String?, val ttl: Long) {
+internal data class CenterLeaseOffer(val id: String, val holder: LeaseHolder, val workspace: String?, val ttl: Long, val delegated: Boolean = false) {
     companion object {
         fun read(request: JSONObject, now: Long): CenterLeaseOffer {
             val ask = requireNotNull(request.optJSONObject("lease"))
@@ -35,7 +36,7 @@ internal data class CenterLeaseOffer(val id: String, val holder: LeaseHolder, va
             require(ttl in 1..ControlLeases.MAX_TTL_MS && ends - start == ttl && ends > now &&
                 ask.string("holder") == holder.wire && ask.string("workspaceId") == workspace
             ) { "Invalid or expired Center control lease" }
-            return CenterLeaseOffer(id, holder, workspace, minOf(ttl, ends - now))
+            return CenterLeaseOffer(id, holder, workspace, minOf(ttl, ends - now), ask.has("runId"))
         }
     }
 }
@@ -78,7 +79,7 @@ internal class RemoteSurface(
         val disconnectOnDeny: Boolean, val reply: CenterReply,
     )
 
-    private data class Approved(val id: String, val permit: LeasePermit)
+    private data class Approved(val id: String, val permit: LeasePermit, val delegated: Boolean = false)
 
     @Volatile private var link: Link? = null
     private var lastSurface: String? = null
@@ -91,7 +92,7 @@ internal class RemoteSurface(
 
     fun permitForTurn(workspace: String): LeasePermit? {
         val current = link?.takeIf { it.open && center.isLinkAlive } ?: return null
-        return leases.forTurn(current.owner, workspace)?.takeIf { it == approved?.permit }
+        return leases.forTurn(current.owner, workspace)?.takeIf { it == approved?.takeUnless { a -> a.delegated }?.permit }
     }
 
     /**
@@ -125,7 +126,7 @@ internal class RemoteSurface(
 
     fun register() {
         if (link == null) return
-        val registration = json("type" to "surface_register", "surface" to screen(), "geometryEpoch" to geometry())
+        val registration = json("type" to "surface_register", "surface" to screen().put("agentControl", true), "geometryEpoch" to geometry())
         val text = registration.toString()
         if (lastSurface == text) return
         lastSurface = text
@@ -179,6 +180,7 @@ internal class RemoteSurface(
                 reply(null, null)
             }
             "surface_human_input" -> input(active, request, reply)
+            "surface_agent" -> agent(active, request, reply)
             "surface_snapshot" -> snapshot(active, request, reply)
             else -> throw IllegalArgumentException("Unknown Android surface request")
         }
@@ -203,7 +205,7 @@ internal class RemoteSurface(
             check(remaining > 0) { "Invalid or expired Center control lease" }
             active.offers.add(offer.id)
             val granted = leases.grant(active.owner, offer.holder, offer.workspace, remaining).permit
-            approved = Approved(offer.id, granted)
+            approved = Approved(offer.id, granted, offer.delegated)
             reply(null, null)
             return
         }
@@ -242,7 +244,7 @@ internal class RemoteSurface(
             item.reply(null, "Android control confirmation expired")
             if (item.disconnectOnDeny) endLease(item.offer.id)
         } else {
-            approved = Approved(offer.id, granted)
+            approved = Approved(offer.id, granted, offer.delegated)
             item.reply(null, null)
         }
     }
@@ -334,6 +336,46 @@ internal class RemoteSurface(
             main.post {
                 active.inputs--
                 reply(null, if (ok == true && error == null) null else "Android did not accept the input")
+            }
+        }
+    }
+
+    private fun agent(active: Link, request: JSONObject, reply: CenterReply) {
+        val current = requireNotNull(approved?.takeIf {
+            it.id == request.string("leaseId") && it.delegated && it.permit.holder == LeaseHolder.AI &&
+                it.permit.owner == active.owner && leases.permits(it.permit)
+        }) { "Agent lease unavailable" }
+        val version = geometry()
+        val op = request.getJSONObject("operation")
+        val observe = op.string("type") == "observe"
+        require(observe || request.integer("geometryEpoch") == version) { "Display changed" }
+        fun valid() = active.open && active === link && center.isLinkAlive && approved === current
+        check(valid() && active.inputs == 0 && driver.interactive())
+        val call = AiControlCall(current.permit, { valid() && geometry() == version }) { _, _ -> }
+        val result = if (observe) {
+            val screenshot = op.optBoolean("screenshot")
+            require(!screenshot || sharing()) { "Request screen sharing on Android first" }
+            driver.snapshot(AndroidSnapshotOptions(screenshot = screenshot), call).thenApply { snapshot ->
+                snapshot.tree.apply {
+                    snapshot.jpeg?.let { bytes ->
+                        put("image", java.util.Base64.getEncoder().encodeToString(bytes))
+                        put("mime", "image/jpeg")
+                    }
+                }
+            }
+        } else {
+            driver.act(remoteAgentInput(op), call).thenApply { ok ->
+                check(ok) { "Android refused input" }
+                json("ok" to true)
+            }
+        }
+        active.inputs++
+        result.whenComplete { value, error ->
+            main.post {
+                active.inputs--
+                if (error == null && valid() && geometry() == version && leases.permits(current.permit))
+                    reply(value, null)
+                else reply(null, "Android operation ended or changed the display. Observe before continuing.")
             }
         }
     }

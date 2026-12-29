@@ -35,13 +35,139 @@ describe("Channel optional clientKeepalive negotiation", () => {
     vi.useRealTimers();
   });
 
-  it("keeps 15s server ping/pong detection by default for legacy nodes and Cloudflare", () => {
+  it.each([true, false])(
+    "holds acknowledged restores across two drops only for a known peer (%s)",
+    async (samePeer) => {
+      const handle = vi.fn();
+      const channel: Channel = new Channel(handle, vi.fn(), {
+        publish: () => channel.notify("settings", {}),
+      });
+      const epoch = crypto.randomUUID();
+      const first = new FakeSocket();
+      channel.attach(first, { nodeProfile: 0 });
+      const peer = first.sent[0].epoch;
+      first.receive({ epoch, received: 0 });
+      first.receive({ ack: 1 });
+      const second = new FakeSocket();
+      channel.attach(second, { nodeProfile: 0 });
+      second.receive({ epoch, peer, received: 1 });
+      second.receive({ seq: 1, method: "surface_lease_grant", payload: {} });
+      second.receive({ seq: 2, method: "restore", payload: { session: 1 } });
+      expect(second.sent.at(-1)).toEqual({ ack: 2 });
+      expect(handle).not.toHaveBeenCalled();
+      const last = new FakeSocket();
+      channel.attach(last, { nodeProfile: 0 });
+      last.receive({ epoch: samePeer ? epoch : crypto.randomUUID(), peer, received: 2 });
+      const ack = samePeer ? 3 : 1;
+      last.receive({ ack });
+      last.receive({ ack });
+      await Promise.resolve();
+      expect(handle.mock.calls).toEqual(samePeer ? [["restore", { session: 1 }]] : []);
+      channel.close();
+    },
+  );
+
+  it("probes idle devices only and requires a covering ACK within 12s", () => {
+    vi.useFakeTimers();
+    const channel = new Channel(vi.fn(), vi.fn());
+    const ws = new FakeSocket();
+    channel.attach(ws, { nodeProfile: 0 });
+    ws.receive({ epoch: crypto.randomUUID(), received: 0 });
+    vi.advanceTimersByTime(29_999);
+    ws.receive({ seq: 1, payload: null });
+    vi.advanceTimersByTime(29_999);
+    expect(ws.sent.at(-1)).toEqual({ ack: 1 });
+    vi.advanceTimersByTime(1);
+    expect(ws.sent.at(-1)).toEqual({ seq: 1, payload: null });
+    expect(ws.pings).toBe(0);
+    vi.advanceTimersByTime(11_999);
+    ws.receive({ ack: 1 });
+    vi.advanceTimersByTime(30_000);
+    expect(ws.sent.at(-1)).toEqual({ seq: 2, payload: null });
+    vi.advanceTimersByTime(11_999);
+    ws.receive({ ack: 1 });
+    ws.receive({ seq: 2, payload: null });
+    expect(ws.terminated).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(ws.terminated).toBe(1);
+    channel.close();
+  });
+
+  it("acknowledges duplicates once per frame and rejects wide gaps without i32 wrap", async () => {
+    const handle = vi.fn();
+    const channel = new Channel(handle, vi.fn());
+    const ws = new FakeSocket();
+    channel.attach(ws, { nodeProfile: 0 });
+    ws.receive({ epoch: crypto.randomUUID(), received: 0 });
+    ws.receive({ seq: 1, method: "action" });
+    ws.receive({ seq: 1, method: "action" });
+    ws.receive({ seq: 2 ** 32 + 2, method: "action" });
+    await Promise.resolve();
+    expect(handle).toHaveBeenCalledTimes(1);
+    expect(ws.sent.slice(1)).toEqual([{ ack: 1 }, { ack: 1 }]);
+    expect(ws.terminated).toBe(1);
+    channel.close();
+  });
+
+  it("replays a missed probe and only durable data for a mutually known peer", () => {
+    vi.useFakeTimers();
+    const channel = new Channel(vi.fn(), vi.fn());
+    const epoch = crypto.randomUUID();
+    const first = new FakeSocket();
+    channel.attach(first, { nodeProfile: 0 });
+    const peer = first.sent[0].epoch;
+    first.receive({ epoch, received: 0 });
+    channel.notify("event", 123);
+    channel.notify("surface_frame", "private");
+    vi.advanceTimersByTime(30_000);
+    const second = new FakeSocket();
+    channel.attach(second, { nodeProfile: 0 });
+    second.receive({ epoch, peer, received: 0 });
+    expect(second.sent.slice(1)).toEqual([
+      { seq: 1, method: "event", payload: 123 },
+      { seq: 2, payload: null },
+      { seq: 3, payload: null },
+    ]);
+    vi.advanceTimersByTime(12_000);
+    expect(second.terminated).toBe(0);
+    const third = new FakeSocket();
+    channel.attach(third, { nodeProfile: 0 });
+    third.receive({ epoch, received: 0 });
+    channel.notify("event", 456);
+    expect(third.sent.slice(1)).toEqual([{ seq: 1, method: "event", payload: 456 }]);
+    channel.close();
+  });
+
+  it("enforces device timeouts in a Worker socket with no native ping", () => {
+    vi.useFakeTimers();
+    const channel = new Channel(vi.fn(), vi.fn());
+    const abandoned = new FakeSocket();
+    Object.defineProperty(abandoned, "ping", { value: undefined });
+    channel.attachDevice(abandoned, "channel-ack");
+    vi.advanceTimersByTime(15_000);
+    expect(abandoned.terminated).toBe(1);
+
+    const worker = new FakeSocket();
+    Object.defineProperty(worker, "ping", { value: undefined });
+    channel.attachDevice(worker, "channel-ack");
+    worker.receive({ epoch: crypto.randomUUID(), received: 0 });
+    vi.advanceTimersByTime(120_000);
+    worker.receive({ seq: 1, payload: null });
+    expect(worker.sent.at(-1)).toEqual({ ack: 1 });
+    vi.advanceTimersByTime(179_999);
+    expect(worker.terminated).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(worker.terminated).toBe(1);
+    channel.close();
+  });
+
+  it("keeps 15s server ping/pong detection for legacy nodes with native ping", () => {
     vi.useFakeTimers();
     const change = vi.fn();
     const channel = new Channel(vi.fn(), change);
     const ws = new FakeSocket();
 
-    channel.attach(ws);
+    channel.attachDevice(ws, undefined);
     ws.receive({ epoch: crypto.randomUUID(), received: 0 });
     expect(change).toHaveBeenCalledWith(true, true);
 

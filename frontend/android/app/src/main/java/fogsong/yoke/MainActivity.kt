@@ -59,6 +59,8 @@ import fogsong.yoke.ui.screens.stage.SharedPrefsStageSideStore
 import fogsong.yoke.ui.screens.stage.StagePane
 import fogsong.yoke.ui.screens.stage.StageSide
 import fogsong.yoke.ui.screens.stage.StageStateController
+import fogsong.yoke.ui.screens.stage.StageStore
+import fogsong.yoke.ui.screens.permissions.PermissionSheet
 import fogsong.yoke.ui.screens.stage.StageTab
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
@@ -260,6 +262,7 @@ internal class MainActivity : ComponentActivity() {
                         }
                         else -> {
                             var showLookSheet by remember { mutableStateOf(false) }
+                            var showPermissions by remember(centerAddress?.origin) { mutableStateOf(false) }
                             var highlight by remember { mutableStateOf<HighlightTarget?>(null) }
                             LaunchedEffect(activeWorkspaceId) {
                                 if (highlight?.messageFor(activeWorkspaceId) == null) highlight = null
@@ -267,10 +270,16 @@ internal class MainActivity : ComponentActivity() {
                             var drawerGesturesBlocked by remember { mutableStateOf(false) }
                             val rotaryController = rememberRotaryDrawerController()
                             val drawerSessionCache = remember { DrawerSessionCache() }
-                            val stageController = remember {
-                                StageStateController(SharedPrefsStageSideStore.create(applicationContext))
+                            val stageStore = remember(centerAddress?.origin) {
+                                StageStore(applicationContext, requireNotNull(centerAddress).origin)
+                            }
+                            val stageController = remember(stageStore) {
+                                StageStateController(SharedPrefsStageSideStore.create(applicationContext), stageStore.load())
                             }
                             val stageSnapshot by stageController.snapshot.collectAsState()
+                            LaunchedEffect(stageController) {
+                                stageController.snapshot.collect { stageStore.save(it) }
+                            }
                             val activeStageState = remember(stageSnapshot, activeWorkspaceId) {
                                 stageController.stateFor(activeWorkspaceId)
                             }
@@ -331,7 +340,7 @@ internal class MainActivity : ComponentActivity() {
                                 drawerState = drawerState,
                                 rotaryController = rotaryController,
                                 gesturesEnabled = !drawerGesturesBlocked &&
-                                    !showLookSheet && !uiState.showNewChat && !uiState.showNewProject,
+                                    !showLookSheet && !showPermissions && !uiState.showNewChat && !uiState.showNewProject,
                                 drawerContent = { closeDrawer, isTablet ->
                                     WorkspaceDrawerSheet(
                                         state = centerState,
@@ -373,6 +382,7 @@ internal class MainActivity : ComponentActivity() {
                                         onOpenAppearance = {
                                             showLookSheet = true
                                         },
+                                        onOpenPermissions = { showPermissions = true },
                                         onCloseDrawer = closeDrawer,
                                         onOpenSurfaces = {
                                             rotaryController.selectMode(DrawerMode.DEVICES)
@@ -414,6 +424,9 @@ internal class MainActivity : ComponentActivity() {
                                                 toast(UiText.bind_folder_requested)
                                             }
                                         },
+                                        onEditProjectFolder = { pid, host, path, add ->
+                                            centerClient.editProjectFolder(pid, host, path, add)
+                                        },
                                         onListDirs = { prefix, hId -> centerClient.listDirs(prefix, hId) },
                                         onArchiveProject = centerClient::archiveProject,
                                         onDeleteProject = centerClient::deleteProject,
@@ -440,6 +453,7 @@ internal class MainActivity : ComponentActivity() {
                                             viewModel.saveDraft(activeWorkspaceId, next)
                                         },
                                         onOpenDrawer = openDrawer,
+                                        onOpenPermissions = { showPermissions = true },
                                         onOpenBoard = { pid ->
                                             val projName = centerState.projectById(pid)?.name ?: UiText.project_board
                                             stageController.openTab(activeWorkspaceId, StageTab.Board(pid, projName), focusStageOnMobile = true)
@@ -627,6 +641,9 @@ internal class MainActivity : ComponentActivity() {
                                     }
                                 },
                             )
+                            if (showPermissions) {
+                                PermissionSheet(centerState, centerClient) { showPermissions = false }
+                            }
                             if (showLookSheet) {
                                 BloomLookSheet(
                                     prefs = prefs,

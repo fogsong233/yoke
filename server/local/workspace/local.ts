@@ -57,7 +57,7 @@ import type { HistoryDb } from "./history-db";
 import { summarizeMessages } from "../../core/workspace/summary";
 import { localProjects } from "../project/local";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
-import { remoteEndpoint } from "../../core/workspace/transfer";
+import { remoteEndpoint } from "../../core/transfer/copy";
 import type { ProjectManager, ProjectHost, TaskFolderTarget } from "../../core/project/manager";
 import { mergeLocalCommands } from "../../core/workspace/commands";
 
@@ -146,10 +146,7 @@ export abstract class LocalWorkspaces {
     this.projects = localProjects(baseDir, this.projectHost(), include);
     this.cwdTracker = new WorkspaceCwdTracker({
       workspace: (id) => this.workspaces.get(id),
-      projectRoot: (w) => {
-        const p = w.projectLink && this.projects.get(w.projectLink.projectId);
-        return p && (p.hostId ?? "local") === w.hostId ? p.root : undefined;
-      },
+      projectRoot: (w) => this.projects.projectRootFor(w),
       resolveDir: async (w, dir) => {
         const remote = this.remote(w.hostId);
         if (remote) {
@@ -317,6 +314,17 @@ export abstract class LocalWorkspaces {
       case "bind_project_folder":
         return this.route(ws, () =>
           this.bindTaskFolder({ projectId: msg.projectId as string }, msg.path as string, live),
+        );
+      case "add_project_folder":
+      case "remove_project_folder":
+        return this.route(ws, () =>
+          this.projects.editFolder(
+            msg.projectId as string,
+            msg.hostId as string,
+            msg.path as string,
+            msg.type === "add_project_folder",
+            live,
+          ),
         );
       case "set_workspace_cwd":
         return this.route(ws, () =>
@@ -1490,7 +1498,12 @@ export abstract class LocalWorkspaces {
           this.persistWorkspace(wsId);
           this.projects.workerIdle(w);
         },
-        takeSlot ? this.projects.takeStartSlot(Math.max(delay, 1000)) : delay,
+        takeSlot
+          ? this.projects.takeStartSlot(
+              Math.max(delay, 1000),
+              this.workspaces.get(wsId)?.agents.get(agentId),
+            )
+          : delay,
       ),
     );
   }

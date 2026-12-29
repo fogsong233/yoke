@@ -17,6 +17,7 @@ import { Delivery, type MessageDelivery } from "./delivery";
 export type { MessageDelivery } from "./delivery";
 import { createSurfaceCenter } from "../surface/center";
 import { useState, useEffect, useRef, useCallback } from "react";
+import type { PermissionRequest, PermissionsState } from "agent-team-wire/protocol/permissions";
 import {
   MOCK_WORKSPACES,
   MOCK_PROJECTS,
@@ -267,6 +268,7 @@ export interface Project {
   id: string;
   name: string;
   root: string;
+  folders?: { hostId: string; path: string }[];
   leadWorkspaceId: string | null;
   createdAt: number;
   // Filed away: listed apart in the sidebar.
@@ -504,6 +506,9 @@ export function useServer() {
   // By project; a project with no issues has no entry.
   const [issues, setIssues] = useState<Record<string, IssueModules>>({});
   const [initialized, setInitialized] = useState(false);
+  const [permissions, setPermissions] = useState<PermissionsState>();
+  const [permissionsError, setPermissionsError] = useState<string>();
+  const [permissionsEnabled, setPermissionsEnabled] = useState(false);
   const [connected, setConnected] = useState(false);
   const [connectionGeneration, setConnectionGeneration] = useState(0);
   const [presets, setPresets] = useState<AgentPreset[]>([]);
@@ -614,6 +619,13 @@ export function useServer() {
   const handleServerMessage = useCallback(
     (msg: Record<string, unknown>) => {
       switch (msg.type) {
+        case "permissions_state":
+          setPermissions(msg as unknown as PermissionsState);
+          setPermissionsEnabled(true);
+          break;
+        case "permissions_error":
+          setPermissionsError(String(msg.message));
+          break;
         case "task_pdf_status": {
           const state = msg.state;
           if (state !== "failed" && state !== "extracting" && state !== "done") break;
@@ -1349,6 +1361,8 @@ export function useServer() {
 
   const markDisconnected = useCallback(() => {
     setTaskSearch(null);
+    setPermissions(undefined);
+    setPermissionsError(undefined);
     setConnected(false);
     setRefreshingModels({});
     setSystemStatus((prev) => prev && { quota: prev.quota });
@@ -1403,7 +1417,7 @@ export function useServer() {
       const msg = JSON.parse(e.data as string) as Record<string, unknown>;
       if (msg.type === "init") {
         const config = msg.config as {
-          capabilities?: { sendAck?: boolean; browserVisibility?: boolean };
+          capabilities?: { sendAck?: boolean; browserVisibility?: boolean; permissions?: boolean };
         };
         ready.current = {
           socket: ws,
@@ -1415,6 +1429,9 @@ export function useServer() {
         }
         handleServerMessage(msg);
         surfaceCenter.up(ws);
+        setPermissionsEnabled(config.capabilities?.permissions === true);
+        if (config.capabilities?.permissions === true)
+          ws.send(JSON.stringify({ type: "permissions_list" } satisfies PermissionRequest));
         return;
       }
       if (surfaceCenter.receive(ws, msg)) {
@@ -1562,6 +1579,17 @@ export function useServer() {
   }, []);
 
   return {
+    permissions,
+    permissionsEnabled,
+    permissionsError,
+    sendPermission: (request: PermissionRequest) => {
+      if (ready.current?.socket !== wsRef.current || !send(request)) {
+        setPermissionsError("Reconnect to manage permissions.");
+        return false;
+      }
+      setPermissionsError(undefined);
+      return true;
+    },
     pluginStates,
     pluginWebApps,
     pluginActionReplies,
@@ -1733,6 +1761,16 @@ export function useServer() {
     bindProjectFolder: useCallback(
       (projectId: string, path: string) =>
         send({ type: "bind_project_folder", projectId, path: path.trim() }),
+      [send],
+    ),
+    editProjectFolder: useCallback(
+      (projectId: string, hostId: string, path: string, add: boolean) =>
+        send({
+          type: add ? "add_project_folder" : "remove_project_folder",
+          projectId,
+          hostId,
+          path,
+        }),
       [send],
     ),
     setWorkspaceCwd: useCallback(

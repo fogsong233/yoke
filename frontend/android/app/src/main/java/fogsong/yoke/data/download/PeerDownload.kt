@@ -1,6 +1,9 @@
 package fogsong.yoke.data.download
 
+import fogsong.yoke.kernel.DeviceKernel
+import fogsong.yoke.transfer.TransferRules
 import fogsong.yoke.core.UiText
+import fogsong.yoke.core.integer
 import fogsong.yoke.core.json
 import fogsong.yoke.core.string
 import fogsong.yoke.runtime.http
@@ -18,6 +21,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -29,7 +33,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.webrtc.DataChannel
 
-internal const val RAW_LIMIT = 10L * 1024 * 1024
+internal const val RAW_LIMIT = DeviceKernel.RAW_LIMIT.toLong()
 
 internal data class TransferTarget(val endpoint: HttpUrl, val path: String) {
     companion object {
@@ -58,6 +62,8 @@ internal data class TransferTarget(val endpoint: HttpUrl, val path: String) {
 
 internal interface DownloadLink : Closeable {
     fun read(offset: Long): PeerBlock
+    fun readWindow(offset: Long, count: Int): List<PeerBlock> =
+        List(count) { read(offset + PEER_BLOCK_SIZE * it) }
 }
 
 internal typealias DialDownload = (Context, PeerRoute, JSONObject, (String) -> Unit) -> DownloadLink
@@ -86,6 +92,10 @@ internal fun dialDownload(context: Context, route: PeerRoute, offer: JSONObject,
         blocks.ready().get(10, TimeUnit.SECONDS)
         return object : DownloadLink {
             override fun read(offset: Long) = blocks.exchange(offset).get(10, TimeUnit.SECONDS)
+            override fun readWindow(offset: Long, count: Int) =
+                blocks.exchangeWindow(List(count) {
+                    PeerBlock(offset + PEER_BLOCK_SIZE * it, ByteArray(0))
+                }).get(10L * count, TimeUnit.SECONDS)
             override fun close() = release()
         }
     } catch (e: Exception) {
@@ -94,9 +104,9 @@ internal fun dialDownload(context: Context, route: PeerRoute, offer: JSONObject,
     }
 }
 
-internal class TransferFailure(message: String) : IOException(message)
+internal class TransferFailure(message: String, val retryRoute: Boolean = false) : IOException(message)
 
-// The Center only brokers signaling. File bytes travel over the ordered transfer-v1 channel.
+// Capable nodes can continue an interrupted peer transfer on the authorized center handle.
 internal class PeerDownload(
     private val context: Context,
     client: OkHttpClient,
@@ -119,7 +129,8 @@ internal class PeerDownload(
         return call.execute().use {
             val data = runCatching { JSONObject(it.body!!.string()) }.getOrNull()
             if (!it.isSuccessful || data == null || data.optString("op") != op)
-                throw TransferFailure(data?.optString("error")?.takeIf(String::isNotBlank) ?: "P2P HTTP " + it.code)
+                throw TransferFailure(data?.optString("error")?.takeIf(String::isNotBlank) ?: "P2P HTTP " + it.code,
+                    it.code in listOf(502, 503, 504))
             data
         }
     }
@@ -135,40 +146,55 @@ internal class PeerDownload(
         val id = opened.getString("id")
         var link: DownloadLink? = null
         try {
-            val size = opened.getLong("size")
-            if (size !in 0L..1073741824L || (size > 0 && !opened.optBoolean("rtc")))
-                throw TransferFailure(UiText.peer_unavailable)
+            // JSONObject.getLong/optInt coerce strings, truncate fractions and wrap wide windows.
+            val size = opened.integer("size")?.takeIf { it in 0L..TransferRules.limit }
+                ?: throw TransferFailure(UiText.peer_unavailable)
+            val width = if (!opened.has("transferWindow")) 0 else {
+                opened.integer("transferWindow")?.takeIf { it == DeviceKernel.maxWindow().toLong() }?.toInt()
+                    ?: throw TransferFailure(UiText.peer_unavailable)
+            }
+            val resumable = TransferRules.canResume(size, 0L, width)
+            var route = DeviceKernel.startRoute(size.toInt(), if (opened.optBoolean("rtc")) 1 else 0,
+                0, 0, 0, if (resumable || size == 0L) 1 else 0)
+            if (route == DeviceKernel.STOP) throw TransferFailure(UiText.peer_unavailable)
             progress(0, size)
             val hash = MessageDigest.getInstance("SHA-256")
             var offset = 0L
-            var relay = false
             file.outputStream().buffered().use { output ->
                 do {
                     checkActive()
-                    val block = if (size == 0L) {
-                        val empty = post("read", JSONObject().put("id", id).put("offset", 0))
-                        check(empty.getString("data").isEmpty())
-                        PeerBlock(0, ByteArray(0), empty.getString("sha256"))
+                    val blocks = if (route == DeviceKernel.CENTER) {
+                        val result = post("read", json("id" to id, "offset" to offset).apply {
+                            if (resumable) put("resume", true)
+                        })
+                        listOf(PeerBlock(offset, Base64.getDecoder().decode(result.getString("data")), result.string("sha256")))
                     } else try {
-                        val current = link ?: connect(id, PeerRoute.DIRECT).also { link = it }
-                        current.read(offset)
+                        val peer = if (route == DeviceKernel.RELAY) PeerRoute.RELAY else PeerRoute.DIRECT
+                        val current = link ?: connect(id, peer).also { link = it }
+                        current.readWindow(offset, TransferRules.blockCount(size, offset, if (resumable) width else 1))
                     } catch (failure: Exception) {
                         checkActive()
-                        if (relay) throw failure
+                        val retryable = failure !is TransferFailure || failure.retryRoute
+                        route = DeviceKernel.recoverRoute(route, if (retryable) 1 else 0,
+                            if (TransferRules.canResume(size, offset, width)) 1 else 0, 0, 0)
+                        if (route == DeviceKernel.STOP) throw failure
                         link?.close()
                         link = null
-                        relay = true
-                        connect(id, PeerRoute.RELAY).also { link = it }.read(offset)
+                        continue
                     }
-                    checkActive()
-                    if (block.offset != offset || block.data.size.toLong() != minOf(size - offset, PEER_BLOCK_SIZE.toLong()))
-                        throw TransferFailure(UiText.peer_integrity)
-                    hash.update(block.data)
-                    offset += block.data.size
-                    if (offset == size && block.tag != hash.digest().joinToString("") { "%02x".format(it) })
-                        throw TransferFailure(UiText.peer_integrity)
-                    output.write(block.data)
-                    progress(offset, size)
+                    if (blocks.isEmpty()) throw TransferFailure(UiText.peer_integrity)
+                    for (block in blocks) {
+                        checkActive()
+                        val next = TransferRules.readEnd(size, offset, block)
+                        if (next < 0)
+                            throw TransferFailure(UiText.peer_integrity)
+                        hash.update(block.data)
+                        offset = next
+                        if (offset == size && block.tag != hash.digest().joinToString("") { "%02x".format(it) })
+                            throw TransferFailure(UiText.peer_integrity)
+                        output.write(block.data)
+                        progress(offset, size)
+                    }
                 } while (offset < size)
             }
             return size

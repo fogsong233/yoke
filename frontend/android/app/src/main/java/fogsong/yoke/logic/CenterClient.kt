@@ -38,6 +38,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import fogsong.yoke.data.model.AgentInfo
 import fogsong.yoke.data.model.AgentPreset
+import fogsong.yoke.data.model.AccessDecision
+import fogsong.yoke.data.model.AccessRule
+import fogsong.yoke.data.model.AgentPermissions
+import fogsong.yoke.data.model.SurfaceGrant
+import fogsong.yoke.data.model.surfaceGrants
 import fogsong.yoke.data.auth.CenterCookieJar
 import fogsong.yoke.data.auth.PanelPasswords
 import fogsong.yoke.data.model.PluginWorkspaceState
@@ -62,6 +67,7 @@ import fogsong.yoke.data.model.ProjectInfo
 import fogsong.yoke.data.model.RegisteredNode
 import fogsong.yoke.data.model.RemoteSettingsSnapshot
 import fogsong.yoke.data.model.RemoteSurfaceInfo
+import fogsong.yoke.surface.SurfacePeerViewer
 import fogsong.yoke.data.model.RunState
 import fogsong.yoke.data.model.SearchHit
 import fogsong.yoke.data.model.StreamEvent
@@ -227,6 +233,7 @@ internal class CenterClient(
     }
 
     private fun disconnectSocket() {
+        resetSurfacePeer()
         cancelLookups(UiText.disconnected)
         main.removeCallbacks(reconnectTask)
         main.removeCallbacks(probeTask)
@@ -238,7 +245,8 @@ internal class CenterClient(
         val old = socket
         socket = null
         old?.close(1000, "client reset")
-        mutableState.update { it.copy(connected = false, taskSearch = null, refreshingModels = emptySet()) }
+        mutableState.update { it.copy(connected = false, taskSearch = null, refreshingModels = emptySet(),
+            permissions = null, permissionsSupported = false, permissionsError = null) }
     }
 
     private fun connectLocked() {
@@ -294,6 +302,7 @@ internal class CenterClient(
                             mutableState.update {
                                 it.copy(
                                     connected = false,
+                                    permissions = null, permissionsSupported = false, permissionsError = null,
                                     authRequired = true,
                                     authError = if (code == 403) UiText.access_denied_sign_in_again else null,
                                 )
@@ -310,6 +319,7 @@ internal class CenterClient(
 
     private fun onSocketClosed(closedSocket: WebSocket, code: Int, lookupTimeout: Boolean = false) {
         if (socket !== closedSocket) return
+        resetSurfacePeer()
         socket = null
         cancelLookups(if (lookupTimeout) UiText.timeout else UiText.disconnected)
         if (lookupTimeout) closedSocket.close(1001, "lookup timeout")
@@ -320,6 +330,7 @@ internal class CenterClient(
         mutableState.update { cur ->
             cur.copy(
                 connected = false,
+                permissions = null, permissionsSupported = false, permissionsError = null,
                 taskSearch = null,
                 refreshingModels = emptySet(),
                 hosts = cur.hosts.map { if (it.metrics != null) it.copy(metrics = null) else it },
@@ -363,7 +374,8 @@ internal class CenterClient(
                     cancelSends()
                     cancelLookups(UiText.disconnected)
                     socket = null
-                    mutableState.update { it.copy(connected = false, authRequired = true) }
+                    mutableState.update { it.copy(connected = false, authRequired = true,
+                        permissions = null, permissionsSupported = false, permissionsError = null) }
                 }
             }
         }
@@ -520,6 +532,9 @@ internal class CenterClient(
                         initialized = true,
                         managedCenter = managed,
                         projectPlugins = caps?.optBoolean("projectPlugins") == true,
+                        permissionsSupported = caps?.optBoolean("permissions") == true,
+                        permissions = null,
+                        permissionsError = null,
                         taskSearch = null,
                         initCount = cur.initCount + 1,
                         authRequired = false,
@@ -540,6 +555,18 @@ internal class CenterClient(
                 if (resyncWsId != null) {
                     loadMessages(resyncWsId)
                 }
+                if (caps?.optBoolean("permissions") == true) refreshPermissions()
+            }
+            "permissions_state" -> {
+                val permissions = AgentPermissions.parse(msg)
+                mutableState.update { cur ->
+                    if (permissions != null && permissions.revision < (cur.permissions?.revision ?: 0L)) cur
+                    else cur.copy(permissionsSupported = true, permissions = permissions,
+                        permissionsError = if (permissions == null) UiText.permissions_incompatible else cur.permissionsError)
+                }
+            }
+            "permissions_error" -> {
+                mutableState.update { it.copy(permissionsError = msg.optStringOrNull("message") ?: UiText.notSent) }
             }
             "plugin_state" -> {
                 val plugin = PluginWorkspaceState.parse(msg) ?: return
@@ -936,7 +963,6 @@ internal class CenterClient(
             "surface_list", "surface_state" -> {
                 val surfaces = msg.optJSONArray("surfaces")?.toObjects(RemoteSurfaceInfo::parse)
                     ?: listOfNotNull(RemoteSurfaceInfo.parse(msg.optJSONObject("surface")))
-                val epoch = msg.optLong("geometryEpoch", mutableState.value.surfaceGeometryEpoch)
                 if (surfaces.isNotEmpty() || msg.optString("type") == "surface_list") {
                     mutableState.update { cur ->
                         val next = if (msg.optString("type") == "surface_list") {
@@ -949,7 +975,13 @@ internal class CenterClient(
                             map.values.toList()
                         }
                         val active = surfaces.firstOrNull { it.hostId == cur.activeSurfaceHostId && it.id == cur.activeSurfaceId }
-                        cur.copy(surfaces = next, surfaceGeometryEpoch = if (active != null) epoch else cur.surfaceGeometryEpoch)
+                        val epoch = active?.let { msg.optLong("geometryEpoch", it.geometryEpoch ?: cur.surfaceGeometryEpoch) }
+                        if (epoch == null || epoch == cur.surfaceGeometryEpoch) cur.copy(surfaces = next)
+                        else cur.copy(
+                            surfaces = next, surfaceGeometryEpoch = epoch,
+                            surfaceFrameBytes = null, surfaceFrameWidth = 0, surfaceFrameHeight = 0,
+                            surfaceOverlays = emptyList(),
+                        )
                     }
                 }
             }
@@ -1065,6 +1097,36 @@ internal class CenterClient(
 
     fun clearError() {
         mutableState.update { it.copy(lastError = null, surfaceError = null) }
+    }
+
+    private fun sendPermission(request: JSONObject): Boolean {
+        if (!state.value.connected || socket == null || readySocket !== socket) return false
+        mutableState.update { it.copy(permissionsError = null) }
+        if (sendJson(request)) return true
+        mutableState.update { it.copy(permissionsError = UiText.notSent) }
+        return false
+    }
+
+    fun refreshPermissions(): Boolean = sendPermission(JSONObject().put("type", "permissions_list"))
+
+    fun decidePermission(id: String, decision: AccessDecision): Boolean {
+        if (state.value.permissions?.pending?.none { it.id == id } != false) return false
+        return sendPermission(JSONObject().put("type", "permissions_decide")
+            .put("id", id).put("decision", decision.wire))
+    }
+
+    fun revokePermission(id: String): Boolean {
+        val current = state.value.permissions ?: return false
+        if (id != "all" && current.active.none { it.id == id }) return false
+        return sendPermission(JSONObject().put("type", "permissions_revoke").put("id", id))
+    }
+
+    fun setPermissionRule(revision: Long, rule: AccessRule): Boolean {
+        if (state.value.permissions?.revision != revision) {
+            mutableState.update { it.copy(permissionsError = UiText.permissions_stale) }
+            return false
+        }
+        return sendPermission(rule.request(revision))
     }
 
     // --- Workspace / Session / Agent commands ---
@@ -1230,6 +1292,15 @@ internal class CenterClient(
                 .put("type", "bind_project_folder")
                 .put("projectId", projectId)
                 .put("path", path.trim()),
+        )
+
+    fun editProjectFolder(projectId: String, hostId: String, path: String, add: Boolean) =
+        sendJson(
+            JSONObject()
+                .put("type", if (add) "add_project_folder" else "remove_project_folder")
+                .put("projectId", projectId)
+                .put("hostId", hostId)
+                .put("path", path),
         )
 
     fun setWorkspaceCwd(wsId: String, path: String) =
@@ -1453,26 +1524,46 @@ internal class CenterClient(
     private var pendingSnapshot: String? = null
     private var snapshotStarted = 0L
     private var peerBound = false
+    private val activePeer = MutableStateFlow<SurfacePeerViewer?>(null)
+    val surfacePeer = activePeer.asStateFlow()
+
+    private fun resetSurfacePeer() {
+        val old = activePeer.value
+        activePeer.value = null
+        peerBound = false
+        old?.stop()
+    }
+
+    fun releaseSurfacePeer(viewer: SurfacePeerViewer) {
+        if (activePeer.value === viewer) resetSurfacePeer()
+    }
 
     fun watchSurface(hostId: String, surfaceId: String, tier: String = "server") {
         mutableState.update {
             it.copy(
                 activeSurfaceHostId = hostId, activeSurfaceId = surfaceId,
                 surfaceFrameBytes = null, surfaceFrameSeq = 0, surfaceFrameTier = tier,
-                surfaceFrameWidth = 0, surfaceFrameHeight = 0, surfaceGeometryEpoch = 0,
+                surfaceFrameWidth = 0, surfaceFrameHeight = 0,
+                surfaceGeometryEpoch = it.surfaces.firstOrNull { info ->
+                    info.hostId == hostId && info.id == surfaceId
+                }?.geometryEpoch ?: 0L,
                 surfaceOverlays = emptyList(), surfaceError = null,
             )
         }
         bindSurface(hostId, surfaceId, tier)
     }
 
-    fun bindSurface(hostId: String, surfaceId: String, tier: String, peer: JSONObject? = null) {
+    fun bindSurface(hostId: String, surfaceId: String, tier: String, peer: JSONObject? = null,
+                    viewer: SurfacePeerViewer? = null) {
         val cur = mutableState.value
         if (!cur.connected || cur.activeSurfaceId != surfaceId || cur.activeSurfaceHostId != hostId) return
+        if (activePeer.value !== viewer) resetSurfacePeer()
         pendingSnapshot = null
-        peerBound = peer != null
-        sendJson(JSONObject().put("type", "surface_watch").put("hostId", hostId)
-            .put("surfaceId", surfaceId).put("tier", tier).put("peer", peer))
+        if (sendJson(JSONObject().put("type", "surface_watch").put("hostId", hostId)
+                .put("surfaceId", surfaceId).put("tier", tier).put("peer", peer))) {
+            peerBound = peer != null
+            activePeer.value = viewer
+        }
     }
 
     fun receiveSurfacePacket(host: String, id: String, msg: JSONObject, payload: ByteArray?) {
@@ -1480,6 +1571,7 @@ internal class CenterClient(
         if (!cur.connected || cur.activeSurfaceHostId != host || cur.activeSurfaceId != id ||
             msg.optString("hostId") != host) return
         if (msg.optString("type") == "surface_overlay") {
+            if (msg.optLong("geometryEpoch", cur.surfaceGeometryEpoch) != cur.surfaceGeometryEpoch) return
             val body = msg.optJSONObject("overlay") ?: return
             if (body.optString("surfaceId") != id) return
             val item = SurfaceOverlayItem.parse(body) ?: return
@@ -1496,11 +1588,15 @@ internal class CenterClient(
         mutableState.update {
             it.copy(surfaceFrameBytes = bytes, surfaceFrameSeq = meta.optLong("seq", it.surfaceFrameSeq + 1),
                 surfaceFrameWidth = meta.optInt("width"), surfaceFrameHeight = meta.optInt("height"),
-                surfaceFrameTier = meta.optString("tier"), surfaceGeometryEpoch = epoch, surfaceError = null)
+                surfaceFrameTier = meta.optString("tier"), surfaceGeometryEpoch = epoch,
+                surfaceOverlays = if (it.surfaceGeometryEpoch == epoch) it.surfaceOverlays else emptyList(),
+                surfaceError = null)
         }
     }
 
     fun unwatchSurface(hostId: String, surfaceId: String) {
+        if (state.value.activeSurfaceHostId == hostId && state.value.activeSurfaceId == surfaceId)
+            resetSurfacePeer()
         sendJson(JSONObject().put("type", "surface_unwatch").put("hostId", hostId).put("surfaceId", surfaceId))
         mutableState.update {
             if (it.activeSurfaceHostId == hostId && it.activeSurfaceId == surfaceId) {
@@ -1521,6 +1617,23 @@ internal class CenterClient(
             pendingSnapshot = request
             snapshotStarted = now
         }
+    }
+
+    fun delegationWorkspace() = state.value.workspaces.firstOrNull {
+        !it.portable && it.id == activeWorkspaceId && !it.isArchived && it.projectLink?.isolated != true
+    }
+
+    fun delegateSurface(target: RemoteSurfaceInfo, workspaceId: String, member: String, grant: SurfaceGrant): Boolean {
+        val workspace = delegationWorkspace()?.takeIf { it.id == workspaceId } ?: return false
+        val agent = workspace.agents.find { it.id == member } ?: return false
+        val current = state.value
+        if (!foreground || readySocket == null || readySocket !== socket || !target.agentControl) return false
+        if (current.surfaceGrants(target.hostId, workspace, agent).none { it.enabled && it.grant == grant }) return false
+        return sendJson(JSONObject().put("type", "surface_delegate")
+            .put("hostId", target.hostId).put("surfaceId", target.id)
+            .put("agentId", member).put("workspaceId", workspaceId).put("ttlMs", 300_000)
+            .apply { if (grant == SurfaceGrant.READ_ONLY) put("readOnly", true) }
+            .apply { if (target.leaseHolder == "human") put("release", target.leaseId) })
     }
 
     fun grantSurfaceLease(hostId: String, surfaceId: String, holder: String = "human", ttlMs: Long = 120_000L, workspaceId: String? = null) =
@@ -1550,16 +1663,21 @@ internal class CenterClient(
         leaseId: String,
         input: JSONObject,
         geometryEpoch: Long? = null,
-    ) =
-        sendJson(
-            JSONObject()
+    ): Boolean {
+        val current = state.value
+        if (!foreground || !current.connected || current.activeSurfaceHostId != hostId ||
+            current.activeSurfaceId != surfaceId ||
+            (geometryEpoch != null && current.surfaceGeometryEpoch != geometryEpoch)) return false
+        val packet = JSONObject()
                 .put("type", "surface_human_input")
                 .put("hostId", hostId)
                 .put("surfaceId", surfaceId)
                 .put("leaseId", leaseId)
                 .put("input", input)
-                .apply { if (geometryEpoch != null) put("geometryEpoch", geometryEpoch) },
-        )
+                .apply { if (geometryEpoch != null) put("geometryEpoch", geometryEpoch) }
+        if (peerBound && activePeer.value?.sendInput(packet) == true) return true
+        return sendJson(packet)
+    }
 
     val contentCache: WorkspaceContentCache = WorkspaceContentCache()
 

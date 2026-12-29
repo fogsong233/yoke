@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { nodeRtc } from "../../src/rtc";
+import { nodeRtc } from "../../src/transport/rtc";
+import { devicePeerPool } from "../../src/transport/device-pool";
 import { DevicePool } from "agent-team-wire/transport/device-pool";
 import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
 import {
@@ -18,6 +19,23 @@ import { encodePeerPacket, receivePeerPacket } from "agent-team-wire/transport/p
 import { LinkLost, type Route } from "agent-team-wire/transport/route";
 
 afterEach(() => vi.useRealTimers());
+
+it("shares one peer pool per device session and closes only that session on abort", () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const files = devicePeerPool(first.signal);
+  const surfaces = devicePeerPool(first.signal);
+  const other = devicePeerPool(second.signal);
+  expect(surfaces).toBe(files);
+  expect(other).not.toBe(files);
+  const closeFirst = vi.spyOn(files, "close");
+  const closeSecond = vi.spyOn(other, "close");
+  first.abort();
+  expect(closeFirst).toHaveBeenCalledOnce();
+  expect(closeSecond).not.toHaveBeenCalled();
+  second.abort();
+  expect(closeSecond).toHaveBeenCalledOnce();
+});
 
 it("checks pooled signaling replies before sending them to the browser RTC stack", () => {
   const sdp =

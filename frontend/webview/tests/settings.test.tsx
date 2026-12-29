@@ -293,6 +293,7 @@ it("edits node runtime, shares, harness proxy 3-state values, and live browser i
 
   // Live browser toggle on.
   fireEvent.click(liveBrowser);
+  fireEvent.change(screen.getByLabelText(/Close idle browser/), { target: { value: "60" } });
 
   // Shares: invalid ID disables Add; valid ID adds share; remove existing share.
   const newShareInput = screen.getByLabelText("New share ID");
@@ -346,7 +347,7 @@ it("edits node runtime, shares, harness proxy 3-state values, and live browser i
           no_proxy: "localhost, corp.local",
         },
       },
-      { section: "live_browser", values: { enabled: true } },
+      { section: "live_browser", values: { enabled: true, idle_seconds: 60 } },
       { section: "shares", name: "docs_1", values: { label: "Docs", path: "/data/docs" } },
       { section: "shares", name: "books", values: null },
     ],

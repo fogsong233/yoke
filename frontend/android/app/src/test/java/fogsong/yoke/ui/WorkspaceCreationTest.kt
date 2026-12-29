@@ -10,6 +10,15 @@ import org.junit.Test
 import java.io.File
 
 class WorkspaceCreationTest {
+    @Test fun connectedProjectFoldersKeepThePathAndDeviceTogether() {
+        val project = ProjectInfo.parse(JSONObject(
+            """{"id":"p","name":"Review","hostId":"desktop","root":"/src","folders":[
+                {"hostId":"phone","path":"/src"},{"hostId":"desktop","path":"/docs"}]}"""
+        ))!!
+        assertEquals(listOf(ProjectFolder("desktop", "/src"), ProjectFolder("phone", "/src"),
+            ProjectFolder("desktop", "/docs")), project.allFolders)
+        assertTrue(ProjectInfo.parse(JSONObject("""{"id":"p","root":""}"""))!!.allFolders.isEmpty())
+    }
     private val folder = ProjectInfo("p", "wintest", "D:\\wintest", "h", "lead")
     private val task = folder.copy(id = "t", taskProject = true)
     private val lead = WorkspaceInfo("lead", "Lead", "wintest", "h", task = true)

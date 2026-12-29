@@ -1,5 +1,7 @@
 package fogsong.yoke.surface
 
+import fogsong.yoke.kernel.DeviceKernel
+import fogsong.yoke.kernel.PeerStream
 import fogsong.yoke.core.decodeUtf8
 import fogsong.yoke.core.json
 import fogsong.yoke.core.requiredString
@@ -15,22 +17,22 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val PEER_CONTROL_LABEL = "peer-pool-v1"
-internal const val PEER_FRAME_SIZE = 16 * 1024
-internal const val PEER_BLOCK_SIZE = 256 * 1024
-internal const val PEER_ECHO = 0xFFFF_FFFFL
-internal const val PEER_NOTIFY_OFFSET = 0xFFFF_FFFEL
+internal val PEER_FRAME_SIZE = DeviceKernel.frameSize()
+internal val PEER_BLOCK_SIZE = DeviceKernel.blockSize()
+internal val PEER_TRANSFER_WINDOW = DeviceKernel.maxWindow()
+internal val PEER_ECHO = DeviceKernel.PEER_ECHO_WIRE.toUInt().toLong()
+internal val PEER_NOTIFY_OFFSET = DeviceKernel.PEER_NOTIFY_WIRE.toUInt().toLong()
 internal const val PEER_DIRECT_ICE_TIMEOUT_MS = 1_500L
 internal const val PEER_DIRECT_SETTLE_MS = 200L
 internal const val PEER_RELAY_ICE_TIMEOUT_MS = 4_000L
 internal const val PEER_RELAY_SETTLE_MS = 150L
-internal const val PEER_CHANNEL_READY_TIMEOUT_MS = 5_500L
+internal val PEER_CHANNEL_READY_TIMEOUT_MS = DeviceKernel.PEER_OPEN_MS.toLong()
 internal const val PEER_ARRIVING_TIMEOUT_MS = 10_000L
 internal const val PEER_DISCONNECT_GRACE_MS = 2_000L
 internal const val PEER_SETUP_TIMEOUT_MS = 18_000L
@@ -377,6 +379,7 @@ internal interface PeerConnectionAdapter {
     fun createAnswer(): CompletableFuture<String>
     fun setLocalDescriptionAnswer(sdp: String): CompletableFuture<Unit>
     fun applyVideoProfile(profile: PeerVideoProfile)
+    fun setMediaActive(enabled: Boolean) {}
     fun close()
 }
 
@@ -393,40 +396,40 @@ internal interface PeerConnectionFactoryAdapter : AutoCloseable {
     fun isAudioStreamingAvailable(): Boolean = false
 }
 
-/**
- * Byte-for-byte compatible with BlockChannel in wire/src/transport/peer.ts,
- * supporting both half-duplex request-response and concurrent inbound PeerPackets
- * alongside outbound notifications on the same ordered Surface DataChannel.
- */
+/** WebRTC buffers, callbacks and timers for the shared Rust peer stream. */
 internal class PeerBlockChannel(
     private val dc: PeerDataChannel,
     private val scheduler: PeerScheduler,
     private val ended: () -> Unit,
     private val onBlock: ((PeerBlock) -> CompletableFuture<PeerBlock>)? = null,
     private val onNotify: ((PeerBlock) -> Unit)? = null,
-    private val ignoreEmptyZeroAck: Boolean = true,
+    ignoreEmptyZeroAck: Boolean = true,
 ) {
     private val closed = AtomicBoolean(false)
     private val sendLock = Any()
-    private val recvLock = Any()
+    private val stream = PeerStream()
     private var openWaiter: CompletableFuture<Unit>? = null
     private var openTimeout: PeerCancellable? = null
     private var partial: PeerBlock? = null
-    private var received = 0
     private var pendingExchange: PendingExchange? = null
-    private val exchangeSeq = AtomicLong(0)
+    private val requests = ArrayDeque<PeerBlock>()
 
     private data class PendingExchange(
-        val id: Long,
-        val expectedOffset: Long,
-        val future: CompletableFuture<PeerBlock>,
-        val timeout: PeerCancellable,
+        val future: CompletableFuture<List<PeerBlock>>,
+        var timeout: PeerCancellable? = null,
+        val replies: MutableList<PeerBlock> = mutableListOf(),
     )
 
     val available: Boolean
         get() = !closed.get() && dc.state != PeerDataChannel.State.CLOSED && dc.state != PeerDataChannel.State.CLOSING
 
     init {
+        stream.step(
+            DeviceKernel.PEER_CONFIGURE,
+            if (onBlock != null) 1L else 0L,
+            if (onNotify != null) 1L else 0L,
+            if (ignoreEmptyZeroAck) 1L else 0L,
+        )
         dc.setListener(object : PeerDataChannel.Listener {
             override fun onStateChange() {
                 when (dc.state) {
@@ -477,38 +480,44 @@ internal class PeerBlockChannel(
         return future
     }
 
-    fun sendBlock(block: PeerBlock): Boolean {
-        if (closed.get() || dc.state != PeerDataChannel.State.OPEN) return false
-        if (block.data.size > PEER_BLOCK_SIZE) return false
-        if (block.tag != null && !PEER_TAG_REGEX.matches(block.tag)) return false
-        return synchronized(sendLock) {
-            if (closed.get() || dc.state != PeerDataChannel.State.OPEN) return@synchronized false
-            if (dc.bufferedAmount > PEER_BLOCK_SIZE + 72L) return@synchronized false
-            val headerSize = if (block.tag != null) 72 else 8
-            val header = ByteArray(headerSize)
-            val buf = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
-            buf.putInt((block.offset and 0xFFFF_FFFFL).toInt())
-            buf.putInt(block.data.size)
-            if (block.tag != null) {
-                val tagBytes = block.tag.toByteArray(Charsets.US_ASCII)
-                buf.put(tagBytes)
-            }
-            if (!dc.send(header)) {
+    private fun tagKind(tag: String?): Long = when {
+        tag == null -> 0L
+        PEER_TAG_REGEX.matches(tag) -> 1L
+        else -> -1L
+    }
+
+    fun sendBlock(block: PeerBlock): Boolean = send(DeviceKernel.PEER_SEND, block) >= 0
+
+    private fun send(operation: Int, block: PeerBlock): Int = synchronized(sendLock) {
+        if (closed.get() || dc.state != PeerDataChannel.State.OPEN) return DeviceKernel.PEER_LOST
+        val headerSize = stream.step(
+            operation, block.offset, block.data.size.toLong(), tagKind(block.tag), dc.bufferedAmount,
+        )
+        if (headerSize < 0) return headerSize
+        val header = ByteBuffer.allocate(headerSize).order(ByteOrder.BIG_ENDIAN)
+            .putInt(block.offset.toInt()).putInt(block.data.size)
+        if (block.tag != null) header.put(block.tag.toByteArray(Charsets.US_ASCII))
+        var frame = header.array()
+        while (stream.cursor < stream.outgoing) {
+            if (!dc.send(frame)) {
                 close()
-                return@synchronized false
+                return DeviceKernel.PEER_LOST
             }
-            var offset = 0
-            while (offset < block.data.size) {
-                val end = min(offset + PEER_FRAME_SIZE, block.data.size)
-                val chunk = if (offset == 0 && end == block.data.size) block.data else block.data.copyOfRange(offset, end)
-                if (!dc.send(chunk)) {
-                    close()
-                    return@synchronized false
-                }
-                offset = end
-            }
-            true
+            val start = stream.cursor.toInt()
+            val end = stream.step(DeviceKernel.PEER_FRAME)
+            if (end < 0) return end
+            frame = if (start == 0 && end == block.data.size) block.data else block.data.copyOfRange(start, end)
         }
+        val next = synchronized(stream) {
+            val action = stream.step(DeviceKernel.PEER_SENT)
+            if (operation == DeviceKernel.PEER_RESPONSE && action >= 0) requests.removeFirst()
+            action
+        }
+        if (next >= 0 && !dc.send(frame)) {
+            close()
+            return DeviceKernel.PEER_LOST
+        }
+        next
     }
 
     fun sendPacket(header: JSONObject, payload: ByteArray? = null): Boolean {
@@ -516,122 +525,123 @@ internal class PeerBlockChannel(
         return sendBlock(PeerBlock(0L, packet))
     }
 
-    fun exchange(offset: Long, data: ByteArray = ByteArray(0)): CompletableFuture<PeerBlock> {
+    fun exchange(offset: Long, data: ByteArray = ByteArray(0)): CompletableFuture<PeerBlock> =
+        exchangeWindow(listOf(PeerBlock(offset, data))).thenApply { it.single() }
+
+    private fun whenWritable(elapsed: Long = 0L, send: () -> Unit) {
+        if (closed.get()) return
+        when (stream.step(DeviceKernel.PEER_POLL, dc.bufferedAmount, elapsed)) {
+            DeviceKernel.PEER_OK -> send()
+            DeviceKernel.PEER_WAIT -> scheduler.schedule(8L) { whenWritable(elapsed + 8L, send) }
+            else -> close()
+        }
+    }
+
+    private fun resetTimeout(pending: PendingExchange) {
+        pending.timeout?.cancel()
+        val seen = stream.replies
+        pending.timeout = scheduler.schedule(DeviceKernel.PEER_IDLE_MS.toLong()) {
+            val stalled = synchronized(stream) {
+                pendingExchange === pending && stream.replies == seen
+            }
+            if (stalled) close()
+        }
+    }
+
+    fun exchangeWindow(blocks: List<PeerBlock>): CompletableFuture<List<PeerBlock>> {
         if (!available) return failedFuture(IllegalStateException("Peer link lost"))
+        val pending = PendingExchange(CompletableFuture())
+        synchronized(stream) {
+            val action = stream.step(DeviceKernel.PEER_EXCHANGE, blocks.size.toLong())
+            require(action != DeviceKernel.PEER_INVALID) { "Invalid transfer window" }
+            if (action == DeviceKernel.PEER_BUSY) return failedFuture(IllegalStateException("Peer busy"))
+            if (action != DeviceKernel.PEER_OK || closed.get()) return failedFuture(IllegalStateException("Peer link lost"))
+            pendingExchange = pending
+        }
         return ready().thenCompose {
-            if (closed.get()) return@thenCompose failedFuture(IllegalStateException("Peer link lost"))
-            val future = CompletableFuture<PeerBlock>()
-            val id = exchangeSeq.incrementAndGet()
-            val timeout = scheduler.schedule(7_000L) {
-                val isCurrent = synchronized(recvLock) { pendingExchange?.id == id }
-                if (isCurrent) close()
+            synchronized(stream) {
+                if (pendingExchange !== pending) return@thenCompose pending.future
+                resetTimeout(pending)
             }
-            val pending = PendingExchange(id, offset, future, timeout)
-            synchronized(recvLock) {
-                if (pendingExchange != null) {
-                    timeout.cancel()
-                    return@thenCompose failedFuture(IllegalStateException("Peer busy"))
+            fun sendNext() {
+                val block = synchronized(stream) {
+                    if (pendingExchange !== pending) return
+                    blocks[stream.sent.toInt()]
                 }
-                pendingExchange = pending
-            }
-            if (!sendBlock(PeerBlock(offset, data))) {
-                synchronized(recvLock) {
-                    if (pendingExchange?.id == id) pendingExchange = null
+                when (send(DeviceKernel.PEER_REQUEST, block)) {
+                    DeviceKernel.PEER_NEXT -> whenWritable { sendNext() }
+                    DeviceKernel.PEER_OK -> Unit
+                    else -> close()
                 }
-                timeout.cancel()
-                future.completeExceptionally(IllegalStateException("Peer link lost"))
             }
-            future
+            sendNext()
+            pending.future
         }
     }
 
     private fun receiveFrame(frame: ByteArray) {
-        if (closed.get()) throw IllegalStateException("Peer closed")
-        val completed: PeerBlock = synchronized(recvLock) {
+        val action: Int
+        val message: PeerBlock
+        var completed: PendingExchange? = null
+        synchronized(stream) {
             val current = partial
             if (current == null) {
-                val n = frame.size
-                require(n == 8 || n == 72) { "Invalid block header size: $n" }
                 val buf = ByteBuffer.wrap(frame).order(ByteOrder.BIG_ENDIAN)
-                val offset = buf.int.toLong() and 0xFFFF_FFFFL
-                val sizeLong = buf.int.toLong() and 0xFFFF_FFFFL
-                require(sizeLong <= PEER_BLOCK_SIZE.toLong()) { "Block exceeds max size" }
-                val size = sizeLong.toInt()
-                val tag = if (n == 72) {
-                    String(frame, 8, 64, Charsets.US_ASCII).also {
-                        require(PEER_TAG_REGEX.matches(it)) { "Invalid block tag" }
-                    }
-                } else null
-                val next = PeerBlock(offset, ByteArray(size), tag)
-                if (size == 0) {
-                    received = 0
-                    next
-                } else {
-                    partial = next
-                    received = 0
-                    return
-                }
+                val offset = buf.int.toUInt().toLong()
+                val size = buf.int.toUInt().toLong()
+                val tag = if (frame.size == 72) String(frame, 8, 64, Charsets.US_ASCII) else null
+                action = stream.step(DeviceKernel.PEER_HEADER, offset, size, frame.size.toLong(), tagKind(tag))
+                check(action >= 0) { "Invalid peer header" }
+                message = PeerBlock(offset, ByteArray(size.toInt()), tag)
             } else {
-                val n = frame.size
-                require(n > 0 && n <= PEER_FRAME_SIZE && received + n <= current.data.size) {
-                    "Invalid block frame size: $n"
-                }
-                System.arraycopy(frame, 0, current.data, received, n)
-                received += n
-                if (received < current.data.size) return
-                partial = null
-                received = 0
-                current
+                val start = stream.received.toInt()
+                action = stream.step(DeviceKernel.PEER_BODY, frame.size.toLong())
+                check(action >= 0) { "Invalid peer fragment" }
+                frame.copyInto(current.data, start)
+                message = current
             }
-        }
-
-        // Echo requests (used by latency/bandwidth probes) are answered identically.
-        if (completed.offset == PEER_ECHO) {
-            require(completed.tag == null) { "Echo must not carry a tag" }
-            if (onBlock != null) {
-                if (!sendBlock(completed)) close()
-                return
-            }
-        }
-
-        val pending: PendingExchange? = synchronized(recvLock) {
-            val cur = pendingExchange
-            when {
-                cur != null && completed.offset == cur.expectedOffset &&
-                    (onBlock == null || completed.offset != 0L || completed.data.isEmpty()) -> {
+            partial = if (action == DeviceKernel.PEER_PARTIAL) message else null
+            when (action) {
+                DeviceKernel.PEER_REPLY, DeviceKernel.PEER_COMPLETE -> {
+                    val pending = checkNotNull(pendingExchange)
+                    pending.replies.add(message)
+                    if (action == DeviceKernel.PEER_REPLY) return resetTimeout(pending)
                     pendingExchange = null
-                    cur
+                    completed = pending
                 }
-                else -> null
+                DeviceKernel.PEER_RESPOND, DeviceKernel.PEER_REFLECT, DeviceKernel.PEER_QUEUE ->
+                    requests.addLast(message)
+                else -> Unit
             }
         }
-        if (pending != null) {
-            pending.timeout.cancel()
-            pending.future.complete(completed)
+        // Do not call application code while holding the stream lock.
+        when (action) {
+            DeviceKernel.PEER_NOTIFY -> checkNotNull(onNotify)(message)
+            DeviceKernel.PEER_COMPLETE -> {
+                val pending = checkNotNull(completed)
+                pending.timeout?.cancel()
+                pending.future.complete(pending.replies)
+            }
+            DeviceKernel.PEER_RESPOND, DeviceKernel.PEER_REFLECT -> respondNext(action)
+        }
+    }
+
+    private fun respondNext(action: Int) {
+        val current = synchronized(stream) { requests.firstOrNull() } ?: return
+        val response = runCatching {
+            if (action == DeviceKernel.PEER_REFLECT) CompletableFuture.completedFuture(current)
+            else checkNotNull(onBlock)(current)
+        }.getOrElse {
+            close()
             return
         }
-
-        // Unidirectional notification frame (peerNotifyOffset = 0xfffffffe): no 8-byte receipt!
-        if (completed.offset == PEER_NOTIFY_OFFSET) {
-            require(completed.tag == null) { "Notification must not carry a tag" }
-            require(completed.data.size <= PEER_FRAME_SIZE) { "Notification exceeds single frame limit" }
-            val notify = onNotify ?: throw IllegalStateException("Unexpected peer notification")
-            notify(completed)
-            return
-        }
-
-        // Unsolicited empty offset-0 block is the ACK returned by receivePeerPacket for sendPacket().
-        if (ignoreEmptyZeroAck && completed.offset == 0L && completed.data.isEmpty() && completed.tag == null) {
-            return
-        }
-
-        val handler = onBlock ?: throw IllegalStateException("Unexpected peer block")
-        require(completed.tag == null) { "Responder rejects tagged blocks" }
-        handler(completed).whenComplete { reply, error ->
+        response.whenComplete { reply, error ->
             if (error != null || reply == null) {
                 close()
-            } else if (!closed.get() && !sendBlock(reply)) {
-                close()
+            } else whenWritable {
+                val next = send(DeviceKernel.PEER_RESPONSE, reply)
+                if (next < 0) close()
+                else if (next != DeviceKernel.PEER_OK) respondNext(next)
             }
         }
     }
@@ -649,11 +659,12 @@ internal class PeerBlockChannel(
         timeout?.cancel()
         waiter?.completeExceptionally(IllegalStateException("Peer link lost"))
         val pending: PendingExchange?
-        synchronized(recvLock) {
+        synchronized(stream) {
+            stream.step(DeviceKernel.PEER_CLOSE)
             pending = pendingExchange
             pendingExchange = null
+            requests.clear()
             partial = null
-            received = 0
         }
         pending?.timeout?.cancel()
         pending?.future?.completeExceptionally(IllegalStateException("Peer link lost"))
@@ -696,6 +707,10 @@ internal class PeerMultiplexLink(
 
     val hasAudio: Boolean
         get() = media == PeerMediaMode.AV && pc.hasAudioTrack
+
+    fun setMediaActive(enabled: Boolean) {
+        if (!closed.get() && media != null) pc.setMediaActive(enabled)
+    }
 
     init {
         if (route == PeerRoute.RELAY) {
@@ -1221,8 +1236,9 @@ internal class AndroidPeerPool(
         }
         // Attach new bindings.
         for (binding in next) {
-            if (activeBindings.putIfAbsent(binding, true) != null) continue
             val link = links[binding.link]?.takeIf { it.owner == binding.owner && it.available } ?: continue
+            if (link.surfaceId != null && link.surfaceId != SCREEN_ID) continue
+            if (activeBindings.putIfAbsent(binding, true) != null) continue
             link.listen(
                 channelId = binding.channel,
                 onPacket = { decoded ->
@@ -1232,10 +1248,20 @@ internal class AndroidPeerPool(
                     }
                 },
                 onClosed = {
-                    activeBindings.remove(binding)
+                    if (activeBindings.remove(binding) != null) syncMediaBindings()
                 },
             )
         }
+        syncMediaBindings()
+    }
+
+    private fun receivingMedia(link: PeerMultiplexLink) = link.available && link.hasMedia &&
+        activeBindings.keys.any { it.owner == link.owner && it.link == link.id }
+
+    private fun syncMediaBindings() {
+        for (link in links.values) if (link.hasMedia) link.setMediaActive(receivingMedia(link))
+        syncVideoProfile()
+        onPeersChanged()
     }
 
     fun isPeerBound(owner: String, linkId: String, channelId: String): Boolean {
@@ -1260,12 +1286,12 @@ internal class AndroidPeerPool(
         }
     }
 
-    fun hasActiveMediaPeers(): Boolean = links.values.any { it.available && it.hasMedia }
+    fun hasActiveMediaPeers(): Boolean = links.values.any(::receivingMedia)
 
     fun hasAnyPeers(): Boolean = links.values.any { it.available }
 
     fun preferredVideoProfile(): PeerVideoProfile? {
-        val mediaLinks = links.values.filter { it.available && it.hasMedia }
+        val mediaLinks = links.values.filter(::receivingMedia)
         if (mediaLinks.isEmpty()) return null
         return if (mediaLinks.any { it.route == PeerRoute.RELAY }) PeerVideoProfile.RELAY
         else PeerVideoProfile.DIRECT
@@ -1274,7 +1300,7 @@ internal class AndroidPeerPool(
     private fun syncVideoProfile() {
         val profile = preferredVideoProfile() ?: return
         factory.updateVideoProfile(profile)
-        links.values.forEach { if (it.available && it.hasMedia) it.applyVideoProfile(profile) }
+        links.values.forEach { if (receivingMedia(it)) it.applyVideoProfile(profile) }
     }
 
     fun closeAll() {

@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { fileTarget, type FileRef } from "../chat/fileRef";
-import { fileQuery } from "../panels/file-target";
+import { fileQuery } from "../core/file-target";
 import { fileUrl, gitUrl, joinPath, useResource } from "../panels/fileResources";
 import type { FileView } from "../panels/FilesPanel";
 import type { Changes } from "../panels/ChangesView";

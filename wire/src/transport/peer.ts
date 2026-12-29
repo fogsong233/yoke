@@ -1,3 +1,5 @@
+import * as kernel from "../kernel/bindings";
+import { PeerStream } from "../kernel/machines";
 import { LinkLost, type IceServer, type Path, type Route } from "./route";
 
 export interface Channel {
@@ -16,6 +18,7 @@ export interface Channel {
 }
 interface Connection {
   createDataChannel(name: string, options: object): Channel;
+  addTrack?(track: unknown): unknown;
   createOffer(): Promise<Description>;
   createAnswer(): Promise<Description>;
   setLocalDescription(description: Description): Promise<void>;
@@ -35,14 +38,17 @@ export type RtcFactory = (config: {
   iceTransportPolicy: "relay" | "all";
 }) => Connection;
 
-const frameSize = 16 * 1024;
 const burst = 2;
 const initialFrames = 4;
 const initialGap = 2;
-export const blockSize = 256 * 1024;
-export const peerNotifyOffset = 0xfffffffe;
-const echo = 0xffffffff;
+export { blockSize, maxWindow as transferWindow } from "../kernel/bindings";
+export const peerNotifyOffset = kernel.PEER_NOTIFY_WIRE >>> 0;
+const echo = kernel.PEER_ECHO_WIRE >>> 0;
 const empty = new Uint8Array(0);
+function tagKind(tag?: string) {
+  return tag === undefined ? 0 : /^[a-f0-9]{64}$/.test(tag) ? 1 : -1;
+}
+
 export interface Block {
   offset: number;
   data: Uint8Array;
@@ -81,16 +87,23 @@ export class RtcLink {
     return !this.closed;
   }
 
-  channel(label: string, negotiated = false) {
+  channel(label: string, negotiated = false, priority?: "high") {
     if (this.closed) throw new LinkLost();
     return this.pc.createDataChannel(
       label,
-      negotiated ? { negotiated, id: 0, ordered: true } : { ordered: true },
+      negotiated
+        ? { negotiated, id: 0, ordered: true }
+        : { ordered: true, ...(priority && { priority }) },
     );
   }
 
   incoming(receive: (channel: Channel) => void) {
     this.pc.ondatachannel = ({ channel }) => receive(channel);
+  }
+
+  addVideoTrack(track: unknown) {
+    if (this.closed || !this.pc.addTrack) throw new LinkLost();
+    this.pc.addTrack(track);
   }
 
   async describe(offer?: string) {
@@ -146,15 +159,15 @@ export class RtcLink {
 }
 
 export class BlockChannel {
+  private readonly stream = new PeerStream();
   private closed = false;
   private opened?: () => void;
-  private pending?: (msg: Block) => void;
+  private pending?: (msg: Block, action: number) => void;
   private reject?: (error: Error) => void;
   private partial?: Block;
-  private sending = false;
   private cold = true;
-  private received = 0;
-  private responding = false;
+  private readonly requests: Block[] = [];
+  private drainTimeout?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly dc: Channel,
@@ -162,6 +175,7 @@ export class BlockChannel {
     private readonly respond?: (msg: Block) => Promise<Block>,
     private readonly onNotify?: (data: Uint8Array) => void,
   ) {
+    this.stream.step(kernel.PEER_CONFIGURE, Number(!!respond), Number(!!onNotify));
     dc.binaryType = "arraybuffer";
     dc.onclose = dc.onerror = () => this.close();
     dc.onopen = () => this.opened?.();
@@ -183,7 +197,7 @@ export class BlockChannel {
     if (this.reject) throw new Error("Peer busy");
     if (this.dc.readyState === "open") return;
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => this.close(), 5500);
+      const timer = setTimeout(() => this.close(), kernel.PEER_OPEN_MS);
       const finish = () => {
         clearTimeout(timer);
         this.reject = this.opened = undefined;
@@ -202,64 +216,84 @@ export class BlockChannel {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.stream.step(kernel.PEER_CLOSE);
+    clearTimeout(this.drainTimeout);
     this.reject?.(new LinkLost());
     this.dc.onmessage = this.dc.onclose = this.dc.onerror = this.dc.onopen = null;
     if (this.dc.onbufferedamountlow) this.dc.onbufferedamountlow = null;
     this.partial = undefined;
+    this.requests.length = 0;
     this.dc.close();
     this.ended();
   }
 
-  private send({ offset, data, tag }: Block) {
-    if (
-      this.closed ||
-      this.sending ||
-      this.dc.readyState !== "open" ||
-      data.length > blockSize ||
-      this.dc.bufferedAmount > blockSize + 72
-    )
-      throw new LinkLost();
-    if (tag !== undefined && !/^[a-f0-9]{64}$/.test(tag)) throw new LinkLost();
-    const header = new ArrayBuffer(tag ? 72 : 8);
+  private send(
+    operation: number,
+    { offset, data, tag }: Block,
+    sent?: (action: number) => void,
+    interactive = false,
+  ): boolean {
+    const dc = this.dc;
+    if (dc.readyState !== "open") return false;
+    const headerSize = this.stream.step(
+      operation,
+      offset,
+      data.length,
+      tagKind(tag),
+      dc.bufferedAmount,
+    );
+    if (headerSize < 0) return false;
+    const header = new ArrayBuffer(headerSize);
     const view = new DataView(header);
     view.setUint32(0, offset);
     view.setUint32(4, data.length);
     if (tag) new Uint8Array(header, 8).set(new TextEncoder().encode(tag));
-    this.dc.send(header);
-    if (!data.length) return;
-    if (data.length <= frameSize) return this.dc.send(new Uint8Array(data).buffer);
+
+    // Snapshot the caller's bytes before yielding to WebRTC or the JS event loop.
     const frames: ArrayBuffer[] = [];
-    for (let i = 0; i < data.length; i += frameSize)
-      frames.push(new Uint8Array(data.subarray(i, i + frameSize)).buffer);
-    if (frames.length <= burst) {
-      for (const frame of frames) this.dc.send(frame);
-      return;
+    let last = header;
+    while (this.stream.cursor < this.stream.outgoing) {
+      const start = this.stream.cursor;
+      const end = this.stream.step(kernel.PEER_FRAME);
+      if (end < 0) throw new LinkLost();
+      frames.push(last);
+      last = new Uint8Array(data.subarray(start, end)).buffer;
     }
-    const dc = this.dc;
-    const started = this.cold ? performance.now() : undefined;
+    const finish = () => {
+      const action = this.stream.step(kernel.PEER_SENT);
+      if (action < 0) throw new LinkLost();
+      if (operation === kernel.PEER_RESPONSE) this.requests.shift();
+      dc.send(last);
+      if (!this.closed) sent?.(action);
+    };
+    if (frames.length <= burst) {
+      for (const frame of frames) dc.send(frame);
+      finish();
+      return true;
+    }
+    dc.send(header);
+    const started = this.cold && !interactive ? performance.now() : undefined;
     this.cold = false;
-    this.sending = true;
-    let index = 0;
+    let index = 1;
     const more = () => {
-      if (this.closed || !this.sending) return;
-      if (dc.onbufferedamountlow) dc.onbufferedamountlow = null;
+      if (this.closed) return;
       try {
-        const end = Math.min(index + burst, frames.length);
-        for (; index < end; index++) dc.send(frames[index]);
-        if (index === frames.length) {
-          this.sending = false;
-          return;
+        const end = index + (interactive ? burst * 2 : burst);
+        for (; index < end; index++) {
+          if (index === frames.length) return finish();
+          dc.send(frames[index]);
         }
-        if (typeof dc.bufferedAmountLowThreshold === "number" && dc.bufferedAmount > frameSize) {
-          dc.bufferedAmountLowThreshold = frameSize;
-          dc.onbufferedamountlow = more;
-          return;
+        if (
+          typeof dc.bufferedAmountLowThreshold === "number" &&
+          dc.bufferedAmount > kernel.frameSize
+        ) {
+          return this.waitForDrain(more, kernel.PEER_IDLE_MS);
         }
         // Native wrtc lacks a low-water event. Pace its first SCTP burst, then yield to other channels.
         if (
           started !== undefined &&
-          index % initialFrames === 0 &&
-          performance.now() - started < (index / initialFrames) * initialGap
+          (index - 1) % initialFrames === 0 &&
+          performance.now() - started < ((index - 1) / initialFrames) * initialGap
         )
           setTimeout(more, initialGap);
         else {
@@ -273,82 +307,126 @@ export class BlockChannel {
       }
     };
     more();
+    return true;
+  }
+
+  private whenWritable(next: () => void, started = performance.now()) {
+    if (this.closed) return;
+    const dc = this.dc;
+    // The opposite direction may already own the drain event. Honor its
+    // reservation first, even if the queue emptied before the callback ran.
+    if (dc.bufferedAmount <= kernel.frameSize) dc.onbufferedamountlow?.();
+    if (this.closed) return;
+    const elapsed = Math.floor(performance.now() - started);
+    const action = this.stream.step(kernel.PEER_POLL, dc.bufferedAmount, elapsed);
+    if (action === kernel.PEER_OK) return next();
+    if (action !== kernel.PEER_WAIT) return this.close();
+    const retry = () => this.whenWritable(next, started);
+    if (
+      this.stream.sending ||
+      dc.onbufferedamountlow ||
+      typeof dc.bufferedAmountLowThreshold !== "number"
+    ) {
+      setTimeout(retry, 4);
+      return;
+    }
+    this.waitForDrain(retry, kernel.PEER_IDLE_MS - elapsed);
+  }
+
+  // A large response has no local exchange timer. Bound each stalled burst
+  // even if WebRTC never fires the low-water event.
+  private waitForDrain(resume: () => void, remaining: number) {
+    const dc = this.dc;
+    const drained = () => {
+      if (dc.onbufferedamountlow !== drained) return;
+      dc.onbufferedamountlow = null;
+      clearTimeout(this.drainTimeout);
+      resume();
+    };
+    dc.bufferedAmountLowThreshold = kernel.frameSize;
+    dc.onbufferedamountlow = drained;
+    this.drainTimeout = setTimeout(() => {
+      if (dc.bufferedAmount > kernel.frameSize) this.close();
+      else drained();
+    }, remaining);
+    if (dc.bufferedAmount <= kernel.frameSize) drained();
   }
 
   private receive(frame: ArrayBuffer) {
-    if (this.closed || (!this.respond && !this.pending && !this.onNotify)) throw new LinkLost();
-    const busy = this.sending || this.responding;
-    const n = frame.byteLength;
-    if (!this.partial) {
-      if (n !== 8 && n !== 72) throw new LinkLost();
+    let msg = this.partial;
+    let action: number;
+    if (!msg) {
       const view = new DataView(frame);
-      const offset = view.getUint32(0),
-        size = view.getUint32(4);
-      const isNotify = offset === peerNotifyOffset && Boolean(this.onNotify);
-      if (busy && !isNotify) throw new LinkLost();
-      if (isNotify) {
-        if (n !== 8 || size < 1 || size > frameSize) throw new LinkLost();
-      } else {
-        if (!this.respond && !this.pending) throw new LinkLost();
-        if (size > blockSize) throw new LinkLost();
-      }
-      const tag = n === 72 ? new TextDecoder().decode(new Uint8Array(frame, 8)) : undefined;
-      if (tag && !/^[a-f0-9]{64}$/.test(tag)) throw new LinkLost();
-      this.partial = { offset, data: new Uint8Array(size), tag };
-      this.received = 0;
+      const offset = view.getUint32(0);
+      const size = view.getUint32(4);
+      const tag =
+        frame.byteLength === 72 ? new TextDecoder().decode(new Uint8Array(frame, 8)) : undefined;
+      action = this.stream.step(kernel.PEER_HEADER, offset, size, frame.byteLength, tagKind(tag));
+      if (action < 0) throw new LinkLost();
+      msg = { offset, data: new Uint8Array(size), tag };
     } else {
-      const isNotify = this.partial.offset === peerNotifyOffset && Boolean(this.onNotify);
-      if (busy && !isNotify) throw new LinkLost();
-      if (!n || n > frameSize || n + this.received > this.partial.data.length) throw new LinkLost();
-      this.partial.data.set(new Uint8Array(frame), this.received);
-      this.received += n;
+      const start = this.stream.received;
+      action = this.stream.step(kernel.PEER_BODY, frame.byteLength);
+      if (action < 0) throw new LinkLost();
+      msg.data.set(new Uint8Array(frame), start);
     }
-    if (this.received !== this.partial.data.length) return;
-    const msg = this.partial;
-    this.partial = undefined;
-    if (msg.offset === peerNotifyOffset && this.onNotify) {
-      if (msg.tag || msg.data.length < 1 || msg.data.length > frameSize) throw new LinkLost();
-      this.onNotify(msg.data);
-      return;
+    this.partial = action === kernel.PEER_PARTIAL ? msg : undefined;
+    switch (action) {
+      case kernel.PEER_NOTIFY:
+        return this.onNotify!(msg.data);
+      case kernel.PEER_REPLY:
+      case kernel.PEER_COMPLETE:
+        return this.pending!(msg, action);
+      case kernel.PEER_RESPOND:
+      case kernel.PEER_REFLECT:
+      case kernel.PEER_QUEUE:
+        this.requests.push(msg);
+        if (action !== kernel.PEER_QUEUE) this.respondNext(action);
     }
-    if (!this.respond && !this.pending) throw new LinkLost();
-    if (!this.respond) return this.pending!(msg);
-    if (msg.tag) throw new LinkLost();
-    if (msg.offset === echo) return this.send(msg);
-    this.responding = true;
-    void this.respond(msg)
-      .then((reply) => {
-        this.responding = false;
-        this.send(reply);
+  }
+
+  private respondNext(action: number) {
+    const msg = this.requests[0];
+    const reply = action === kernel.PEER_REFLECT ? Promise.resolve(msg) : this.respond!(msg);
+    void reply
+      .then((response) => {
+        this.whenWritable(() => {
+          try {
+            const sent = this.send(kernel.PEER_RESPONSE, response, (next) => {
+              if (next !== kernel.PEER_OK) this.respondNext(next);
+            });
+            if (!sent) this.close();
+          } catch {
+            this.close();
+          }
+        });
       })
       .catch(() => this.close());
   }
 
   notify(data: Uint8Array): boolean {
-    if (
-      this.closed ||
-      this.sending ||
-      this.responding ||
-      this.dc.readyState !== "open" ||
-      !data.length ||
-      data.length > frameSize ||
-      this.dc.bufferedAmount > blockSize + 72
-    )
-      return false;
     try {
-      this.send({ offset: peerNotifyOffset, data });
-      return true;
+      return this.send(kernel.PEER_SEND, { offset: peerNotifyOffset, data });
     } catch {
+      this.close();
       return false;
     }
   }
 
-  async exchange(offset: number, data: Uint8Array = empty): Promise<Block> {
+  async exchange(offset: number, data: Uint8Array = empty, interactive = false): Promise<Block> {
+    const replies = await this.exchangeWindow([{ offset, data }], interactive);
+    return replies[0];
+  }
+
+  async exchangeWindow(blocks: readonly Block[], interactive = false): Promise<Block[]> {
     await this.ready();
-    if (this.closed) throw new LinkLost();
-    if (this.pending || this.respond) throw new Error("Peer busy");
-    return new Promise<Block>((resolve, reject) => {
-      const timer = setTimeout(() => this.close(), 7000);
+    const action = this.stream.step(kernel.PEER_EXCHANGE, blocks.length);
+    if (action === kernel.PEER_INVALID) throw new Error("Invalid transfer window");
+    if (action === kernel.PEER_BUSY) throw new Error("Peer busy");
+    if (action !== kernel.PEER_OK) throw new LinkLost();
+    return new Promise<Block[]>((resolve, reject) => {
+      const replies: Block[] = [];
+      let timer = setTimeout(() => this.close(), kernel.PEER_IDLE_MS);
       const finish = () => {
         clearTimeout(timer);
         this.pending = this.reject = undefined;
@@ -357,16 +435,33 @@ export class BlockChannel {
         finish();
         reject(error);
       };
-      this.pending = (msg) => {
-        if (msg.offset !== offset) return this.close();
+      this.pending = (msg, action) => {
+        replies.push(msg);
+        if (action === kernel.PEER_REPLY) {
+          clearTimeout(timer);
+          timer = setTimeout(() => this.close(), kernel.PEER_IDLE_MS);
+          return;
+        }
         finish();
-        resolve(msg);
+        resolve(replies);
       };
-      try {
-        this.send({ offset, data });
-      } catch {
-        this.close();
-      }
+      const next = () => {
+        try {
+          const sent = this.send(
+            kernel.PEER_REQUEST,
+            blocks[this.stream.sent],
+            (action) => {
+              if (action === kernel.PEER_NEXT) this.whenWritable(next);
+            },
+            interactive,
+          );
+          if (!sent) this.close();
+        } catch {
+          this.close();
+        }
+      };
+      if (this.dc.onbufferedamountlow) this.whenWritable(next);
+      else next();
     });
   }
 

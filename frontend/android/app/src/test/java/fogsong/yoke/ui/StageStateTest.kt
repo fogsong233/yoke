@@ -8,6 +8,7 @@ import fogsong.yoke.ui.screens.stage.InMemoryStageSideStore
 import fogsong.yoke.ui.screens.stage.SharedPrefsStageSideStore
 import fogsong.yoke.ui.screens.stage.StageSide
 import fogsong.yoke.ui.screens.stage.StageStateController
+import fogsong.yoke.ui.screens.stage.StageStore
 import fogsong.yoke.ui.screens.stage.StageTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +23,32 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class StageStateTest {
+    @Test
+    fun pinnedScreensSurviveWithoutAChatAndPrivateTabsStayWithTheirOwner() {
+        val app = RuntimeEnvironment.getApplication()
+        val storage = StageStore(app, "https://layout.test")
+        val controller = StageStateController()
+        val screen = StageTab.Screen("workstation", "display-1", "Linux")
+        val other = StageTab.Screen("workstation", "browser-1", "Review")
+        val file = StageTab.File("w1", "Repo", "README.md")
+        controller.openTab(null, screen)
+        controller.togglePin(null, screen.key)
+        controller.openTab("w1", file)
+        controller.openTab("w1", other)
+        controller.togglePin("w1", other.key)
+        storage.save(controller.snapshot.value)
+
+        val restored = StageStateController(initial = storage.load())
+        assertEquals(listOf(screen.key, other.key), restored.stateFor("w2").tabs.map { it.key })
+        assertEquals(other.key, restored.stateFor("w1").activeKey)
+        assertEquals(file, restored.stateFor("w1").tabs.last())
+        restored.closeTab("w2", screen.key)
+        assertEquals(other.key, restored.stateFor(null).activeTab?.key)
+        restored.togglePin(null, other.key)
+        assertFalse(restored.stateFor("w2").hasTabs)
+        assertEquals(file, restored.stateFor("w1").activeTab)
+        assertTrue(StageStore(app, "https://second.test").load().pins.isEmpty())
+    }
 
     @Test
     fun perWorkspaceIsolationAndDuplicateActivation() {

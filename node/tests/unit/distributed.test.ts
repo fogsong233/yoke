@@ -15,7 +15,7 @@ import { LinkLost } from "agent-team-wire/transport/route";
 import { randomUUID } from "node:crypto";
 import { Server } from "../../../scripts/local-center";
 import { ExecutionNode } from "../../../scripts/device-runtime";
-import { FakeHost } from "../../../server/tests/fakes";
+import { FakeHost, type FakeSession } from "../../../server/tests/fakes";
 import { GitScanner } from "../../../server/local/repo/scanner";
 import { parseConfig } from "../../../server/local/config/config";
 import type { HostInfo } from "agent-team-wire/protocol/host";
@@ -152,7 +152,11 @@ it("starts portable Git scans on subscription and stops them when the center dis
     },
     () => {},
   );
-  wss.on("connection", (ws) => hub.attach(ws));
+  let keepalive: string | string[] | undefined;
+  wss.on("connection", (ws, req) => {
+    keepalive = req.headers["x-agent-node-keepalive"];
+    hub.attach(ws, { clientKeepalive: keepalive === "channel-ack" });
+  });
   const scan = vi.spyOn(GitScanner.prototype, "scan").mockResolvedValue();
   onTestFinished(() => {
     hub.close();
@@ -171,6 +175,7 @@ it("starts portable Git scans on subscription and stops them when the center dis
   const node = new ExecutionNode(dir, new FakeHost());
   try {
     await vi.waitFor(() => expect(library).toBeDefined());
+    expect(keepalive).toBe("channel-ack");
     vi.advanceTimersByTime(3000);
     expect(scan).not.toHaveBeenCalled();
     hub.notify("subscribe_library", { id: library });
@@ -363,7 +368,7 @@ it("routes two outbound nodes, replays a broken stream and keeps the center usab
       }),
     ).rejects.toThrow("Tool unavailable");
     await expect(tool("project_notes").handler({ file: "../config.md" })).rejects.toThrow();
-    right.node["delay"] = 2200;
+    for (let i = 0; i < 3; i++) right.node["channel"].recordFailure(0); // Keep the device offline for at least two seconds.
     right.node["channel"].disconnect();
     await wait(() => !online("b"));
     child.emit("event", { kind: "text_delta", content: "buffered" });
@@ -533,7 +538,6 @@ async function rig(portable = false, secondToken?: string, shareRepo = false) {
     return { w, id, s, tool, project };
   };
   const down = async () => {
-    node["delay"] = 300;
     node["channel"].disconnect();
     await wait(() => !remote.connected);
   };
@@ -1210,16 +1214,17 @@ it("rejects reports queued offline before revocation and accepts fresh reports a
 });
 
 it("respects the reconnect start slot for queued, forwarded and fresh messages", async () => {
-  const { create, base, down, up, wait, projects } = await rig();
+  const { create, base, down, up, wait } = await rig();
   const first = await create(),
     { w, id, s } = await create(base);
   await down();
   await first.w.sendMessage("first");
   await w.sendMessage("step 1");
   const source = w.messages.find((m) => m.content === "step 1")!;
+  const resume = vi.spyOn(w, "resumeAfter");
   await up();
   await wait(() => first.s.sent.length === 1);
-  expect(projects["slots"].at(-1)! - Date.now()).toBeGreaterThan(10000);
+  expect(resume.mock.calls[0][1]).toBeGreaterThan(10000);
   await w.sendMessage("step 2");
   await w.forwardMessage(source.id, id);
   expect(w.messages.filter((m) => m.status === "queued")).toHaveLength(3);
@@ -1410,9 +1415,7 @@ it("retains both offline wake-ups and sends them in order after reconnect", asyn
   expect(s.sent).toEqual(["first", "second"]);
 });
 
-it("accepts the next turn while the device holds its previous send open", async () => {
-  const { create, wait } = await rig();
-  const { w, s } = await create();
+function holdNextSend(s: FakeSession) {
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -1422,6 +1425,13 @@ it("accepts the next turn while the device holds its previous send open", async 
     void send(prompt);
     return held;
   });
+  return release;
+}
+
+it("accepts the next turn while the device holds its previous send open", async () => {
+  const { create, wait } = await rig();
+  const { w, s } = await create();
+  const release = holdNextSend(s);
   const first = w.sendMessage("held");
   await wait(() => s.isRunning);
   s.isRunning = false;
@@ -1469,20 +1479,53 @@ it.each(["start_session", "write_issues", "write_objective"] as const)(
     expect(projects.list()[0].objectives).toEqual([]);
   },
 );
+it("drops an old send receipt after the next turn starts, even without a center", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "node-turn-"));
+  const offline = vi
+    .spyOn(ExecutionNode.prototype as unknown as { connect(): void }, "connect")
+    .mockImplementation(() => {});
+  onTestFinished(() => {
+    offline.mockRestore();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  fs.writeFileSync(
+    path.join(base, "config.toml"),
+    `[server]\nenabled=false\n[node]\nid="test"\nurl="ws://127.0.0.1:1/api/node"\ntoken="${key()}"\n`,
+  );
+  const host = new FakeHost();
+  const node = new ExecutionNode(base, host, { autoStart: false });
+  onTestFinished(() => node.close());
+  const notify = vi.spyOn(node["channel"], "notify").mockImplementation(() => {});
+  const id = "worker";
+  const state = host.createSession(id, { cwd: base }).getState();
+  node["handle"]("restore", { id, state });
+  const session = host.lastSession!;
+  const release = holdNextSend(session);
+  const start = (turn: number) =>
+    node["handle"]("action", { id, action: "send", args: ["work", {}, turn] });
+  const first = start(7);
+  Object.assign(session, { isRunning: false, runState: "waiting" });
+  session.emit("runState", "waiting");
+  expect(notify.mock.lastCall?.[1]).toMatchObject({
+    turn: 7,
+    status: { running: false, runState: "waiting" },
+  });
+  Object.assign(session, { runState: "working" });
+  await start(8);
+  expect(notify.mock.lastCall?.[1]).toMatchObject({ turn: 8, status: { running: true } });
+  notify.mockClear();
+  release();
+  await first;
+  expect(notify).not.toHaveBeenCalled();
+  await expect(start(9)).rejects.toThrow("Session is busy");
+});
+
 it.each(["waiting", "sleeping"] as const)(
   "keeps the device %s state when the previous send resolves",
   async (state) => {
     const { create, wait } = await rig();
     const { s, w } = await create();
-    let release!: () => void;
-    const held = new Promise<void>((r) => {
-      release = r;
-    });
-    const send = s.send.bind(s);
-    vi.spyOn(s, "send").mockImplementationOnce((prompt) => {
-      void send(prompt);
-      return held;
-    });
+    const release = holdNextSend(s);
     const first = w.sendMessage("held");
     await wait(() => s.isRunning);
     Object.assign(s, { isRunning: false, runState: state });

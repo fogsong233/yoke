@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { allowMetadataSearch } from "../../src/metadata-search";
-import { DeviceSearch } from "../../../server/core/device-search";
+import { DeviceSearch } from "../../../server/core/search/device";
 
 it("searches only the selected device directories and retries just the missing device", async () => {
   const base = mkdtempSync(join(tmpdir(), "arteam-search-"));

@@ -188,8 +188,18 @@ class WebRtcIntegrationTest {
 
     @Test fun capabilitiesAnnouncePeerPoolAndPeerMedia() {
         val caps = centerCapabilities(CodexSelection())
+        assertEquals(4, caps.getInt("transferWindow"))
         assertEquals(1, caps.getInt("peerPool"))
         assertTrue(caps.getBoolean("peerMedia"))
+    }
+
+    @Test fun videoLayoutRequiresBothNewOrientationAndCurrentEpoch() {
+        val before = VideoLayout(width = 720, height = 1280, epoch = 2L)
+        assertTrue(before.matches(1080, 1920, 2L))
+        assertFalse(before.matches(1080, 1920, 3L))
+        assertFalse(before.matches(1920, 1080, 2L))
+        assertFalse(before.matches(0, 0, 2L))
+        assertTrue(VideoLayout(1280, 720, 3L).matches(1920, 1080, 3L))
     }
 
     @Test fun settingsSnapshotCarriesTrustAndAudioOnlyInNativeMode() {
@@ -516,6 +526,9 @@ class WebRtcIntegrationTest {
             assertEquals("description", offerReply?.getString("op"))
             assertTrue(factory.connections.single().hasVideoTrack)
             assertFalse(factory.connections.single().hasAudioTrack)
+            assertFalse(peerPool.hasActiveMediaPeers())
+            peerPool.bindSurfacePeers(listOf(PeerBinding(owner, linkId, UUID.randomUUID().toString())))
+            looper.idle()
             assertTrue(peerPool.hasActiveMediaPeers())
 
             // Simulate active projection.
@@ -547,6 +560,8 @@ class WebRtcIntegrationTest {
                 "op" to "offer", "link" to linkId2, "route" to "direct", "servers" to JSONArray(),
                 "media" to "video", "surfaceId" to SCREEN_ID,
             )).get()
+            assertFalse(peerPool.hasActiveMediaPeers())
+            peerPool.bindSurfacePeers(listOf(PeerBinding(owner, linkId2, UUID.randomUUID().toString())))
             looper.idle()
             assertTrue(peerPool.hasActiveMediaPeers())
             val gen2 = capture.generation()

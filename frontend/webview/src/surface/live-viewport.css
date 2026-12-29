@@ -78,7 +78,14 @@
   flex: 1 1 auto;
 }
 
+.live-viewport select {
+  max-inline-size: min(22rem, 100%);
+  text-overflow: ellipsis;
+  color-scheme: inherit;
+}
+
 .live-viewport button,
+.live-viewport select,
 .live-viewport input {
   min-block-size: var(--live-viewport-action);
   min-inline-size: var(--live-viewport-action);

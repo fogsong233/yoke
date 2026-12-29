@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
-import { copyFile } from "../core/workspace/transfer";
+import { copyFile } from "../core/transfer/copy";
 import { setupProjects } from "./projectHarness";
 
 function setup() {

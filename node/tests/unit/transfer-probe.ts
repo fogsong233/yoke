@@ -6,7 +6,7 @@ import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nodeRtc } from "../../src/rtc";
+import { nodeRtc } from "../../src/transport/rtc";
 import { connectClient } from "agent-team-wire/transport/client";
 import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
 import { peerClientHeader, parsePeerReply } from "agent-team-wire/transport/peer-reply";

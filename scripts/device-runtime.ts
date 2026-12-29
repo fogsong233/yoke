@@ -1,7 +1,7 @@
 import type { Host } from "agent-team-wire/protocol/host";
 import { ExecutionNode as Device } from "../node/src/execution";
 import type { ModelDiscoveryOptions } from "../node/src/models";
-import { createFileEndpoint } from "../node/src/transfer";
+import { createFileEndpoint } from "../node/src/transfer/endpoint";
 import { LocalHost } from "../node/src/session/host";
 import type { DeviceServices } from "../node/src/runtime";
 import { loadConfig } from "../server/local/config/config";

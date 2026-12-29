@@ -1,3 +1,6 @@
+import { DIRECT, RELAY } from "../kernel/bindings";
+import { kernel } from "../kernel/runtime";
+
 export type Route = "direct" | "relay";
 export type ConnectionStatus = "connecting" | "relaying" | Route;
 export type StatusCallback = (status: ConnectionStatus) => void;
@@ -13,6 +16,10 @@ export class LinkLost extends Error {
   constructor() {
     super("WebRTC connection lost");
   }
+}
+
+function retryDirect(error: unknown) {
+  return kernel().recoverRoute(DIRECT, Number(error instanceof LinkLost), 0, 0, 1) === RELAY;
 }
 
 const maxRtt = 250;
@@ -60,7 +67,7 @@ export class AdaptivePath<P extends Path> {
     try {
       return this.select(await this.open("direct"));
     } catch (error) {
-      if (!(error instanceof LinkLost)) throw error;
+      if (!retryDirect(error)) throw error;
       return this.select(await this.open("relay"));
     }
   }
@@ -102,7 +109,7 @@ export class AdaptivePath<P extends Path> {
       this.slow = elapsed > maxRtt || low ? this.slow + 1 : 0;
       return result;
     } catch (error) {
-      if (!(error instanceof LinkLost) || path.route === "relay" || this.closed) throw error;
+      if (path.route === "relay" || this.closed || !retryDirect(error)) throw error;
       return send(this.select(await this.open("relay")));
     }
   }

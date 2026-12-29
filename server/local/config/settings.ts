@@ -79,6 +79,7 @@ const schemas = {
     no_proxy: z.string().nullable(),
   }),
   live_browser: z.strictObject({
+    idle_seconds: z.int().min(15).max(86400),
     enabled: z.boolean(),
   }),
   cursor: z.strictObject({ api_key: secret.nullable() }),

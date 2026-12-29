@@ -254,6 +254,18 @@ it("binds a folder to an existing task project and supports folder on upgrade in
   expect(boundProject.root).toBe(chordDir);
   expect(boundProject.objectives.map((o) => ("id" in o ? o.id : ""))).toContain("core/plan");
 
+  const second = join(base, "second");
+  mkdirSync(second);
+  const folder = { projectId: promoted.id, hostId: host.id, path: second };
+  await route({ ...folder, type: "add_project_folder" });
+  expect(source.snapshot().projects[0].folders).toEqual([{ hostId: "local", path: second }]);
+  expect(library.view().projects[0].folders).toEqual([{ hostId: host.id, path: second }]);
+  await expect(route({ ...folder, hostId: "another", type: "add_project_folder" })).rejects.toThrow(
+    /another device/,
+  );
+  await route({ ...folder, type: "remove_project_folder" });
+  expect(source.snapshot().projects[0].folders).toBeUndefined();
+
   const boundLead = source.snapshot().workspaces.find((w) => w.id === lead.id)!;
   const boundWorker = source.snapshot().workspaces.find((w) => w.id === worker.id)!;
   expect(boundLead.task).toBeUndefined();

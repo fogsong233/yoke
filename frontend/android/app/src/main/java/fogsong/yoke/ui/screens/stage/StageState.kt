@@ -213,23 +213,52 @@ internal data class WorkspaceStageState(
 internal data class StageRegistrySnapshot(
     val byWorkspace: Map<String, WorkspaceStageState> = emptyMap(),
     val sideRevision: Int = 0,
-)
+    val pins: List<StageTab> = emptyList(),
+) {
+    fun visible(key: String): WorkspaceStageState? {
+        val local = byWorkspace[key]
+        if (pins.isEmpty()) return local
+        val tabs = pins + local?.tabs.orEmpty()
+        val active = tabs.firstOrNull { it.key == local?.activeKey } ?: tabs.first()
+        return (local ?: WorkspaceStageState()).copy(tabs = tabs, activeKey = active.key)
+    }
+
+    fun replace(key: String, value: WorkspaceStageState): StageRegistrySnapshot {
+        // Plugin actions and temporary file shares belong to the originating conversation.
+        fun shared(tab: StageTab) = tab.pinned && tab !is StageTab.PluginView &&
+            (tab !is StageTab.File || tab.shared == null)
+        val pins = value.tabs.filter(::shared)
+        val ids = pins.mapTo(hashSetOf()) { it.key }
+        val updated = byWorkspace.toMutableMap()
+        updated.remove(key)
+        if (pins != this.pins) {
+            for ((id, state) in updated) {
+                if (state.tabs.any { it.key in ids }) {
+                    updated[id] = state.copy(tabs = state.tabs.filterNot { it.key in ids })
+                }
+            }
+        }
+        updated[key] = value.copy(tabs = value.tabs.filterNot(::shared))
+        return copy(byWorkspace = updated, pins = pins)
+    }
+}
 
 /**
- * Per-conversation isolated multi-tab Stage controller with pin-protected bulk closing,
- * duplicate activation, plugin view synchronization, and persistent per-conversation [StageSide].
+ * Local tabs follow their conversation. Pinned resources remain accessible
+ * across conversations, including the device browser without a conversation.
  */
 internal class StageStateController(
     private val sideStore: StageSideStore = InMemoryStageSideStore(),
+    initial: StageRegistrySnapshot = StageRegistrySnapshot(),
 ) {
-    private val mutableSnapshot = MutableStateFlow(StageRegistrySnapshot())
+    private val mutableSnapshot = MutableStateFlow(initial)
     val snapshot: StateFlow<StageRegistrySnapshot> = mutableSnapshot.asStateFlow()
 
     private fun bucketKey(workspaceId: String?): String = workspaceId?.takeIf { it.isNotBlank() } ?: GLOBAL_BUCKET
 
     fun stateFor(workspaceId: String?): WorkspaceStageState {
         val key = bucketKey(workspaceId)
-        val existing = mutableSnapshot.value.byWorkspace[key]
+        val existing = mutableSnapshot.value.visible(key)
         val persistedSide = sideStore.sideFor(workspaceId)
         return existing?.copy(stageSide = persistedSide) ?: WorkspaceStageState(stageSide = persistedSide)
     }
@@ -240,9 +269,8 @@ internal class StageStateController(
         val next = sideStore.toggleSideFor(workspaceId)
         val key = bucketKey(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: WorkspaceStageState(stageSide = next)
-            reg.copy(
-                byWorkspace = reg.byWorkspace + (key to current.copy(stageSide = next)),
+            val current = reg.visible(key) ?: WorkspaceStageState(stageSide = next)
+            reg.replace(key, current.copy(stageSide = next)).copy(
                 sideRevision = reg.sideRevision + 1,
             )
         }
@@ -253,9 +281,8 @@ internal class StageStateController(
         sideStore.setSideFor(workspaceId, side)
         val key = bucketKey(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: WorkspaceStageState(stageSide = side)
-            reg.copy(
-                byWorkspace = reg.byWorkspace + (key to current.copy(stageSide = side)),
+            val current = reg.visible(key) ?: WorkspaceStageState(stageSide = side)
+            reg.replace(key, current.copy(stageSide = side)).copy(
                 sideRevision = reg.sideRevision + 1,
             )
         }
@@ -278,7 +305,7 @@ internal class StageStateController(
         val side = sideStore.sideFor(ws.id)
 
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: WorkspaceStageState(
+            val current = reg.visible(key) ?: WorkspaceStageState(
                 stageSide = side,
                 mobileFace = if (isStandalone || isFullscreen || side == StageSide.LEFT) DualStageFace.STAGE else DualStageFace.CHAT,
             )
@@ -293,7 +320,7 @@ internal class StageStateController(
             } else {
                 listOf(tab) + current.tabs
             }
-            val nextActive = current.activeKey ?: tab.key
+            val nextActive = if (isStandalone || (existingIdx < 0 && isFullscreen)) tab.key else current.activeKey ?: tab.key
             val nextFace = when {
                 isStandalone -> DualStageFace.STAGE
                 existingIdx < 0 && (isFullscreen || side == StageSide.LEFT) -> DualStageFace.STAGE
@@ -306,7 +333,7 @@ internal class StageStateController(
                 mobileFace = nextFace,
             )
             if (updated == current) reg
-            else reg.copy(byWorkspace = reg.byWorkspace + (key to updated))
+            else reg.replace(key, updated)
         }
     }
 
@@ -322,7 +349,7 @@ internal class StageStateController(
         val key = bucketKey(workspaceId)
         val side = sideStore.sideFor(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: WorkspaceStageState(stageSide = side)
+            val current = reg.visible(key) ?: WorkspaceStageState(stageSide = side)
             val normalizedTab = if (tab is StageTab.File && tab.shared == null) {
                 val parsed = FileRefMatcher.parseTarget(tab.path)
                 val cleanPath = parsed.path.replace('\\', '/')
@@ -357,27 +384,27 @@ internal class StageStateController(
                 mobileFace = if (focusStageOnMobile) DualStageFace.STAGE else current.mobileFace,
                 userDismissedPluginViewKey = clearedDismiss,
             )
-            reg.copy(byWorkspace = reg.byWorkspace + (key to updated))
+            reg.replace(key, updated)
         }
     }
 
     fun activateTab(workspaceId: String?, tabKey: String, focusStageOnMobile: Boolean = false) {
         val key = bucketKey(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: return@update reg
+            val current = reg.visible(key) ?: return@update reg
             if (current.tabs.none { it.key == tabKey }) return@update reg
             val updated = current.copy(
                 activeKey = tabKey,
                 mobileFace = if (focusStageOnMobile) DualStageFace.STAGE else current.mobileFace,
             )
-            reg.copy(byWorkspace = reg.byWorkspace + (key to updated))
+            reg.replace(key, updated)
         }
     }
 
     fun closeTab(workspaceId: String?, tabKey: String) {
         val key = bucketKey(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: return@update reg
+            val current = reg.visible(key) ?: return@update reg
             val idx = current.tabs.indexOfFirst { it.key == tabKey }
             if (idx < 0) return@update reg
             val removed = current.tabs[idx]
@@ -395,7 +422,7 @@ internal class StageStateController(
                 mobileFace = if (nextTabs.isEmpty()) DualStageFace.CHAT else current.mobileFace,
                 userDismissedPluginViewKey = dismissedPlugin,
             )
-            reg.copy(byWorkspace = reg.byWorkspace + (key to updated))
+            reg.replace(key, updated)
         }
     }
 
@@ -405,7 +432,7 @@ internal class StageStateController(
 
     fun closeToLeft(workspaceId: String?, targetKey: String) {
         val key = bucketKey(workspaceId)
-        val current = mutableSnapshot.value.byWorkspace[key] ?: return
+        val current = mutableSnapshot.value.visible(key) ?: return
         val targetIdx = current.tabs.indexOfFirst { it.key == targetKey }
         if (targetIdx <= 0) return
         bulkClose(workspaceId) { tab, idx -> idx < targetIdx && !tab.pinned }
@@ -413,7 +440,7 @@ internal class StageStateController(
 
     fun closeToRight(workspaceId: String?, targetKey: String) {
         val key = bucketKey(workspaceId)
-        val current = mutableSnapshot.value.byWorkspace[key] ?: return
+        val current = mutableSnapshot.value.visible(key) ?: return
         val targetIdx = current.tabs.indexOfFirst { it.key == targetKey }
         if (targetIdx < 0 || targetIdx >= current.tabs.lastIndex) return
         bulkClose(workspaceId) { tab, idx -> idx > targetIdx && !tab.pinned }
@@ -426,7 +453,7 @@ internal class StageStateController(
     fun togglePin(workspaceId: String?, tabKey: String) {
         val key = bucketKey(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: return@update reg
+            val current = reg.visible(key) ?: return@update reg
             val idx = current.tabs.indexOfFirst { it.key == tabKey }
             if (idx < 0) return@update reg
             val toggled = current.tabs[idx].let { it.withPinned(!it.pinned) }
@@ -434,25 +461,25 @@ internal class StageStateController(
             // Keep pinned tabs neatly grouped at the start while preserving relative order.
             val pinned = reordered.filter { it.pinned }
             val unpinned = reordered.filterNot { it.pinned }
-            reg.copy(byWorkspace = reg.byWorkspace + (key to current.copy(tabs = pinned + unpinned)))
+            reg.replace(key, current.copy(tabs = pinned + unpinned))
         }
     }
 
     fun toggleMaximized(workspaceId: String?) {
         val key = bucketKey(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: return@update reg
+            val current = reg.visible(key) ?: return@update reg
             if (current.tabs.isEmpty()) return@update reg
-            reg.copy(byWorkspace = reg.byWorkspace + (key to current.copy(maximized = !current.maximized)))
+            reg.replace(key, current.copy(maximized = !current.maximized))
         }
     }
 
     fun setMaximized(workspaceId: String?, maximized: Boolean) {
         val key = bucketKey(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: return@update reg
+            val current = reg.visible(key) ?: return@update reg
             val next = if (current.tabs.isEmpty()) false else maximized
-            reg.copy(byWorkspace = reg.byWorkspace + (key to current.copy(maximized = next)))
+            reg.replace(key, current.copy(maximized = next))
         }
     }
 
@@ -460,16 +487,16 @@ internal class StageStateController(
         val key = bucketKey(workspaceId)
         val side = sideStore.sideFor(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: WorkspaceStageState(stageSide = side)
+            val current = reg.visible(key) ?: WorkspaceStageState(stageSide = side)
             val resolved = if (face == DualStageFace.STAGE && !current.hasTabs) DualStageFace.CHAT else face
-            reg.copy(byWorkspace = reg.byWorkspace + (key to current.copy(mobileFace = resolved, stageSide = side)))
+            reg.replace(key, current.copy(mobileFace = resolved, stageSide = side))
         }
     }
 
     private fun bulkClose(workspaceId: String?, predicate: (StageTab, Int) -> Boolean) {
         val key = bucketKey(workspaceId)
         mutableSnapshot.update { reg ->
-            val current = reg.byWorkspace[key] ?: return@update reg
+            val current = reg.visible(key) ?: return@update reg
             val removedPlugin = current.tabs
                 .filterIndexed { idx, tab -> predicate(tab, idx) }
                 .firstOrNull { it is StageTab.PluginView }?.key
@@ -486,7 +513,7 @@ internal class StageStateController(
                 mobileFace = if (nextTabs.isEmpty()) DualStageFace.CHAT else current.mobileFace,
                 userDismissedPluginViewKey = removedPlugin ?: current.userDismissedPluginViewKey,
             )
-            reg.copy(byWorkspace = reg.byWorkspace + (key to updated))
+            reg.replace(key, updated)
         }
     }
 

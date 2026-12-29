@@ -1,5 +1,6 @@
 const allowed = new Set([
   "find_files",
+  "use_surface",
   "start_task",
   "list_tasks",
   "list_devices",

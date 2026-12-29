@@ -1,62 +1,86 @@
-# Architecture
+# 项目结构与依赖
 
-The execution node depends on `avionics/` for harnesses and `wire/` for shared contracts. Both centers and Webview depend on `wire/`. Avionics and Wire can be used independently. Wire uses platform-neutral JavaScript and Web APIs. Each host supplies its socket and WebRTC implementations.
+部署和使用见[设备与工作台](device-workbench.md)。修改代码时，先按功能找到入口，再看它属于哪个运行环境。
 
-| Module            | Entry                                    | Responsibility                                                                                 |
-| ----------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Execution node    | `node/src/execution.ts`                  | Device connection, sessions, model discovery, quotas, browser, files and repository requests   |
-| Local center      | `server/local/start.ts`                  | Standalone HTTP and WebSocket listener, authentication, device registration and SQLite storage |
-| Cloudflare center | `server/cloudflare/worker.ts`            | Worker requests, Durable Object lifecycle and WebSocket hibernation                            |
-| Frontend          | `frontend/webview/`, `frontend/android/` | Panel and Android execution client                                                             |
+## 按角色放置逻辑
 
-The two center adapters use `server/core/` for project management, workspace lifecycle, remote devices and history contracts. `server/local/` owns the native filesystem, repository, config.toml and portable workspace library adapters. `scripts/device-runtime.ts` supplies those adapters when assembling the standalone node. The portable node bundle includes its SQLite history worker.
+- **共享运行时**放在 [wire/rust](../wire/rust/README.md)。Rust 处理设备注册与重连、消息确认与重放、Agent 回合、文件读写与发布、窗口回执和 WebRTC 分帧的状态转移。两端用[同一份事件序列](../wire/rust/scenarios.json)校验行为。路径选择和工作区候选排序也由这里提供。桌面 Node、Web 和中心加载 Wasm，Android 编译同一份 Rust 并用 JNI 调用。
+- **执行节点**在 [node/src/execution.ts](../node/src/execution.ts) 和 Android 的 [CenterConnection.kt](../frontend/android/app/src/main/java/fogsong/yoke/core/CenterConnection.kt) 接入各自的 WebSocket、事件循环和系统电源状态。设备负责真实的文件句柄、RTC、浏览器、投屏和输入。原生系统授权由本机处理。
+- **中心**在 [server/core](../server/core/) 集中处理权限、资源、项目、会话和调度。两个部署环境分别实现登录、套接字、存储和生命周期。[PanelClients](../server/core/panel-clients.ts) 统一绑定在线客户端、可用权限、授权变更通知、插件确认、画面、搜索与设备资料库。
+- **控制端**处理展示和本地交互。Web 与 Android 各自保存界面状态，无权代替中心批准跨设备操作。同一台手机可以同时充当控制端和执行节点。
+- **Agent 调度**由中心按执行后端分配启动时间。独立 Avionics 实例还能按会话和驱动分配并发名额。测量方法见[多 Agent 调度与上下文开销](agent-performance.md)。
 
-`scripts/start-combined.ts` selects the configured role. Its local center receives a factory for the local node from `scripts/local-center.ts`. `scripts/start-node.ts` and `server/local/start.ts` enforce the standalone role flags.
+## 按功能找代码
 
-Node uses the public `avionics` and `avionics/compat` APIs. Wire ships its model data with its protocol types. Node tests compare the data with `avionics/models`, and `npm run sync:wire-models` updates it when the harness catalog changes.
+| 需要改什么             | 入口                                                                                                                                           | 职责边界                                                                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent 后端和模型       | [avionics/src](../avionics/src/)、[node/src/session](../node/src/session/)                                                                     | Avionics 适配各家驱动，Node 注入面板工具、权限和展示信息                                                                                 |
+| 消息和协议             | [wire/src/protocol](../wire/src/protocol/)                                                                                                     | 设备连接、会话事件、文件、Git、画面与授权的数据契约                                                                                      |
+| 项目和工作区           | [server/core/project](../server/core/project/)、[server/core/workspace](../server/core/workspace/)                                             | 项目管理多设备目录、成员、派工和看板，工作区聚合会话事件并维护历史                                                                       |
+| 设备与浏览器控制       | [server/core/surface](../server/core/surface/)、[node/src/surface](../node/src/surface/)                                                       | 中心路由和委派，节点管理资源、控制租约和媒体。具体操作由 [browser](../node/src/browser/) 和 [desktop](../node/src/desktop/) 驱动实现     |
+| 权限与审批             | [server/core/permissions](../server/core/permissions/)、[project/tool-permissions.ts](../server/core/project/tool-permissions.ts)              | 中心负责策略和临时授权。项目层把每次调用映射到发起者、目标设备与操作                                                                     |
+| 连接和传输             | [wire/src/transport](../wire/src/transport/)、[server/core/transport](../server/core/transport/)、[node/src/transport](../node/src/transport/) | Wire 提供协议和连接池。中心核对身份、转发信令，节点提供原生 WebRTC                                                                       |
+| 文件和搜索             | [server/core/transfer](../server/core/transfer/)、[server/core/search](../server/core/search/)、[node/src/transfer](../node/src/transfer/)     | 中心协调授权、搜索、复制与 HTTP 请求，设备打开文件、校验和写盘                                                                           |
+| Web 工作台             | [frontend/webview/src](../frontend/webview/src/)、[Web 目录说明](../frontend/webview/README.md)                                                | `shell/` 编排对话和工作台，`devices/` 管理设备。画面、权限、连接与文件收发分别归入 `surface/`、`permissions/`、`transport/`、`transfer/` |
+| Android 控制端与执行端 | [fogsong.yoke](../frontend/android/app/src/main/java/fogsong/yoke/)、[Android 目录说明](../frontend/android/README.md)                         | `ui/screens/` 放工作台和审批界面，`runtime/` 执行本机任务，`surface/` 提供投屏和 WebRTC，`control/` 对接系统控制与授权                   |
 
-## Shared center
+## 运行入口与依赖
 
-Both server adapters create `ServerCore` from `server/core/center.ts`. It prepares the initial view, merges device libraries, resumes work on reconnect and coordinates remote Git scans. The core owns the remote session proxy and library routing. Adapters provide workspace descriptions, publish updates and choose storage and attachment readers.
+| 运行方式        | 入口                                                                                                                                                                                     | 组装方式                                                                                            |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| 合并包          | [scripts/start-combined.ts](../scripts/start-combined.ts)                                                                                                                                | 按配置选择角色，`scripts/local-center.ts` 向本地中心提供执行节点的工厂                              |
+| 独立执行节点    | [scripts/start-node.ts](../scripts/start-node.ts)                                                                                                                                        | `scripts/device-runtime.ts` 为 `node/src/execution.ts` 装配文件、仓库、便携工作区和 SQLite 历史服务 |
+| 独立本地中心    | [server/local/start.ts](../server/local/start.ts)                                                                                                                                        | HTTP、WebSocket、身份认证、设备注册、`config.toml`、本机文件和 SQLite                               |
+| Cloudflare 中心 | [server/cloudflare/worker.ts](../server/cloudflare/worker.ts)                                                                                                                            | Worker 请求、Durable Object、WebSocket 休眠和持久化                                                 |
+| Web             | [frontend/webview/src/main.tsx](../frontend/webview/src/main.tsx)                                                                                                                        | React 客户端与中心通信，按需与设备建立直连                                                          |
+| Android         | [MainActivity.kt](../frontend/android/app/src/main/java/fogsong/yoke/MainActivity.kt)、[AndroidNodeService.kt](../frontend/android/app/src/main/java/fogsong/yoke/AndroidNodeService.kt) | 客户端界面和执行节点服务由 Gradle 独立构建                                                          |
 
-`wire/src/protocol/` defines the device channel, session events, host contracts, file queries and Git data. `server/core/workspace/workspace.ts` aggregates events. `server/core/project/manager.ts` implements project actions and authorization. The local project adapter supplies Git, file watchers and TOML storage. Cloudflare supplies its own project storage and routes repository operations to devices.
+`avionics` 和 `wire` 各自独立。Node 使用 `avionics`、`avionics/compat` 和 Wire。两个中心和 Web 都依赖 Wire。Wire 通过 Web API、Zod 和内置 Wasm 在多个环境运行，宿主负责套接字和 WebRTC 实现。跨包组装在 `scripts/` 完成，独立中心和执行节点在各自入口检查角色配置。
 
-## Shared WebRTC transport
+两个中心共用 [ServerCore](../server/core/center.ts)，负责初始状态、设备资料库合并、断线恢复和远端 Git 扫描。`remote.ts` 代理远端会话，`libraries.ts` 路由设备资料库请求。本地适配器提供 Git、文件监听和 TOML 存储，Cloudflare 适配器保存项目数据并把仓库请求交给目标节点。
 
-`wire/src/transport/` depends on Web APIs and Zod. The host supplies authentication, a way to send signaling messages and the WebRTC implementation on each endpoint.
+## 从 Agent 调用到设备执行
 
-The following entry points serve clients that use a separate connection for each transfer.
+1. [项目管理器](../server/core/project/manager.ts) 按角色和工作区选择工具，`project/tool-permissions.ts` 绑定具体 Agent，调用时解析目标。项目角色和隔离条件决定可用工具的上限。
+2. [共享权限定义](../wire/src/protocol/permissions.ts) 提供规则标识和范围匹配。`permissions/policy.ts` 合并规则并检查版本，`permissions/service.ts` 处理申请、超时、临时批准与撤销。`permissions/tool-access.ts` 为一次异步工具调用保留其校验条件。持久化只保存策略。
+3. 对设备画面，`surface/sessions.ts` 管理客户端连接，`surface/router.ts` 管理订阅和租约，`surface/delegate.ts` 把一次委派绑定到指定 Agent。节点的 `surface/devices.ts` 按资源 ID 分派，`surface/live.ts` 装配驱动，`surface/manager.ts` 协调观察、输入和接管，`surface/media.ts` 发送画面。
+4. 对文件查找，`search/tasks.ts` 协调一次授权，`search/delegate.ts` 绑定搜索工具，`search/device.ts` 维护各设备进度。文件内容传输单独走 `transfer/`。
 
-| Entry        | Used by                              | Responsibility                                                                                                                                                   |
-| ------------ | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `center.ts`  | Cloudflare and self-hosted server    | `negotiate` handles client offers and answers. `connectPeers` coordinates two devices, including probes, fallback and cleanup.                                   |
-| `client.ts`  | Browser or another initiating client | `connectClient` takes an RTC factory, session ID, cancellation signal and request callback. It exchanges binary blocks and reports route changes.                |
-| `session.ts` | Execution Node                       | One `PeerSession` per authorized handle serves incoming requests or initiates exchanges. The Node loads its native RTC implementation through `node/src/rtc.ts`. |
+浏览器运行在目标节点，控制端显示同一页面。桌面和手机还需目标系统授权。具体流程见[浏览器](browser-control.md)、[桌面控制](desktop-control.md)和[权限管理](device-workbench.md#管理权限)。
 
-`pool.ts`, `multiplex.ts` and `device-pool.ts` support long-lived device connections. Each file uses its own authorized, ordered DataChannel with the existing binary block format. The receiver installs its handler before acknowledging the channel binding. File cancellation closes that channel. Either device can initiate a channel over an established Node-to-Node connection.
+## WebRTC 和文件传输
 
-The browser preconnects when a workspace's device is online. It can use that connection from other workspaces on the same device. The centers share `server/core/browser-peers.ts` for the same-origin `/api/peer` endpoint. It checks the authenticated session and current workspace and device before authorizing a file channel. `X-Agent-Team-Peer-Client` identifies the page within the authenticated scope. Basic authentication and an open panel retain their existing shared access policies. Nodes advertise `peerPool: 1` and accept `peer_pool` signaling from their center. Older centers, Nodes and clients use the single-transfer entry points in the table.
+Node 在 [transport/device-pool.ts](../node/src/transport/device-pool.ts) 按设备会话共享连接池。Web 在 [transport/browser-peer-pool.ts](../frontend/webview/src/transport/browser-peer-pool.ts) 管理预连接。画面与文件可以使用同一连接，分别验证权限、建立通道和释放资源。桌面和 Android 优先使用原生视频轨，浏览器通过 DataChannel 发送 CDP 画面。
 
-Devices prefer direct connections. The pool starts TURN on link failure or when an active transfer has waited 900 ms for the direct connectivity check after SDP preparation. Only the winning link can bind a transfer. A speculative TURN failure leaves the direct check running. Idle prewarming alone does not trigger the race.
+- **连接复用**。Wire 的 `pool.ts`、`multiplex.ts` 和 `device-pool.ts` 管理长连接。每个文件使用独立的有序 DataChannel。接收方安装处理器后才确认通道绑定，取消文件传输只关闭对应通道。节点之间任一方都能在已建连接上发起新通道。
+- **身份和信令**。中心的 `transport/browser-access.ts` 根据登录会话、页面标识和设备区分调用者，`transport/browser-peers.ts` 处理同源 `/api/peer`。浏览器通过 `X-Agent-Team-Peer-Client` 标识页面，同一设备的工作区可以复用连接。授权时仍检查会话、工作区、设备和文件句柄。Basic 认证及开放面板沿用各自的共享访问条件。支持连接池的节点声明 `peerPool: 1` 并接收 `peer_pool` 信令。
+- **路由**。优先直连。直连失败或活动传输在 SDP 准备好后等待直连检查达 900 毫秒时尝试 TURN。只有胜出的连接绑定传输。TURN 失败后直连检查仍可继续，空闲预连接不会触发这场竞速。中心按配置创建 `iceProvider`，长期密钥留在中心，端点获得短期凭据。纯中心和 Worker 不加载原生 RTC 库。
+- **回收**。中继连接空闲 25 秒、设备直连空闲 10 分钟后释放。两次传输之间可以保留中继并用 300 毫秒尝试恢复直连。浏览器通道连续 20 秒未续授权时节点会回收它。
+- **文件收发**。Web 的 `transfer/file-transfer.ts` 管理收发和进度，`transport/peer-transfer.ts` 处理点对点连接。中心的 `transfer/http.ts` 处理 HTTP，`transfer/copy.ts` 和 `transfer/peer-copy.ts` 协调设备间复制。节点的 `transfer/endpoint.ts` 管理文件句柄，`transfer/file-peer.ts` 处理数据块。发送前重新核验权限，处理丢失回执后的重复块、偏移量和校验和。支持窗口的端点可同时发送四个 256 KiB 块，链路中断后可在同一有效授权下从已确认位置继续。
 
-After 25 seconds without an active channel, relay connections are released. Direct connections are released on the device after ten minutes without a transfer. An initiator with an idle relay can try direct again between transfers, with a 300 ms budget while the relay remains usable. When a connection fails, a fresh channel can resume an authorized file from its last acknowledged block. The Node also expires a browser channel if its 20-second authorization lease is no longer renewed.
+单次连接模式使用 [wire/src/transport](../wire/src/transport/) 的三个入口。中心在 `center.ts` 通过 `negotiation` 校验信令，`negotiate` 处理客户端协商，`connectPeers` 协调两台设备的授权、探测、回退和清理。发起方在 `client.ts` 向 `connectClient` 提供 RTC 工厂、会话 ID、取消信号和请求回调。执行节点在 `session.ts` 为每个授权句柄创建 `PeerSession`，通过 `node/src/transport/rtc.ts` 加载原生实现。TURN 配置见[分布式设备](distributed-hosts.md)。
 
-Each center creates an `iceProvider` from its own configuration. Only the center needs the long-lived TURN secret. The browser and device receive short-lived credentials after relay authorization. The standalone server and Worker coordinate connections without loading the native RTC library.
+## 便携工作区和平台代码
 
-Consumers bind a channel to an authorized handle in the host adapter and recheck permission before sending application commands. Serialize requests within each channel and handle duplicate blocks when a path loses its reply. Close the channel when the handle expires. Consumers of the single-transfer entry points validate browser signaling with `negotiation` and supply their permission check to `connectPeers`.
+独立节点拥有便携工作区、消息、看板、笔记和上传文件。中心缓存浏览数据，把写请求转发给持有资料库的节点。切换中心无需搬迁资料库，重连通过资料库身份识别，恢复会话由本机 Agent 适配器负责。配置、工作区文件和 SQLite 数据布局保持不变。
 
-File transfer uses this module through `server/core/transfer.ts`, `server/core/workspace/peer-copy.ts`, `node/src/file-peer.ts` and `frontend/webview/src/panels/peer-transfer.ts`. File permissions, offsets, duplicate receipts, checksum verification and disk writes stay in the adapters. See [distributed hosts](distributed-hosts.md) for TURN configuration.
+`server/local/library/source.ts` 校验请求并筛选响应，`Library` 通过 `server/local/workspace/local.ts` 管理项目、历史和工作区生命周期。Git 轮询跟随中心订阅。
 
-## Portable library
+[Avionics](../avionics/README.md) 的驱动共用 ACP、MCP 和更新模块。子进程、进程组和 IPC 地址归 `avionics/src/platform/`。Windows 使用 MSYS 进程组握手，Linux 通过 `/proc` 识别进程组。各驱动自行定位可执行文件，自动更新仅适用于 `managed` 安装。`server/local/platform/` 管理私有文件权限和 MSYS 路径，`node/src/platform/` 负责 WSL 浏览器发现。
 
-In Node-only mode, `server/local/library/source.ts` validates requests and filters responses. Its `Library` uses `server/local/workspace/local.ts` for projects, history and workspace lifecycle on the local host. Git polling follows the center subscription.
+## 改完后怎么验证
 
-The Node owns its portable workspaces, messages, board, notes and uploads. A center keeps a cache for browsing and forwards writes to the owning Node. The Node can switch centers without moving the library. Reconnecting uses the library identity, while session restoration stays with the local agent adapter. The existing config, workspace files and SQLite layouts stay in place.
+| 改动                     | 命令                                                                                              |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| 共享运行时               | `cargo test --manifest-path wire/rust/Cargo.toml`、`npm run build:kernel`、`npm run test -w wire` |
+| 模块边界和打包依赖       | `npm run test -w server -- tests/architecture.test.ts`                                            |
+| 类型、跨包引用、代码风格 | `npm run check`                                                                                   |
+| 五个 npm 工作区          | `npm test`                                                                                        |
+| 执行节点和录制回放       | `npm run test -w node -- --maxWorkers=1`                                                          |
+| 驱动模型目录             | `npm run sync:wire-models` 后运行 Node 测试，对比 `avionics/models`                               |
+| 三种发行包和互联         | 依次运行 `npm run build`、`npm run build:server`、`npm run build:node`、`npm run smoke:builds`    |
+| Cloudflare 预构建和测试  | `npm run cf:verify`，部署另见 [Cloudflare 说明](../server/cloudflare/README.md)                   |
 
-## Platform code
+`npm run check`、`npm run build` 和 `npm run build:node` 会重建 `avionics/dist/`。在同一工作树中依次执行这些命令和 `npm test`，避免测试读到尚未生成的驱动。
 
-The harness engines in `avionics/src/drivers/` use shared ACP, MCP and update modules. Keep harness subprocesses, process group discovery and IPC addressing in `avionics/src/platform/`. Windows uses the MSYS group handshake and Linux discovers running groups through `/proc`. Each driver locates its own executable. Automatic updates apply only to `managed` slots. Avionics never rewrites `system` CLI installations. The adapters in `node/src/session/` use `avionics/compat` and supply panel-specific permissions and tool display. Private file permissions and MSYS paths live in `server/local/platform/`. The execution node's WSL browser discovery lives in `node/src/platform/`. See [Avionics](../avionics/README.md).
-
-## Verification
-
-Run `npm test` for all workspace tests or `npm test -w node -- --maxWorkers=1` for execution tests and recorded transcripts. The architecture tests check source imports, including type imports, and esbuild's bundle graph. `npm run typecheck -w server` checks both centers. The root type check also covers the integration tests that connect to the execution node. `npm run cf:verify` runs the Worker tests and a dry run. See [distributed hosts](distributed-hosts.md) for configuration and [Cloudflare](../server/cloudflare/README.md) for deployment.
+[架构测试](../server/tests/architecture.test.ts) 同时检查源码导入、类型依赖和 esbuild 产物。两个中心共享权限与设备路由，节点画面与文件传输可以独立加载，纯策略计算可以脱离项目和存储运行。Android 的独立构建与验证见 [Android 说明](../frontend/android/README.md)。

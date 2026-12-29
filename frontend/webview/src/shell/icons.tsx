@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 
 const icons: Record<string, ReactNode> = {
+  shield: (
+    <path d="M8 1.5c1.8 1.25 3.8 1.9 5.25 2.15V7c0 3.35-2 5.9-5.25 7.5C4.75 12.9 2.75 10.35 2.75 7V3.65C4.2 3.4 6.2 2.75 8 1.5Zm-2.5 6L7.2 9.2l3.35-3.35" />
+  ),
   open: (
     <path d="M8 2.5 13.75 5.5 8 8.5 2.25 5.5 8 2.5zM2.25 8.5l5.75 3 5.75-3M2.25 11.25l5.75 3 5.75-3" />
   ),

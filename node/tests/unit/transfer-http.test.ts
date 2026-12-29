@@ -4,7 +4,8 @@ import { readdirSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localEndpoint } from "../../../scripts/device-runtime";
-import { copyFile } from "../../../server/core/workspace/transfer";
+import { copyFile } from "../../../server/core/transfer/copy";
+import { handleTransfer } from "../../../server/core/transfer/http";
 import { ExecutionNode } from "../../../scripts/device-runtime";
 import { Server } from "../../../scripts/local-center";
 import { FakeHost } from "../../../server/tests/fakes";
@@ -16,7 +17,7 @@ import {
 } from "./transfer-probe";
 import { TRANSFER_CHUNK, transferReply } from "agent-team-wire/protocol/transfer";
 import { LinkLost } from "agent-team-wire/transport/route";
-import { BrowserPeers } from "../../../server/core/browser-peers";
+import { BrowserPeers } from "../../../server/core/transport/browser-peers";
 import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
 
 it("lets the device track legacy RTC activity while the center can still revoke it", async () => {
@@ -432,6 +433,34 @@ it.each(["login", "open"])(
   },
   20000,
 );
+
+it("rejects oversized resumed writes as invalid chunks without advancing the cursor", async () => {
+  const base = mkdtempSync(join(tmpdir(), "transfer-resume-"));
+  const endpoint = localEndpoint(base, base);
+  let id: string | undefined;
+  try {
+    const size = TRANSFER_CHUNK + 2;
+    const created = await endpoint({ op: "create", name: "dest", dir: ".", size });
+    if (created.op !== "create") throw Error("Expected upload handle");
+    id = created.id;
+    const write = { op: "write", id, offset: 0, resume: true } as const;
+    // These two oversized chunks have the same Base64 length as a full block.
+    for (const bytes of [TRANSFER_CHUNK + 1, TRANSFER_CHUNK + 2]) {
+      const data = Buffer.alloc(bytes).toString("base64");
+      const raw = Buffer.from(JSON.stringify({ ...write, data }));
+      const result = await handleTransfer(new URL("https://test/?ws=a"), raw, () => endpoint);
+      expect(result).toEqual({ status: 400, body: { error: "Invalid transfer chunk" } });
+    }
+    const data = Buffer.alloc(TRANSFER_CHUNK).toString("base64");
+    await expect(endpoint({ ...write, data })).resolves.toEqual({
+      op: "write",
+      offset: TRANSFER_CHUNK,
+    });
+  } finally {
+    if (id) await endpoint({ op: "cancel", id });
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 it.each(["bytes", "offset", "checksum", "permission"])(
   "does not publish a file after a bad %s",

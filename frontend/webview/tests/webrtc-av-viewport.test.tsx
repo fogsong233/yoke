@@ -5,7 +5,7 @@ import {
   connectSurfacePeer,
   pooledTransfer,
   syncPeerWorkspaces,
-} from "../src/panels/browser-peer-pool";
+} from "../src/transport/browser-peer-pool";
 import { LiveViewport } from "../src/surface/LiveViewport";
 import {
   createSurfaceTransport,
@@ -313,7 +313,8 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   });
 
   const stream = new FakeMediaStream();
-  stream.addTrack(new FakeTrack("v1", "video"));
+  const track = new FakeTrack("v1", "video");
+  stream.addTrack(track);
   stream.addTrack(new FakeTrack("a1", "audio"));
   act(() => {
     onMedia?.(stream as unknown as MediaStream);
@@ -415,6 +416,15 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   tap(stage, 135, 240, 5);
   expect(peerInputs).toHaveLength(2);
   expect(peerInputs[1]).toMatchObject({ geometryEpoch: 2 });
+
+  // A stopped desktop sender falls back to image packets on the same channel.
+  track.muted = true;
+  act(() => onMedia?.(stream as unknown as MediaStream));
+  expect(view.container.querySelector("video")).toBeNull();
+  expect(view.container.querySelector("audio")).toBeTruthy();
+  track.muted = false;
+  act(() => onMedia?.(stream as unknown as MediaStream));
+  expect(view.container.querySelector("video")).toBeTruthy();
 
   // Collapse resets audio mute state to true.
   fireEvent.click(screen.getByRole("button", { name: "Close preview" }));

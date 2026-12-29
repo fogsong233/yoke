@@ -2774,7 +2774,10 @@ describe("agy 1.5.27+ adaptations", () => {
           "antigravity.google/parent_conversation_id": "s1",
         },
       });
-      await sleep(100);
+      // Time the interrupt after both MCP calls have entered the session.
+      // Process startup can exceed 100 ms on Windows.
+      const runs = s["waiting"] as ReadonlyMap<unknown, unknown>;
+      await until(() => runs.size === 2);
       const t0 = Date.now();
       await s.interrupt();
       const mainRes = await mainP;

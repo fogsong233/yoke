@@ -34,9 +34,10 @@ import {
   type CodeQuote,
   type FileView,
 } from "../panels/FilesPanel";
-import { DownloadAction, FileTransfer, saveBlob } from "../panels/FileTransfer";
+import { DownloadAction, FileTransfer } from "../transfer/FileTransfer";
+import { saveBlob } from "../transfer/file-transfer";
+import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target";
 import { HtmlPreview, isHtmlPath } from "../panels/htmlPreview";
-import { fileQuery, resolveFileTarget, type FileRoot } from "../panels/file-target";
 import { FileIcon, Icon } from "../panels/Icon";
 import { fileUrl, gitUrl, joinPath, useResource } from "../panels/fileResources";
 import type { PickedLines } from "../panels/selection";

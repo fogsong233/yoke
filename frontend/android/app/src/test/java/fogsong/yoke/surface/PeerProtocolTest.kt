@@ -88,6 +88,8 @@ class PeerProtocolTest {
         override var iceGatheringState = PeerConnectionAdapter.IceGatheringState.NEW
         override var iceConnectionState = PeerConnectionAdapter.IceConnectionState.NEW
         var currentListener: PeerConnectionAdapter.Listener? = null
+        var streaming = false
+        override fun setMediaActive(enabled: Boolean) { streaming = enabled }
         var createdControl: FakeDataChannel? = null
         var controlNegotiated = false
         var controlId = -1
@@ -320,6 +322,62 @@ class PeerProtocolTest {
         assertTrue(closed)
     }
 
+    @Test fun sendsFourOrderedRequestsBeforeWaitingForTheFirstReceiptAndBoundsTheWindow() {
+        val scheduler = ManualScheduler()
+        val dc = FakeDataChannel("window", PeerDataChannel.State.OPEN)
+        val sender = PeerBlockChannel(dc, scheduler, {})
+        val blocks = List(PEER_TRANSFER_WINDOW) { PeerBlock(it.toLong(), ByteArray(0)) }
+        val responses = sender.exchangeWindow(blocks)
+        assertEquals(4, dc.sentFrames.size)
+        assertFalse(responses.isDone)
+        blocks.forEach { dc.deliver(blockHeader(it.offset, 0)) }
+        assertEquals(blocks, responses.get())
+        assertThrows(IllegalArgumentException::class.java) { sender.exchangeWindow(blocks + blocks) }
+        sender.close()
+    }
+
+    @Test fun handlesAWindowInOrderWhenTheFirstDiskWriteIsDelayed() {
+        val scheduler = ManualScheduler()
+        val dc = FakeDataChannel("window", PeerDataChannel.State.OPEN)
+        val first = CompletableFuture<PeerBlock>()
+        val received = mutableListOf<Long>()
+        val receiver = PeerBlockChannel(dc, scheduler, {}, onBlock = { req ->
+            received.add(req.offset)
+            if (req.offset == 0L) first else CompletableFuture.completedFuture(PeerBlock(req.offset, ByteArray(0)))
+        })
+        repeat(4) {
+            dc.deliver(blockHeader(it.toLong(), 1))
+            dc.deliver(byteArrayOf(it.toByte()))
+        }
+        assertEquals(listOf(0L), received)
+        first.complete(PeerBlock(0L, ByteArray(0)))
+        assertEquals(listOf(0L, 1L, 2L, 3L), received)
+        assertEquals(4, dc.sentFrames.size)
+        receiver.close()
+    }
+
+    @Test fun slowWindowAdvancesWithEveryReceiptAndExpiresOnlyWhenStalled() {
+        val scheduler = ManualScheduler()
+        val dc = FakeDataChannel("slow", PeerDataChannel.State.OPEN)
+        val sender = PeerBlockChannel(dc, scheduler, {})
+        val blocks = List(PEER_TRANSFER_WINDOW) { PeerBlock(it.toLong(), ByteArray(0)) }
+        val completed = sender.exchangeWindow(blocks)
+        blocks.forEach {
+            scheduler.advance(2_100)
+            assertTrue(sender.available)
+            dc.deliver(blockHeader(it.offset, 0))
+        }
+        assertEquals(blocks, completed.get())
+        val stalled = sender.exchangeWindow(blocks)
+        scheduler.advance(2_100)
+        dc.deliver(blockHeader(0, 0))
+        scheduler.advance(6_999)
+        assertFalse(stalled.isDone)
+        scheduler.advance(1)
+        assertTrue(stalled.isCompletedExceptionally)
+        assertFalse(sender.available)
+    }
+
     @Test fun blockChannelRejectsInvalidHeaderAndOversizedFrame() {
         val scheduler = ManualScheduler()
         val dc = FakeDataChannel("22222222-2222-4222-8222-222222222222", PeerDataChannel.State.OPEN)
@@ -479,7 +537,9 @@ class PeerProtocolTest {
         val pc1 = factory.created[0]
         assertTrue(pc1.hasVideoTrack)
         assertFalse(pc1.hasAudioTrack)
-        assertEquals(PeerVideoProfile.DIRECT, factory.lastGlobalProfile)
+        assertFalse(pc1.streaming)
+        assertFalse(pool.hasActiveMediaPeers())
+        assertNull(factory.lastGlobalProfile)
         pc1.emitCandidate("a=candidate:1 1 UDP 1 1.2.3.4 5000 typ host")
         pc1.setGathering(PeerConnectionAdapter.IceGatheringState.COMPLETE)
         assertEquals("description", f1.get().getString("op"))
@@ -495,6 +555,8 @@ class PeerProtocolTest {
         val binding = PeerBinding(ownerA, linkDirect, channelId)
         pool.bindSurfacePeers(listOf(binding))
         assertTrue(pool.isPeerBound(ownerA, linkDirect, channelId))
+        assertTrue(pc1.streaming)
+        assertEquals(PeerVideoProfile.DIRECT, factory.lastGlobalProfile)
 
         val inputJson = json("type" to "surface_human_input", "hostId" to "android-1", "surfaceId" to SCREEN_ID, "leaseId" to "l1")
         val packetBytes = requireNotNull(PeerPacketCodec.encode(inputJson))
@@ -504,12 +566,18 @@ class PeerProtocolTest {
         assertEquals(binding, inputs[0].first)
         assertEquals("surface_human_input", inputs[0].second.getString("type"))
 
-        // Adding a relay media peer switches global video profile down to RELAY.
+        // A speculative TURN offer cannot see the current projection or affect its bitrate.
         val relayServers = JSONArray().put(json("urls" to JSONArray().put("turn:turn.example:3478")))
         pool.handleCommand(ownerB, json(
             "op" to "offer", "link" to linkRelay, "route" to "relay", "servers" to relayServers,
             "media" to "video", "surfaceId" to SCREEN_ID,
         ))
+        val pc2 = factory.created.last()
+        assertFalse(pc2.streaming)
+        assertEquals(PeerVideoProfile.DIRECT, factory.lastGlobalProfile)
+        val second = PeerBinding(ownerB, linkRelay, UUID.randomUUID().toString())
+        pool.bindSurfacePeers(listOf(binding, second))
+        assertTrue(pc2.streaming)
         assertEquals(PeerVideoProfile.RELAY, factory.lastGlobalProfile)
         assertEquals(PeerVideoProfile.RELAY, pc1.lastProfile)
 
@@ -517,6 +585,9 @@ class PeerProtocolTest {
         pool.handleCommand(ownerB, json("op" to "drop", "link" to linkRelay)).get()
         assertEquals(PeerVideoProfile.DIRECT, factory.lastGlobalProfile)
         assertEquals(PeerVideoProfile.DIRECT, pc1.lastProfile)
+        pool.bindSurfacePeers(emptyList())
+        assertFalse(pc1.streaming)
+        assertFalse(pool.hasActiveMediaPeers())
 
         // closeAll drops everything and clears bindings.
         pool.closeAll()

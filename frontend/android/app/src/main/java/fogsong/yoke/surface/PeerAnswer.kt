@@ -44,7 +44,8 @@ internal class PeerAnswer(private val disconnected: () -> Unit) {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             if (route == PeerRoute.RELAY) iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
-        return requireNotNull(factory(context).createPeerConnection(config, observer))
+        val video = offer.optString("sdp").lineSequence().any { it.startsWith("m=video ") }
+        return requireNotNull(factory(context, video).createPeerConnection(config, observer))
     }
 
     suspend fun answer(connection: PeerConnection, offer: JSONObject): String {
@@ -64,12 +65,20 @@ internal class PeerAnswer(private val disconnected: () -> Unit) {
 
     companion object {
         private var shared: PeerConnectionFactory? = null
+        private var withVideo: PeerConnectionFactory? = null
+        private val egl by lazy { EglBase.create() }
+        val renderContext: EglBase.Context get() = egl.eglBaseContext
 
         @Synchronized
-        private fun factory(context: Context): PeerConnectionFactory {
+        private fun factory(context: Context, video: Boolean): PeerConnectionFactory {
+            if (shared == null && withVideo == null) {
+                PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .createInitializationOptions())
+            }
+            if (video) return withVideo ?: PeerConnectionFactory.builder()
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(renderContext))
+                .createPeerConnectionFactory().also { withVideo = it }
             shared?.let { return it }
-            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                .createInitializationOptions())
             return PeerConnectionFactory.builder().createPeerConnectionFactory().also { shared = it }
         }
     }

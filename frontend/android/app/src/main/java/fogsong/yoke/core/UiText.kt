@@ -7,6 +7,8 @@ import java.util.Locale
 
 /** Local UI copy only. Keep wire values, user content and server messages unchanged. */
 internal object UiText {
+    val permissions_incompatible get() = if (chinese) "无法读取权限，请更新客户端后重试。" else "Cannot read permissions. Update the app and try again."
+    val permissions_stale get() = if (chinese) "策略已更改，请重新查看。" else "Rules changed. Review the current settings."
     val peer_unavailable get() = if (chinese) "设备不支持此文件的 P2P 传输" else "P2P transfer unavailable for this file on this device"
     val peer_integrity get() = if (chinese) "文件不完整或校验失败，请重新下载" else "Incomplete file or checksum mismatch. Download again."
     val chinese get() = Locale.getDefault().language == "zh"
@@ -376,6 +378,10 @@ internal object UiText {
     val upgrade_to_project get() = if (chinese) "升级为项目" else "Upgrade to project"
     val add_a_shared_board_and_collaborate_with get() = if (chinese) "将该独立对话升级为完整项目，自动拥有任务看板与多 Worker 协作。" else "Add a shared board and collaborate with multiple workers in this conversation."
     val bind_folder get() = if (chinese) "绑定目录" else "Bind folder"
+    val project_folders get() = if (chinese) "项目目录" else "Project folders"
+    val add_project_folder get() = if (chinese) "添加目录" else "Add folder"
+    val remove_project_folder get() = if (chinese) "移除" else "Remove"
+    val project_folders_hint get() = if (chinese) "选择目录可新建对话。移除目录将保留文件和已有对话。" else "Select a folder to start a conversation. Removing a folder keeps its files and existing conversations."
     val bind_folder_hint get() = if (chinese) "保留当前对话、看板与笔记；Agent 将在该目录开启新会话，并解锁文件、Git 变更与项目插件。" else "Preserves your chat history, board and notes. The agent starts a fresh session in this folder with Files, Git changes and plugins."
     val bind_folder_requested get() = if (chinese) "已提交绑定目录" else "Folder binding requested"
     val folder_path_optional get() = if (chinese) "工作区目录（可选，留空为无目录项目）" else "Workspace folder (optional)"

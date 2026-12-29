@@ -11,8 +11,8 @@ import {
   type CapturedSurfaceFrame,
   type SurfaceDriver,
   type SurfaceOutput,
-} from "../../src/surface";
-import { SurfaceRouter, type SurfaceClientAccess } from "../../../server/core/surface";
+} from "../../src/surface/manager";
+import { SurfaceRouter, type SurfaceClientAccess } from "../../../server/core/surface/router";
 
 const target = { hostId: "device", surfaceId: "browser:default" };
 const info: SurfaceRegistration = {

@@ -5,7 +5,7 @@ import { NavigationContext, useNavigation } from "./core/navigation";
 import { useWorkspaceControllers } from "./core/controllers/useWorkspaceControllers";
 import { SettingsDialog } from "./workspace/SettingsDialog";
 import { Shell } from "./shell/Shell";
-import { closePeerConnections, focusPeer, syncPeerWorkspaces } from "./panels/browser-peer-pool";
+import { closePeerConnections, focusPeer, syncPeerWorkspaces } from "./transport/browser-peer-pool";
 import { SurfaceProvider } from "./surface/SurfaceProvider";
 import { detectLocalNode } from "./surface/local-node";
 import "./shell/board.css";
@@ -73,7 +73,11 @@ export function App() {
   const props = { server, openSettings, nav, drafts, controllers };
   return (
     <NavigationContext.Provider value={nav}>
-      <SurfaceProvider center={server.surfaceCenter}>
+      <SurfaceProvider
+        center={server.surfaceCenter}
+        workspace={controllers.session.activeWs}
+        permissions={server.permissions}
+      >
         <PluginContext.Provider
           value={{
             workspaceId: connected && !pluginWs?.archivedAt ? pluginWsId : undefined,

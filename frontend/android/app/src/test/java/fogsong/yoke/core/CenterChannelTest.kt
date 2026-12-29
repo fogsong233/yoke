@@ -12,6 +12,28 @@ class CenterChannelTest {
     private val hostEpoch = UUID.randomUUID().toString()
     private val nodeEpoch = UUID.randomUUID().toString()
 
+    @Test fun duplicateAcknowledgementAndLargeSequenceGapSurviveKernelNarrowing() {
+        val channel = CenterChannel(nodeEpoch)
+        fun capabilities() = centerCapabilities(CodexSelection())
+        channel.open()
+        channel.receive(json("epoch" to hostEpoch, "received" to 0), ::capabilities)
+        channel.receive(json("ack" to 1), ::capabilities)
+        val first = json("seq" to 1, "method" to "action")
+        assertEquals("action", channel.receive(first, ::capabilities).call?.method)
+        val duplicate = channel.receive(first, ::capabilities)
+        assertNull(duplicate.call)
+        assertEquals(1L, duplicate.outgoing.single().integer("ack"))
+        for (seq in listOf(0L, 3L, (1L shl 32) + 2, Long.MAX_VALUE)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                channel.receive(json("seq" to seq, "method" to "action"), ::capabilities)
+            }
+        }
+        channel.notify("surface_frame", json())
+        channel.open()
+        val forgotten = channel.receive(json("epoch" to hostEpoch, "received" to 0), ::capabilities)
+        assertEquals(1L, forgotten.outgoing.single().integer("seq"))
+    }
+
     @Test fun reconnectReplaysOnlyPlaceholdersAndRejectsOldControlDuringRegistration() {
         val channel = CenterChannel(nodeEpoch)
         fun capabilities() = centerCapabilities(CodexSelection())

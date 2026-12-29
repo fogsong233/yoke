@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { RemoteHost } from "../core/remote";
-import { TaskSearches } from "../core/task-search";
+import { TaskSearches } from "../core/search/tasks";
 import { Workspace } from "../core/workspace/workspace";
 import { setupProjects } from "./projectHarness";
 

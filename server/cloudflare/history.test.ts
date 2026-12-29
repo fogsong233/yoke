@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -467,6 +467,7 @@ void test("Panel forwards delivery='steer' (default) and delivery='queue', rejec
   });
   entry.session.send = (prompt: string) => {
     sent.push(prompt);
+    if (prompt === "steer now") session.emit("test:steered");
     running = true;
     return Promise.resolve();
   };
@@ -557,7 +558,8 @@ void test("Panel forwards delivery='steer' (default) and delivery='queue', rejec
   );
   assert.equal(interrupts, 0);
 
-  // Default steer (omitted delivery) interrupts and sends immediately.
+  // Synchronize on the actual send, independent of event loop congestion.
+  const steered = once(session, "test:steered", { signal: AbortSignal.timeout(5000) });
   await panel.receive(
     socket,
     JSON.stringify({
@@ -567,7 +569,7 @@ void test("Panel forwards delivery='steer' (default) and delivery='queue', rejec
       clientId: "44444444-4444-4444-8444-444444444444",
     }),
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await steered;
   assert.equal(interrupts, 1);
   assert.deepEqual(sent, ["first", "steer now"]);
 });

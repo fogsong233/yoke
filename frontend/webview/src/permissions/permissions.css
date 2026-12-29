@@ -1,0 +1,115 @@
+.permissions-button {
+  position: relative;
+  flex-shrink: 0;
+}
+.permissions-button .rail-count {
+  top: -2px;
+  right: -3px;
+  background: var(--accent-solid);
+  color: var(--text-on-accent);
+}
+.yoke-root .permissions-dialog {
+  width: min(600px, calc(100vw - 24px));
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  overflow-wrap: anywhere;
+}
+.permissions-dialog p {
+  color: var(--text-secondary);
+  line-height: 1.45;
+  margin: 8px 0;
+}
+.permissions-dialog [role="alert"] {
+  color: var(--error);
+}
+.permissions-dialog h3 {
+  font-size: inherit;
+  font-weight: 600;
+  margin: 12px 0;
+}
+.permission-line,
+.permission-navigation,
+.permission-presets,
+.permission-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.permission-navigation,
+.permission-presets {
+  margin-bottom: 10px;
+}
+.permission-navigation .shell-icon,
+.permission-line > :last-child:not(:first-child) {
+  margin-left: auto;
+}
+.permission-navigation .shell-action[aria-pressed="true"],
+.permission-presets .shell-action[aria-pressed="true"] {
+  color: var(--text-strong);
+  background: var(--bg-active);
+  font-weight: 600;
+}
+.permission-entry {
+  padding: 12px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.permission-line time,
+.permission-identity {
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+}
+.permission-identity {
+  margin: 4px 0 8px;
+}
+.permission-target {
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  background: var(--bg-chrome);
+  white-space: pre-wrap;
+  max-height: 9em;
+  overflow: auto;
+}
+.permission-actions {
+  margin-top: 8px;
+  justify-content: flex-end;
+}
+.permission-actions .shell-action {
+  margin-right: auto;
+}
+.permission-scopes {
+  display: grid;
+  gap: 0 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+.permission-scopes .dialog-field {
+  min-width: 0;
+}
+.permission-modes label {
+  display: grid;
+  grid-template-columns: 1fr 110px;
+  column-gap: 8px;
+  align-items: center;
+  border-top: 1px solid var(--border-hairline);
+  padding: 4px 0;
+}
+.permission-modes small {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+}
+.permissions-dialog .dialog-actions {
+  position: sticky;
+  bottom: -10px;
+  background: var(--bg-popover);
+  padding-bottom: 10px;
+}
+@media (max-width: 680px) {
+  .permissions-dialog .dialog-field select,
+  .permissions-dialog .ui-select,
+  .permissions-dialog button {
+    min-height: 34px;
+  }
+}

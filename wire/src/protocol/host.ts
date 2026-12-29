@@ -18,6 +18,7 @@ interface SessionEvents {
   rateLimit: [{ rateLimitType?: string; resetsAt?: number }];
   steered: [inputId: string, aborted?: boolean];
   uncertain: [];
+  deviceOffline: [];
   unread: [string[]];
   quota: [RateLimitSnapshot];
   backgroundTasks: [BackgroundTask[]];

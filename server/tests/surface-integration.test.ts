@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { Channel, type ChannelSocket } from "agent-team-wire/protocol/channel";
 import { NodeMessageStore, NodeSync } from "../core/workspace/node-sync";
-import { SurfaceSessions } from "../core/surface-sessions";
+import { SurfaceSessions } from "../core/surface/sessions";
 import type {
   SurfaceNodeNotification,
   SurfaceSnapshotReply,

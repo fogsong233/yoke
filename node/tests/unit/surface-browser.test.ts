@@ -220,6 +220,35 @@ describe("BrowserDriver", () => {
     expect(cdp.commands.at(-1)).toEqual(["Target.closeTarget", { targetId: "tab" }]);
   });
 
+  it("borrows exactly the locally selected web tab, without opening or closing it", async () => {
+    const cdp = new FakeCdp();
+    const options = {
+      restrictDirectory,
+      baseDir: tmpDir(),
+      mode: "attach" as const,
+      targetId: "chosen",
+      wsEndpoint: "ws://127.0.0.1:9000/cdp",
+    };
+    cdp.value.mockReturnValueOnce({
+      targetInfo: { type: "page", targetId: "chosen", url: "https://example.test/" },
+    });
+    const driver = await BrowserDriver.open(options, () => Promise.resolve(cdp));
+    await driver.close();
+    expect(cdp.commands.slice(0, 2)).toEqual([
+      ["Target.getTargetInfo", { targetId: "chosen" }],
+      ["Target.attachToTarget", { targetId: "chosen", flatten: true }],
+    ]);
+    expect(cdp.commands.map((c) => c[0])).not.toContain("Target.closeTarget");
+    const wrong = new FakeCdp();
+    wrong.value.mockReturnValueOnce({
+      targetInfo: { type: "page", targetId: "other", url: "https://example.test/" },
+    });
+    await expect(BrowserDriver.open(options, () => Promise.resolve(wrong))).rejects.toThrow(
+      /unavailable/,
+    );
+    expect(wrong.commands).toHaveLength(1);
+  });
+
   it("attaches using the daily Chrome DevToolsActivePort file", async () => {
     const dir = tmpDir();
     writeFileSync(

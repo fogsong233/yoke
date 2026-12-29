@@ -145,6 +145,33 @@
   font-weight: 600;
 }
 
+.yoke-root .project-folders {
+  max-height: min(35vh, 15rem);
+  overflow: auto;
+  margin-block: 10px;
+}
+.yoke-root .project-folders > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.yoke-root .project-folders .shell-action {
+  flex: 1;
+  justify-content: flex-start;
+  text-align: left;
+  min-width: 0;
+  height: auto;
+  padding: 7px;
+}
+.yoke-root .project-folders .shell-action > span {
+  min-width: 0;
+}
+.yoke-root .project-folders .shell-action :is(strong, span span) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .yoke-root .yoke-dialog-heading {
   display: flex;
   align-items: center;

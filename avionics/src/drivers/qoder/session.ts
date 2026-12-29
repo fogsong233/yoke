@@ -4,7 +4,7 @@ import type { SessionConfig, SessionState, StreamEvent } from "../shared/session
 import { EventEmitter } from "node:events";
 import type { SDKMessage } from "@qodercn-ai/qodercn-agent-sdk";
 import { formatToolUse, extractToolInput, toolResultText } from "../shared/events";
-import type { NativeToolset } from "../shared/tools";
+import { toolContent, type NativeToolset } from "../shared/tools";
 import { proxyEnv } from "../../proxy";
 import { sdkMcpServers, type NativeLaunch } from "../shared/launch";
 import type { Daemon } from "@qodercn-ai/qodercn-agent-sdk";
@@ -184,7 +184,7 @@ export class QoderSession extends EventEmitter {
     const tools = panel?.tools.map((t) =>
       tool(t.name, t.description, t.shape, async (args: Record<string, unknown>) => {
         try {
-          return { content: [{ type: "text" as const, text: await t.handler(args) }] };
+          return { content: toolContent(t, await t.handler(args)) };
         } catch (e) {
           return { content: [{ type: "text" as const, text: String(e) }], isError: true };
         }

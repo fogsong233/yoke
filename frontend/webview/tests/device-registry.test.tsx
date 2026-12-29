@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { DeviceRegistry } from "../src/panels/DeviceRegistry";
+import { DeviceRegistry } from "../src/devices/DeviceRegistry";
 import { SettingsDialog } from "../src/workspace/SettingsDialog";
 import { trimmedHtml } from "../src/dev/debugSnapshot";
 

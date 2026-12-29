@@ -1,5 +1,9 @@
 package fogsong.yoke.runtime
 
+import fogsong.yoke.kernel.DeviceKernel as K
+import fogsong.yoke.kernel.FileSession
+import fogsong.yoke.kernel.FileDelivery
+import fogsong.yoke.transfer.TransferRules
 import fogsong.yoke.core.DocumentScope
 import fogsong.yoke.core.integer
 import fogsong.yoke.core.json
@@ -7,6 +11,7 @@ import fogsong.yoke.core.requiredString
 import fogsong.yoke.core.string
 import fogsong.yoke.surface.AndroidPeerPool
 import fogsong.yoke.surface.PEER_BLOCK_SIZE
+import fogsong.yoke.surface.PEER_TRANSFER_WINDOW
 import fogsong.yoke.surface.PEER_DIRECT_ICE_TIMEOUT_MS
 import fogsong.yoke.surface.PEER_DIRECT_SETTLE_MS
 import fogsong.yoke.surface.PEER_RELAY_ICE_TIMEOUT_MS
@@ -41,18 +46,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
-/**
- * Unified Android Node file transfer engine compatible with node/src/transfer.ts,
- * wire/src/protocol/transfer.ts, and wire/src/transport/device-pool.ts.
- *
- * Supports:
- * - "transfer": open / read / create / write / commit / cancel (256 KiB chunks, SHA-256, atomic staging)
- * - "peer_pool": pooled WebRTC Direct + TURN Relay (offer / answer / accept / drop / bind / keep / push)
- * - "rtc": same-device local copy ("local") and single-link transfer-v1 WebRTC (offer / answer / accept / push / close)
- */
+/** Android file descriptors, workspace access checks and WebRTC bindings for FileSession. */
 internal class AndroidTransfers(
     private val workspaces: AndroidWorkspaces,
     private val peerPool: AndroidPeerPool,
@@ -77,6 +73,16 @@ internal class AndroidTransfers(
         val size: Long,
         val mtime: FileTime,
     )
+
+    // A channel label is only unique within one link. Keep the identity of
+    // the pending listen too, so a rebind can revoke it before WebRTC opens.
+    private class PoolBinding(val link: PeerMultiplexLink, val channelId: String) {
+        var lease: BoundChannel? = null
+
+        fun close() {
+            lease?.close() ?: link.unlisten(channelId)
+        }
+    }
 
     private class BoundChannel(
         val owner: String,
@@ -235,7 +241,7 @@ internal class AndroidTransfers(
         val root: File,
         val scope: DocumentScope,
         val principal: String?,
-        val size: Long,
+        size: Long,
         val channel: FileChannel,
         val hash: MessageDigest,
         val rtc: Boolean,
@@ -243,26 +249,30 @@ internal class AndroidTransfers(
         val target: TargetState? = null,
     ) {
         val lock = Any()
-        var offset: Long = 0L
-        var busy: Boolean = false
-        @Volatile var cancelled: Boolean = false
-        var committed: Boolean = false
-        var pooled: Boolean = false
-        var legacyUsed: Boolean = false
+        val flow = FileSession().also {
+            require(it.step(K.FILE_OPEN, size, if (target != null) 1L else 0L) == K.FILE_READY) {
+                "File exceeds transfer limit"
+            }
+        }
         var timer: PeerCancellable? = null
-        var bound: BoundChannel? = null
-        var lastReqOffset: Long? = null
-        var lastReqData: ByteArray? = null
-        var lastReply: PeerBlock? = null
+        var binding: PoolBinding? = null // guarded by lock
+        val bound get() = synchronized(lock) { binding?.lease }
+        val recent = arrayOfNulls<Pair<ByteArray, PeerBlock>>(PEER_TRANSFER_WINDOW)
         val legacyLinks = ConcurrentHashMap<PeerRoute, LegacyLink>()
 
-        val writing: Boolean get() = target != null
+        val writing: Boolean get() = flow.writing == 1L
+        val phase: Int get() = synchronized(flow) { flow.phase.toInt() }
+        val pooled: Boolean get() = synchronized(flow) { flow.mode == K.FILE_POOL.toLong() }
+
+        fun attach(mode: Int) {
+            check(flow.step(K.FILE_ATTACH, mode.toLong()) == K.FILE_READY) { "Unknown or expired transfer" }
+        }
 
         fun scheduleExpiry() {
             synchronized(lock) {
                 timer?.cancel()
-                if (!cancelled && !committed) {
-                    timer = scheduler.schedule(TRANSFER_IDLE_MS) { cleanup(id, this) }
+                if (phase == K.FILE_READY) {
+                    timer = scheduler.schedule(K.FILE_IDLE_MS.toLong()) { cancel(this) }
                 }
             }
         }
@@ -275,8 +285,8 @@ internal class AndroidTransfers(
         }
 
         fun closePeers() {
-            bound?.close()
-            bound = null
+            val previous = synchronized(lock) { binding.also { binding = null } }
+            previous?.close()
             val links = legacyLinks.values.toList()
             legacyLinks.clear()
             links.forEach { it.close() }
@@ -304,18 +314,11 @@ internal class AndroidTransfers(
                 req.requiredString("name", 255),
                 requireNotNull(req.integer("size")) { "Invalid transfer size" },
             )
-            "read" -> advanceRead(
-                rawCwd,
-                principal,
-                req.requiredString("id", 64),
+            "read", "write" -> transferBlock(
+                rawCwd, principal, req.requiredString("id", 64),
                 requireNotNull(req.integer("offset")) { "Invalid transfer offset" },
-            )
-            "write" -> advanceWrite(
-                rawCwd,
-                principal,
-                req.requiredString("id", 64),
-                requireNotNull(req.integer("offset")) { "Invalid transfer offset" },
-                req.requiredString("data", 4 * ((TRANSFER_CHUNK + 2) / 3)),
+                if (op == "write") req.requiredString("data", 4 * ((TRANSFER_CHUNK + 2) / 3)) else null,
+                req.opt("resume") == true,
             )
             "commit" -> advanceCommit(
                 rawCwd,
@@ -354,7 +357,7 @@ internal class AndroidTransfers(
             val cwdKey = canonicalCwdKey(rawCwd)
             val t = findTransfer(transferId, cwdKey, principal)
                 ?: throw IllegalStateException("Unknown or expired transfer")
-            if (t.cancelled || !t.rtc || t.legacyUsed) {
+            if (!t.rtc || (op != "bind" && !t.pooled)) {
                 throw IllegalStateException("Unknown or expired transfer")
             }
             val browser = owner.startsWith("browser:")
@@ -374,6 +377,7 @@ internal class AndroidTransfers(
                     channelId,
                     browser,
                     requireNotNull(command.integer("offset")) { "Invalid transfer offset" },
+                    (command.integer("count") ?: 1L).also { require(it in 1L..PEER_TRANSFER_WINDOW.toLong()) }.toInt(),
                 )
                 else -> throw IllegalArgumentException("Unsupported peer pool command: $op")
             }
@@ -393,31 +397,23 @@ internal class AndroidTransfers(
             val cwdKey = canonicalCwdKey(rawCwd)
             val t = findTransfer(transferId, cwdKey, principal)
                 ?: throw IllegalStateException("Unknown or expired transfer")
-            if (t.cancelled || t.pooled) throw IllegalStateException("Unknown or expired transfer")
             if (op == "local") {
                 val targetId = command.requiredString("target", 64)
                 val offset = requireNotNull(command.integer("offset")) { "Invalid transfer offset" }
                 val dest = active[targetId]
-                if (dest == null || dest.principal != principal || dest.cancelled || !dest.writing ||
+                if (dest == null || dest.principal != principal || !dest.writing ||
                     t.writing || !INBOX_REGEX.matches(dest.target?.dir.orEmpty())
                 ) {
                     throw IllegalStateException("Invalid local delivery")
                 }
-                return@runCatching supplyIo {
-                    val block = exchangePeerBlock(t, PeerBlock(offset, ByteArray(0)))
-                    if (block.data.isNotEmpty()) {
-                        val reply = exchangePeerBlock(dest, PeerBlock(offset, block.data))
-                        if (reply.offset != offset || reply.data.isNotEmpty() || reply.tag != null) {
-                            throw IllegalStateException("Unexpected peer receipt")
-                        }
-                    }
-                    json("op" to "sent", "offset" to (offset + block.data.size)).apply {
-                        block.tag?.let { put("sha256", it) }
-                    }
+                dest.attach(K.FILE_PEER)
+                t.attach(K.FILE_PEER)
+                return@runCatching push(t, offset, 1) { blocks ->
+                    supplyIo { listOf(exchangePeerBlock(dest, blocks.single())) }
                 }
             }
             if (!t.rtc) throw IllegalStateException("WebRTC unavailable")
-            t.legacyUsed = true
+            t.attach(K.FILE_PEER)
             val route = PeerRoute.parse(command.requiredString("route", 16))
             when (op) {
                 "close" -> {
@@ -468,23 +464,8 @@ internal class AndroidTransfers(
                     val offset = requireNotNull(command.integer("offset")) { "Invalid transfer offset" }
                     val link = t.legacyLinks[route]?.takeIf { it.available }
                         ?: return@runCatching CompletableFuture.completedFuture(json("op" to "lost"))
-                    supplyIo { exchangePeerBlock(t, PeerBlock(offset, ByteArray(0))) }.thenCompose { block ->
-                        if (block.data.isEmpty()) {
-                            CompletableFuture.completedFuture(
-                                json("op" to "sent", "offset" to offset).apply {
-                                    block.tag?.let { put("sha256", it) }
-                                },
-                            )
-                        } else {
-                            link.blockChannel.exchange(offset, block.data).thenApply { reply ->
-                                if (reply.offset != offset || reply.data.isNotEmpty() || reply.tag != null) {
-                                    throw IllegalStateException("Unexpected peer receipt")
-                                }
-                                json("op" to "sent", "offset" to (offset + block.data.size)).apply {
-                                    block.tag?.let { put("sha256", it) }
-                                }
-                            }
-                        }
+                    push(t, offset, 1) { blocks ->
+                        link.blockChannel.exchangeWindow(blocks)
                     }.exceptionally {
                         link.close()
                         json("op" to "lost")
@@ -530,51 +511,53 @@ internal class AndroidTransfers(
         if (!browser && (if (sender) t.writing else !INBOX_REGEX.matches(t.target?.dir.orEmpty()))) {
             throw IllegalStateException("Invalid peer delivery")
         }
-        t.pooled = true
-        t.bound?.close()
-        t.bound = null
-        if (sender) {
-            val ch = link.openBlocks(channelId) {
-                synchronized(t.lock) {
-                    if (t.bound?.channelId == channelId) t.bound = null
-                }
+        val binding = PoolBinding(link, channelId)
+        fun detached() {
+            synchronized(t.lock) {
+                if (t.binding === binding) t.binding = null
             }
-            val lease = BoundChannel(owner, linkId, channelId, true, link, ch, scheduler)
-            lease.renew()
-            t.bound = lease
-            t.scheduleExpiry()
-            return CompletableFuture.completedFuture(json("op" to "ok"))
         }
-        val leaseRef = AtomicReference<BoundChannel?>(null)
-        val readyFuture = link.listenBlocks(
-            channelId = channelId,
-            onBlock = { req ->
+        var previous: PoolBinding? = null
+        val readyFuture = synchronized(t.lock) {
+            t.attach(K.FILE_POOL)
+            val ready = if (sender) CompletableFuture.completedFuture(link.openBlocks(channelId, ::detached))
+            else link.listenBlocks(channelId, onBlock = { req ->
                 supplyIo {
-                    if (!browser) leaseRef.get()?.renew()
-                    exchangePeerBlock(t, req)
+                    synchronized(t.lock) {
+                        if (t.binding !== binding) throw TransferLinkLost()
+                        if (!browser) binding.lease?.renew()
+                        exchangePeerBlock(t, req)
+                    }
                 }
-            },
-            onClosed = {
-                synchronized(t.lock) {
-                    if (t.bound?.channelId == channelId) t.bound = null
-                }
-            },
-        )
+            }, onClosed = ::detached)
+            // Rejected labels belong to a different channel. Do not unlisten them.
+            if (!ready.isCompletedExceptionally) {
+                previous = t.binding
+                t.binding = binding
+            }
+            ready
+        }
+        previous?.close()
         return readyFuture.handle { ch, err ->
             if (err != null || ch == null) {
+                detached()
                 val cause = unwrap(err)
                 if (cause is IllegalStateException && cause.message == "Channel already used") throw cause
                 if (link.available) throw IllegalStateException("WebRTC channel lost")
                 json("op" to "lost")
-            } else if (t.cancelled || !active.containsKey(t.id)) {
-                link.unlisten(channelId)
-                throw IllegalStateException("Unknown or expired transfer")
             } else {
-                val lease = BoundChannel(owner, linkId, channelId, false, link, ch, scheduler)
-                lease.renew()
-                leaseRef.set(lease)
-                t.bound = lease
-                t.scheduleExpiry()
+                val lease = BoundChannel(owner, linkId, channelId, sender, link, ch, scheduler)
+                try {
+                    synchronized(t.lock) {
+                        check(t.binding === binding && t.pooled && active[t.id] === t) { "Unknown or expired transfer" }
+                        lease.renew()
+                        binding.lease = lease
+                        t.scheduleExpiry()
+                    }
+                } catch (error: Exception) {
+                    lease.close()
+                    throw error
+                }
                 json("op" to "ok")
             }
         }
@@ -611,6 +594,7 @@ internal class AndroidTransfers(
         channelId: String,
         browser: Boolean,
         offset: Long,
+        count: Int,
     ): CompletableFuture<JSONObject> {
         if (browser || t.writing) throw IllegalStateException("Invalid peer delivery")
         val lease = t.bound
@@ -628,30 +612,60 @@ internal class AndroidTransfers(
             return if (lease.link.available) failedFuture(IllegalStateException("WebRTC channel lost"))
             else CompletableFuture.completedFuture(json("op" to "lost"))
         }
-        return supplyIo { exchangePeerBlock(t, PeerBlock(offset, ByteArray(0))) }.thenCompose { block ->
-            if (block.data.isEmpty()) {
-                CompletableFuture.completedFuture(
-                    json("op" to "sent", "offset" to offset).apply {
-                        block.tag?.let { put("sha256", it) }
-                    },
-                )
+        return push(t, offset, count, { lease.available }) { blocks ->
+            lease.channel.exchangeWindow(blocks).handle { replies, err ->
+                if (err != null || replies == null) throw TransferLinkLost()
+                replies
+            }
+        }.handle { reply, err ->
+            val cause = unwrap(err)
+            if (cause == null) {
+                if (lease.available) runCatching { lease.renew() }
+                reply
             } else {
-                lease.channel.exchange(offset, block.data).handle { reply, err ->
-                    if (err != null || reply == null) {
-                        lease.close()
-                        if (lease.link.available) throw IllegalStateException("WebRTC channel lost")
-                        json("op" to "lost")
-                    } else {
-                        if (reply.offset != offset || reply.data.isNotEmpty() || reply.tag != null) {
-                            lease.close()
-                            throw IllegalStateException("Unexpected peer receipt")
-                        }
-                        if (lease.available) runCatching { lease.renew() }
-                        json("op" to "sent", "offset" to (offset + block.data.size)).apply {
-                            block.tag?.let { put("sha256", it) }
-                        }
-                    }
-                }
+                lease.close()
+                if (cause !is TransferLinkLost) throw cause
+                if (lease.link.available) throw IllegalStateException("WebRTC channel lost")
+                json("op" to "lost")
+            }
+        }
+    }
+
+    private fun push(
+        t: TransferHandle,
+        offset: Long,
+        count: Int,
+        available: () -> Boolean = { true },
+        send: (List<PeerBlock>) -> CompletableFuture<List<PeerBlock>>,
+    ): CompletableFuture<JSONObject> {
+        val window = FileDelivery()
+        var action = window.step(K.FILE_DELIVER, offset, t.flow.size, count.toLong(), t.flow.writing)
+        var sha256: String? = null
+        return supplyIo {
+            val blocks = mutableListOf<PeerBlock>()
+            while (action == K.FILE_READ) {
+                if (!available()) throw TransferLinkLost()
+                val block = exchangePeerBlock(t, PeerBlock(window.cursor, ByteArray(0)))
+                blocks.add(block.copy(tag = null))
+                sha256 = block.tag
+                action = window.step(K.FILE_COMPLETE, block.offset, block.data.size.toLong(), if (block.tag == null) 0L else 1L)
+            }
+            blocks
+        }.thenCompose { blocks ->
+            if (action == K.FILE_WRITE) send(blocks)
+            else CompletableFuture.completedFuture(emptyList<PeerBlock>())
+        }.thenApply { replies ->
+            while (action == K.FILE_WRITE) {
+                val ack = replies.getOrNull(window.acked.toInt())
+                action = window.step(
+                    K.FILE_ACK, ack?.offset ?: -1L, ack?.data?.size?.toLong() ?: -1L,
+                    if (ack?.tag == null) 0L else 1L, replies.size.toLong(),
+                )
+            }
+            check(action != K.FILE_RECEIPT) { "Unexpected peer receipt" }
+            check(action == K.FILE_DONE) { "Invalid peer delivery" }
+            json("op" to "sent", "offset" to window.cursor).apply {
+                sha256?.let { put("sha256", it) }
             }
         }
     }
@@ -701,7 +715,7 @@ internal class AndroidTransfers(
             }
             active[id] = handle
             handle.scheduleExpiry()
-            return json("op" to "open", "id" to id, "size" to handle.size).apply {
+            return json("op" to "open", "id" to id, "size" to handle.flow.size).apply {
                 if (handle.rtc) put("rtc", true)
             }
         } finally {
@@ -773,69 +787,64 @@ internal class AndroidTransfers(
         }
     }
 
-    private fun advanceRead(rawCwd: String, principal: String?, id: String, offset: Long): JSONObject {
-        val t = findTransfer(id, canonicalCwdKey(rawCwd), principal)
-            ?: throw IllegalStateException("Unknown or expired transfer")
-        if (t.writing) throw IllegalStateException("Unexpected transfer operation")
-        if (t.pooled || t.legacyUsed) throw IllegalStateException("Transfer busy")
-        val block = synchronized(t.lock) {
-            if (t.busy || t.cancelled) throw IllegalStateException("Transfer busy")
-            t.busy = true
-            t.cancelExpiry()
-            try {
-                readBlockLocked(t, offset)
-            } catch (e: Exception) {
-                t.busy = false
-                cleanup(id, t)
-                throw e
-            } finally {
-                t.busy = false
-            }
-        }
-        if (t.cancelled || block.tag != null) cleanup(id, t) else t.scheduleExpiry()
-        return json("op" to "read", "data" to Base64.getEncoder().encodeToString(block.data)).apply {
-            block.tag?.let { put("sha256", it) }
-        }
+    private fun result(action: Int): Int = when (action) {
+        K.FILE_BUSY -> error("Transfer busy")
+        K.FILE_OPERATION -> error("Unexpected transfer operation")
+        K.FILE_CHUNK -> throw IllegalArgumentException("Invalid transfer chunk")
+        K.FILE_MISMATCH -> error("Transfer retry mismatch")
+        K.FILE_OFFSET -> error("Unexpected transfer offset")
+        K.FILE_INCOMPLETE -> error("Incomplete transfer")
+        K.FILE_BAD_CHECKSUM -> error("Transfer checksum mismatch")
+        K.FILE_LOST -> throw TransferLinkLost()
+        K.FILE_FAILED, K.FILE_CANCELLED -> error("Transfer cancelled")
+        K.FILE_DONE -> error("Unknown or expired transfer")
+        K.FILE_READY, K.FILE_READ, K.FILE_WRITE, K.FILE_REPLAY, K.FILE_DIGEST, K.FILE_PUBLISH -> action
+        else -> error("Unexpected transfer operation")
     }
 
-    private fun advanceWrite(
-        rawCwd: String,
-        principal: String?,
-        id: String,
-        offset: Long,
-        data: String,
+    // Serialize descriptor access, including teardown. An independent cancellation
+    // can still reach FileSession before the next native completion or publish.
+    private fun <T> perform(t: TransferHandle, begin: () -> Int, io: (Int) -> T): T =
+        synchronized(t.lock) {
+            val action = begin()
+            if (t.phase == K.FILE_FAILED) cleanup(t)
+            result(action)
+            t.cancelExpiry()
+            try {
+                io(action)
+            } catch (e: Exception) {
+                if (t.phase != K.FILE_READY) t.flow.step(K.FILE_FAIL)
+                throw e
+            } finally {
+                if (t.phase == K.FILE_READY) t.scheduleExpiry() else cleanup(t)
+            }
+        }
+
+    private fun transferBlock(
+        rawCwd: String, principal: String?, id: String, offset: Long, data: String?, resume: Boolean,
     ): JSONObject {
         val t = findTransfer(id, canonicalCwdKey(rawCwd), principal)
             ?: throw IllegalStateException("Unknown or expired transfer")
-        if (!t.writing) throw IllegalStateException("Unexpected transfer operation")
-        if (t.pooled || t.legacyUsed) throw IllegalStateException("Transfer busy")
-        val bytes = try {
+        val writing = if (data == null) 0L else 1L
+        if (resume) {
+            result(t.flow.step(K.FILE_ATTACH, K.FILE_RELAY.toLong(), writing))
+            t.closePeers()
+        }
+        val bytes = if (data == null) ByteArray(0) else try {
             Base64.getDecoder().decode(data)
         } catch (_: IllegalArgumentException) {
-            cleanup(id, t)
-            throw IllegalArgumentException("Invalid transfer chunk")
+            null
         }
-        if (Base64.getEncoder().encodeToString(bytes) != data) {
-            cleanup(id, t)
-            throw IllegalArgumentException("Invalid transfer chunk")
-        }
-        val nextOffset = synchronized(t.lock) {
-            if (t.busy || t.cancelled) throw IllegalStateException("Transfer busy")
-            t.busy = true
-            t.cancelExpiry()
-            try {
-                writeBlockLocked(t, offset, bytes)
-                t.offset
-            } catch (e: Exception) {
-                t.busy = false
-                cleanup(id, t)
-                throw e
-            } finally {
-                t.busy = false
+        val valid = data == null || (bytes != null && Base64.getEncoder().encodeToString(bytes) == data)
+        val request = PeerBlock(offset, bytes ?: ByteArray(0))
+        val mode = if (resume) K.FILE_RELAY else K.FILE_DIRECT
+        return synchronized(t.lock) {
+            val block = exchangePeerBlock(t, request, mode, writing, if (valid) request.data.size else -1)
+            if (data != null) json("op" to "write", "offset" to t.flow.end)
+            else json("op" to "read", "data" to Base64.getEncoder().encodeToString(block.data)).apply {
+                block.tag?.let { put("sha256", it) }
             }
         }
-        if (t.cancelled) cleanup(id, t) else t.scheduleExpiry()
-        return json("op" to "write", "offset" to nextOffset)
     }
 
     private fun advanceCommit(
@@ -846,48 +855,31 @@ internal class AndroidTransfers(
     ): JSONObject {
         val t = findTransfer(id, canonicalCwdKey(rawCwd), principal)
             ?: throw IllegalStateException("Unknown or expired transfer")
-        val target = t.target ?: throw IllegalStateException("Unexpected transfer operation")
         if (expectedSha != null) require(HEX64_REGEX.matches(expectedSha)) { "Invalid file transfer request." }
-        return try {
-            val result = synchronized(t.lock) {
-                if (t.busy || t.cancelled) throw IllegalStateException("Transfer busy")
-                t.busy = true
-                t.cancelExpiry()
-                try {
-                    if (t.offset != t.size) throw IllegalStateException("Incomplete transfer")
-                    val sha256 = t.hash.digest().toHex()
-                    if (expectedSha != null && expectedSha != sha256) {
-                        throw IllegalStateException("Transfer checksum mismatch")
-                    }
-                    t.channel.force(true)
-                    t.channel.close()
-                    t.scope.checkAccess()
-                    val (folder, _) = resolveDirectory(t.root, target.dir, create = false)
-                    val tmpPath = target.tmpFile.toPath()
-                    require(target.stagingDir.isDirectory && !Files.isSymbolicLink(target.stagingDir.toPath())) {
-                        "Invalid staging directory"
-                    }
-                    val staged = Files.readAttributes(tmpPath, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-                    if (!staged.isRegularFile || staged.size() != t.size || t.cancelled) {
-                        throw IllegalStateException("Upload changed or cancelled")
-                    }
-                    val dest = File(folder, target.name).toPath()
-                    publishStagedFile(tmpPath, dest)
-                    runCatching { Files.deleteIfExists(tmpPath) }
-                    runCatching { Files.deleteIfExists(target.stagingDir.toPath()) }
-                    target.createdInboxDir = null
-                    t.committed = true
-                    val relPath = if (target.dir == ".") target.name else "${target.dir}/${target.name}"
-                    json("op" to "commit", "path" to relPath, "size" to t.size, "sha256" to sha256)
-                } finally {
-                    t.busy = false
-                }
+        return perform(t, { t.flow.step(K.FILE_COMMIT) }) {
+            val target = requireNotNull(t.target)
+            val sha256 = t.hash.digest().toHex()
+            t.channel.force(true)
+            t.channel.close()
+            t.scope.checkAccess()
+            val (folder, _) = resolveDirectory(t.root, target.dir, create = false)
+            val tmpPath = target.tmpFile.toPath()
+            require(target.stagingDir.isDirectory && !Files.isSymbolicLink(target.stagingDir.toPath())) {
+                "Invalid staging directory"
             }
-            cleanup(id, t)
-            result
-        } catch (e: Exception) {
-            cleanup(id, t)
-            throw e
+            val staged = Files.readAttributes(tmpPath, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            if (!staged.isRegularFile || staged.size() != t.flow.size) {
+                throw IllegalStateException("Upload changed or cancelled")
+            }
+            val dest = File(folder, target.name).toPath()
+            result(t.flow.step(K.FILE_CHECKSUM, if (expectedSha == null || expectedSha == sha256) 1L else 0L))
+            publishStagedFile(tmpPath, dest)
+            t.flow.step(K.FILE_PUBLISHED)
+            runCatching { Files.deleteIfExists(tmpPath) }
+            runCatching { Files.deleteIfExists(target.stagingDir.toPath()) }
+            target.createdInboxDir = null
+            val relPath = if (target.dir == ".") target.name else "${target.dir}/${target.name}"
+            json("op" to "commit", "path" to relPath, "size" to t.flow.size, "sha256" to sha256)
         }
     }
 
@@ -917,66 +909,59 @@ internal class AndroidTransfers(
     }
 
     private fun cancelTransfer(rawCwd: String, principal: String?, id: String): JSONObject {
-        val t = findTransfer(id, canonicalCwdKey(rawCwd), principal)
-        if (t != null) {
-            t.cancelled = true
-            cleanup(id, t)
-        }
+        findTransfer(id, canonicalCwdKey(rawCwd), principal)?.let(::cancel)
         return json("op" to "cancel")
     }
 
-    private fun exchangePeerBlock(t: TransferHandle, req: PeerBlock): PeerBlock {
-        if (t.cancelled || !active.containsKey(t.id)) throw TransferLinkLost()
-        if (t.writing != req.data.isNotEmpty()) throw TransferLinkLost()
-        return synchronized(t.lock) {
-            if (t.cancelled || !active.containsKey(t.id)) throw TransferLinkLost()
-            if (t.lastReqOffset == req.offset && t.lastReply != null) {
-                if (!req.data.contentEquals(t.lastReqData ?: ByteArray(0))) {
-                    throw IllegalStateException("Transfer retry mismatch")
-                }
-                return@synchronized t.lastReply!!
-            }
-            if (t.busy) throw IllegalStateException("Transfer busy")
-            t.busy = true
-            t.cancelExpiry()
-            try {
-                val reply = if (t.writing) {
-                    writeBlockLocked(t, req.offset, req.data)
-                    PeerBlock(req.offset, ByteArray(0), null)
-                } else {
-                    readBlockLocked(t, req.offset)
-                }
-                if (t.cancelled) throw TransferLinkLost()
-                t.lastReqOffset = req.offset
-                t.lastReqData = req.data.copyOf()
-                t.lastReply = reply
-                t.scheduleExpiry()
-                reply
-            } catch (e: Exception) {
-                t.busy = false
-                cleanup(t.id, t)
-                throw e
-            } finally {
-                t.busy = false
-            }
-        }
+    private fun cancel(t: TransferHandle) {
+        t.flow.step(K.FILE_CANCEL)
+        synchronized(t.lock) { cleanup(t) }
     }
 
-    private fun readBlockLocked(t: TransferHandle, offset: Long): PeerBlock {
-        if (t.offset != offset) throw IllegalStateException("Unexpected transfer offset")
-        val src = requireNotNull(t.source) { "Unexpected transfer operation" }
-        val count = minOf(t.size - offset, TRANSFER_CHUNK.toLong()).toInt()
-        val bytes = ByteArray(count)
-        if (count > 0) {
-            val buf = ByteBuffer.wrap(bytes)
-            var pos = offset
-            while (buf.hasRemaining()) {
-                val n = t.channel.read(buf, pos)
-                if (n <= 0) throw IllegalStateException("Source changed")
-                pos += n
+    private fun exchangePeerBlock(
+        t: TransferHandle, req: PeerBlock, mode: Int = K.FILE_PEER,
+        writing: Long = -1L, length: Int = req.data.size,
+    ): PeerBlock = perform(t, {
+        t.flow.step(K.FILE_BLOCK, req.offset, length.toLong(), mode.toLong(), writing)
+    }) { action ->
+        val slot = t.flow.slot.toInt()
+        val reply = when (action) {
+            K.FILE_REPLAY -> {
+                val previous = requireNotNull(t.recent[slot])
+                t.scope.checkAccess()
+                t.source?.let { verifySource(it) }
+                result(t.flow.step(K.FILE_MATCH, if (req.data.contentEquals(previous.first)) 1L else 0L))
+                return@perform previous.second
             }
+            K.FILE_READ -> {
+                val bytes = ByteArray(t.flow.count.toInt())
+                val buf = ByteBuffer.wrap(bytes)
+                while (buf.hasRemaining()) {
+                    if (t.channel.read(buf, req.offset + buf.position()) <= 0) break
+                }
+                t.scope.checkAccess()
+                verifySource(requireNotNull(t.source))
+                val done = result(t.flow.step(K.FILE_COMPLETE, buf.position().toLong()))
+                t.hash.update(bytes)
+                PeerBlock(req.offset, bytes, if (done == K.FILE_DIGEST) t.hash.digest().toHex() else null)
+            }
+            K.FILE_WRITE -> {
+                t.scope.checkAccess()
+                val buf = ByteBuffer.wrap(req.data)
+                while (buf.hasRemaining()) {
+                    if (t.channel.write(buf, req.offset + buf.position()) <= 0) break
+                }
+                result(t.flow.step(K.FILE_COMPLETE, buf.position().toLong()))
+                t.hash.update(req.data)
+                PeerBlock(req.offset, ByteArray(0))
+            }
+            else -> error("Unexpected transfer operation")
         }
-        t.scope.checkAccess()
+        if (slot >= 0) t.recent[slot] = req.data to reply
+        reply
+    }
+
+    private fun verifySource(src: SourceMeta) {
         val current = Files.readAttributes(src.path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         if (!current.isRegularFile || current.size() != src.size ||
             current.lastModifiedTime() != src.mtime || current.fileKey() != src.fileKey ||
@@ -984,36 +969,14 @@ internal class AndroidTransfers(
         ) {
             throw IllegalStateException("Source changed")
         }
-        t.hash.update(bytes)
-        t.offset += count
-        val sha256 = if (t.offset == t.size) t.hash.digest().toHex() else null
-        return PeerBlock(offset, bytes, sha256)
     }
 
-    private fun writeBlockLocked(t: TransferHandle, offset: Long, bytes: ByteArray) {
-        if (t.offset != offset) throw IllegalStateException("Unexpected transfer offset")
-        if (bytes.isEmpty() || bytes.size > TRANSFER_CHUNK || offset + bytes.size > t.size) {
-            throw IllegalArgumentException("Invalid transfer chunk")
-        }
-        t.scope.checkAccess()
-        val buf = ByteBuffer.wrap(bytes)
-        var pos = offset
-        while (buf.hasRemaining()) {
-            val n = t.channel.write(buf, pos)
-            if (n <= 0) throw IllegalStateException("Incomplete write")
-            pos += n
-        }
-        t.hash.update(bytes)
-        t.offset += bytes.size
-    }
-
-    private fun cleanup(id: String, t: TransferHandle) {
-        if (!active.remove(id, t)) return
-        t.cancelled = true
+    private fun cleanup(t: TransferHandle) {
+        if (!active.remove(t.id, t)) return
         t.cancelExpiry()
         t.closePeers()
         runCatching { t.channel.close() }
-        if (!t.committed) {
+        if (t.phase != K.FILE_DONE) {
             t.target?.let { target ->
                 runCatching { Files.deleteIfExists(target.tmpFile.toPath()) }
                 runCatching { Files.deleteIfExists(target.stagingDir.toPath()) }
@@ -1096,9 +1059,7 @@ internal class AndroidTransfers(
 
     fun closeAll() {
         val snapshot = active.entries.toList()
-        for ((id, handle) in snapshot) {
-            cleanup(id, handle)
-        }
+        for ((_, handle) in snapshot) cancel(handle)
     }
 
     override fun close() {
@@ -1107,10 +1068,9 @@ internal class AndroidTransfers(
     }
 
     companion object {
-        const val TRANSFER_CHUNK = PEER_BLOCK_SIZE // 256 KiB
-        const val TRANSFER_LIMIT = 1024L * 1024L * 1024L // 1 GiB
-        const val MAX_TRANSFERS = 64
-        const val TRANSFER_IDLE_MS = 120_000L
+        val TRANSFER_CHUNK = PEER_BLOCK_SIZE
+        val TRANSFER_LIMIT = TransferRules.limit
+        const val MAX_TRANSFERS = K.FILE_MAX_ACTIVE
         const val CHANNEL_LEASE_MS = 20_000L
 
         private val INBOX_REGEX =

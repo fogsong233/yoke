@@ -2,8 +2,8 @@ package fogsong.yoke.logic
 
 import fogsong.yoke.core.UiText
 import fogsong.yoke.data.model.CenterUiState
-import fogsong.yoke.data.model.ProjectInfo
 import fogsong.yoke.data.model.WorkspaceInfo
+import fogsong.yoke.kernel.DeviceKernel
 import fogsong.yoke.logic.markdown.FileRefMatcher
 import fogsong.yoke.logic.markdown.ParsedFileRef
 
@@ -21,7 +21,7 @@ internal sealed interface ResolvedFileTarget {
 }
 
 /**
- * Pure Kotlin resolver mapping Markdown/code file references to a concrete workspace or project root
+ * Maps Markdown/code file references to a concrete workspace or project root
  * across devices, worktrees, task workspaces, and handoff source sessions.
  */
 internal object FileTargetResolver {
@@ -116,31 +116,31 @@ internal object FileTargetResolver {
         state: CenterUiState,
         isHomeAnchored: Boolean,
     ): ResolvedFileTarget {
-        val sourceProjectId = source?.projectLink?.projectId
-        val sourceHostId = source?.hostId
         val nonTaskWithCwd = state.workspaces.filter { !it.task && it.cwd.isNotBlank() }
 
-        // 1 & 2. Search ALL non-task workspaces containing path across all hosts.
-        // Prefer connected > non-archived > same project > same host > deepest cwd > source tie-breaker,
-        // so worktrees nested under a repo root win over the parent workspace.
         if (!isHomeAnchored) {
             val wsMatch = nonTaskWithCwd
                 .filter { isPathInside(path, it.cwd) }
-                .maxWithOrNull(workspaceRankComparator(sourceProjectId, sourceHostId, source?.id, state))
+                .maxByOrNull { rank(it, source, state) }
             if (wsMatch != null) {
                 return ResolvedFileTarget.Open(wsMatch.id, wsMatch.name, path, isProject = false, line = line, endLine = endLine)
             }
 
-            // 3. Search ALL projects with non-empty root containing path.
             val projMatch = state.projects
                 .filter { it.root.isNotBlank() && isPathInside(path, it.root) }
-                .maxWithOrNull(projectRankComparator(sourceProjectId, sourceHostId, state))
+                .maxByOrNull {
+                    DeviceKernel.workspaceRank(
+                        isHostConnected(it.hostId, state).bit(), it.isArchived.bit(),
+                        (source?.projectLink?.projectId == it.id).bit(),
+                        (source != null && source.hostId == it.hostId).bit(), normalizePath(it.root).length, 0,
+                    )
+                }
             if (projMatch != null) {
                 return ResolvedFileTarget.Open(projMatch.id, projMatch.name, path, isProject = true, line = line, endLine = endLine)
             }
         }
 
-        // 4. No root prefix matches (e.g. /tmp/report.md, C:/Users/..., ~/notes.md): match OS style.
+        // No root prefix matches (e.g. /tmp/report.md, C:/Users/..., ~/notes.md): match OS style.
         val targetIsWindows = isWindowsPath(path)
         fun matchesOs(cwd: String): Boolean = isHomeAnchored || (isWindowsPath(cwd) == targetIsWindows)
 
@@ -152,7 +152,7 @@ internal object FileTargetResolver {
 
         val connectedFallback = nonTaskWithCwd
             .filter { isHostConnected(it.hostId, state) && matchesOs(it.cwd) }
-            .maxWithOrNull(workspaceRankComparator(sourceProjectId, sourceHostId, source?.id, state))
+            .maxByOrNull { rank(it, source, state) }
         if (connectedFallback != null) {
             return ResolvedFileTarget.Open(connectedFallback.id, connectedFallback.name, path, isProject = false, line = line, endLine = endLine)
         }
@@ -184,31 +184,17 @@ internal object FileTargetResolver {
     private fun isHostConnected(hostId: String?, state: CenterUiState): Boolean =
         state.connected && (state.hostById(hostId)?.connected != false)
 
-    private fun workspaceRankComparator(
-        sourceProjectId: String?,
-        sourceHostId: String?,
-        sourceWorkspaceId: String?,
-        state: CenterUiState,
-    ): Comparator<WorkspaceInfo> = compareBy<WorkspaceInfo>(
-        { isHostConnected(it.hostId, state) },
-        { !it.isArchived },
-        { sourceProjectId != null && it.projectLink?.projectId == sourceProjectId },
-        { sourceHostId != null && it.hostId == sourceHostId },
-        { normalizePath(it.cwd).length },
-        { sourceWorkspaceId != null && it.id == sourceWorkspaceId },
-    )
+    private fun Boolean.bit(): Int = if (this) 1 else 0
 
-    private fun projectRankComparator(
-        sourceProjectId: String?,
-        sourceHostId: String?,
-        state: CenterUiState,
-    ): Comparator<ProjectInfo> = compareBy<ProjectInfo>(
-        { isHostConnected(it.hostId, state) },
-        { !it.isArchived },
-        { sourceProjectId != null && it.id == sourceProjectId },
-        { sourceHostId != null && it.hostId == sourceHostId },
-        { normalizePath(it.root).length },
-    )
+    private fun rank(candidate: WorkspaceInfo, source: WorkspaceInfo?, state: CenterUiState): Int {
+        val project = source?.projectLink?.projectId
+        return DeviceKernel.workspaceRank(
+            isHostConnected(candidate.hostId, state).bit(), candidate.isArchived.bit(),
+            (project != null && candidate.projectLink?.projectId == project).bit(),
+            (source != null && candidate.hostId == source.hostId).bit(),
+            normalizePath(candidate.cwd).length, (candidate.id == source?.id).bit(),
+        )
+    }
 
     private fun parentDir(currentPath: String): String {
         val norm = normalizePath(currentPath)

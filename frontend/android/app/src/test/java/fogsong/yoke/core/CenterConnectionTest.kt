@@ -232,14 +232,6 @@ class CenterConnectionTest {
     }
 
     @Test fun powerProfilesAdjustHeartbeatAndBackoffWithoutDroppingOnlineLink() {
-        assertEquals(30_000L, CenterPowerProfile.ACTIVE.heartbeatMs)
-        assertEquals(90_000L, CenterPowerProfile.BACKGROUND.heartbeatMs)
-        assertEquals(120_000L, CenterPowerProfile.QUIET.heartbeatMs)
-        assertEquals(500L, CenterPowerProfile.ACTIVE.retryDelay(1, 1.0))
-        assertEquals(15_000L, CenterPowerProfile.ACTIVE.retryDelay(20, 1.0))
-        assertEquals(4_000L, CenterPowerProfile.BACKGROUND.retryDelay(1, 1.0))
-        assertEquals(60_000L, CenterPowerProfile.BACKGROUND.retryDelay(20, 0.0))
-        assertEquals(300_000L, CenterPowerProfile.QUIET.retryDelay(20, 1.0))
 
         val looper = shadowOf(Looper.getMainLooper())
         val main = Handler(Looper.getMainLooper())

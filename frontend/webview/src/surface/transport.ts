@@ -108,7 +108,9 @@ export function connectPooledSurface<Path extends PooledPath>(
     receive: ReceivePacket,
     disconnected: () => void,
     signal: AbortSignal,
-  ) => Promise<(() => void) | { close(): void; ref: SurfacePeerRef }>,
+  ) => Promise<
+    (() => void) | { close(): void; ref: SurfacePeerRef; sendInput?: SurfacePeer["sendInput"] }
+  >,
 ): ConnectSurfacePeer {
   return async (target, receive, disconnected, signal) => {
     const lease = acquire(target.hostId);
@@ -128,7 +130,7 @@ export function connectPooledSurface<Path extends PooledPath>(
       return {
         route: path.route,
         close,
-        ...(typeof stream === "function" ? {} : { ref: stream.ref }),
+        ...(typeof stream === "function" ? {} : { ref: stream.ref, sendInput: stream.sendInput }),
       };
     } catch (error) {
       close();
@@ -226,7 +228,9 @@ function receiveMedia(
 
 function mediaEvent(stream: MediaStream | null): Extract<SurfaceEvent, { type: "media" }> {
   const tracks = stream?.getTracks?.() ?? [];
-  const hasVideo = tracks.some((track) => track.kind === "video" && track.readyState !== "ended");
+  const hasVideo = tracks.some(
+    (track) => track.kind === "video" && track.readyState !== "ended" && !track.muted,
+  );
   const hasAudio = tracks.some((track) => track.kind === "audio" && track.readyState !== "ended");
   return { type: "media", stream: hasVideo || hasAudio ? stream : null, hasVideo, hasAudio };
 }
