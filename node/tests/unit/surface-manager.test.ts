@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   maxSurfaceLeaseMs,
   surfaceCaptureProfiles,
+  type SurfaceClientMessage,
   type SurfaceLease,
   type SurfaceRegistration,
   type SurfaceRouteTier,
@@ -299,9 +300,14 @@ describe("SurfaceManager", () => {
       const first = viewer(true);
       const second = viewer(true);
       const unrelated = viewer(false);
-      const watch = { ...target, type: "surface_watch", tier: "direct" };
+      const watch = (): SurfaceClientMessage => ({
+        ...target,
+        type: "surface_watch",
+        tier: "direct",
+        requestId: crypto.randomUUID(),
+      });
       try {
-        void first.handle(watch);
+        void first.handle(watch());
         await vi.advanceTimersByTimeAsync(0);
         frame(1);
         expect(first.frames).toEqual([image(1).data]);
@@ -314,16 +320,16 @@ describe("SurfaceManager", () => {
           });
           expect(driver.startScreencast.mock.lastCall?.[2].aborted).toBe(true);
         }
-        expect(() => unrelated.handle(watch)).toThrow("Surface watch access denied");
+        expect(() => unrelated.handle(watch())).toThrow("Surface watch access denied");
 
-        void second.handle(watch);
+        void second.handle(watch());
         await vi.advanceTimersByTimeAsync(333);
         expect(second.frames).toEqual([]);
         await vi.advanceTimersByTimeAsync(1);
         expect(second.frames).toEqual([image(1).data]);
         expect(unrelated.frames).toEqual([]);
 
-        void second.handle(watch);
+        void second.handle(watch());
         await vi.advanceTimersByTimeAsync(3000);
         expect(second.frames).toHaveLength(1);
         expect(output.frame).toHaveBeenCalledTimes(2);
