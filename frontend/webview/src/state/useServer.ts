@@ -13,6 +13,7 @@ import type { z } from "zod";
 import type { SearchGrant, SearchRun } from "agent-team-wire/protocol/task-search";
 import type { PdfResult } from "agent-team-wire/protocol/task-pdf";
 import { Outbox, isExpired } from "./outbox";
+import { mergeWorkspace, reconcile, reconcileRows, updateRow } from "./reconcile";
 import { Delivery, type MessageDelivery } from "./delivery";
 export type { MessageDelivery } from "./delivery";
 import { createSurfaceCenter } from "../surface/center";
@@ -702,25 +703,14 @@ export function useServer() {
           }
           if (buildId) buildIdRef.current = buildId;
           const incoming = msg.workspaces as Workspace[];
-          setWorkspaces((prev) => {
-            if (prev.length === 0) return incoming;
-            const prevMap = new Map(prev.map((w) => [w.id, w]));
-            return incoming.map((w) => {
-              const existing = prevMap.get(w.id);
-              const kept = existing?.seenTick ? { ...w, seenTick: existing.seenTick } : w;
-              if (existing?.messagesLoaded && !(w.archivedAt && !existing.archivedAt)) {
-                return {
-                  ...kept,
-                  messages: existing.messages,
-                  messagesLoaded: true,
-                  hasMore: existing.hasMore,
-                  latestPageTick: existing.latestPageTick,
-                  detailRequests: existing.detailRequests,
-                };
-              }
-              return kept;
-            });
-          });
+          setWorkspaces((prev) =>
+            reconcileRows(
+              prev,
+              incoming,
+              (w) => w.id,
+              (old, w) => mergeWorkspace(old, w, true),
+            ),
+          );
           const config = msg.config as {
             presets: AgentPreset[];
             models: ModelOption[];
@@ -746,7 +736,8 @@ export function useServer() {
           if (config.commands) setCommands(config.commands);
           if (config.hosts) setHostConfigs(config.hosts);
           if (msg.hosts) setHosts(msg.hosts as HostInfo[]);
-          setProjects((msg.projects as Project[] | undefined) ?? []);
+          const projects = (msg.projects as Project[] | undefined) ?? [];
+          setProjects((prev) => reconcileRows(prev, projects, (p) => p.id));
           setIssues((msg.issues as Record<string, IssueModules> | undefined) ?? {});
           break;
         }
@@ -820,22 +811,7 @@ export function useServer() {
         }
         case "workspace_updated": {
           const info = msg.workspace as Workspace;
-          setWorkspaces((prev) =>
-            prev.map((w) =>
-              w.id === info.id
-                ? {
-                    ...info,
-                    messages: w.messages,
-                    messagesLoaded: w.messagesLoaded,
-                    hasMore: w.hasMore,
-                    loadingOlder: w.loadingOlder,
-                    seenTick: w.seenTick,
-                    latestPageTick: w.latestPageTick,
-                    detailRequests: w.detailRequests,
-                  }
-                : w,
-            ),
-          );
+          setWorkspaces((prev) => updateRow(prev, info.id, (w) => mergeWorkspace(w, info, false)));
           break;
         }
 
@@ -879,7 +855,7 @@ export function useServer() {
           const project = msg.project as Project;
           setProjects((prev) =>
             prev.some((p) => p.id === project.id)
-              ? prev.map((p) => (p.id === project.id ? project : p))
+              ? updateRow(prev, project.id, (p) => reconcile(p, project))
               : [...prev, project],
           );
           break;
@@ -1247,7 +1223,7 @@ export function useServer() {
           const wsId = msg.workspaceId as string;
           const git = (msg.git as GitInfo | null) ?? null;
           const pr = (msg.pr as PrInfo | null) ?? null;
-          setWorkspaces((prev) => prev.map((w) => (w.id === wsId ? { ...w, git, pr } : w)));
+          setWorkspaces((prev) => updateRow(prev, wsId, (w) => reconcile(w, { ...w, git, pr })));
           break;
         }
 

@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type { Navigation } from "../navigation";
 import { useDraftStorage } from "../../state/drafts";
 import type { Workspace } from "../../state/useServer";
+import { useStableRows } from "./useStableRows";
 
 export type Drafts = ReturnType<typeof useDrafts>;
 
@@ -44,8 +45,8 @@ export function useDrafts(workspaces: Workspace[], nav: Navigation) {
     setSending(next);
   }, []);
   // Streaming replaces the workspace array without changing membership.
-  const ids = workspaces.map((w) => w.id).join("\0");
-  const workspaceIds = useMemo(() => new Set(ids ? ids.split("\0") : []), [ids]);
+  const ids = useStableRows(workspaces.map((w) => w.id));
+  const workspaceIds = useMemo(() => new Set(ids), [ids]);
   const storage = useDraftStorage(activeWsId, workspaceIds);
   return {
     workspaceIds,
