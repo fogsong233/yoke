@@ -1110,7 +1110,10 @@ class AuditRegressionTest {
             assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
             client.receiveSurfacePacket("h2", "s1", packet.put("hostId", "h2"), byteArrayOf(7, 8, 9))
             assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
+            awaitCondition { received.any { it.string("type") == "surface_watch" && it.string("tier") == "direct" } }
+            val direct = received.single { it.string("type") == "surface_watch" && it.string("tier") == "direct" }
             channel.send(JSONObject().put("type", "surface_error").put("operation", "surface_watch")
+                .put("requestId", direct.getString("requestId"))
                 .put("code", "media").put("hostId", "h1").put("surfaceId", "s1").toString())
             awaitCondition { received.count { it.optString("type") == "surface_snapshot" } == 3 }
             assertEquals("server", received.last { it.optString("type") == "surface_watch" }.getString("tier"))

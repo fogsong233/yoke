@@ -123,6 +123,7 @@ internal class SurfacePeerViewer(
         private set
 
     fun rejectWatch(permissionDenied: Boolean) {
+        input = null
         denied = permissionDenied
         packets.close()
     }

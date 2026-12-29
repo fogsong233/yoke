@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import fogsong.yoke.core.CenterAddress
+import fogsong.yoke.core.string
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -970,7 +971,7 @@ internal class CenterClient(
                 val surfaces = msg.optJSONArray("surfaces")?.toObjects(RemoteSurfaceInfo::parse)
                     ?: listOfNotNull(RemoteSurfaceInfo.parse(msg.optJSONObject("surface")))
                 if (surfaces.isNotEmpty() || msg.optString("type") == "surface_list") {
-                    for (surface in surfaces) syncInputLease(surface)
+                    for (surface in surfaces) syncSurfaceAccess(surface)
                     mutableState.update { cur ->
                         val next = if (msg.optString("type") == "surface_list") {
                             val byHost = surfaces.firstOrNull()?.hostId ?: msg.optStringOrNull("hostId")
@@ -1013,22 +1014,8 @@ internal class CenterClient(
                     pendingSnapshot = null
                     if (activePeer.value?.video?.receivedFrame() == true) return
                 }
-                val op = msg.optString("operation")
-                val viewer = activePeer.value
-                if (op == "surface_watch" && msg.optString("code") != "media") pendingSnapshot = null
-                if (op == "surface_watch" && viewer != null) {
-                    val mediaFailure = msg.optString("code") == "media"
-                    viewer.rejectWatch(permissionDenied = !mediaFailure)
-                    if (mediaFailure) {
-                        // The desktop negotiation owns its TURN trial. A rejected
-                        // data-only binding resumes the existing snapshot view.
-                        if (!viewer.desktop) {
-                            bindSurface(viewer.host, viewer.surface, "server")
-                            requestSurfaceSnapshot(viewer.host, viewer.surface)
-                        }
-                        return
-                    }
-                }
+                val op = msg.string("operation")
+                if (op == "surface_watch" && !handleWatchError(msg)) return
                 val err = msg.optStringOrNull("message") ?:
                     if (op == "surface_lease_grant") UiText.takeover_denied else UiText.connection_failed
                 mutableState.update { it.copy(surfaceError = err, lastError = err) }
@@ -1536,11 +1523,43 @@ internal class CenterClient(
                 .apply { hostId?.let { put("hostId", it) } },
         )
 
+    private sealed interface Watch {
+        data class Active(val requestId: String) : Watch
+        data object Denied : Watch
+    }
+
+    private var watch: Watch? = null
     private var pendingSnapshot: String? = null
     private var snapshotStarted = 0L
     private val peerBound: Boolean get() = activePeer.value != null
     private val activePeer = MutableStateFlow<SurfacePeerViewer?>(null)
     val surfacePeer = activePeer.asStateFlow()
+
+    private fun handleWatchError(msg: JSONObject): Boolean {
+        val current = watch as? Watch.Active ?: return false
+        if (msg.string("requestId") != current.requestId) return false
+        val code = msg.string("code")
+        val media = code == "media"
+        val viewer = activePeer.value
+        watch = null
+        if (viewer != null) {
+            viewer.rejectWatch(permissionDenied = !media)
+            releaseSurfacePeer(viewer)
+        }
+        if (!media) {
+            pendingSnapshot = null
+            clearInputs()
+            if (code == "denied") watch = Watch.Denied
+            return true
+        }
+        if (viewer == null) return true
+        // Desktop recovery owns its TURN trial. Data-only views can resume the snapshot immediately.
+        if (!viewer.desktop) {
+            bindSurface(viewer.host, viewer.surface, "server")
+            requestSurfaceSnapshot(viewer.host, viewer.surface)
+        }
+        return false
+    }
 
     fun desktopFrameReady(viewer: SurfacePeerViewer) {
         main.post {
@@ -1549,6 +1568,7 @@ internal class CenterClient(
     }
 
     private fun resetSurfacePeer() {
+        watch = null
         val old = activePeer.value
         activePeer.value = null
         old?.stop()
@@ -1577,6 +1597,7 @@ internal class CenterClient(
 
     fun watchSurface(hostId: String, surfaceId: String, tier: String = "server") {
         if (state.value.activeSurfaceHostId != hostId || state.value.activeSurfaceId != surfaceId) clearInputs()
+        resetSurfacePeer()
         pendingSnapshot = null
         mutableState.update {
             it.copy(
@@ -1598,10 +1619,21 @@ internal class CenterClient(
         if (!cur.connected || cur.activeSurfaceId != surfaceId || cur.activeSurfaceHostId != hostId) return
         require((peer == null) == (viewer == null))
         require(viewer == null || (viewer.host == hostId && viewer.surface == surfaceId && viewer.route.wire == tier))
+        if (watch == Watch.Denied) {
+            viewer?.rejectWatch(permissionDenied = true)
+            return
+        }
+        if (viewer != null && cur.surfaces.any { it.hostId == hostId && it.id == surfaceId && !it.available }) {
+            viewer.stop()
+            return
+        }
         if (activePeer.value !== viewer) resetSurfacePeer()
         if (viewer != null && !viewer.desktop) pendingSnapshot = null
+        val attempt = Watch.Active(UUID.randomUUID().toString())
         if (sendJson(JSONObject().put("type", "surface_watch").put("hostId", hostId)
+                .put("requestId", attempt.requestId)
                 .put("surfaceId", surfaceId).put("tier", tier).put("peer", peer))) {
+            watch = attempt
             activePeer.value = viewer
         }
     }
@@ -1654,7 +1686,7 @@ internal class CenterClient(
 
     fun requestSurfaceSnapshot(hostId: String, surfaceId: String) {
         val cur = mutableState.value
-        if (!cur.connected || !foreground || peerBound ||
+        if (!cur.connected || !foreground || peerBound || watch == Watch.Denied ||
             cur.activeSurfaceHostId != hostId || cur.activeSurfaceId != surfaceId) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (pendingSnapshot != null && now - snapshotStarted < 12_000L) return
@@ -1716,7 +1748,12 @@ internal class CenterClient(
         inputs = null
     }
 
-    @Synchronized private fun syncInputLease(info: RemoteSurfaceInfo) {
+    @Synchronized private fun syncSurfaceAccess(info: RemoteSurfaceInfo) {
+        val active = state.value
+        if (!info.available && active.activeSurfaceHostId == info.hostId && active.activeSurfaceId == info.id) {
+            pendingSnapshot = null
+            if (watch != Watch.Denied) resetSurfacePeer()
+        }
         val current = inputs ?: return
         if (info.hostId == current.host && info.id == current.surface &&
             (info.leaseId != current.lease || info.leaseHolder != "human" || !info.available)) current.close()
@@ -1735,8 +1772,9 @@ internal class CenterClient(
         geometryEpoch: Long? = null,
     ): Boolean {
         val current = state.value
-        if (!foreground || !current.connected || current.activeSurfaceHostId != hostId ||
+        if (!foreground || !current.connected || watch == Watch.Denied || current.activeSurfaceHostId != hostId ||
             current.activeSurfaceId != surfaceId ||
+            current.surfaces.any { it.hostId == hostId && it.id == surfaceId && !it.available } ||
             (geometryEpoch != null && current.surfaceGeometryEpoch != geometryEpoch)) return false
         if (inputs?.lease != leaseId) {
             clearInputs()
