@@ -36,7 +36,10 @@ pub mod peer;
 pub mod routing;
 pub mod session;
 pub mod storage;
+pub mod surface;
 pub mod transfer;
+pub mod video;
+mod video_size;
 pub mod workspace;
 
 #[cfg(test)]

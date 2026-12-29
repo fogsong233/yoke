@@ -4,18 +4,22 @@
 
 ## 修改入口
 
-| 要改的行为                             | 唯一实现                                       | 传给宿主的动作                                     |
-| -------------------------------------- | ---------------------------------------------- | -------------------------------------------------- |
-| 节点与中心的握手、重放、注册和消息流控 | [DeviceChannel](src/channel.rs)                | 重新登记、重放、补占位包、暂存恢复请求、派发或回执 |
-| 连接保活、切网、超时和重连             | [NodeLink](src/link.rs) 和 [配置](src/node.rs) | 设定下一次唤醒时间、发送探测、关闭或重连           |
-| Agent 回合与命令                       | [AgentSession](src/session.rs)                 | 恢复、接收或拒绝指令、发布快照、忽略迟到的回执     |
-| 文件读写、续传和发布                   | [FileSession](src/file.rs)                     | 读写、查找重放缓存、校验、原子发布或取消           |
-| 文件推送和回执                         | [FileDelivery](src/file.rs)                    | 发起下一块、等待有序回执或结束                     |
-| 有序 DataChannel 双工传输              | [PeerStream](src/peer.rs)                      | 收发下一帧、通知、回复、回声、背压等待或关闭       |
+| 要改的行为                             | 唯一实现                                                        | 传给宿主的动作                                     |
+| -------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------- |
+| 节点与中心的握手、重放、注册和消息流控 | [DeviceChannel](src/channel.rs)                                 | 重新登记、重放、补占位包、暂存恢复请求、派发或回执 |
+| 连接保活、切网、超时和重连             | [NodeLink](src/link.rs) 和 [配置](src/node.rs)                  | 设定下一次唤醒时间、发送探测、关闭或重连           |
+| Agent 回合与命令                       | [AgentSession](src/session.rs)                                  | 恢复、接收或拒绝指令、发布快照、忽略迟到的回执     |
+| 文件读写、续传和发布                   | [FileSession](src/file.rs)                                      | 读写、查找重放缓存、校验、原子发布或取消           |
+| 文件推送和回执                         | [FileDelivery](src/file.rs)                                     | 发起下一块、等待有序回执或结束                     |
+| 每份人工租约的输入顺序                 | [InputOrder](src/surface.rs)                                    | 拒绝重放、等待缺失序号、按连续区间提交、立即清空   |
+| 视频信令和恢复                         | [VideoHandshake](src/video.rs)、[MediaRecovery](src/surface.rs) | 校验信令阶段、尝试中继、保留快照、延时重试或终止   |
+| 有序 DataChannel 双工传输              | [PeerStream](src/peer.rs)                                       | 收发下一帧、通知、回复、回声、背压等待或关闭       |
 
 传输窗口与边界计算在 [transfer.rs](src/transfer.rs)，路径选择在 [routing.rs](src/routing.rs)，工作区候选排序在 [workspace.rs](src/workspace.rs)。这些计算也供只需要单步判断的调用者使用。中心授权、项目生命周期与派发集中在 [server/core](../../server/core/)。连接池与信令由 [Wire transport](../src/transport/) 管理其 TypeScript 实现。WebRTC、WebSocket、文件和进程的具体接口按运行环境适配。
 
 [storage.rs](src/storage.rs) 按 `--config`、`--data-dir`、`YOKE_CONFIG`、`YOKE_DATA_DIR`、`AGENT_TEAM_BASE_DIR`、`bootstrap.toml` 的 `config_path`、默认配置的顺序选择配置文件。宿主负责把目录参数换成配置文件路径、校验及读取文件。[storagePlan](../src/kernel/storage.ts) 只把候选项是否存在传给 Rust。数据与安装目录由宿主根据选中的配置文件解析。
+
+[视频规则](src/video.rs)统一约束 H.264 协商方向、帧比例和有限重试。[原生发送器与内核共用尺寸函数](src/video_size.rs)，节点原样传递采集尺寸，发送器等 H.264 等级确定后结合路由上限一次取整。无效帧不计入播放活性。
 
 ## 重连示例
 

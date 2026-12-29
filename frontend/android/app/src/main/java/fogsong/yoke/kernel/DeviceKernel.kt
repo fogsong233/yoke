@@ -152,12 +152,40 @@ internal object DeviceKernel {
     const val AGENT_INVALID_TURN = -5
     const val AGENT_STEER_LIMIT = -6
     const val AGENT_STEER_QUEUE = 16
+    const val INPUT_SENT = 1
+    const val INPUT_ARRIVE = 2
+    const val INPUT_REVOKE = 3
+    const val INPUT_REJECT = -1
+    const val INPUT_HOLD = 0
+    const val INPUT_COMMIT = 1
+    const val INPUT_CLEAR = 2
+    const val VIDEO_OPEN = 1
+    const val VIDEO_FRAME = 2
+    const val VIDEO_FAILED = 3
+    const val VIDEO_DENIED = 4
+    const val VIDEO_CLOSE = 5
+    const val VIDEO_TIMER = 6
+    const val VIDEO_MISMATCH = 7
+    const val VIDEO_STOP = 0
+    const val VIDEO_DIAL = 1
+    const val VIDEO_TURN = 2
+    const val VIDEO_STILL = 3
+    const val VIDEO_WAIT = 4
+    const val VIDEO_LIVE = 5
     const val RAW_LIMIT = 10485760
     const val INVALID_CHUNK = -3
     const val MISMATCH = -2
     const val REFUSE = -1
     const val ADVANCE = 0
     const val REPLAY = 1
+    const val VIDEO_SIGNAL_OFFSET = 1
+    const val VIDEO_SIGNAL_LIMIT = 98304
+    const val VIDEO_STALL_MS = 6500
+    const val VIDEO_START = 1
+    const val VIDEO_OFFER = 2
+    const val VIDEO_ANSWER = 3
+    const val VIDEO_READY = 4
+    const val VIDEO_INVALID = -1
 
     external fun centerHandshakeMs(): Int
     external fun startRoute(size: Int, peer: Int, local: Int, cooling: Int, peerOnly: Int, centerAllowed: Int): Int
@@ -177,6 +205,10 @@ internal object DeviceKernel {
     external fun resumeOffset(size: Int, confirmed: Int, reader: Int, writer: Int): Int
     external fun receivedBlock(writing: Int, bytes: Int, cached: Int, identical: Int): Int
     external fun frameEnd(size: Int, cursor: Int, bytes: Int): Int
+    external fun videoExtent(width: Int, height: Int, relay: Int, level: Int, axis: Int): Int
+    external fun frameCompatible(width: Int, height: Int, sourceWidth: Int, sourceHeight: Int, padded: Int): Int
+    external fun videoRetryMs(attempt: Int): Int
+    external fun desktopDescription(answer: Int, length: Int, version: Int, sections: Int, video: Int, receive: Int, send: Int): Int
     external fun workspaceRank(online: Int, archived: Int, sameProject: Int, sameHost: Int, rootLength: Int, source: Int): Int
     external fun stepDeviceChannel(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepFileSession(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
@@ -184,6 +216,9 @@ internal object DeviceKernel {
     external fun stepNodeLink(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepPeerStream(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepAgentSession(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
+    external fun stepInputOrder(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
+    external fun stepMediaRecovery(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
+    external fun stepVideoHandshake(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
 }
 
 internal class DeviceChannel {
@@ -291,4 +326,35 @@ internal class AgentSession {
     val generation: Long get() = state[3]
     val running: Long get() = state[4]
     val interrupting: Long get() = state[5]
+}
+
+internal class InputOrder {
+    private val state = LongArray(3)
+    @Synchronized
+    fun step(event: Int, a: Long = 0, b: Long = 0, c: Long = 0, d: Long = 0): Int =
+        DeviceKernel.stepInputOrder(state, event, a, b, c, d)
+    val through: Long get() = state[0]
+    val pending: Long get() = state[1]
+    val closed: Long get() = state[2]
+}
+
+internal class MediaRecovery {
+    private val state = LongArray(6)
+    @Synchronized
+    fun step(event: Int, a: Long = 0, b: Long = 0, c: Long = 0, d: Long = 0): Int =
+        DeviceKernel.stepMediaRecovery(state, event, a, b, c, d)
+    val active: Long get() = state[0]
+    val valid: Long get() = state[1]
+    val relay: Long get() = state[2]
+    val recover: Long get() = state[3]
+    val attempts: Long get() = state[4]
+    val delayMs: Long get() = state[5]
+}
+
+internal class VideoHandshake {
+    private val state = LongArray(1)
+    @Synchronized
+    fun step(event: Int, a: Long = 0, b: Long = 0, c: Long = 0, d: Long = 0): Int =
+        DeviceKernel.stepVideoHandshake(state, event, a, b, c, d)
+    val phase: Long get() = state[0]
 }

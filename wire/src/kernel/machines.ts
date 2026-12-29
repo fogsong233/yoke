@@ -89,3 +89,25 @@ export class AgentSession extends Machine {
   get running() { return this.field(4); }
   get interrupting() { return this.field(5); }
 }
+
+export class InputOrder extends Machine {
+  constructor() { super("stepInputOrder", 3); }
+  get through() { return this.field(0); }
+  get pending() { return this.field(1); }
+  get closed() { return this.field(2); }
+}
+
+export class MediaRecovery extends Machine {
+  constructor() { super("stepMediaRecovery", 6); }
+  get active() { return this.field(0); }
+  get valid() { return this.field(1); }
+  get relay() { return this.field(2); }
+  get recover() { return this.field(3); }
+  get attempts() { return this.field(4); }
+  get delayMs() { return this.field(5); }
+}
+
+export class VideoHandshake extends Machine {
+  constructor() { super("stepVideoHandshake", 1); }
+  get phase() { return this.field(0); }
+}

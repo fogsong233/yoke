@@ -1,4 +1,40 @@
 {
+  "VideoHandshake": [
+    ["VIDEO_ANSWER", [], "VIDEO_INVALID"],
+    ["VIDEO_START", [], "VIDEO_START"],
+    ["VIDEO_OFFER", [], "VIDEO_OFFER"],
+    ["VIDEO_OFFER", [], "VIDEO_INVALID"],
+    ["VIDEO_ANSWER", [], "VIDEO_ANSWER"],
+    ["VIDEO_READY", [], "VIDEO_READY"],
+    ["VIDEO_START", [], "VIDEO_INVALID", { "phase": 4 }]
+  ],
+  "InputOrder": [
+    ["INPUT_ARRIVE", [2], "INPUT_HOLD", { "through": 0, "pending": 2 }],
+    ["INPUT_ARRIVE", [2], "INPUT_REJECT"],
+    ["INPUT_ARRIVE", [33], "INPUT_REJECT"],
+    ["INPUT_ARRIVE", [1], "INPUT_COMMIT", { "through": 2, "pending": 0 }],
+    ["INPUT_ARRIVE", [1], "INPUT_REJECT"],
+    ["INPUT_ARRIVE", [4], "INPUT_HOLD"],
+    ["INPUT_REVOKE", [], "INPUT_CLEAR", { "pending": 0 }],
+    ["INPUT_ARRIVE", [3], "INPUT_REJECT", { "through": 2 }]
+  ],
+  "MediaRecovery": [
+    ["VIDEO_OPEN", [], "VIDEO_DIAL"],
+    ["VIDEO_DENIED", [], "VIDEO_STOP"],
+    ["VIDEO_FAILED", [], "VIDEO_STOP"],
+    ["VIDEO_OPEN", [], "VIDEO_DIAL"],
+    ["VIDEO_FAILED", [0], "VIDEO_TURN"],
+    ["VIDEO_FAILED", [1], "VIDEO_STILL"],
+    ["VIDEO_CLOSE", [], "VIDEO_STOP"],
+    ["VIDEO_OPEN", [], "VIDEO_DIAL"],
+    ["VIDEO_MISMATCH", [0], "VIDEO_TURN"],
+    ["VIDEO_FAILED", [1], "VIDEO_WAIT", { "delayMs": 1000 }],
+    ["VIDEO_TIMER", [], "VIDEO_DIAL"],
+    ["VIDEO_FRAME", [], "VIDEO_LIVE", { "attempts": 0 }],
+    ["VIDEO_FAILED", [0], "VIDEO_WAIT", { "delayMs": 1000 }],
+    ["VIDEO_CLOSE", [], "VIDEO_STOP"],
+    ["VIDEO_TIMER", [], "VIDEO_STOP"]
+  ],
   "DeviceChannel": [
     ["CH_OPEN", [128, 1, 0], "CH_IGNORE"],
     ["CH_HELLO", [0, 0, 0], "CH_RESET", { "needSettings": 1 }],
