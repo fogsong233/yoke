@@ -50,10 +50,12 @@
 ## Studio 的状态边界
 
 - [服务端状态](../frontend/webview/src/state/)接收中心快照和增量事件，[控制器](../frontend/webview/src/core/controllers/)组织工作区、会话与资源操作。重连、回合结束或手动刷新时继续展示已有数据。`state/reconcile.ts` 复用未变的记录，`panels/fileResources.ts` 跟踪目录与 Git 刷新。树节点和会话行保持稳定的标识，已有列表的展开、选中与滚动位置随之保留。
-- [布局引擎](../frontend/webview/src/layout/)用分割树描述面板内的标签组。`geometry.ts` 计算各组位置，空间不足时把所有标签放到一条可滚动的标签栏中，保留分屏结构。工作区视角与各 Agent 视角分别保存布局。侧栏排列和尺寸在各项目间共用，折叠状态按项目保存。草稿按工作区保存，图片存入 IndexedDB。
+- [布局引擎](../frontend/webview/src/layout/)用分割树描述面板内的标签组。`geometry.ts` 计算各组位置，空间不足时把所有标签放到一条可滚动的标签栏中，保留分屏结构。工作区视角与各 Agent 视角分别保存布局。侧栏排列、尺寸和折叠状态按项目保存。草稿按工作区保存，图片存入 IndexedDB。
 - [视角切换](../frontend/webview/src/studio/Perspective.tsx)让用户跟随 Agent 当前关注的资源。布局只持久化可校验的标签引用和布局参数。跟随、恢复标签都不会授予输入权限。`devices/` 提供设备入口，`surface/` 协调画面订阅和接管，`permissions/` 处理权限界面。`transport/` 按设备复用 WebRTC 连接，`transfer/` 管理文件收发与续传。
 
-每个可见聊天窗向 `useSessionController` 登记会话。连接代次、设备重连次数或缓存失效时补拉最新页，同一代次内的重复挂载和焦点切换共用请求。文件及 Diff 阅读状态以视角和标签为范围，在 `panels/reading.ts` 中保留。重新显示时先恢复正文、滚动和仍匹配的选区。文件授权失效时丢弃内容，正文变化后不能继续引用旧行。
+每个可见聊天窗向 `useSessionController` 登记会话。连接代次、设备重连次数或缓存失效时补拉最新页，同一代次内的重复挂载和焦点切换共用请求。
+
+[阅读器](../frontend/webview/src/panels/reading.ts)按视角和标签保留正文、滚动和选区。切走组内标签、在紧凑标签栏切到另一组或离开项目时，旧内容保留，回访时静默校验。仅最大化、改变窗口宽度或切换跟随视角不会使内容失效。[预览资源](../frontend/webview/src/panels/fileResources.ts)只允许引用当前版本已校验的行，手动刷新和重连也遵守这一规则。相同内容保留选区，变化时清除选区。临时失败时显示缓存和重试入口，授权失效时丢弃正文。
 
 运行 [Studio 浏览器检查](../frontend/webview/README.md#checks)可在独立的回环地址验证深浅主题、宽窄布局、刷新时的节点稳定性和沙盒边界。系统授权、实机接管与交还、跨设备断点续传另用测试设备核验。
 
@@ -76,13 +78,13 @@
 | 输入排序   | 每份人工租约的 [InputSender 和 InputOrder](../wire/rust/src/surface.rs)                   | 发送窗口受已完成序号限制。执行端保留原始画面代次，按序出队后重验，已过期的输入也结清序号。撤权立即清空队列。                                                    |
 | 界面       | Studio 的 `surface/useLiveSurface.ts`、Android 的 `SurfaceScreen` 和桌面引导              | 显示连接、画面、授权以及运行时回执。桌面停用通过 `desktop_access` 请求和对应编号的回执完成。保存设置失败与运行时拒绝分别展示。                                  |
 
-适配器将浏览器、Android 和节点的系统回调转换为事件。共享内核只接收数值和已校验的字段，文件、回调、视频帧和输入正文留在各端。[同一组场景](../wire/rust/scenarios.json)在 Wasm 和 JNI 回放拒绝、首帧失败、断线、恢复、乱序与撤权。部署时中心、节点和客户端需一同升级，缺少输入序号或使用字符串主体的请求会被拒绝。
+适配器将浏览器、Android 和节点的系统回调转换为事件。共享内核只接收数值和已校验的字段，文件、回调、视频帧和输入正文留在各端。[同一组场景](../wire/rust/scenarios.json)在 Wasm 和 JNI 回放拒绝、首帧失败、断线、恢复、乱序与撤权。部署时中心、节点和客户端需一同升级。每次客户端发起 `surface_watch` 都要提供独立的 `requestId`，输入必须携带序号，主体使用结构化类型。
 
 无论输入经由中心还是点对点连接，设备都通过中心发送 `surface_input_receipt`。中心核对设备、画面和租约，只把回执交给持有该租约的控制端。Web 和 Android 的 `InputWindow` 只保存待发送的负载和定时器，由 Rust 决定何时放行下一条。驱动完成、画幅过期和执行失败分别回报 `applied`、`stale` 和 `failed`。窗口违规回报 `reset`，收不到回执时控制端主动释放租约。详见[桌面输入与视频恢复](desktop-control.md)。
 
 ## WebRTC 和文件传输
 
-[传输错误契约](../wire/src/protocol/failure.ts)区分 `TransferFailure` 和 `PeerFailure`。设备 RPC 携带受限的 `code` 字段，中心 [HTTP 适配器](../server/core/transfer/http.ts)将错误码映射为状态码，并把错误码传给 Web。授权拒绝返回 403，文件冲突返回 409，原始文件过大返回 413。未知异常按通用故障处理，不能据此重试授权或切换路径。错误文案只供展示。Android 和中心校验[同一组错误样例](../wire/tests/device-failures.json)。
+[传输错误契约](../wire/src/protocol/failure.ts)区分 `TransferFailure` 和 `PeerFailure`。设备 RPC 携带受限的 `code` 字段。[中心](../server/core/transfer/http.ts)和 [Web](../wire/src/transport/route.ts)共用 HTTP 映射。带错误码的响应只有在状态与可恢复的连接错误一致时才能触发换路。401、403 立即拒绝，409 和 410 均停止换路。410 遇到冲突的连接错误时按过期处理，明确的校验和失败仍按原错误展示。错误文案只供展示。Android 和中心校验[同一组错误样例](../wire/tests/device-failures.json)。
 
 Node 在 [transport/device-pool.ts](../node/src/transport/device-pool.ts) 按设备会话共享连接池。Web 在 [transport/browser-peer-pool.ts](../frontend/webview/src/transport/browser-peer-pool.ts) 管理预连接。画面与文件可以使用同一连接，分别验证权限、建立通道和释放资源。桌面和 Android 优先使用原生视频轨，浏览器通过 DataChannel 发送 CDP 画面。
 
