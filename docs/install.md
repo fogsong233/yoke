@@ -64,7 +64,7 @@ data_dir = 'D:\yoke-data'
 
 新版本先在 `versions` 下准备并检查，安装完成后通过 Linux 链接重命名或 Windows 目录联接更新切换 `current`。同一版本的不同构建可以并存。切换失败时尝试恢复原版本，意外中断后可重跑脚本。更新器只请求本次安装中正在运行的托盘退出，等待退出后再切换并以后台模式重启。独立运行的 CLI 进程请先手动停止。
 
-`yoke uninstall` 清理本次安装管理的程序版本、快捷方式和 PATH 项，保留配置、引导文件与数据以便重装。也可执行 `sh scripts/uninstall.sh` 或 `.\scripts\uninstall.ps1 -InstallDir 'D:\apps\yoke'`。
+`yoke uninstall` 清理本次安装管理的程序版本、快捷方式、PATH 项和 Linux 登录自启动服务，保留配置、引导文件与数据以便重装。也可执行 `sh scripts/uninstall.sh` 或 `.\scripts\uninstall.ps1 -InstallDir 'D:\apps\yoke'`。安装与卸载使用引导目录中 `install.lock.sqlite` 的系统排他锁，进程退出后锁自动释放。无需手动删除该文件。
 
 **删除数据前先备份。** 仅显式执行 `yoke uninstall --purge-data`（PowerShell 脚本参数为 `-PurgeData`）才会请求删除当前已绑定的配置、引导文件及数据目录下的 `.agent-team`、`uploads` 和 `profiles`。
 

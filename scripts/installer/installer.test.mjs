@@ -11,10 +11,12 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const scripts = resolve(import.meta.dirname, "..");
 const windows = process.platform === "win32";
@@ -250,6 +252,88 @@ test("reinstallation reuses the selected data directory's own installation path"
   assert.equal(f.run(["--version"]), "1.0.0");
   f.run(["uninstall"]);
 });
+
+test("installer excludes concurrent installs and recovers from a killed lock holder", async (t) => {
+  const f = workspace(t);
+  const installer = join(f.runtime, "installer.mjs");
+  const bootstrap = join(f.home, "bootstrap.toml");
+  const source = `
+    import { locked } from ${JSON.stringify(pathToFileURL(installer).href)};
+    await locked({bootstrap:${JSON.stringify(bootstrap)}}, async () => {
+      console.log("locked");
+      await new Promise((resolve) => setTimeout(resolve, 30000));
+    });
+  `;
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", source], {
+    cwd: f.home,
+    env: f.env,
+    windowsHide: true,
+    timeout: 35000,
+  });
+  const closed = once(holder, "close");
+  try {
+    const ready = await Promise.race([once(holder.stdout, "data"), closed]);
+    assert.match(String(ready[0]), /locked/);
+    const results = await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        const other = spawn(process.execPath, [installer, "install", "--install-dir", f.root], {
+          cwd: f.home,
+          env: f.env,
+          windowsHide: true,
+          timeout: 10000,
+        });
+        let stderr = "";
+        other.stderr.on("data", (data) => {
+          stderr += data;
+        });
+        const [code] = await once(other, "close");
+        return { code, stderr };
+      }),
+    );
+    for (const { code, stderr } of results) {
+      assert.equal(code, 1);
+      assert.match(stderr, /Another installer is running/);
+    }
+    assert.ok(!existsSync(f.root));
+  } finally {
+    holder.kill("SIGKILL");
+    await closed;
+  }
+  f.invoke([...f.argsFor(f.packageDir), ...f.paths]);
+  assert.equal(f.run(["--version"]), "1.0.0");
+  f.run(["uninstall"]);
+});
+
+if (!windows) {
+  test("uninstall removes only autostart entries owned by this installation", (t) => {
+    const f = workspace(t);
+    const dir = join(f.env.XDG_CONFIG_HOME, "systemd/user");
+    const name = "yoke-desktop.service";
+    const unit = join(dir, name);
+    const wants = join(dir, "graphical-session.target.wants", name);
+    mkdirSync(join(dir, "graphical-session.target.wants"), { recursive: true });
+    const log = join(f.home, "reloaded");
+    writeFileSync(join(f.home, "systemctl"), '#!/bin/sh\necho "$*" > "$HOME/reloaded"\n', {
+      mode: 0o755,
+    });
+    f.env.PATH = f.home + ":" + f.env.PATH;
+    const managed = `# Managed by Yoke Desktop\n[Service]\nExecStart="${join(f.root, "current/yoke-desktop")}" --background\n`;
+    for (const content of [
+      managed.replace(f.root, "/other"),
+      managed.replace("# Managed by Yoke Desktop", "# Custom"),
+      managed,
+    ]) {
+      f.invoke([...f.argsFor(f.packageDir), ...f.paths]);
+      writeFileSync(unit, content);
+      if (!existsSync(wants)) symlinkSync("../" + name, wants);
+      f.run(["uninstall"]);
+      assert.equal(existsSync(unit), content !== managed);
+      assert.equal(existsSync(wants), content !== managed);
+      assert.equal(existsSync(log), content === managed);
+    }
+    assert.equal(readFileSync(log, "utf8").trim(), "--user daemon-reload");
+  });
+}
 
 if (!windows)
   test("a running tray is asked to quit and only its updated executable restarts", async (t) => {

@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -20,6 +21,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
@@ -359,24 +361,23 @@ function settingsLocation(settings) {
   if (!isAbsolute(settings.bootstrap)) throw Error("No bootstrap location");
   return dirname(settings.bootstrap);
 }
-async function locked(settings, callback) {
+export async function locked(settings, callback) {
   const directory = settingsLocation(settings);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = join(directory, "install.lock");
+  // Keep a stable inode. The OS releases this lock on exit, including crashes.
+  const file = join(directory, "install.lock.sqlite");
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid installer lock");
+  const db = new DatabaseSync(file, { timeout: 0 });
   try {
-    writeFileSync(file, JSON.stringify({ pid: process.pid }), { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    const record = readJson(file);
-    if (!Number.isSafeInteger(record.pid) || record.pid < 1 || running(record.pid))
-      throw Error("Another installer is running");
-    unlinkSync(file);
-    writeFileSync(file, JSON.stringify({ pid: process.pid }), { flag: "wx", mode: 0o600 });
-  }
-  try {
+    try {
+      db.exec("BEGIN EXCLUSIVE");
+    } catch (error) {
+      throw Error("Another installer is running or the lock is unavailable", { cause: error });
+    }
     return await callback();
   } finally {
-    unlinkSync(file);
+    db.close();
   }
 }
 async function install(args) {
@@ -532,6 +533,31 @@ function update(args) {
     ...(state.mode === "cli" ? [windows ? "-CliOnly" : "--cli-only"] : []),
   ]);
 }
+function removeAutostart(root) {
+  if (process.platform !== "linux") return;
+  const config = process.env.XDG_CONFIG_HOME;
+  const directory = join(
+    config && isAbsolute(config) ? config : join(homedir(), ".config"),
+    "systemd/user",
+  );
+  const name = "yoke-desktop.service";
+  const unit = join(directory, name);
+  const stat = lstatSync(unit, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1) return;
+  const content = readFileSync(unit, "utf8");
+  const command = `ExecStart="${join(root, "current", shell)}" --background`;
+  if (!content.startsWith("# Managed by Yoke Desktop\n") || !content.split("\n").includes(command))
+    return;
+  const wants = join(directory, "graphical-session.target.wants", name);
+  if (
+    lstatSync(wants, { throwIfNoEntry: false })?.isSymbolicLink() &&
+    resolve(dirname(wants), readlinkSync(wants)) === unit
+  )
+    unlinkSync(wants);
+  unlinkSync(unit);
+  // Uninstall also works outside a login session with no systemd user bus.
+  spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore", timeout: 5000 });
+}
 async function uninstall(args) {
   const { values } = parseArgs({ args, options: { "purge-data": { type: "boolean" } } });
   await locked(bootstrap("get"), async () => {
@@ -547,6 +573,7 @@ async function uninstall(args) {
     const bin = join(root, "bin");
     profiles(bin, false, state.pathOwned);
     shortcut(root, false);
+    removeAutostart(root);
     unlinkSync(join(root, "current"));
     rmSync(join(bin, launcher), { force: true });
     const versions = join(root, "versions");
@@ -587,9 +614,11 @@ async function main([command, ...args]) {
     }
   }
 }
-try {
-  await main(process.argv.slice(2));
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
