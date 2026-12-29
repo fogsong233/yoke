@@ -22,8 +22,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -56,10 +59,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,9 +84,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -95,12 +105,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import fogsong.yoke.data.media.ImageLoader
 import fogsong.yoke.logic.markdown.AlertKind
+import fogsong.yoke.logic.markdown.FileRefMatcher
 import fogsong.yoke.logic.markdown.MarkdownParser
 import fogsong.yoke.logic.markdown.MdBlock
 import fogsong.yoke.logic.markdown.MdInline
@@ -111,7 +123,45 @@ import fogsong.yoke.ui.theme.BloomEase
 import fogsong.yoke.ui.theme.LocalBloomColors
 import fogsong.yoke.ui.theme.LocalReadingSizeSp
 import fogsong.yoke.ui.theme.LocalSemanticColors
+import java.util.Locale
 import kotlinx.coroutines.delay
+
+internal val LocalMarkdownImageResolver = compositionLocalOf<((String) -> String?)?> { null }
+
+internal fun isDirectImageUrl(url: String): Boolean {
+    val trimmed = url.trim().lowercase(Locale.ROOT)
+    return trimmed.startsWith("http://") ||
+        trimmed.startsWith("https://") ||
+        trimmed.startsWith("/uploads/") ||
+        trimmed.startsWith("uploads/") ||
+        trimmed.startsWith("/api/library/") ||
+        trimmed.startsWith("api/library/") ||
+        trimmed.startsWith("/api/file/raw") ||
+        trimmed.startsWith("api/file/raw")
+}
+
+internal fun resolveImageDownloadName(alt: String, localFileRef: String?, effectiveUrl: String): String? {
+    val refName = localFileRef
+        ?.substringAfterLast('/')
+        ?.substringBefore('?')
+        ?.substringBefore('#')
+        ?.takeIf { it.isNotBlank() }
+    if (refName != null) {
+        return if (alt.isNotBlank() && '.' in alt.substringAfterLast('/')) alt else refName
+    }
+    val urlName = effectiveUrl
+        .substringBefore('?')
+        .substringBefore('#')
+        .substringAfterLast('/')
+        .takeIf { '.' in it }
+    if (alt.isNotBlank()) {
+        val ext = urlName
+            ?.substringAfterLast('.')
+            ?.takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+        return if ('.' in alt || ext == null) alt else "$alt.$ext"
+    }
+    return urlName
+}
 
 @Composable
 internal fun MarkdownView(
@@ -185,7 +235,7 @@ private fun MarkdownBlockView(
         is MdBlock.Paragraph -> {
             val standaloneImg = block.inlines.singleOrNull() as? MdInline.Image
             if (standaloneImg != null) {
-                MarkdownImageCard(standaloneImg.alt, standaloneImg.url, imageLoader, onDownloadUrl)
+                MarkdownImageCard(standaloneImg.alt, standaloneImg.url, imageLoader, onDownloadUrl, onOpenFile)
             } else {
                 BloomInlineText(
                     text = buildInlineText(block.inlines, onOpenFile, context),
@@ -206,7 +256,7 @@ private fun MarkdownBlockView(
         is MdBlock.ListBlock -> ListBlockView(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, onDoubleClick, inToolCall)
         is MdBlock.Table -> TableCard(block, onOpenFile)
         is MdBlock.Details -> DetailsBlockCard(block, imageLoader, onOpenFile, onDownloadUrl, onHoldCopy, inToolCall)
-        is MdBlock.StandaloneImage -> MarkdownImageCard(block.alt, block.url, imageLoader, onDownloadUrl)
+        is MdBlock.StandaloneImage -> MarkdownImageCard(block.alt, block.url, imageLoader, onDownloadUrl, onOpenFile)
         MdBlock.ThematicBreak -> HorizontalDivider(
             modifier = Modifier.padding(vertical = 4.dp),
             color = bloom.rule,
@@ -285,34 +335,40 @@ private fun AnnotatedString.Builder.appendInlines(
     codeFontSp: Float,
     onOpenFile: ((String) -> Unit)?,
     onOpenUrl: (String) -> Unit,
+    inLink: Boolean = false,
 ) {
     for (node in inlines) {
         when (node) {
             is MdInline.Text -> append(node.text)
             is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl, inLink)
             }
             is MdInline.Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl, inLink)
             }
             is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = muted)) {
-                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
+                appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl, inLink)
             }
             is MdInline.Code -> {
-                val isFileRef = node.fileRef != null && onOpenFile != null
+                val clickableRef = node.fileRef.takeIf { !inLink && onOpenFile != null }
+                val isFileRef = clickableRef != null
                 val style = SpanStyle(
                     fontSize = codeFontSp.sp,
                     color = if (isFileRef) strong else Color.Unspecified,
-                    textDecoration = if (isFileRef) TextDecoration.Underline else TextDecoration.None,
+                    textDecoration = when {
+                        inLink -> null
+                        isFileRef -> TextDecoration.Underline
+                        else -> TextDecoration.None
+                    },
                 )
                 pushStringAnnotation("bloom-code", "inline")
-                val ref = node.fileRef
-                if (ref != null && onOpenFile != null) {
+                if (clickableRef != null) {
+                    val handler = onOpenFile!!
                     withLink(
                         LinkAnnotation.Clickable(
-                            tag = "file:$ref",
+                            tag = "file:$clickableRef",
                             styles = TextLinkStyles(style = style),
-                            linkInteractionListener = { onOpenFile(ref) },
+                            linkInteractionListener = { handler(clickableRef) },
                         ),
                     ) { append(" ${node.code} ") }
                 } else {
@@ -333,7 +389,7 @@ private fun AnnotatedString.Builder.appendInlines(
                                 linkInteractionListener = { onOpenFile(fileRef) },
                             ),
                         ) {
-                            appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
+                            appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl, inLink = true)
                         }
                     }
                     node.url.startsWith("http://", ignoreCase = true) || node.url.startsWith("https://", ignoreCase = true) -> {
@@ -344,17 +400,35 @@ private fun AnnotatedString.Builder.appendInlines(
                                 linkInteractionListener = { onOpenUrl(node.url) },
                             ),
                         ) {
-                            appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
+                            appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl, inLink = true)
                         }
                     }
                     else -> withStyle(style) {
-                        appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl)
+                        appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl, inLink = true)
                     }
                 }
             }
             is MdInline.Image -> {
-                withStyle(SpanStyle(color = muted, fontStyle = FontStyle.Italic)) {
-                    append(UiText.imageAlt(node.alt.ifBlank { node.url }))
+                val label = UiText.imageAlt(node.alt.ifBlank { node.url })
+                val clickableRef = if (!inLink && onOpenFile != null) FileRefMatcher.linkFileRef(node.url) else null
+                val style = SpanStyle(
+                    color = if (clickableRef != null) accent else muted,
+                    fontStyle = FontStyle.Italic,
+                    textDecoration = if (clickableRef != null) TextDecoration.Underline else TextDecoration.None,
+                )
+                if (clickableRef != null) {
+                    val handler = onOpenFile!!
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = "file:$clickableRef",
+                            styles = TextLinkStyles(style = style),
+                            linkInteractionListener = { handler(clickableRef) },
+                        ),
+                    ) {
+                        append(label)
+                    }
+                } else {
+                    withStyle(style) { append(label) }
                 }
             }
             MdInline.HardBreak -> append('\n')
@@ -834,22 +908,72 @@ internal fun MarkdownImageCard(
     url: String,
     imageLoader: ImageLoader?,
     onDownloadUrl: ((String, String?) -> Unit)?,
+    onOpenFile: ((String) -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
-    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
-    var loading by remember(url) { mutableStateOf(imageLoader != null) }
-    var zoomed by remember(url) { mutableStateOf(false) }
-    var attempt by remember(url) { mutableStateOf(0) }
+    val resolver = LocalMarkdownImageResolver.current
+    val direct = isDirectImageUrl(url)
+    val localFileRef = if (!direct) FileRefMatcher.linkFileRef(url) else null
+    val effectiveUrl = remember(url, direct, localFileRef, resolver) {
+        if (direct) url else localFileRef?.let { resolver?.invoke(it) }
+    }
+    val downloadName = remember(alt, localFileRef, effectiveUrl) {
+        effectiveUrl?.let { resolveImageDownloadName(alt, localFileRef, it) }
+    }
+    val shape = BloomShape(18.dp)
+
+    if (effectiveUrl == null) {
+        val canOpen = localFileRef != null && onOpenFile != null
+        Surface(
+            shape = shape,
+            color = bloom.soft,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .clickable(enabled = canOpen) {
+                    if (localFileRef != null && onOpenFile != null) onOpenFile(localFileRef)
+                },
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BloomArtIcon("attach", size = 18.dp, tint = bloom.dim)
+                Text(
+                    text = alt.ifBlank { localFileRef ?: url },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = bloom.dim,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (canOpen) {
+                    Text(
+                        text = UiText.label_open,
+                        color = bloom.accent,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    var bitmap by remember(effectiveUrl) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(effectiveUrl) { mutableStateOf(imageLoader != null) }
+    var zoomed by remember(effectiveUrl) { mutableStateOf(false) }
+    var attempt by remember(effectiveUrl) { mutableStateOf(0) }
 
     if (imageLoader != null) {
-        LaunchedEffect(url, imageLoader, attempt) {
+        LaunchedEffect(effectiveUrl, imageLoader, attempt) {
             loading = true
-            bitmap = imageLoader.load(url, maxDimPx = 1280)
+            bitmap = imageLoader.load(effectiveUrl, maxDimPx = 1600)
             loading = false
         }
     }
 
-    val shape = BloomShape(18.dp)
     Surface(
         shape = shape,
         color = bloom.soft,
@@ -873,7 +997,7 @@ internal fun MarkdownImageCard(
                     )
                     if (onDownloadUrl != null && imageLoader != null) {
                         Surface(
-                            onClick = { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) },
+                            onClick = { onDownloadUrl(imageLoader.resolveUrl(effectiveUrl), downloadName) },
                             shape = CircleShape,
                             color = bloom.pane.copy(alpha = 0.88f),
                             modifier = Modifier
@@ -894,6 +1018,7 @@ internal fun MarkdownImageCard(
                 }
             }
             else -> {
+                val canOpen = localFileRef != null && onOpenFile != null
                 Row(
                     modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -901,16 +1026,39 @@ internal fun MarkdownImageCard(
                 ) {
                     BloomArtIcon("attach", size = 18.dp, tint = bloom.dim)
                     Text(
-                        text = alt.ifBlank { url },
+                        text = alt.ifBlank { localFileRef ?: url },
                         style = MaterialTheme.typography.bodySmall,
                         color = bloom.dim,
                         modifier = Modifier.weight(1f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (imageLoader != null) Text(UiText.retry, color = bloom.accent)
+                    if (canOpen) {
+                        Text(
+                            text = UiText.label_open,
+                            color = bloom.strong,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(BloomShape(8.dp))
+                                .clickable { onOpenFile?.invoke(localFileRef!!) }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (imageLoader != null) {
+                        Text(
+                            text = UiText.retry,
+                            color = bloom.accent,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(BloomShape(8.dp))
+                                .clickable { attempt++ }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
                     if (onDownloadUrl != null && imageLoader != null) {
-                        IconButton(onClick = { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) }) {
+                        IconButton(onClick = { onDownloadUrl(imageLoader.resolveUrl(effectiveUrl), downloadName) }) {
                             Icon(Icons.Rounded.Download, contentDescription = UiText.download_image, tint = bloom.strong)
                         }
                     }
@@ -924,8 +1072,247 @@ internal fun MarkdownImageCard(
             bitmap = bitmap!!,
             title = alt.ifBlank { UiText.image_preview },
             onDownload = if (onDownloadUrl != null && imageLoader != null) {
-                { onDownloadUrl(imageLoader.resolveUrl(url), alt.ifBlank { null }) }
+                { onDownloadUrl(imageLoader.resolveUrl(effectiveUrl), downloadName) }
             } else null,
+            imageLoader = imageLoader,
+            sourceUrl = effectiveUrl,
+            onDismiss = { zoomed = false },
+        )
+    }
+}
+
+private fun clampImageOffset(offset: Offset, scale: Float, containerSize: IntSize): Offset {
+    if (scale <= 1.01f || containerSize.width <= 0 || containerSize.height <= 0) return Offset.Zero
+    val maxX = (containerSize.width * (scale - 1f)) / 2f
+    val maxY = (containerSize.height * (scale - 1f)) / 2f
+    return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
+}
+
+@Composable
+private fun Modifier.imageZoomGestures(
+    scale: Float,
+    offset: Offset,
+    containerSize: IntSize,
+    yieldSingleFingerWhenUnzoomed: Boolean,
+    onTransform: (scale: Float, offset: Offset) -> Unit,
+): Modifier {
+    val latestScale by rememberUpdatedState(scale)
+    val latestOffset by rememberUpdatedState(offset)
+    val latestSize by rememberUpdatedState(containerSize)
+    val latestOnTransform by rememberUpdatedState(onTransform)
+    return this
+        .pointerInput(yieldSingleFingerWhenUnzoomed) {
+            detectTapGestures(
+                onDoubleTap = {
+                    if (latestScale > 1.01f) latestOnTransform(1f, Offset.Zero)
+                    else latestOnTransform(2.5f, Offset.Zero)
+                },
+            )
+        }
+        .pointerInput(yieldSingleFingerWhenUnzoomed) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val pressedCount = event.changes.count { it.pressed }
+                    if (pressedCount == 0) break
+                    val curScale = latestScale
+                    val curOffset = latestOffset
+                    if (pressedCount >= 2) {
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+                        if (zoomChange != 1f || panChange != Offset.Zero) {
+                            val nextScale = (curScale * zoomChange).coerceIn(1f, 8f)
+                            val nextOffset = if (nextScale > 1.01f) {
+                                clampImageOffset(curOffset + panChange, nextScale, latestSize)
+                            } else {
+                                Offset.Zero
+                            }
+                            latestOnTransform(nextScale, nextOffset)
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } else if (curScale > 1.01f || !yieldSingleFingerWhenUnzoomed) {
+                        val panChange = event.calculatePan()
+                        if (curScale > 1.01f && panChange != Offset.Zero) {
+                            val nextOffset = clampImageOffset(curOffset + panChange, curScale, latestSize)
+                            latestOnTransform(curScale, nextOffset)
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    }
+                }
+            }
+        }
+}
+
+@Composable
+internal fun StageImageViewer(
+    alt: String,
+    url: String,
+    imageLoader: ImageLoader,
+    onDownloadUrl: ((String, String?) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val bloom = LocalBloomColors.current
+    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(url) { mutableStateOf(true) }
+    var attempt by remember(url) { mutableStateOf(0) }
+    var zoomed by remember(url) { mutableStateOf(false) }
+    var scale by remember(url) { mutableFloatStateOf(1f) }
+    var offset by remember(url) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val downloadName = remember(alt, url) { resolveImageDownloadName(alt, null, url) }
+
+    LaunchedEffect(url, imageLoader, attempt) {
+        loading = true
+        bitmap = imageLoader.load(url, maxDimPx = 4096)
+        loading = false
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(bloom.bg)
+            .onSizeChanged { containerSize = it },
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            bitmap != null -> {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = alt.ifBlank { UiText.image },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y,
+                        )
+                        .imageZoomGestures(
+                            scale = scale,
+                            offset = offset,
+                            containerSize = containerSize,
+                            yieldSingleFingerWhenUnzoomed = true,
+                            onTransform = { nextScale, nextOffset ->
+                                scale = nextScale
+                                offset = nextOffset
+                            },
+                        ),
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (scale > 1.01f) {
+                        Surface(
+                            onClick = {
+                                scale = 1f
+                                offset = Offset.Zero
+                            },
+                            shape = CircleShape,
+                            color = bloom.pane.copy(alpha = 0.90f),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.semantics { contentDescription = UiText.reset_zoom },
+                        ) {
+                            Text(
+                                text = String.format(Locale.ROOT, "%.1f×", scale),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = bloom.ink,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { zoomed = true },
+                        shape = CircleShape,
+                        color = bloom.pane.copy(alpha = 0.90f),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .semantics { contentDescription = UiText.fullscreen_preview },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            BloomArtIcon("open_in_full", size = 18.dp, tint = bloom.ink)
+                        }
+                    }
+                    if (onDownloadUrl != null) {
+                        Surface(
+                            onClick = { onDownloadUrl(imageLoader.resolveUrl(url), downloadName) },
+                            shape = CircleShape,
+                            color = bloom.pane.copy(alpha = 0.90f),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Download,
+                                    contentDescription = UiText.save_to_downloads,
+                                    tint = bloom.ink,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            loading -> CircularProgressIndicator(strokeWidth = 2.5.dp, color = bloom.accent)
+            else -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(24.dp),
+            ) {
+                BloomArtIcon("attach", size = 28.dp, tint = bloom.dim)
+                Text(
+                    text = alt.ifBlank { url },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = bloom.dim,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        onClick = { attempt++ },
+                        shape = BloomShape(18.dp),
+                        color = bloom.accent,
+                    ) {
+                        Text(
+                            text = UiText.retry,
+                            color = bloom.on,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                        )
+                    }
+                    if (onDownloadUrl != null) {
+                        Surface(
+                            onClick = { onDownloadUrl(imageLoader.resolveUrl(url), downloadName) },
+                            shape = BloomShape(18.dp),
+                            color = bloom.soft,
+                        ) {
+                            Text(
+                                text = UiText.download,
+                                color = bloom.strong,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (zoomed && bitmap != null) {
+        ImageLightboxDialog(
+            bitmap = bitmap!!,
+            title = alt.ifBlank { UiText.image_preview },
+            onDownload = onDownloadUrl?.let { dl -> { dl(imageLoader.resolveUrl(url), downloadName) } },
+            imageLoader = imageLoader,
+            sourceUrl = url,
             onDismiss = { zoomed = false },
         )
     }
@@ -936,13 +1323,20 @@ internal fun ImageLightboxDialog(
     bitmap: Bitmap,
     title: String,
     onDownload: (() -> Unit)?,
+    imageLoader: ImageLoader? = null,
+    sourceUrl: String? = null,
     onDismiss: () -> Unit,
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val transform = rememberTransformableState { zoomChange, panChange, _ ->
-        scale = (scale * zoomChange).coerceIn(1f, 5f)
-        offset = if (scale > 1f) offset + panChange else Offset.Zero
+    var displayBitmap by remember(bitmap, sourceUrl) { mutableStateOf(bitmap) }
+    var scale by remember(sourceUrl) { mutableFloatStateOf(1f) }
+    var offset by remember(sourceUrl) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    if (imageLoader != null && !sourceUrl.isNullOrBlank()) {
+        LaunchedEffect(sourceUrl, imageLoader) {
+            val hd = imageLoader.load(sourceUrl, maxDimPx = 4096)
+            if (hd != null) displayBitmap = hd
+        }
     }
 
     Dialog(
@@ -952,10 +1346,11 @@ internal fun ImageLightboxDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f)),
+                .background(Color.Black.copy(alpha = 0.94f))
+                .onSizeChanged { containerSize = it },
         ) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = displayBitmap.asImageBitmap(),
                 contentDescription = title,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -966,7 +1361,16 @@ internal fun ImageLightboxDialog(
                         translationX = offset.x,
                         translationY = offset.y,
                     )
-                    .transformable(transform),
+                    .imageZoomGestures(
+                        scale = scale,
+                        offset = offset,
+                        containerSize = containerSize,
+                        yieldSingleFingerWhenUnzoomed = false,
+                        onTransform = { nextScale, nextOffset ->
+                            scale = nextScale
+                            offset = nextOffset
+                        },
+                    ),
             )
             Row(
                 modifier = Modifier

@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import fogsong.yoke.ui.theme.BloomShape
@@ -43,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -71,13 +73,19 @@ import fogsong.yoke.ui.screens.stage.LocalStageTouchCoordinator
 import fogsong.yoke.data.model.DirEntryItem
 import fogsong.yoke.data.model.GitChangedFile
 import fogsong.yoke.logic.CenterClient
+import fogsong.yoke.logic.FileTargetResolver
+import fogsong.yoke.logic.markdown.FileRefMatcher
 import fogsong.yoke.logic.markdown.SyntaxHighlighter
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomFileIcon
-import fogsong.yoke.ui.components.MarkdownImageCard
+import fogsong.yoke.ui.components.HtmlFilePreview
+import fogsong.yoke.ui.components.LocalMarkdownImageResolver
+import fogsong.yoke.ui.components.MAX_HTML_PREVIEW_BYTES
 import fogsong.yoke.ui.components.MarkdownView
 import fogsong.yoke.ui.components.PdfViewerPane
+import fogsong.yoke.ui.components.StageImageViewer
 import fogsong.yoke.ui.components.copyToClipboard
+import fogsong.yoke.ui.components.isHtmlPath
 import fogsong.yoke.ui.screens.board.BloomSegmentTab
 import fogsong.yoke.ui.theme.BloomEase
 import fogsong.yoke.ui.theme.LocalBloomColors
@@ -248,7 +256,29 @@ internal fun FilesScreen(
     val isPdfPath = ui.isPdfPath
 
     val closedFolders = remember(rootId) { mutableStateMapOf<String, Boolean>() }
-    var markdownSourceMode by remember(currentPath) { mutableStateOf(false) }
+    var sourceMode by remember(currentPath) { mutableStateOf(false) }
+    val isHtmlFile = isHtmlPath(currentPath)
+    val isMarkdownFile = currentPath.endsWith(".md", ignoreCase = true) || currentPath.endsWith(".mdx", ignoreCase = true)
+    val isPreviewable = isMarkdownFile || isHtmlFile
+    val rawFileUrl = remember(rootId, currentPath, isProject, shared, client) {
+        client.rawFileUrl(rootId, currentPath, isProject, shared)
+    }
+    val resolveMarkdownImage = remember(rootId, isProject, shared, currentPath, client) {
+        { rawRef: String ->
+            if (shared != null) {
+                val parsed = FileRefMatcher.parseTarget(rawRef)
+                val p = parsed.path.replace('\\', '/')
+                if (FileTargetResolver.isAbsolutePath(p) || p.startsWith("~")) null
+                else {
+                    val local = FileTargetResolver.resolveRelativeLink(currentPath, rawRef, shared = true)
+                    client.rawFileUrl(rootId, local.path, isProject = false, shared = shared)
+                }
+            } else {
+                val resolved = FileTargetResolver.resolveRelativeLink(currentPath, rawRef, isProject = isProject)
+                client.rawFileUrl(rootId, resolved.path, isProject = isProject)
+            }
+        }
+    }
 
     LaunchedEffect(viewModel, currentPath, reloadTick, tab) { if (tab == 0) viewModel.loadCurrentPath(forceRefresh = reloadTick > 0) }
     LaunchedEffect(tab, rootId, reloadTick, selectedDiffFile) { if (tab == 1 && selectedDiffFile == null) viewModel.loadDiffList(forceRefresh = reloadTick > 0) }
@@ -290,7 +320,7 @@ internal fun FilesScreen(
             }
         }
 
-        ui.truncationNotice?.let { notice ->
+        ui.truncationNotice?.takeIf { !(tab == 0 && isHtmlFile && !sourceMode) }?.let { notice ->
             Surface(shape = BloomShape(10.dp), color = bloom.sel,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                 Text(notice, color = bloom.selink, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
@@ -298,7 +328,6 @@ internal fun FilesScreen(
         }
         if (tab == 0) {
             // Flush low-noise navigation bar: Up + path / device path input + Source/Preview + Copy + Download
-            val isMarkdownFile = currentPath.endsWith(".md", ignoreCase = true) || currentPath.endsWith(".mdx", ignoreCase = true)
             val isFileLoaded = isPdfPath || (fileResult != null && !fileResult.isDirectory && fileResult.error == null)
             Row(
                 modifier = Modifier
@@ -366,16 +395,16 @@ internal fun FilesScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                 )
-                if (isFileLoaded && isMarkdownFile && fileResult?.content != null) {
+                if (isFileLoaded && isPreviewable && fileResult?.content != null) {
                     Text(
-                        text = if (markdownSourceMode) UiText.preview else UiText.source,
+                        text = if (sourceMode) UiText.preview else UiText.source,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (markdownSourceMode) bloom.selink else bloom.dim,
+                        color = if (sourceMode) bloom.selink else bloom.dim,
                         modifier = Modifier
                             .clip(BloomShape(6.dp))
-                            .background(if (markdownSourceMode) bloom.sel else Color.Transparent)
-                            .clickable { markdownSourceMode = !markdownSourceMode }
+                            .background(if (sourceMode) bloom.sel else Color.Transparent)
+                            .clickable { sourceMode = !sourceMode }
                             .padding(horizontal = 7.dp, vertical = 4.dp),
                     )
                 }
@@ -395,7 +424,7 @@ internal fun FilesScreen(
                     )
                 }
                 if (isFileLoaded) {
-                    client.rawFileUrl(rootId, currentPath, isProject, shared)?.let { rawUrl ->
+                    rawFileUrl?.let { rawUrl ->
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
@@ -502,15 +531,39 @@ internal fun FilesScreen(
                     }
                 }
                 res?.isImage == true -> {
-                    val rawUrl = client.rawFileUrl(rootId, currentPath, isProject, shared)
-                    if (rawUrl != null) {
-                        Box(Modifier.fillMaxSize().padding(16.dp)) {
-                            MarkdownImageCard(currentPath.substringAfterLast('/'), rawUrl, imageLoader, onDownloadUrl)
-                        }
+                    rawFileUrl?.let { rawUrl ->
+                        StageImageViewer(
+                            alt = currentPath.substringAfterLast('/'),
+                            url = rawUrl,
+                            imageLoader = imageLoader,
+                            onDownloadUrl = { url, name ->
+                                onDownload(url, name, shared?.file?.size ?: res.size.takeIf { it > 0 } ?: -1L)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
                 res?.content != null -> {
-                    if (isMarkdownFile && !markdownSourceMode) {
+                    if (isHtmlFile && !sourceMode) {
+                        HtmlFilePreview(
+                            content = res.content,
+                            truncated = res.truncated,
+                            size = shared?.file?.size ?: res.size,
+                            rawUrl = rawFileUrl,
+                            fetchFullBytes = { url, force ->
+                                client.fetchRawBytes(url, maxBytes = MAX_HTML_PREVIEW_BYTES, forceRefresh = force)
+                            },
+                            onViewSource = { sourceMode = true },
+                            onDownload = rawFileUrl?.let { url ->
+                                {
+                                    onDownload(url, currentPath.substringAfterLast('/'), shared?.file?.size ?: res.size.takeIf { it > 0 } ?: -1L)
+                                    Toast.makeText(context, UiText.added_to_downloads, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            reloadTick = reloadTick,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (isMarkdownFile && !sourceMode) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -518,12 +571,14 @@ internal fun FilesScreen(
                                 .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                         ) {
-                            MarkdownView(
-                                markdown = res.content,
-                                imageLoader = imageLoader,
-                                onOpenFile = if (shared == null) viewModel::openPath else null,
-                                onDownloadUrl = onDownloadUrl,
-                            )
+                            CompositionLocalProvider(LocalMarkdownImageResolver provides resolveMarkdownImage) {
+                                MarkdownView(
+                                    markdown = res.content,
+                                    imageLoader = imageLoader,
+                                    onOpenFile = if (shared == null) viewModel::openPath else null,
+                                    onDownloadUrl = onDownloadUrl,
+                                )
+                            }
                         }
                     } else {
                         BloomCodeView(
@@ -766,21 +821,34 @@ internal fun BloomCodeView(
     filePath: String = "",
     onQuoteLines: ((String) -> Unit)? = null,
     verticalScrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    targetLine: Int? = null,
+    targetEndLine: Int? = null,
+    jumpNonce: Int = 0,
 ) {
     val bloom = LocalBloomColors.current
     val lines = remember(content) {
         val raw = content.split('\n')
         if (raw.size > 1 && raw.last().isEmpty()) raw.dropLast(1) else raw
     }
+    val lazyListState = rememberLazyListState()
     var selStart by remember(content) { mutableStateOf<Int?>(null) }
     var selEnd by remember(content) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(content, lines.size, targetLine, targetEndLine, jumpNonce) {
+        val line = targetLine?.takeIf { it > 0 && lines.isNotEmpty() } ?: return@LaunchedEffect
+        val clampedStart = line.coerceIn(1, lines.size)
+        val clampedEnd = (targetEndLine ?: clampedStart).coerceIn(clampedStart, lines.size)
+        selStart = clampedStart
+        selEnd = clampedEnd
+        lazyListState.scrollToItem((clampedStart - 1).coerceAtLeast(0))
+    }
     val activeRange = remember(selStart, selEnd) {
         val a = selStart ?: return@remember null
         val b = selEnd ?: a
         minOf(a, b)..maxOf(a, b)
     }
-    val highlightedLines = remember(lines, extension, isDark, bloom.ink) {
-        if (onQuoteLines != null && lines.size <= 2500) {
+    val useLazyLines = onQuoteLines != null || targetLine != null
+    val highlightedLines = remember(lines, extension, isDark, bloom.ink, useLazyLines) {
+        if (useLazyLines && lines.size <= 2500) {
             lines.map { line ->
                 if (line.length <= 400 && extension.isNotBlank()) {
                     SyntaxHighlighter.highlight(line, extension, isDark, plainColor = if (isDark) null else bloom.ink)
@@ -789,8 +857,8 @@ internal fun BloomCodeView(
         } else null
     }
     val gutterText = remember(lines.size) { (1..lines.size).joinToString("\n") }
-    val highlightedFull = remember(content, extension, isDark, bloom.ink, highlightedLines) {
-        if (highlightedLines == null) {
+    val highlightedFull = remember(content, extension, isDark, bloom.ink, useLazyLines) {
+        if (!useLazyLines) {
             SyntaxHighlighter.highlight(content, extension, isDark, plainColor = if (isDark) null else bloom.ink)
         } else null
     }
@@ -815,8 +883,9 @@ internal fun BloomCodeView(
             .fillMaxSize()
             .background(bloom.bg),
     ) {
-        if (highlightedLines != null) {
+        if (useLazyLines) {
             LazyColumn(
+                state = lazyListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 8.dp, bottom = if (activeRange != null) 68.dp else 20.dp),
             ) {
@@ -886,7 +955,11 @@ internal fun BloomCodeView(
                                 .padding(start = 10.dp, end = 16.dp, top = 0.5.dp, bottom = 0.5.dp),
                         ) {
                             Box(Modifier.widthIn(min = minCodeTrackDp)) {
-                                val styled = highlightedLines[idx]
+                                val styled = highlightedLines?.get(idx) ?: remember(rawLine, extension, isDark, bloom.ink) {
+                                    if (rawLine.length <= 400 && extension.isNotBlank()) {
+                                        SyntaxHighlighter.highlight(rawLine, extension, isDark, plainColor = if (isDark) null else bloom.ink)
+                                    } else null
+                                }
                                 if (styled != null) {
                                     Text(
                                         text = styled,

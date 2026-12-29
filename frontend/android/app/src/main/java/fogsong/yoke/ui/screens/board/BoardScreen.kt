@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import fogsong.yoke.data.media.ImageLoader
 import fogsong.yoke.data.model.IssueInfo
 import fogsong.yoke.data.model.IssueModuleInfo
 import fogsong.yoke.data.model.ObjectiveInfo
@@ -78,6 +79,7 @@ internal fun BoardScreen(
     onOpenFile: (String) -> Unit,
     loadNote: suspend (String) -> FileViewResult,
     embeddedInStage: Boolean = false,
+    imageLoader: ImageLoader? = null,
 ) {
     val bloom = LocalBloomColors.current
     var tab by remember { mutableIntStateOf(0) }
@@ -155,7 +157,7 @@ internal fun BoardScreen(
         }
 
         if (tab == 2) {
-            ProjectNotes(project.id, loadNote, onOpenFile)
+            ProjectNotes(project.id, loadNote, onOpenFile, imageLoader = imageLoader)
             return@Column
         }
 
@@ -227,6 +229,7 @@ internal fun BoardScreen(
                             shape = bloomSplicedShape(idx, activeObjectives.size, outer = 22.dp, inner = 5.dp),
                             onOpenWorkspace = onOpenWorkspace,
                             onOpenFile = onOpenFile,
+                            imageLoader = imageLoader,
                         )
                     }
                 }
@@ -242,7 +245,7 @@ internal fun BoardScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     itemsIndexed(filteredModules, key = { _, it -> it.id }) { _, mod ->
-                        IssueModuleCard(mod, onOpenFile)
+                        IssueModuleCard(mod, onOpenFile, imageLoader)
                     }
                 }
             }
@@ -277,6 +280,7 @@ private fun ObjectiveCard(
     shape: androidx.compose.ui.graphics.Shape,
     onOpenWorkspace: (String) -> Unit,
     onOpenFile: (String) -> Unit,
+    imageLoader: ImageLoader?,
 ) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
@@ -370,10 +374,10 @@ private fun ObjectiveCard(
                             style = MaterialTheme.typography.bodySmall)
                     }
                     obj.reason?.takeIf { it.isNotBlank() }?.let {
-                        MarkdownView(it, selectable = false, onOpenFile = onOpenFile)
+                        MarkdownView(it, imageLoader = imageLoader, selectable = false, onOpenFile = onOpenFile)
                     }
                     obj.notes?.takeIf { it.isNotBlank() }?.let {
-                        MarkdownView(it, selectable = false, onOpenFile = onOpenFile)
+                        MarkdownView(it, imageLoader = imageLoader, selectable = false, onOpenFile = onOpenFile)
                     }
                     obj.context?.takeIf { it.isNotBlank() }?.let { ctx ->
                         Surface(shape = BloomShape(16.dp), color = bloom.soft) {
@@ -381,7 +385,7 @@ private fun ObjectiveCard(
                                 obj.contextCommit?.let {
                                     Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = bloom.accent)
                                 }
-                                MarkdownView(ctx, selectable = false, onOpenFile = onOpenFile)
+                                MarkdownView(ctx, imageLoader = imageLoader, selectable = false, onOpenFile = onOpenFile)
                             }
                         }
                     }
@@ -408,7 +412,7 @@ private fun ObjectiveCard(
                                 modifier = Modifier.padding(top = 2.dp).size(15.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            MarkdownView(task.text, Modifier.weight(1f), selectable = false, onOpenFile = onOpenFile)
+                            MarkdownView(task.text, Modifier.weight(1f), imageLoader = imageLoader, selectable = false, onOpenFile = onOpenFile)
                         }
                     }
                     obj.decisions.forEach { d ->
@@ -435,7 +439,7 @@ private fun ObjectiveCard(
 }
 
 @Composable
-private fun IssueModuleCard(mod: IssueModuleInfo, onOpenFile: (String) -> Unit) {
+private fun IssueModuleCard(mod: IssueModuleInfo, onOpenFile: (String) -> Unit, imageLoader: ImageLoader?) {
     val bloom = LocalBloomColors.current
     Surface(
         shape = BloomShape(24.dp),
@@ -451,10 +455,10 @@ private fun IssueModuleCard(mod: IssueModuleInfo, onOpenFile: (String) -> Unit) 
                 Text(mod.error, style = MaterialTheme.typography.bodySmall, color = bloom.error)
                 return@Column
             }
-            mod.issues.forEach { IssueRow(it, onOpenFile) }
+            mod.issues.forEach { IssueRow(it, onOpenFile, imageLoader) }
             mod.groups.forEach { g ->
                 Text(g.title, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
-                g.issues.forEach { IssueRow(it, onOpenFile) }
+                g.issues.forEach { IssueRow(it, onOpenFile, imageLoader) }
             }
         }
     }
@@ -462,7 +466,7 @@ private fun IssueModuleCard(mod: IssueModuleInfo, onOpenFile: (String) -> Unit) 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IssueRow(issue: IssueInfo, onOpenFile: (String) -> Unit) {
+private fun IssueRow(issue: IssueInfo, onOpenFile: (String) -> Unit, imageLoader: ImageLoader?) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
     Surface(
@@ -486,7 +490,7 @@ private fun IssueRow(issue: IssueInfo, onOpenFile: (String) -> Unit) {
             if (issue.tags.isNotEmpty()) {
                 Text(issue.tags.joinToString(" · "), color = bloom.dim, style = MaterialTheme.typography.labelSmall)
             }
-            MarkdownView(issue.text, selectable = false, onOpenFile = onOpenFile)
+            MarkdownView(issue.text, imageLoader = imageLoader, selectable = false, onOpenFile = onOpenFile)
         }
     }
 }

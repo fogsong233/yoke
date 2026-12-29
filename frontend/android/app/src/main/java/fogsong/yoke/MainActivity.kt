@@ -82,6 +82,10 @@ import fogsong.yoke.app.NativeAppContainer
 import fogsong.yoke.app.singleViewModelFactory
 import fogsong.yoke.data.model.MessageImage
 import fogsong.yoke.data.model.resolveViewTitle
+import fogsong.yoke.logic.FileTargetResolver
+import fogsong.yoke.logic.ResolvedFileTarget
+import fogsong.yoke.logic.markdown.FileRefMatcher
+import fogsong.yoke.logic.markdown.ParsedFileRef
 import fogsong.yoke.ui.screens.main.MainViewModel
 import fogsong.yoke.ui.screens.main.CreationTarget
 import fogsong.yoke.ui.screens.chat.ChatScreen
@@ -290,6 +294,31 @@ internal class MainActivity : ComponentActivity() {
                                 }
                             }
 
+                            fun openResolvedFile(ref: ParsedFileRef, sourceWorkspaceId: String?) {
+                                when (val target = FileTargetResolver.resolve(ref, sourceWorkspaceId, centerState)) {
+                                    is ResolvedFileTarget.Open -> {
+                                        stageController.openTab(
+                                            activeWorkspaceId,
+                                            StageTab.File(
+                                                rootId = target.rootId,
+                                                rootName = target.rootName,
+                                                path = target.path,
+                                                isProject = target.isProject,
+                                                line = target.line,
+                                                endLine = target.endLine,
+                                            ),
+                                            focusStageOnMobile = true,
+                                        )
+                                    }
+                                    is ResolvedFileTarget.Unavailable -> {
+                                        toast(target.reason)
+                                    }
+                                }
+                            }
+
+                            fun openResolvedFile(rawRef: String, sourceWorkspaceId: String?) =
+                                openResolvedFile(FileRefMatcher.parseTarget(rawRef), sourceWorkspaceId)
+
                             DualStageWorkspaceLayout(
                                 hasStage = activeStageState.hasTabs,
                                 standalone = isStandaloneWs,
@@ -416,9 +445,8 @@ internal class MainActivity : ComponentActivity() {
                                             stageController.openTab(activeWorkspaceId, StageTab.Board(pid, projName), focusStageOnMobile = true)
                                         },
                                         onOpenFiles = { wsId, path, _ ->
-                                            val wsName = centerState.workspaceById(wsId)?.name ?: wsId
                                             if (path != null) {
-                                                stageController.openTab(activeWorkspaceId, StageTab.File(wsId, wsName, path), focusStageOnMobile = true)
+                                                openResolvedFile(path, wsId)
                                             } else {
                                                 rotaryController.selectMode(DrawerMode.FILES)
                                                 openDrawer()
@@ -522,6 +550,12 @@ internal class MainActivity : ComponentActivity() {
                                                 toast(UiText.added_to_downloads)
                                             }.onFailure { toast(it.message ?: UiText.cannot_download_this_link) }
                                         },
+                                        resolveImageUrl = { wsId, fileRef ->
+                                            val target = FileTargetResolver.resolve(fileRef, wsId, centerState)
+                                            (target as? ResolvedFileTarget.Open)?.let {
+                                                centerClient.rawFileUrl(it.rootId, it.path, it.isProject)
+                                            }
+                                        },
                                     )
                                 },
                                 stageContent = { openDrawer, isTablet, headerSwipeModifier ->
@@ -550,6 +584,9 @@ internal class MainActivity : ComponentActivity() {
                                         onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
                                         onOpenFileTab = { fileTab ->
                                             stageController.openTab(activeWorkspaceId, fileTab, focusStageOnMobile = true)
+                                        },
+                                        onOpenFileRef = { ref, sourceWsId ->
+                                            openResolvedFile(ref, sourceWsId)
                                         },
                                         onQuoteToChat = { snippet ->
                                             val next = listOf(draftText.trimEnd(), snippet)

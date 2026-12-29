@@ -6,6 +6,7 @@ import fogsong.yoke.data.model.GitChangedFile
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.data.model.SharedFile
 import fogsong.yoke.data.model.WorkspaceInfo
+import fogsong.yoke.logic.markdown.FileRefMatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -125,10 +126,16 @@ internal sealed interface StageTab {
         val isProject: Boolean = false,
         val shared: SharedFile? = null,
         val deviceBrowser: Boolean = false,
+        val line: Int? = null,
+        val endLine: Int? = null,
+        val jumpNonce: Int = 0,
         override val title: String = defaultFileTitle(path, rootName),
         override val pinned: Boolean = false,
     ) : StageTab {
-        override val key: String get() = "file:$isProject:$deviceBrowser:$rootId:${shared?.file?.path ?: path}"
+        override val key: String get() {
+            val base = shared?.file?.path ?: FileRefMatcher.parseTarget(path).path.replace('\\', '/')
+            return "file:$isProject:$deviceBrowser:$rootId:$base"
+        }
         override fun withPinned(pinned: Boolean): StageTab = copy(pinned = pinned)
     }
 
@@ -172,7 +179,7 @@ internal sealed interface StageTab {
 }
 
 private fun defaultFileTitle(path: String, fallback: String): String {
-    val clean = path.replace('\\', '/').trimEnd('/')
+    val clean = FileRefMatcher.parseTarget(path).path.replace('\\', '/').trimEnd('/')
     return clean.substringAfterLast('/').takeIf { it.isNotBlank() && it != "." } ?: fallback
 }
 
@@ -316,17 +323,36 @@ internal class StageStateController(
         val side = sideStore.sideFor(workspaceId)
         mutableSnapshot.update { reg ->
             val current = reg.byWorkspace[key] ?: WorkspaceStageState(stageSide = side)
-            val existingIdx = current.tabs.indexOfFirst { it.key == tab.key }
+            val normalizedTab = if (tab is StageTab.File && tab.shared == null) {
+                val parsed = FileRefMatcher.parseTarget(tab.path)
+                val cleanPath = parsed.path.replace('\\', '/')
+                tab.copy(
+                    path = cleanPath,
+                    line = tab.line ?: parsed.line,
+                    endLine = tab.endLine ?: parsed.endLine,
+                )
+            } else tab
+            val existingIdx = current.tabs.indexOfFirst { it.key == normalizedTab.key }
             val nextTabs = if (existingIdx >= 0) {
                 val existing = current.tabs[existingIdx]
-                current.tabs.toMutableList().apply { this[existingIdx] = tab.withPinned(existing.pinned) }
+                val merged = if (normalizedTab is StageTab.File && existing is StageTab.File) {
+                    val hasNewJump = normalizedTab.line != null
+                    normalizedTab.copy(
+                        line = normalizedTab.line ?: existing.line,
+                        endLine = if (hasNewJump) normalizedTab.endLine else existing.endLine,
+                        jumpNonce = if (hasNewJump) maxOf(normalizedTab.jumpNonce, existing.jumpNonce + 1) else existing.jumpNonce,
+                    ).withPinned(existing.pinned)
+                } else {
+                    normalizedTab.withPinned(existing.pinned)
+                }
+                current.tabs.toMutableList().apply { this[existingIdx] = merged }
             } else {
-                current.tabs + tab
+                current.tabs + normalizedTab
             }
-            val clearedDismiss = if (current.userDismissedPluginViewKey == tab.key) null else current.userDismissedPluginViewKey
+            val clearedDismiss = if (current.userDismissedPluginViewKey == normalizedTab.key) null else current.userDismissedPluginViewKey
             val updated = current.copy(
                 tabs = nextTabs,
-                activeKey = tab.key,
+                activeKey = normalizedTab.key,
                 stageSide = side,
                 mobileFace = if (focusStageOnMobile) DualStageFace.STAGE else current.mobileFace,
                 userDismissedPluginViewKey = clearedDismiss,

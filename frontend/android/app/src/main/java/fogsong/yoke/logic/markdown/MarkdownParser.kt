@@ -155,21 +155,22 @@ internal object MarkdownParser {
         return MdBlock.Table(header.map(::inline), alignments, rows)
     }
 
-    private fun inline(parent: Node): List<MdInline> = buildList {
+    private fun inline(parent: Node, inLink: Boolean = false): List<MdInline> = buildList {
+        val insideLink = inLink || parent is Link
         for (node in parent.children()) when (node) {
-            is Text -> if (parent is Link) add(MdInline.Text(node.literal)) else linkify(node.literal)
+            is Text -> if (insideLink) add(MdInline.Text(node.literal)) else linkify(node.literal)
             is SoftLineBreak -> add(MdInline.Text(" "))
             is HardLineBreak -> add(MdInline.HardBreak)
             is HtmlInline -> if (node.literal.lowercase().filterNot(Char::isWhitespace) in setOf("<br>", "<br/>")) {
                 add(MdInline.HardBreak)
             } else add(MdInline.Text(node.literal))
             is InlineMath -> add(MdInline.Math(node.tex))
-            is Code -> add(MdInline.Code(node.literal, FileRefMatcher.inlineFileRef(node.literal)))
-            is StrongEmphasis -> add(MdInline.Strong(inline(node)))
-            is Emphasis -> add(MdInline.Emphasis(inline(node)))
-            is Strikethrough -> add(MdInline.Strike(inline(node)))
+            is Code -> add(MdInline.Code(node.literal, if (insideLink) null else FileRefMatcher.inlineFileRef(node.literal)))
+            is StrongEmphasis -> add(MdInline.Strong(inline(node, insideLink)))
+            is Emphasis -> add(MdInline.Emphasis(inline(node, insideLink)))
+            is Strikethrough -> add(MdInline.Strike(inline(node, insideLink)))
             is Image -> add(MdInline.Image(plain(node), node.destination))
-            is Link -> add(MdInline.Link(inline(node), node.destination, FileRefMatcher.linkFileRef(node.destination)))
+            is Link -> add(MdInline.Link(inline(node, true), node.destination, FileRefMatcher.linkFileRef(node.destination)))
         }
     }
 
@@ -195,7 +196,7 @@ internal object MarkdownParser {
                     LinkType.EMAIL -> "mailto:$label"
                     else -> label
                 }
-                add(MdInline.Link(listOf(MdInline.Text(label)), url))
+                add(MdInline.Link(listOf(MdInline.Text(label)), url, FileRefMatcher.linkFileRef(url)))
             }
             start = end + 1
         }

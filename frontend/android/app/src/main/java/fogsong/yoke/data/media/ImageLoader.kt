@@ -142,7 +142,7 @@ internal class ImageLoader(
     private val diskDir = File(context.applicationContext.cacheDir, "arteam_images").apply {
         if (!isDirectory) mkdirs()
     }
-    private val memoryCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private val memoryCache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
     private val cacheGeneration = AtomicInteger(0)

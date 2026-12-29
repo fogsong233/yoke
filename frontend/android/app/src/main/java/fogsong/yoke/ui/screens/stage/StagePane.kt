@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -67,14 +68,22 @@ import fogsong.yoke.data.media.ImageLoader
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.WorkspaceInfo
 import fogsong.yoke.logic.CenterClient
+import fogsong.yoke.logic.FileTargetResolver
+import fogsong.yoke.logic.ResolvedFileTarget
+import fogsong.yoke.logic.markdown.FileRefMatcher
+import fogsong.yoke.logic.markdown.ParsedFileRef
 import fogsong.yoke.surface.PeerRoute
 import fogsong.yoke.surface.SurfacePeerViewer
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomFileIcon
-import fogsong.yoke.ui.components.MarkdownImageCard
+import fogsong.yoke.ui.components.HtmlFilePreview
+import fogsong.yoke.ui.components.LocalMarkdownImageResolver
+import fogsong.yoke.ui.components.MAX_HTML_PREVIEW_BYTES
 import fogsong.yoke.ui.components.MarkdownView
 import fogsong.yoke.ui.components.PdfViewerPane
+import fogsong.yoke.ui.components.StageImageViewer
 import fogsong.yoke.ui.components.copyToClipboard
+import fogsong.yoke.ui.components.isHtmlPath
 import fogsong.yoke.ui.screens.board.BoardScreen
 import fogsong.yoke.ui.screens.chat.components.PluginStatePlaceholder
 import fogsong.yoke.ui.screens.chat.components.PluginWebView
@@ -126,6 +135,7 @@ internal fun StagePane(
     onSwitchToChat: () -> Unit,
     onOpenWorkspace: (String) -> Unit,
     onOpenFileTab: (StageTab.File) -> Unit,
+    onOpenFileRef: ((ref: ParsedFileRef, sourceWorkspaceId: String?) -> Unit)? = null,
     onQuoteToChat: (String) -> Unit,
     onSendPluginChat: suspend (String, Boolean) -> Boolean,
     onDownload: (String, String?, String, Long) -> Unit,
@@ -417,6 +427,8 @@ internal fun StagePane(
                             when (activeTab) {
                                 is StageTab.File -> StageFileContent(
                                     tab = activeTab,
+                                    workspace = workspace,
+                                    centerState = centerState,
                                     client = client,
                                     imageLoader = imageLoader,
                                     cachedVm = fileViewModels.getOrPut(activeTab.key) {
@@ -432,6 +444,23 @@ internal fun StagePane(
                                     onQuoteToChat = onQuoteToChat,
                                     onDownload = { url, name, size -> onDownload(url, name, activeTab.rootName, size) },
                                     onOpenFileTab = onOpenFileTab,
+                                    onOpenFileRef = { ref ->
+                                        if (onOpenFileRef != null) {
+                                            val sourceWsId = if (activeTab.isProject) workspace?.id else activeTab.rootId
+                                            onOpenFileRef(ref, sourceWsId)
+                                        } else {
+                                            onOpenFileTab(
+                                                StageTab.File(
+                                                    activeTab.rootId,
+                                                    activeTab.rootName,
+                                                    ref.path,
+                                                    activeTab.isProject,
+                                                    line = ref.line,
+                                                    endLine = ref.endLine,
+                                                ),
+                                            )
+                                        }
+                                    },
                                 )
                                 is StageTab.Diff -> StageDiffContent(
                                     tab = activeTab,
@@ -447,24 +476,41 @@ internal fun StagePane(
                                 is StageTab.Board -> {
                                     val project = centerState.projectById(activeTab.projectId)
                                     if (project != null) {
-                                        BoardScreen(
-                                            project = project,
-                                            issueModules = centerState.issues[project.id].orEmpty(),
-                                            loadNote = { path -> client.fetchFile(project.id, path, isProject = true) },
-                                            onOpenFile = { path ->
-                                                onOpenFileTab(
-                                                    StageTab.File(
-                                                        rootId = project.id,
-                                                        rootName = project.name,
-                                                        path = path,
-                                                        isProject = true,
-                                                    ),
-                                                )
-                                            },
-                                            onBack = { onCloseTab(activeTab.key) },
-                                            onOpenWorkspace = onOpenWorkspace,
-                                            embeddedInStage = true,
-                                        )
+                                        val resolveBoardImage = remember(project.id, workspace?.id, centerState, client) {
+                                            { rawRef: String ->
+                                                val parsed = FileRefMatcher.parseTarget(rawRef)
+                                                val p = parsed.path.replace('\\', '/')
+                                                if (FileTargetResolver.isAbsolutePath(p) || p.startsWith("~")) {
+                                                    val target = FileTargetResolver.resolve(rawRef, workspace?.id, centerState)
+                                                    (target as? ResolvedFileTarget.Open)?.let {
+                                                        client.rawFileUrl(it.rootId, it.path, it.isProject)
+                                                    }
+                                                } else {
+                                                    client.rawFileUrl(project.id, p, isProject = true)
+                                                }
+                                            }
+                                        }
+                                        CompositionLocalProvider(LocalMarkdownImageResolver provides resolveBoardImage) {
+                                            BoardScreen(
+                                                project = project,
+                                                issueModules = centerState.issues[project.id].orEmpty(),
+                                                loadNote = { path -> client.fetchFile(project.id, path, isProject = true) },
+                                                onOpenFile = { path ->
+                                                    onOpenFileTab(
+                                                        StageTab.File(
+                                                            rootId = project.id,
+                                                            rootName = project.name,
+                                                            path = path,
+                                                            isProject = true,
+                                                        ),
+                                                    )
+                                                },
+                                                onBack = { onCloseTab(activeTab.key) },
+                                                onOpenWorkspace = onOpenWorkspace,
+                                                embeddedInStage = true,
+                                                imageLoader = imageLoader,
+                                            )
+                                        }
                                     } else {
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                             Text(UiText.no_results, color = bloom.dim)
@@ -592,14 +638,17 @@ private fun StagePluginViewContent(
 }
 
 @Composable
-private fun StageFileContent(
+internal fun StageFileContent(
     tab: StageTab.File,
+    workspace: WorkspaceInfo? = null,
+    centerState: CenterUiState = CenterUiState(),
     client: CenterClient,
     imageLoader: ImageLoader,
     cachedVm: FilesViewModel,
     onQuoteToChat: (String) -> Unit,
     onDownload: (String, String?, Long) -> Unit,
     onOpenFileTab: (StageTab.File) -> Unit,
+    onOpenFileRef: ((ParsedFileRef) -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
     val semantic = LocalSemanticColors.current
@@ -626,15 +675,54 @@ private fun StageFileContent(
 
     val ui by cachedVm.state.collectAsState()
     val currentPath = ui.currentPath
-    var markdownSourceMode by remember(tab.key, currentPath) { mutableStateOf(false) }
+    val targetPath = remember(tab.path) { FileRefMatcher.parseTarget(tab.path).path.replace('\\', '/') }
+    val isTargetPath = currentPath.replace('\\', '/') == targetPath
+    val effectiveLine = tab.line.takeIf { isTargetPath }
+    val effectiveEndLine = tab.endLine.takeIf { isTargetPath }
+    var sourceMode by remember(tab.key, currentPath, tab.jumpNonce) {
+        mutableStateOf(effectiveLine != null)
+    }
+
+    LaunchedEffect(tab.key, targetPath, tab.jumpNonce) {
+        if (tab.jumpNonce > 0 && cachedVm.state.value.currentPath.replace('\\', '/') != targetPath) {
+            cachedVm.openPath(targetPath)
+        }
+    }
 
     LaunchedEffect(cachedVm, currentPath, ui.reloadTick) {
         cachedVm.loadCurrentPath(forceRefresh = ui.reloadTick > 0)
     }
 
     val isMarkdown = currentPath.endsWith(".md", ignoreCase = true) || currentPath.endsWith(".mdx", ignoreCase = true)
+    val isHtml = isHtmlPath(currentPath)
+    val isPreviewable = isMarkdown || isHtml
     val res = ui.fileResult
     val isFileLoaded = ui.isPdfPath || (res != null && !res.isDirectory && res.error == null)
+    val rawFileUrl = remember(tab.rootId, currentPath, tab.isProject, tab.shared, client) {
+        client.rawFileUrl(tab.rootId, currentPath, tab.isProject, tab.shared)
+    }
+    val resolveMarkdownImage = remember(tab.rootId, tab.isProject, tab.shared, currentPath, workspace?.id, centerState, client) {
+        { rawRef: String ->
+            if (tab.shared != null) {
+                val parsed = FileRefMatcher.parseTarget(rawRef)
+                val p = parsed.path.replace('\\', '/')
+                if (FileTargetResolver.isAbsolutePath(p) || p.startsWith("~")) null
+                else {
+                    val local = FileTargetResolver.resolveRelativeLink(currentPath, rawRef, shared = true)
+                    client.rawFileUrl(tab.rootId, local.path, isProject = false, shared = tab.shared)
+                }
+            } else {
+                val resolved = FileTargetResolver.resolveRelativeLink(currentPath, rawRef, isProject = tab.isProject)
+                if (FileTargetResolver.isAbsolutePath(resolved.path) || resolved.path.startsWith("~")) {
+                    val sourceWsId = if (tab.isProject) workspace?.id else tab.rootId
+                    val target = FileTargetResolver.resolve(resolved, sourceWsId, centerState)
+                    (target as? ResolvedFileTarget.Open)?.let { client.rawFileUrl(it.rootId, it.path, it.isProject) }
+                } else {
+                    client.rawFileUrl(tab.rootId, resolved.path, tab.isProject)
+                }
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().navigationBarsPadding()) {
         // Flush low-noise monospace breadcrumb strip + ghost actions (zero floating boxes)
@@ -655,16 +743,16 @@ private fun StageFileContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (isFileLoaded && isMarkdown && res?.content != null) {
+            if (isFileLoaded && isPreviewable && res?.content != null) {
                 Text(
-                    text = if (markdownSourceMode) UiText.preview else UiText.source,
+                    text = if (sourceMode) UiText.preview else UiText.source,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (markdownSourceMode) bloom.selink else bloom.dim,
+                    color = if (sourceMode) bloom.selink else bloom.dim,
                     modifier = Modifier
                         .clip(BloomShape(6.dp))
-                        .background(if (markdownSourceMode) bloom.sel else Color.Transparent)
-                        .clickable { markdownSourceMode = !markdownSourceMode }
+                        .background(if (sourceMode) bloom.sel else Color.Transparent)
+                        .clickable { sourceMode = !sourceMode }
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
             }
@@ -684,7 +772,7 @@ private fun StageFileContent(
                 )
             }
             if (isFileLoaded) {
-                client.rawFileUrl(tab.rootId, currentPath, tab.isProject, tab.shared)?.let { rawUrl ->
+                rawFileUrl?.let { rawUrl ->
                     Box(
                         modifier = Modifier
                             .size(26.dp)
@@ -702,7 +790,7 @@ private fun StageFileContent(
         }
         HorizontalDivider(thickness = 1.dp, color = bloom.rule.copy(alpha = 0.65f))
 
-        ui.truncationNotice?.let { notice ->
+        ui.truncationNotice?.takeIf { !(isHtml && !sourceMode) }?.let { notice ->
             Surface(
                 shape = BloomShape(14.dp),
                 color = bloom.sel,
@@ -738,17 +826,39 @@ private fun StageFileContent(
                 )
             }
             res?.isImage == true -> {
-                val rawUrl = client.rawFileUrl(tab.rootId, currentPath, tab.isProject, tab.shared)
-                if (rawUrl != null) {
-                    Box(Modifier.fillMaxSize().padding(14.dp)) {
-                        MarkdownImageCard(currentPath.substringAfterLast('/'), rawUrl, imageLoader) { url, name ->
-                            onDownload(url, name, -1L)
-                        }
-                    }
+                rawFileUrl?.let { rawUrl ->
+                    StageImageViewer(
+                        alt = currentPath.substringAfterLast('/'),
+                        url = rawUrl,
+                        imageLoader = imageLoader,
+                        onDownloadUrl = { url, name ->
+                            onDownload(url, name, tab.shared?.file?.size ?: res.size.takeIf { it > 0 } ?: -1L)
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
             res?.content != null -> {
-                if (isMarkdown && !markdownSourceMode) {
+                if (isHtml && !sourceMode) {
+                    HtmlFilePreview(
+                        content = res.content,
+                        truncated = res.truncated,
+                        size = tab.shared?.file?.size ?: res.size,
+                        rawUrl = rawFileUrl,
+                        fetchFullBytes = { url, force ->
+                            client.fetchRawBytes(url, maxBytes = MAX_HTML_PREVIEW_BYTES, forceRefresh = force)
+                        },
+                        onViewSource = { sourceMode = true },
+                        onDownload = rawFileUrl?.let { url ->
+                            {
+                                onDownload(url, currentPath.substringAfterLast('/'), tab.shared?.file?.size ?: res.size.takeIf { it > 0 } ?: -1L)
+                                Toast.makeText(context, UiText.added_to_downloads, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        reloadTick = ui.reloadTick,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (isMarkdown && !sourceMode) {
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -756,14 +866,58 @@ private fun StageFileContent(
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
-                        MarkdownView(
-                            markdown = res.content,
-                            imageLoader = imageLoader,
-                            onOpenFile = { linked ->
-                                onOpenFileTab(StageTab.File(tab.rootId, tab.rootName, linked, tab.isProject))
-                            },
-                            onDownloadUrl = { url, name -> onDownload(url, name, -1L) },
-                        )
+                        CompositionLocalProvider(LocalMarkdownImageResolver provides resolveMarkdownImage) {
+                            MarkdownView(
+                                markdown = res.content,
+                                imageLoader = imageLoader,
+                                onOpenFile = { linked ->
+                                    if (tab.shared != null) {
+                                        val parsed = FileRefMatcher.parseTarget(linked)
+                                        val p = parsed.path.replace('\\', '/')
+                                        if (!FileTargetResolver.isAbsolutePath(p) && !p.startsWith("~")) {
+                                            val local = FileTargetResolver.resolveRelativeLink(
+                                                currentPath = currentPath,
+                                                rawRef = linked,
+                                                shared = true,
+                                            )
+                                            cachedVm.openPath(local.path)
+                                        }
+                                        return@MarkdownView
+                                    }
+                                    val resolved = FileTargetResolver.resolveRelativeLink(
+                                        currentPath = currentPath,
+                                        rawRef = linked,
+                                        isProject = tab.isProject,
+                                    )
+                                    if (tab.isProject && !FileTargetResolver.isAbsolutePath(resolved.path)) {
+                                        onOpenFileTab(
+                                            StageTab.File(
+                                                rootId = tab.rootId,
+                                                rootName = tab.rootName,
+                                                path = resolved.path,
+                                                isProject = true,
+                                                line = resolved.line,
+                                                endLine = resolved.endLine,
+                                            ),
+                                        )
+                                    } else if (onOpenFileRef != null) {
+                                        onOpenFileRef(resolved)
+                                    } else {
+                                        onOpenFileTab(
+                                            StageTab.File(
+                                                rootId = tab.rootId,
+                                                rootName = tab.rootName,
+                                                path = resolved.path,
+                                                isProject = tab.isProject,
+                                                line = resolved.line,
+                                                endLine = resolved.endLine,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onDownloadUrl = { url, name -> onDownload(url, name, -1L) },
+                            )
+                        }
                     }
                 } else {
                     BloomCodeView(
@@ -772,6 +926,9 @@ private fun StageFileContent(
                         isDark = semantic.isDark,
                         filePath = currentPath,
                         onQuoteLines = onQuoteToChat,
+                        targetLine = effectiveLine,
+                        targetEndLine = effectiveEndLine,
+                        jumpNonce = tab.jumpNonce,
                     )
                 }
             }

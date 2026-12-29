@@ -1,5 +1,11 @@
 package fogsong.yoke.logic.markdown
 
+internal data class ParsedFileRef(
+    val path: String,
+    val line: Int? = null,
+    val endLine: Int? = null,
+)
+
 internal object FileRefMatcher {
     private val FILE_EXT = Regex(
         """\.(tsx?|jsx?|mjs|cjs|json|jsonl|md|mdx|txt|log|cpp|cppm|cc|cxx|c|h|hpp|hh|hxx|ixx|cu|cuh|py|rs|go|java|kt|swift|rb|lua|sh|bash|zsh|fish|toml|ya?ml|ini|cfg|conf|css|scss|html?|xml|svg|sql|diff|patch|cmake|lock|csv|tex|bib|proto|zig|nix|png|jpe?g|gif|webp|pdf)$""",
@@ -15,6 +21,16 @@ internal object FileRefMatcher {
     private val ANCHOR_LINE = Regex("""^(.+?)(?::(\d+)(?:-(\d+))?(?::\d+)?|#L?(\d+)(?:-L?(\d+))?)?$""")
     private val SECTION_SUFFIX = Regex("""#(?!L?\d+(?:-L?\d+)?$)[\w.-]*$""")
     private val SCHEME = Regex("""^[a-z][a-z0-9+-]*:(?!\d)""", RegexOption.IGNORE_CASE)
+
+    fun parseTarget(raw: String): ParsedFileRef {
+        val s = raw.trim()
+        val match = ANCHOR_LINE.find(s) ?: return ParsedFileRef(s)
+        val path = match.groupValues[1]
+        val line = (match.groupValues[2].ifEmpty { match.groupValues[4] }).toIntOrNull()?.takeIf { it > 0 }
+        val rawEnd = (match.groupValues[3].ifEmpty { match.groupValues[5] }).toIntOrNull()?.takeIf { it > 0 }
+        val endLine = rawEnd?.takeIf { line != null && it > line }
+        return ParsedFileRef(path, line, endLine)
+    }
 
     fun inlineFileRef(raw: String): String? {
         val trimmed = raw.trim()
@@ -40,7 +56,7 @@ internal object FileRefMatcher {
     fun linkFileRef(href: String): String? {
         var s = href.trim().replace(Regex("""\?[^#]*"""), "")
             .replace(Regex("""#(?!L?\d+(?:-L?\d+)?$).*$"""), "")
-        s = runCatching { java.net.URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
+        s = percentDecode(s)
         s = s.trim().replace('\\', '/')
         if (s.startsWith("file://", ignoreCase = true)) {
             s = s.substring(7).replace(Regex("""^localhost/""", RegexOption.IGNORE_CASE), "/")
@@ -52,6 +68,51 @@ internal object FileRefMatcher {
         if (s.isEmpty() || s.startsWith("#") || s.startsWith("//") || s.any { it == '\u0000' || it == '\r' || it == '\n' }) return null
         if (!DRIVE.containsMatchIn(s) && SCHEME.containsMatchIn(s)) return null
         return s
+    }
+
+    // Decode %XX UTF-8 sequences like JS decodeURIComponent while preserving literal '+'.
+    internal fun percentDecode(input: String): String {
+        if ('%' !in input) return input
+        val out = StringBuilder(input.length)
+        val bytes = java.io.ByteArrayOutputStream()
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        var i = 0
+        while (i < input.length) {
+            if (input[i] == '%' && i + 2 < input.length) {
+                val hi = hexDigit(input[i + 1])
+                val lo = hexDigit(input[i + 2])
+                if (hi >= 0 && lo >= 0) {
+                    val runStart = i
+                    bytes.reset()
+                    while (i + 2 < input.length && input[i] == '%') {
+                        val h = hexDigit(input[i + 1])
+                        val l = hexDigit(input[i + 2])
+                        if (h < 0 || l < 0) break
+                        bytes.write((h shl 4) or l)
+                        i += 3
+                    }
+                    val decoded = runCatching {
+                        decoder.reset()
+                        decoder.decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString()
+                    }.getOrNull()
+                    if (decoded != null) out.append(decoded)
+                    else out.append(input, runStart, i)
+                    continue
+                }
+            }
+            out.append(input[i])
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun hexDigit(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
     }
 
     private fun withoutSection(path: String): String =

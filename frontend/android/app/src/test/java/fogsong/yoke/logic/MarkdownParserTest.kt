@@ -5,6 +5,7 @@ import fogsong.yoke.logic.markdown.FileRefMatcher
 import fogsong.yoke.logic.markdown.MarkdownParser
 import fogsong.yoke.logic.markdown.MdBlock
 import fogsong.yoke.logic.markdown.MdInline
+import fogsong.yoke.logic.markdown.ParsedFileRef
 import fogsong.yoke.logic.markdown.TableAlign
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -168,5 +169,51 @@ class MarkdownParserTest {
         assertNull(FileRefMatcher.inlineFileRef("/compact"))
         assertNotNull(FileRefMatcher.inlineFileRef("README"))
         assertEquals("D:/a/b.ts:10", FileRefMatcher.linkFileRef("file:///D:/a/b.ts:10"))
+    }
+
+    @Test
+    fun backtickLinkDoesNotEmitNestedCodeFileRefAndBareFileAutolinkWorks() {
+        val md = """
+            See [`library.ts`](file:///D:/agent-team/server/local/library/library.ts)
+            and [**`cwd-tracker.ts`**](file:///D:/agent-team/server/core/workspace/cwd-tracker.ts#L10-L20)
+            and bare file:///D:/agent-team/server/index.ts#L5-L9 here.
+        """.trimIndent()
+        val p = MarkdownParser.parse(md).single() as MdBlock.Paragraph
+        val links = p.inlines.filterIsInstance<MdInline.Link>()
+        assertEquals(
+            "D:/agent-team/server/local/library/library.ts",
+            links[0].fileRef,
+        )
+        assertNull((links[0].children.single() as MdInline.Code).fileRef)
+        assertEquals(
+            "D:/agent-team/server/core/workspace/cwd-tracker.ts#L10-L20",
+            links[1].fileRef,
+        )
+        val strong = links[1].children.single() as MdInline.Strong
+        assertNull((strong.children.single() as MdInline.Code).fileRef)
+        assertTrue(
+            "Expected bare file:/// autolink with fileRef, got: $links",
+            links.size >= 3 && links[2].fileRef == "D:/agent-team/server/index.ts#L5-L9",
+        )
+    }
+
+    @Test
+    fun percentDecodingPreservesPlusAndParsesLineRanges() {
+        assertEquals("D:/c++/foo.cpp", FileRefMatcher.linkFileRef("file:///D:/c++/foo.cpp"))
+        assertEquals("D:/a+b/中文 file.md", FileRefMatcher.linkFileRef("file:///D%3A/a%2Bb/%E4%B8%AD%E6%96%87%20file.md"))
+        assertEquals("D:/100%.md", FileRefMatcher.linkFileRef("file:///D:/100%.md"))
+        assertEquals("D:/a b/100%.md", FileRefMatcher.linkFileRef("file:///D:/a%20b/100%.md"))
+
+        assertEquals(ParsedFileRef("src/a.ts", 12, null), FileRefMatcher.parseTarget("src/a.ts:12"))
+        assertEquals(ParsedFileRef("src/a.ts", 12, 20), FileRefMatcher.parseTarget("src/a.ts:12-20"))
+        assertEquals(ParsedFileRef("src/a.ts", 12, null), FileRefMatcher.parseTarget("src/a.ts:12:5"))
+        assertEquals(ParsedFileRef("src/a.ts", 12, null), FileRefMatcher.parseTarget("src/a.ts#L12"))
+        assertEquals(ParsedFileRef("src/a.ts", 12, 20), FileRefMatcher.parseTarget("src/a.ts#L12-L20"))
+        assertEquals(ParsedFileRef("src/a.ts", 12, 20), FileRefMatcher.parseTarget("src/a.ts#12-20"))
+        assertEquals(ParsedFileRef("src/a.ts", 12, null), FileRefMatcher.parseTarget("src/a.ts#L12-L12"))
+        assertEquals(ParsedFileRef("src/a.ts", 20, null), FileRefMatcher.parseTarget("src/a.ts:20-10"))
+        assertEquals(ParsedFileRef("src/a.ts", null, null), FileRefMatcher.parseTarget("src/a.ts:0"))
+        assertEquals(ParsedFileRef("D:/a/b.ts", null, null), FileRefMatcher.parseTarget("D:/a/b.ts"))
+        assertEquals(ParsedFileRef("D:/a/b.ts", 10, 20), FileRefMatcher.parseTarget("D:/a/b.ts:10-20"))
     }
 }

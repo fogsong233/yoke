@@ -148,4 +148,35 @@ class StageStateTest {
         controller.setMobileFace("w-empty", DualStageFace.STAGE)
         assertEquals(DualStageFace.CHAT, controller.stateFor("w-empty").mobileFace)
     }
+
+    @Test
+    fun fileTabsNormalizeLineTargetsAndBumpJumpNonceOnReuse() {
+        val controller = StageStateController(InMemoryStageSideStore())
+        val first = StageTab.File("w1", "Repo", "src/Main.kt#L10-L20")
+        assertEquals("file:false:false:w1:src/Main.kt", first.key)
+        assertEquals("Main.kt", first.title)
+
+        controller.openTab("w1", first)
+        val opened = controller.stateFor("w1").activeTab as StageTab.File
+        assertEquals("src/Main.kt", opened.path)
+        assertEquals(10, opened.line)
+        assertEquals(20, opened.endLine)
+        assertEquals(0, opened.jumpNonce)
+
+        controller.togglePin("w1", opened.key)
+        controller.openTab("w1", StageTab.File("w1", "Repo", "src/Main.kt", line = 50))
+        val afterJump = controller.stateFor("w1")
+        assertEquals(1, afterJump.tabs.size)
+        val jumped = afterJump.activeTab as StageTab.File
+        assertTrue(jumped.pinned)
+        assertEquals(50, jumped.line)
+        assertNull(jumped.endLine)
+        assertEquals(1, jumped.jumpNonce)
+
+        // Re-clicking the exact same line still bumps jumpNonce so scrolled views re-jump.
+        controller.openTab("w1", StageTab.File("w1", "Repo", "src/Main.kt:50"))
+        val jumpedAgain = controller.stateFor("w1").activeTab as StageTab.File
+        assertEquals(50, jumpedAgain.line)
+        assertEquals(2, jumpedAgain.jumpNonce)
+    }
 }

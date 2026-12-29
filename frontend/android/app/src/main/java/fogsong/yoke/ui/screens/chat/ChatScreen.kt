@@ -1,5 +1,6 @@
 package fogsong.yoke.ui.screens.chat
 
+import fogsong.yoke.ui.components.LocalMarkdownImageResolver
 import fogsong.yoke.ui.components.LocalMessageAnchor
 import fogsong.yoke.ui.components.MessageAnchor
 import androidx.compose.runtime.CompositionLocalProvider
@@ -202,6 +203,7 @@ internal fun ChatScreen(
     onListDirs: (String, String) -> Unit = { _, _ -> },
     onDrawerGesturesBlocked: (Boolean) -> Unit = {},
     onDownloadUrl: (String, String?) -> Unit,
+    resolveImageUrl: (wsId: String, fileRef: String) -> String? = { _, _ -> null },
 ) {
     val bloom = LocalBloomColors.current
     val context = LocalContext.current
@@ -703,29 +705,38 @@ internal fun ChatScreen(
                                                     },
                                                     onCopyAll = { copyMessage(msg.content) },
                                                 ) {
+                                                    val wsImageResolver = remember(workspace.id, resolveImageUrl) {
+                                                        { ref: String -> resolveImageUrl(workspace.id, ref) }
+                                                    }
                                                     when (msg.kind) {
                                                         "user" -> {
                                                             DisposableEffect(msg.id) {
                                                                 onDispose { visibleUserRects.remove(msg.id) }
                                                             }
                                                             val morphCorner = lerp(7.dp, 24.dp, if (returning == null) portalSnapshot?.startPhase ?: pullPhase else 0f)
-                                                            UserMessageBubble(
-                                                                message = msg,
-                                                                agents = workspace.agents,
-                                                                imageLoader = imageLoader,
-                                                                bubbleModifier = if (msg.from == null) bubbleTransition(msg.id, false) else Modifier,
-                                                                bottomEndRadius = morphCorner,
-                                                                authorAlpha = 1f - pullPhase,
-                                                                highlight = msg.id == highlightMessageId,
-                                                                onBubbleBounds = { rect -> visibleUserRects[msg.id] = rect },
-                                                                onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
-                                                                onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                                onOpenWorkspace = onOpenWorkspace,
-                                                                onDownloadUrl = onDownloadUrl,
-                                                                onCopied = { label -> holdFeedback = label },
+                                                            val fromWsId = msg.from?.workspaceId?.takeIf { id -> state.workspaceById(id) != null } ?: workspace.id
+                                                            val userImageResolver = remember(fromWsId, resolveImageUrl) {
+                                                                { ref: String -> resolveImageUrl(fromWsId, ref) }
+                                                            }
+                                                            CompositionLocalProvider(LocalMarkdownImageResolver provides userImageResolver) {
+                                                                UserMessageBubble(
+                                                                    message = msg,
+                                                                    agents = workspace.agents,
+                                                                    imageLoader = imageLoader,
+                                                                    bubbleModifier = if (msg.from == null) bubbleTransition(msg.id, false) else Modifier,
+                                                                    bottomEndRadius = morphCorner,
+                                                                    authorAlpha = 1f - pullPhase,
+                                                                    highlight = msg.id == highlightMessageId,
+                                                                    onBubbleBounds = { rect -> visibleUserRects[msg.id] = rect },
+                                                                    onCancelQueued = { onCancelQueued(workspace.id, msg.id) },
+                                                                    onOpenFile = { path -> onOpenFiles(fromWsId, path, 0) },
+                                                                    onOpenWorkspace = onOpenWorkspace,
+                                                                    onDownloadUrl = onDownloadUrl,
+                                                                    onCopied = { label -> holdFeedback = label },
 
-                                                                onMessageActions = { chatViewModel.setActionTarget(msg) },
-                                                            )
+                                                                    onMessageActions = { chatViewModel.setActionTarget(msg) },
+                                                                )
+                                                            }
                                                         }
                                                         "system" -> Box(
                                                             modifier = Modifier.graphicsLayer {
@@ -738,10 +749,12 @@ internal fun ChatScreen(
                                                                     chatViewModel.setQuotedMessage(msg)
                                                                     composerExpanded = true
                                                                 }
-                                                            } else SystemMessageBanner(
-                                                                message = msg,
-                                                                onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                            )
+                                                            } else CompositionLocalProvider(LocalMarkdownImageResolver provides wsImageResolver) {
+                                                                SystemMessageBanner(
+                                                                    message = msg,
+                                                                    onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                                )
+                                                            }
                                                         }
                                                         else -> {
                                                             Box(
@@ -750,30 +763,32 @@ internal fun ChatScreen(
                                                                     alpha = pullFade
                                                                 },
                                                             ) {
-                                                                AgentMessageCard(
-                                                                    message = msg,
-                                                                    agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,
-                                                                    compact = isCompact,
-                                                                    imageLoader = imageLoader,
-                                                                    workspaceNameOf = { id ->
-                                                                        state.workspaceById(id)?.name ?: state.projectById(id)?.name
-                                                                    },
-                                                                    highlight = msg.id == highlightMessageId,
-                                                                    onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
-                                                                    onOpenWorkspace = onOpenWorkspace,
-                                                                    onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
-                                                                    onDownloadUrl = onDownloadUrl,
-                                                                    onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
-                                                                    onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
-                                                                    onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
-                                                                    onCopied = { label -> holdFeedback = label },
-                                                                    onQuote = {
-                                                                        chatViewModel.setQuotedMessage(msg)
-                                                                        composerExpanded = true
-                                                                    },
+                                                                CompositionLocalProvider(LocalMarkdownImageResolver provides wsImageResolver) {
+                                                                    AgentMessageCard(
+                                                                        message = msg,
+                                                                        agent = workspace.agents.firstOrNull { it.id == msg.agentId } ?: defaultAgent,
+                                                                        compact = isCompact,
+                                                                        imageLoader = imageLoader,
+                                                                        workspaceNameOf = { id ->
+                                                                            state.workspaceById(id)?.name ?: state.projectById(id)?.name
+                                                                        },
+                                                                        highlight = msg.id == highlightMessageId,
+                                                                        onOpenFile = { path -> onOpenFiles(workspace.id, path, 0) },
+                                                                        onOpenWorkspace = onOpenWorkspace,
+                                                                        onOpenAgent = { id -> initialAgent = id; chatViewModel.setShowAgentsSheet(true) },
+                                                                        onDownloadUrl = onDownloadUrl,
+                                                                        onLoadDetails = { onLoadMessageDetails(workspace.id, msg.id) },
+                                                                        onLoadSubagent = { taskId -> onLoadSubagentEvents(workspace.id, msg.id, taskId) },
+                                                                        onCancelSubagent = { taskId -> (msg.agentId ?: defaultAgent?.id)?.let { onCancelSubagent(workspace.id, it, taskId) } },
+                                                                        onCopied = { label -> holdFeedback = label },
+                                                                        onQuote = {
+                                                                            chatViewModel.setQuotedMessage(msg)
+                                                                            composerExpanded = true
+                                                                        },
 
-                                                                    onMessageActions = { chatViewModel.setActionTarget(msg) },
-                                                                )
+                                                                        onMessageActions = { chatViewModel.setActionTarget(msg) },
+                                                                    )
+                                                                }
                                                             }
                                                         }
                                                     }

@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import fogsong.yoke.data.media.ImageLoader
 import fogsong.yoke.data.model.DirEntryItem
 import fogsong.yoke.data.model.FileViewResult
 import fogsong.yoke.ui.components.BloomFileIcon
@@ -51,6 +52,7 @@ internal fun ProjectNotes(
     projectId: String,
     load: suspend (String) -> FileViewResult,
     openFile: (String) -> Unit,
+    imageLoader: ImageLoader? = null,
 ) {
     var selected by remember(projectId) { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
@@ -66,7 +68,7 @@ internal fun ProjectNotes(
             val scroll = if (path == null) listScroll else rememberScrollState()
             Column(Modifier.fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (path != null) Text(path, color = LocalBloomColors.current.dim)
-                NoteBranch(path ?: "notes", load, openFile) { selected = it }
+                NoteBranch(path ?: "notes", load, openFile, imageLoader) { selected = it }
             }
         }
     }
@@ -77,6 +79,7 @@ private fun NoteBranch(
     path: String,
     load: suspend (String) -> FileViewResult,
     openFile: (String) -> Unit,
+    imageLoader: ImageLoader?,
     select: (String) -> Unit,
 ) {
     val colors = LocalBloomColors.current
@@ -104,13 +107,13 @@ private fun NoteBranch(
                     }
                     if (entry.isDir && expanded) {
                         Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            NoteBranch(child, load, openFile, select)
+                            NoteBranch(child, load, openFile, imageLoader, select)
                         }
                     }
                 }
             }
         }
-        view.content != null -> MarkdownView(view.content, onOpenFile = {
+        view.content != null -> MarkdownView(view.content, imageLoader = imageLoader, onOpenFile = {
             resolveNoteLink(path, it)?.let { target ->
                 if (target.startsWith("notes/")) select(target) else openFile(target)
             }
