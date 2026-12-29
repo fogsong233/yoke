@@ -68,17 +68,21 @@
 
 ### 设备画面的状态归属
 
-| 责任       | 状态持有者                                                                                | 边界和确认                                                                                                                                                                |
-| ---------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 授权与租约 | 中心 `surface/router.ts`、`permissions/`                                                  | 校验观看与控制资格，向执行端发放、释放租约。设备仍执行系统授权检查，可随时停止共享。移除观看者、释放控制和停用整个设备能力是三个独立操作。                                |
-| 连接       | `wire/src/transport/` 和两端的 WebRTC 适配器                                              | 主体使用 `PeerOwner {kind, id}`，校验类别和标识。连接池选择直连或 TURN，报告连接关闭、单通道丢失、容量不足等类型化结果。错误文案只用于展示。                              |
-| 媒体       | [VideoHandshake](../wire/rust/src/video.rs)、[MediaRecovery](../wire/rust/src/surface.rs) | 连接选定后单独交换视频信令。未收到首帧就丢失直连视频时只尝试一次 TURN。拒绝授权结束当前观看，媒体失败才允许降级和恢复。原生采集与编码器只接收本路取消信号和全局停止信号。 |
-| 输入排序   | 每份人工租约的 [InputOrder](../wire/rust/src/surface.rs)                                  | 发送端提交成功后推进 `inputSeq`。接收端仅把连续序号交给串行驱动，再次核对租约和画面代次。撤权不等待队列。                                                                 |
-| 界面       | Studio 的 `surface/useLiveSurface.ts`、Android 的 `SurfaceScreen` 和桌面引导              | 显示连接、画面、授权以及运行时回执。桌面停用通过 `desktop_access` 请求和对应编号的回执完成。保存设置失败与运行时拒绝分别展示。                                            |
+| 责任       | 状态持有者                                                                                | 边界和确认                                                                                                                                                      |
+| ---------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 授权与租约 | 中心 `surface/router.ts`、`permissions/`                                                  | 校验观看与控制资格，向执行端发放、释放租约。设备仍执行系统授权检查，可随时停止共享。移除观看者、释放控制和停用整个设备能力是三个独立操作。                      |
+| 连接       | `wire/src/transport/` 和两端的 WebRTC 适配器                                              | 主体使用 `PeerOwner {kind, id}`，校验类别和标识。连接池选择直连或 TURN，报告连接关闭、单通道丢失、容量不足等类型化结果。错误文案只用于展示。                    |
+| 媒体       | [VideoHandshake](../wire/rust/src/video.rs)、[MediaRecovery](../wire/rust/src/surface.rs) | 连接选定时记录路径，等待通道就绪期间也沿用该路径。拒绝授权立即结束。首帧前直连失败只尝试一次 TURN。控制端确认当前流有尺寸兼容的可显示帧后才提交 `VIDEO_FRAME`。 |
+| 输入排序   | 每份人工租约的 [InputSender 和 InputOrder](../wire/rust/src/surface.rs)                   | 发送窗口受已完成序号限制。执行端保留原始画面代次，按序出队后重验，已过期的输入也结清序号。撤权立即清空队列。                                                    |
+| 界面       | Studio 的 `surface/useLiveSurface.ts`、Android 的 `SurfaceScreen` 和桌面引导              | 显示连接、画面、授权以及运行时回执。桌面停用通过 `desktop_access` 请求和对应编号的回执完成。保存设置失败与运行时拒绝分别展示。                                  |
 
 适配器将浏览器、Android 和节点的系统回调转换为事件。共享内核只接收数值和已校验的字段，文件、回调、视频帧和输入正文留在各端。[同一组场景](../wire/rust/scenarios.json)在 Wasm 和 JNI 回放拒绝、首帧失败、断线、恢复、乱序与撤权。部署时中心、节点和客户端需一同升级，缺少输入序号或使用字符串主体的请求会被拒绝。
 
+无论输入经由中心还是点对点连接，设备都通过中心发送 `surface_input_receipt`。中心核对设备、画面和租约，只把回执交给持有该租约的控制端。Web 和 Android 的 `InputWindow` 只保存待发送的负载和定时器，由 Rust 决定何时放行下一条。驱动完成、画幅过期和执行失败分别回报 `applied`、`stale` 和 `failed`。窗口违规回报 `reset`，收不到回执时控制端主动释放租约。详见[桌面输入与视频恢复](desktop-control.md)。
+
 ## WebRTC 和文件传输
+
+[传输错误契约](../wire/src/protocol/failure.ts)区分 `TransferFailure` 和 `PeerFailure`。设备 RPC 携带受限的 `code` 字段，中心 [HTTP 适配器](../server/core/transfer/http.ts)将错误码映射为状态码，并把错误码传给 Web。授权拒绝返回 403，文件冲突返回 409，原始文件过大返回 413。未知异常按通用故障处理，不能据此重试授权或切换路径。错误文案只供展示。Android 和中心校验[同一组错误样例](../wire/tests/device-failures.json)。
 
 Node 在 [transport/device-pool.ts](../node/src/transport/device-pool.ts) 按设备会话共享连接池。Web 在 [transport/browser-peer-pool.ts](../frontend/webview/src/transport/browser-peer-pool.ts) 管理预连接。画面与文件可以使用同一连接，分别验证权限、建立通道和释放资源。桌面和 Android 优先使用原生视频轨，浏览器通过 DataChannel 发送 CDP 画面。
 
