@@ -167,7 +167,7 @@ describe("desktop video authorization and transport", () => {
   it("dismisses pending desktop consent when the last viewer leaves", async () => {
     const { surface, events } = surfaceFixture();
     const aborted = vi.fn();
-    const open = vi.mocked(DesktopDriver.open).mockImplementationOnce(
+    const open = vi.spyOn(DesktopDriver, "open").mockImplementationOnce(
       (options) =>
         new Promise((_, reject) => {
           options?.signal?.addEventListener(
@@ -184,14 +184,12 @@ describe("desktop video authorization and transport", () => {
     await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
     await surface.handle({ ...target, type: "surface_unwatch" });
     await vi.waitFor(() => expect(aborted).toHaveBeenCalledOnce());
-    expect(events).not.toContainEqual(
-      expect.objectContaining({ surface: expect.objectContaining({ available: false }) }),
-    );
+    expect(events.filter((event) => "surface" in event)).toEqual([]);
   });
 
   it("does not prompt again when the OS declines desktop access", async () => {
     const { surface, events } = surfaceFixture();
-    const open = vi.mocked(DesktopDriver.open).mockRejectedValueOnce(Error("Denied"));
+    const open = vi.spyOn(DesktopDriver, "open").mockRejectedValueOnce(Error("Denied"));
     await surface.handle({ ...target, type: "surface_watch", tier: "direct" });
     await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ surface: { available: false } }));
     expect(open).toHaveBeenCalledOnce();

@@ -61,7 +61,7 @@ interface Pending {
 
 // SDP gathering cannot hold the control queue. A reply is addressed by
 // request ID and only an explicit snapshot may have an image payload.
-class ProcessDesktop implements NativeDesktop {
+export class ProcessDesktop implements NativeDesktop {
   private serial = 0;
   private pending = new Map<number, Pending>();
   private buffer: Buffer = Buffer.alloc(0);

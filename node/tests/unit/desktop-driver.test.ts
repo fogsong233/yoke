@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { surfaceCaptureProfiles, type SurfaceLease } from "agent-team-wire/protocol/surface";
 import { desktopAction, DesktopDriver } from "../../src/desktop/driver";
-import type { NativeReply, NativeRequest } from "../../src/desktop/native";
+import { ProcessDesktop, type NativeReply, type NativeRequest } from "../../src/desktop/native";
 import { SurfaceManager, type SurfaceActionContext } from "../../src/surface/manager";
 
 const size = { width: 1920, height: 1080 };
@@ -253,7 +253,7 @@ describe("native desktop helpers", () => {
   // a private display and an authorization cookie for the test process.
   it.runIf(process.platform === "linux" && process.env.YOKE_TEST_DESKTOP_X11 === "1")(
     "captures and controls an isolated X11 desktop and stops on Ctrl+Shift+F11",
-    () => {
+    async () => {
       const tool = "/usr/bin/xvfb-run";
       expect(existsSync(tool)).toBe(true);
       const env = {
@@ -263,7 +263,7 @@ describe("native desktop helpers", () => {
         WAYLAND_DISPLAY: "",
         DISPLAY: "",
       };
-      const commands = [
+      const commands: NativeRequest[] = [
         { op: "size" },
         { op: "capture", maxWidth: 320, quality: 70, semantics: false },
         { op: "move", x: 5, y: 7 },
@@ -276,33 +276,29 @@ describe("native desktop helpers", () => {
         { op: "text", text: "Linux 123!" },
         { op: "key", key: "F11", modifiers: ["Control", "Shift"] },
       ];
-      const result = spawnSync(
-        tool,
-        ["-a", "-s", "-screen 0 640x480x24 -nolisten tcp", process.env.YOKE_DESKTOP_NATIVE!],
-        {
-          env,
-          input: commands
-            .map((request, i) => JSON.stringify({ id: i + 1, request }) + "\n")
-            .join(""),
-          timeout: 18000,
-        },
+      const stopped = vi.fn<(emergency: boolean) => void>();
+      const helper = new ProcessDesktop(
+        spawn(
+          tool,
+          ["-a", "-s", "-screen 0 640x480x24 -nolisten tcp", process.env.YOKE_DESKTOP_NATIVE!],
+          { env, timeout: 18000 },
+        ),
+        stopped,
       );
-      expect(result.status, result.stderr?.toString()).toBe(0);
-      let data = result.stdout;
-      const read = () => {
-        const i = data.indexOf(10);
-        expect(i).toBeGreaterThan(0);
-        const value = JSON.parse(data.toString("utf8", 0, i)) as Record<string, unknown>;
-        data = data.subarray(i + 1);
-        return value;
-      };
-      expect(read()).toMatchObject({ width: 640, height: 480 });
-      const frame = read();
-      expect(frame).toMatchObject({ width: 320, height: 240 });
-      expect(data.readUInt16BE(0)).toBe(0xffd8);
-      data = data.subarray(Number(frame.bytes));
-      for (let i = 2; i < commands.length - 1; i++) expect(read()).toEqual({ id: i + 1, bytes: 0 });
-      expect(read()).toMatchObject({ stop: true });
+      try {
+        const size = await helper.exchange(commands[0]);
+        expect(size.header).toMatchObject({ width: 640, height: 480 });
+        const frame = await helper.exchange(commands[1]);
+        expect(frame.header).toMatchObject({ width: 320, height: 240 });
+        expect(frame.data.readUInt16BE(0)).toBe(0xffd8);
+        for (const command of commands.slice(2, -1)) await helper.exchange(command);
+        // The OS can deliver the hotkey before or after the final key acknowledgement.
+        await helper.exchange(commands.at(-1)!).catch(() => {});
+        await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(true), { timeout: 3000 });
+        await expect(helper.exchange({ op: "size" })).rejects.toThrow("disconnected");
+      } finally {
+        await helper.close();
+      }
     },
     22000,
   );
