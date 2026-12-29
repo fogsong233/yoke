@@ -27,8 +27,15 @@ import {
   type Changes,
   type FileDiff,
 } from "../panels/ChangesView";
-import { CodeView, languageFor, type CodeQuote, type FileView } from "../panels/FilesPanel";
+import {
+  CodeView,
+  ImagePreview,
+  languageFor,
+  type CodeQuote,
+  type FileView,
+} from "../panels/FilesPanel";
 import { DownloadAction, FileTransfer, saveBlob } from "../panels/FileTransfer";
+import { HtmlPreview, isHtmlPath } from "../panels/htmlPreview";
 import { fileQuery, resolveFileTarget, type FileRoot } from "../panels/file-target";
 import { FileIcon, Icon } from "../panels/Icon";
 import { fileUrl, gitUrl, joinPath, useResource } from "../panels/fileResources";
@@ -289,6 +296,7 @@ export function FileExplorer({
               key={`${path}:${sequence ?? ""}:${target.line ?? ""}:${target.endLine ?? ""}`}
               view={view}
               path={path}
+              raw={fileUrl(query, path, true)}
               target={target}
               shared={shared}
               toolbar={toolbar}
@@ -490,16 +498,7 @@ function StatusMark({ status }: { status: ChangeStatus }) {
 }
 
 function ImageFile({ src, path }: { src: string; path: string }) {
-  const [failed, setFailed] = useState(false);
-  return failed ? (
-    <p className="file-note file-error" role="alert">
-      Image unavailable. Try downloading the file.
-    </p>
-  ) : (
-    <div className="file-image">
-      <img src={src} alt={path} onError={() => setFailed(true)} />
-    </div>
-  );
+  return <ImagePreview src={src} path={path} />;
 }
 
 function PdfFile({ src, title }: { src: string; title: string }) {
@@ -580,6 +579,7 @@ function QuoteBar({
 function TextPreview({
   view,
   path,
+  raw,
   target,
   shared,
   toolbar,
@@ -588,6 +588,7 @@ function TextPreview({
 }: {
   view: Extract<FileView, { kind: "text" }>;
   path: string;
+  raw: string;
   target: FileRef;
   shared: boolean;
   toolbar: (actions: ReactNode) => ReactNode;
@@ -596,6 +597,8 @@ function TextPreview({
 }) {
   const lang = languageFor(path);
   const markdown = lang === "markdown";
+  const html = isHtmlPath(path);
+  const previewable = markdown || html;
   const [source, setSource] = useState(!!target.line);
   const [wrap, setWrap] = useState(false);
   const selection = useLineSelection();
@@ -651,7 +654,7 @@ function TextPreview({
     <>
       {toolbar(
         <>
-          {markdown && (
+          {previewable && (
             <button
               className="yoke-dock-button"
               onClick={() => {
@@ -662,7 +665,7 @@ function TextPreview({
               {source ? "Preview" : "Source"}
             </button>
           )}
-          {(!markdown || source) && (
+          {(!previewable || source) && (
             <button
               type="button"
               className="yoke-dock-button"
@@ -684,7 +687,19 @@ function TextPreview({
           </button>
         </>,
       )}
-      {markdown && !source ? (
+      {html && !source ? (
+        <HtmlPreview
+          content={view.content}
+          truncated={view.truncated}
+          size={view.size}
+          rawUrl={raw}
+          title={nameOf(path)}
+          onShowSource={() => {
+            selection.clear();
+            setSource(true);
+          }}
+        />
+      ) : markdown && !source ? (
         <div className="file-markdown message-content">
           <ProsePathContext.Provider value={canOpen}>
             <FileOpenContext.Provider value={openRef}>
@@ -739,7 +754,7 @@ function TextPreview({
           />
         </div>
       )}
-      {view.truncated && (
+      {view.truncated && (!html || source) && (
         <p className="file-note">
           Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
         </p>

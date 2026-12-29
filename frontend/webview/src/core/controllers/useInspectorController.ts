@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileTarget, type FileRef } from "../../chat/fileRef";
+import { resolveCrossDeviceFileOwner } from "../../panels/file-target";
 import { fileRoots, scopeSessions } from "../../panels/scope";
 import type { SessionInfo } from "../../shell/BoardStage";
 import { isAgentActive } from "../../workspace/agents";
@@ -15,25 +16,41 @@ export function useInspectorController({
   device,
   notify,
 }: WorkspaceContext) {
-  const { workspaces, projects, taskSearch, cancelTaskSearch, grantTaskSearch } = server;
+  const { workspaces, projects, hosts, taskSearch, cancelTaskSearch, grantTaskSearch } = server;
   const workspacesRef = useRef(workspaces);
   workspacesRef.current = workspaces;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const hostsRef = useRef(hosts);
+  hostsRef.current = hosts;
   const openPanel = nav.route.panel;
   const closePanel = useCallback(
     () => nav.patch({ panel: undefined, file: undefined, maximized: undefined }, "close"),
     [nav],
   );
+  const fileOwnerId = nav.route.file?.owner;
+  const hasDirectoryFileOwner =
+    openPanel === "files" &&
+    !!fileOwnerId &&
+    workspaces.some((w) => w.id === fileOwnerId && !w.task);
   useEffect(() => {
-    if (activeWs?.task && openPanel) closePanel();
-  }, [activeWs?.task, openPanel, closePanel]);
+    if (activeWs?.task && openPanel && !hasDirectoryFileOwner) closePanel();
+  }, [activeWs?.task, openPanel, hasDirectoryFileOwner, closePanel]);
   const showFile = useCallback(
     (wsId: string, ref: FileRef, session = nav.route.workspace) => {
       if (!session || nav.route.workspace !== session) return;
-      if (workspacesRef.current.find((w) => w.id === wsId)?.task) {
-        notify("The file browser needs a directory workspace.");
+      const resolved = resolveCrossDeviceFileOwner({
+        refPath: ref.path,
+        sourceWsId: wsId,
+        workspaces: workspacesRef.current,
+        projects: projectsRef.current,
+        hosts: hostsRef.current,
+      });
+      if (resolved.kind === "unavailable") {
+        notify(resolved.reason);
         return;
       }
-      const file = { ...ref, owner: wsId };
+      const file = { ...ref, owner: resolved.workspaceId };
       nav.patch({ devices: undefined, panel: "files", file });
     },
     [nav, notify],

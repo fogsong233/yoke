@@ -20,6 +20,7 @@ import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
 import { RAW_LIMIT } from "agent-team-wire/protocol/files";
 import { DownloadAction, FileTransfer, saveBlob } from "./FileTransfer";
+import { HtmlPreview, isHtmlPath } from "./htmlPreview";
 import {
   ChangeCount,
   ChangesList,
@@ -163,13 +164,47 @@ function resolveFrom(dir: string, ref: string): string {
   return root + parts.join("/");
 }
 
-function ImagePreview({ src, path }: { src: string; path: string }) {
+export function ImagePreview({ src, path }: { src: string; path: string }) {
   const [failed, setFailed] = useState(false);
+  const [actual, setActual] = useState(false);
+  const [dims, setDims] = useState<{ width: number; height: number }>();
   return failed ? (
-    <div className="file-note file-error">Image unavailable. Try downloading the file.</div>
+    <div className="file-note file-error" role="alert">
+      Image unavailable. Try downloading the file.
+    </div>
   ) : (
-    <div className="file-image">
-      <img src={src} alt={path} onError={() => setFailed(true)} />
+    <div className="file-image-view">
+      <div className="file-image-bar">
+        {dims && (
+          <span className="file-image-dims">
+            {dims.width} × {dims.height}
+          </span>
+        )}
+        <button
+          type="button"
+          className="fp-btn"
+          aria-pressed={actual}
+          title={actual ? "Fit image to pane" : "View at 1:1 actual size"}
+          onClick={() => setActual((v) => !v)}
+        >
+          {actual ? "Fit" : "1:1"}
+        </button>
+      </div>
+      <div className="file-image" data-zoom={actual ? "actual" : "fit"}>
+        <img
+          src={src}
+          alt={path}
+          title={actual ? "Click to fit to pane" : "Click to view at 1:1 actual size"}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              setDims({ width: img.naturalWidth, height: img.naturalHeight });
+            }
+          }}
+          onClick={() => setActual((v) => !v)}
+          onError={() => setFailed(true)}
+        />
+      </div>
     </div>
   );
 }
@@ -392,6 +427,8 @@ function FileBrowser({
   const raw = `api/file/raw?${location}&path=${encodeURIComponent(path)}`;
   const parent = shared ? path.split("/").slice(0, -1).join("/") || "." : parentOf(path);
   const isMarkdown = view?.kind === "text" && languageFor(path) === "markdown";
+  const isHtml = view?.kind === "text" && isHtmlPath(path);
+  const previewable = isMarkdown || isHtml;
   const go = (next: FileRef, owner = wsId) => {
     setSource(!!next.line);
     setRef(next);
@@ -539,7 +576,7 @@ function FileBrowser({
         <span className="fp-path" title={path}>
           <bdi>{shownPath(path, root, roots.length > 1)}</bdi>
         </span>
-        {isMarkdown && (
+        {previewable && (
           <button className="fp-btn" onClick={() => setSource((v) => !v)}>
             {source ? "Preview" : "Source"}
           </button>
@@ -586,7 +623,16 @@ function FileBrowser({
         {view?.kind === "dir" && <DirView view={view} open={open} />}
         {view?.kind === "text" &&
           !(/\.pdf$/i.test(path) && view.content.slice(0, 1024).includes("%PDF-")) &&
-          (isMarkdown && !source ? (
+          (isHtml && !source ? (
+            <HtmlPreview
+              content={view.content}
+              truncated={view.truncated}
+              size={view.size}
+              rawUrl={raw}
+              title={name}
+              onShowSource={() => setSource(true)}
+            />
+          ) : isMarkdown && !source ? (
             <div className="file-markdown message-content">
               <FileOpenContext.Provider value={pinned ? null : openRef}>
                 <MdBlock>{view.content}</MdBlock>
@@ -603,7 +649,8 @@ function FileBrowser({
           ))}
         {view?.kind === "text" &&
           !(/\.pdf$/i.test(path) && view.content.slice(0, 1024).includes("%PDF-")) &&
-          view.truncated && (
+          view.truncated &&
+          (!isHtml || source) && (
             <div className="file-note">
               Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
             </div>
