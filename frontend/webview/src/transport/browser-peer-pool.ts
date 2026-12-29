@@ -1,4 +1,4 @@
-import { desktopReceiver, monitorVideo } from "./desktop-video";
+import { desktopReceiver, observeVideo } from "./desktop-video";
 import type { FileTarget } from "agent-team-wire/protocol/shares";
 import { fileQuery } from "../core/file-target";
 import { validAck, windowEnd } from "agent-team-wire/transfer/core";
@@ -153,7 +153,7 @@ function attachMediaTracker(connection: RTCPeerConnection) {
   const mediaStream = new MediaStream();
   const listeners = new Set<(stream: MediaStream | null) => void>();
   const trackCleanups = new Map<MediaStreamTrack, () => void>();
-  let lastSignature = "";
+  const muted = new Map<MediaStreamTrack, boolean>();
   let closed = false;
 
   const current = () => {
@@ -170,12 +170,10 @@ function attachMediaTracker(connection: RTCPeerConnection) {
       }
     }
     const tracks = mediaStream.getTracks();
-    const signature = tracks
-      .map((t) => `${t.id}:${t.kind}:${t.readyState}:${t.muted}`)
-      .sort()
-      .join("|");
-    if (signature === lastSignature) return;
-    lastSignature = signature;
+    if (tracks.length === muted.size && tracks.every((track) => muted.get(track) === track.muted))
+      return;
+    muted.clear();
+    for (const track of tracks) muted.set(track, track.muted);
     const active = current();
     for (const listener of listeners) listener(active);
   };
@@ -220,7 +218,7 @@ function attachMediaTracker(connection: RTCPeerConnection) {
         mediaStream.removeTrack(track);
       }
       trackCleanups.clear();
-      lastSignature = "";
+      muted.clear();
       for (const listener of listeners) listener(null);
       listeners.clear();
     },
@@ -239,7 +237,6 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
     let peer: MultiplexPeer | undefined;
     let mediaTracker: ReturnType<typeof attachMediaTracker>;
     let video: RTCPeerConnection | undefined;
-    let stopMonitor: (() => void) | undefined;
     let connected = false;
     let closing = false;
     const stop = () => {
@@ -261,15 +258,12 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
       let connection!: RTCPeerConnection;
       const browser: RtcFactory = (config) => {
         connection = new RTCPeerConnection(config);
-        if (mediaOffer?.media === "video" && mediaOffer.desktop) {
+        if (mediaOffer?.media === "video" && mediaOffer.desktop)
           video = new RTCPeerConnection(config);
-          stopMonitor = monitorVideo(video, () => peer?.close());
-        }
         if (mediaOffer) mediaTracker = attachMediaTracker(video ?? connection);
         return connection as unknown as ReturnType<RtcFactory>;
       };
       peer = new MultiplexPeer(browser, route, reply.servers, () => {
-        stopMonitor?.();
         video?.close();
         mediaTracker?.close();
         stop();
@@ -307,14 +301,12 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
         open: (...args) => link.open(...args),
         close() {
           closing = true;
-          stopMonitor?.();
           video?.close();
           tracker?.close();
           link.close();
         },
       };
     } catch (error) {
-      stopMonitor?.();
       video?.close();
       mediaTracker?.close();
       if (peer) peer.close();
@@ -384,11 +376,11 @@ async function connectSurfaceMedia(
   disconnected: Parameters<ConnectSurfacePeer>[2],
   signal: AbortSignal,
   mediaOffer: MediaOffer,
-  forceRelay = false,
+  options: Parameters<ConnectSurfacePeer>[4],
 ) {
   const mediaPool = new PeerPool<string, BrowserPath>();
   const openPath = dial({ surfaceHost: target.hostId }, target.hostId, mediaOffer);
-  const lease = forceRelay ? undefined : mediaPool.acquire(target.hostId, openPath);
+  const lease = options?.route === "relay" ? undefined : mediaPool.acquire(target.hostId, openPath);
   let relay: BrowserPath | undefined;
   let closed = false;
   let offMedia: (() => void) | undefined;
@@ -411,6 +403,7 @@ async function connectSurfaceMedia(
       : (relay = await openPath("relay", signal, () => {}));
     if (closed) relay?.close();
     signal.throwIfAborted();
+    options?.selected?.(path.route);
     const label = peerId();
     channel = path.open(
       label,
@@ -427,6 +420,7 @@ async function connectSurfaceMedia(
     signal.throwIfAborted();
     return {
       route: path.route,
+      observeVideo: path.video && observeVideo(path.video),
       ref: { page: peerClientHeaders()[peerClientHeader], link: path.id, channel: label },
       get media() {
         return path.media;
@@ -464,7 +458,7 @@ export const connectSurfacePeer: ConnectSurfacePeer = (target, receive, lost, si
         surfaceId: target.surfaceId,
         desktop: options?.kind === "desktop",
       },
-      options?.route === "relay",
+      options,
     ).catch((error: unknown) => {
       signal.throwIfAborted();
       if (!(error instanceof LinkLost || error instanceof PeerUnsupported)) throw error;

@@ -374,6 +374,7 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   expect(peerInputs).toHaveLength(0);
 
   // Confirm matching portrait dimensions.
+  Object.defineProperty(video, "readyState", { configurable: true, value: 2 });
   Object.defineProperty(video, "videoWidth", { configurable: true, value: 540 });
   Object.defineProperty(video, "videoHeight", { configurable: true, value: 960 });
   fireEvent.loadedData(video);
@@ -684,6 +685,60 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
   });
   expect(snapshots).toBe(3);
 });
+
+it.each(["metadata", "mismatch", "decoded"])(
+  "gates desktop recovery on a displayable frame, including 130s of %s",
+  async (state) => {
+    vi.useFakeTimers();
+    const surface: SurfaceInfo = { ...phone, kind: "desktop", title: "Screen", stream: "video" };
+    const send = vi.fn<SurfaceCenter["send"]>(() => true);
+    const center: SurfaceCenter = {
+      connected: () => true,
+      disconnect: vi.fn(),
+      send,
+      subscribe: () => () => {},
+      request: () => false,
+    };
+    const close = vi.fn();
+    const connectPeer = vi.fn<ConnectSurfacePeer>((_target, _receive, _lost, _signal, options) => {
+      const stream = new FakeMediaStream();
+      stream.addTrack(new FakeTrack("v1", "video"));
+      return Promise.resolve({
+        route: options?.route ?? "direct",
+        media: stream as unknown as MediaStream,
+        close,
+      });
+    });
+    const transport = createSurfaceTransport({ center, connectPeer, localNode: null });
+    const view = render(
+      <LiveViewport surface={surface} transport={transport} defaultOpen canControl />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const video = view.container.querySelector("video")!;
+    Object.defineProperties(video, {
+      readyState: { value: state === "metadata" ? 1 : 2 },
+      videoWidth: { value: state === "mismatch" ? 960 : 540 },
+      videoHeight: { value: 960 },
+    });
+    fireEvent.loadedMetadata(video);
+    if (state !== "metadata") fireEvent.loadedData(video);
+    await act(() => vi.advanceTimersByTimeAsync(130_000));
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
+    if (state === "decoded") {
+      expect(connectPeer).toHaveBeenCalledTimes(1);
+      act(() => connectPeer.mock.calls[0][2]());
+    } else {
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(connectPeer).toHaveBeenCalledTimes(2);
+      expect(connectPeer.mock.calls[1][4]?.route).toBe("relay");
+      expect(send).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: "surface_watch", tier: "relay" }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(100_000));
+    }
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
+  },
+);
 
 it("accepts H.264 16px macroblock-aligned WebRTC video frames for Take control while still rejecting rotations", async () => {
   let receiveCenter: ((packet: unknown) => void) | undefined;

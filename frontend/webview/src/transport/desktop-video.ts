@@ -64,47 +64,68 @@ export function desktopReceiver(pc: RTCPeerConnection, receive: Respond): Respon
   };
 }
 
-export function monitorVideo(pc: RTCPeerConnection, lost: () => void) {
+type VideoStatus = "failed" | "disconnected" | "connected" | "muted";
+export type ObserveVideo = (report: (status: VideoStatus) => void, signal: AbortSignal) => void;
+
+export function observeVideo(pc: RTCPeerConnection): ObserveVideo {
+  return (report, signal) => {
+    const options = { signal };
+    function changed() {
+      const state = pc.connectionState;
+      if (state === "failed" || state === "closed") report("failed");
+      else if (state === "disconnected" || state === "connected") report(state);
+    }
+    pc.addEventListener("connectionstatechange", changed, options);
+    pc.addEventListener(
+      "track",
+      ({ track }) => {
+        track.addEventListener("ended", () => report("failed"), options);
+        track.addEventListener("mute", () => report("muted"), options);
+      },
+      options,
+    );
+    changed();
+  };
+}
+
+export function monitorVideo(observe: ObserveVideo | undefined, lost: () => void) {
   const listeners = new AbortController();
-  const options = { signal: listeners.signal };
-  let deadline: ReturnType<typeof setTimeout> | undefined;
+  // The approved portal picker and encoder startup can precede any track.
+  const startup = setTimeout(fail, 100_000);
+  let outage: ReturnType<typeof setTimeout> | undefined;
+  let muted: ReturnType<typeof setTimeout> | undefined;
   function stop() {
-    clearTimeout(deadline);
+    clearTimeout(startup);
+    clearTimeout(outage);
+    clearTimeout(muted);
     listeners.abort();
   }
   function fail() {
+    if (listeners.signal.aborted) return;
     stop();
     lost();
   }
-  function pending() {
-    clearTimeout(deadline);
-    deadline = setTimeout(fail, VIDEO_STALL_MS);
+  function decoded() {
+    clearTimeout(startup);
+    clearTimeout(muted);
+    muted = undefined;
   }
-  pc.addEventListener(
-    "connectionstatechange",
-    () => {
-      if (pc.connectionState === "failed") fail();
-      else if (pc.connectionState === "disconnected") pending();
-      else if (
-        pc.connectionState === "connected" &&
-        pc.getReceivers().some((r) => r.track.kind === "video" && !r.track.muted)
-      )
-        clearTimeout(deadline);
-    },
-    options,
-  );
-  pc.addEventListener(
-    "track",
-    ({ track }) => {
-      track.addEventListener("ended", fail, options);
-      track.addEventListener("mute", pending, options);
-      track.addEventListener("unmute", () => clearTimeout(deadline), options);
-      if (!track.muted) clearTimeout(deadline);
-    },
-    options,
-  );
-  // ICE gathering, the approved portal picker and native encoder start-up
-  // precede the first track. Reconnection has a much shorter grace period.
-  deadline = setTimeout(fail, 100_000);
-  return stop;
+  observe?.((status) => {
+    switch (status) {
+      case "failed":
+        fail();
+        break;
+      case "muted":
+        muted ??= setTimeout(fail, VIDEO_STALL_MS);
+        break;
+      case "disconnected":
+        outage ??= setTimeout(fail, VIDEO_STALL_MS);
+        break;
+      case "connected":
+        clearTimeout(outage);
+        outage = undefined;
+        break;
+    }
+  }, listeners.signal);
+  return { stop, decoded };
 }

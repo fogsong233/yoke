@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { decodePeerPacket } from "agent-team-wire/transport/peer-packet";
+import { LinkLost } from "agent-team-wire/transport/route";
+import { createSurfaceTransport, type SurfaceCenter } from "../src/surface/transport";
 import {
   closePeerConnections,
   connectSurfacePeer,
@@ -13,6 +15,7 @@ const model = vi.hoisted(() => ({
   notify: vi.fn<(data: Uint8Array) => boolean>(() => true),
   ready: undefined as (() => void) | undefined,
   disconnect: undefined as (() => void) | undefined,
+  openChannel: vi.fn<() => Promise<void>>(() => Promise.resolve()),
 }));
 
 vi.mock("agent-team-wire/transport/multiplex", () => ({
@@ -35,7 +38,7 @@ vi.mock("agent-team-wire/transport/multiplex", () => ({
       expect(priority).toBe("high");
       return {
         available: true,
-        ready: async () => {},
+        ready: model.openChannel,
         notify: model.notify,
         close() {
           this.available = false;
@@ -234,3 +237,65 @@ it.each([401, 403])(
     expect(routes).toEqual(["direct"]);
   },
 );
+
+it("tries TURN when the selected direct path loses its surface channel before ready", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "RTCPeerConnection",
+    class extends EventTarget {
+      iceConnectionState = "checking";
+      close() {}
+    },
+  );
+  const target = { hostId: "desktop", surfaceId: "display" };
+  const send = vi.fn<SurfaceCenter["send"]>(() => true);
+  const center: SurfaceCenter = {
+    connected: () => true,
+    send,
+    request: () => false,
+    subscribe: () => () => {},
+    disconnect: vi.fn(),
+  };
+  const sdp =
+    "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 f\r\n";
+  const offers: string[] = [];
+  vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+    if (typeof init.body !== "string") throw Error("Expected signaling request");
+    const q = JSON.parse(init.body) as { op: string; route: string };
+    if (q.op === "offer") offers.push(q.route);
+    return Promise.resolve(
+      Response.json(q.op === "offer" ? { op: "description", sdp, servers: [] } : { op: "ok" }),
+    );
+  });
+  model.openChannel.mockRejectedValueOnce(new LinkLost());
+  const transport = createSurfaceTransport({ center, connectPeer: connectSurfacePeer });
+  const watch = transport.watch(target, vi.fn(), {
+    surface: {
+      hostId: target.hostId,
+      id: target.surfaceId,
+      kind: "desktop",
+      stream: "video",
+      title: "Desktop",
+      width: 1920,
+      height: 1080,
+      controlMode: "idle",
+      available: true,
+    },
+    onControl: vi.fn(),
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers).toEqual(["direct"]);
+    model.ready!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers).toEqual(["direct", "relay"]);
+    expect(send).not.toHaveBeenCalled();
+    model.ready!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "surface_watch", tier: "relay" }),
+    );
+  } finally {
+    watch.close();
+  }
+});

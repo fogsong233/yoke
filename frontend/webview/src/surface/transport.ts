@@ -1,7 +1,8 @@
 import { MediaRecovery } from "agent-team-wire/kernel/machines";
 import * as K from "agent-team-wire/kernel/bindings";
-import { PeerFailure } from "agent-team-wire/transport/route";
+import { PeerFailure, type Route } from "agent-team-wire/transport/route";
 import type { PeerPool, PooledPath } from "agent-team-wire/transport/pool";
+import { monitorVideo, type ObserveVideo } from "../transport/desktop-video";
 import {
   RetiredSurfaceLeases,
   SurfaceControl,
@@ -57,6 +58,7 @@ type SurfaceDedupers = {
 };
 type OpenWatch = {
   send(action: TransportAction): boolean;
+  videoDecoded?(stream: MediaStream): void;
   snapshot(revision: number): boolean;
   retryProjection(): void;
   close(): void;
@@ -67,6 +69,7 @@ export interface SurfaceWatch {
   handBack(): void;
   stop(): void;
   input(leaseId: string, input: SurfaceHumanInput, geometryEpoch?: number): boolean;
+  videoDecoded?(stream: MediaStream): void;
   snapshot(): boolean;
   close(): void;
 }
@@ -93,6 +96,7 @@ export type SurfacePeer = {
   route: Exclude<SurfaceRouteTier, "server">;
   ref?: SurfacePeerRef;
   media?: MediaStream;
+  observeVideo?: ObserveVideo;
   onMedia?: (listener: (stream: MediaStream | null) => void) => (() => void) | void;
   sendInput?: (packet: Extract<SurfaceRequest, { type: "surface_human_input" }>) => boolean;
   close(): void;
@@ -103,7 +107,12 @@ export type ConnectSurfacePeer = (
   receive: ReceivePacket,
   disconnected: () => void,
   signal: AbortSignal,
-  options?: { stream?: "av" | "video"; kind?: SurfaceInfo["kind"]; route?: "relay" },
+  options?: {
+    stream?: "av" | "video";
+    kind?: SurfaceInfo["kind"];
+    route?: "relay";
+    selected?(route: Route): void;
+  },
 ) => Promise<SurfacePeer>;
 
 export function connectPooledSurface<Path extends PooledPath>(
@@ -251,6 +260,9 @@ function watchRemote(
   type Attempt = {
     controller: AbortController;
     connection?: SurfacePeer;
+    selected?: Route;
+    monitor?: ReturnType<typeof monitorVideo>;
+    video?: MediaStream;
     offMedia?: () => void;
     lost(failure?: "denied" | "media" | "unavailable"): void;
   };
@@ -272,6 +284,7 @@ function watchRemote(
     clearTimeout(retryTimer);
     const attempt = peer;
     peer = undefined;
+    attempt?.monitor?.stop();
     attempt?.offMedia?.();
     if (attempt?.connection?.media || attempt?.connection?.onMedia)
       receive({ type: "media", stream: null, hasVideo: false, hasAudio: false });
@@ -457,7 +470,7 @@ function watchRemote(
         failure !== "media"
           ? recovery.step(K.VIDEO_DENIED)
           : desktop
-            ? recovery.step(K.VIDEO_FAILED, Number(attempt.connection?.route !== "direct"))
+            ? recovery.step(K.VIDEO_FAILED, Number(attempt.selected !== "direct"))
             : K.VIDEO_STILL;
       stopPeer();
       const background = tier === "server";
@@ -498,6 +511,11 @@ function watchRemote(
         return connectPeer(target, decodePeer, lost, signal, {
           kind,
           stream,
+          ...(desktop && {
+            selected(route: Route) {
+              attempt.selected = route;
+            },
+          }),
           ...(route && { route }),
         });
       })
@@ -507,10 +525,15 @@ function watchRemote(
           return;
         }
         attempt.connection = connection;
+        attempt.selected = connection.route;
+        if (desktop) {
+          attempt.monitor = monitorVideo(connection.observeVideo, lost);
+          if (peer !== attempt) return;
+        }
         const forward = (stream: MediaStream | null) => {
           if (peer !== attempt || closed) return;
           const event = mediaEvent(stream);
-          if (event.hasVideo) recovery.step(K.VIDEO_FRAME);
+          attempt.video = event.hasVideo && stream ? stream : undefined;
           receive(event);
         };
         if (connection.onMedia) {
@@ -557,6 +580,11 @@ function watchRemote(
   }, connectionChanged);
   connectionChanged(center.connected());
   return {
+    videoDecoded(stream) {
+      if (peer?.video !== stream || !peer.monitor) return;
+      peer.monitor.decoded();
+      recovery.step(K.VIDEO_FRAME);
+    },
     send(action) {
       if (
         closed ||
@@ -722,6 +750,9 @@ function openSurfaceWatch(
 
   startLocal(node.bridge, node.loopback);
   return {
+    videoDecoded(stream) {
+      remote?.videoDecoded?.(stream);
+    },
     send(action) {
       if (closed) return false;
       if (remote) return remote.send(action);
@@ -1030,6 +1061,9 @@ function shareWatch(
       },
       input(leaseId, input, epoch) {
         return viewers.has(viewer) && control.input(viewer, leaseId, input, epoch);
+      },
+      videoDecoded(stream) {
+        if (viewers.has(viewer)) watch?.videoDecoded?.(stream);
       },
       snapshot() {
         if (!viewers.has(viewer) || !watch?.snapshot(revision)) return false;

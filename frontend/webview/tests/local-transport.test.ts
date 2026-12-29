@@ -541,7 +541,9 @@ it("redials a lost desktop without replacing its snapshot watch on failed attemp
   });
   await vi.advanceTimersByTimeAsync(0);
   const [, , lost, signal, options] = connectPeer.mock.calls[0];
-  expect(options).toEqual({ kind: "desktop", stream: "video" });
+  expect(options?.selected).toBeTypeOf("function");
+  expect(options).toEqual({ kind: "desktop", stream: "video", selected: options?.selected });
+  watch.videoDecoded!(desktopMedia);
   lost();
   expect(signal.aborted).toBe(true);
   expect(first.close).toHaveBeenCalledOnce();
@@ -584,6 +586,7 @@ it.each(["offline", "unavailable", "denied", "never started", "exhausted"])(
     const transport = createSurfaceTransport({ center: central.link, connectPeer });
     const watch = transport.watch(monitor, vi.fn(), { surface: desktop, onControl: vi.fn() });
     await vi.advanceTimersByTimeAsync(0);
+    if (reason !== "never started") watch.videoDecoded!(desktopMedia);
     if (reason === "denied")
       central.receive({ type: "surface_error", operation: "surface_watch", ...monitor });
     else connectPeer.mock.calls[0][2]();

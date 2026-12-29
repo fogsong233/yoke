@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { readVideoSignal, videoBlock } from "agent-team-wire/transport/desktop-video";
 import type { Block } from "agent-team-wire/transport/peer";
-import { desktopReceiver, monitorVideo } from "../src/transport/desktop-video";
+import { desktopReceiver, monitorVideo, observeVideo } from "../src/transport/desktop-video";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -56,11 +56,12 @@ it("allows a short outage but tears down stalled media exactly once", () => {
   vi.useFakeTimers();
   const { receiver, track, pc } = connection();
   const lost = vi.fn();
-  monitorVideo(receiver, lost);
+  const monitor = monitorVideo(observeVideo(receiver), lost);
   pc.dispatchEvent(Object.assign(new Event("track"), { track }));
   track.dispatchEvent(new Event("mute"));
   vi.advanceTimersByTime(6300);
   track.dispatchEvent(new Event("unmute"));
+  monitor.decoded();
   vi.advanceTimersByTime(100000);
   expect(lost).not.toHaveBeenCalled();
   pc.connectionState = "disconnected";
@@ -70,11 +71,24 @@ it("allows a short outage but tears down stalled media exactly once", () => {
   expect(lost).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the first frame deadline through live track, unmute and ICE connected events", () => {
+  vi.useFakeTimers();
+  const { receiver, track, pc } = connection();
+  const lost = vi.fn();
+  monitorVideo(observeVideo(receiver), lost);
+  pc.dispatchEvent(Object.assign(new Event("track"), { track }));
+  track.dispatchEvent(new Event("unmute"));
+  pc.connectionState = "connected";
+  pc.dispatchEvent(new Event("connectionstatechange"));
+  vi.advanceTimersByTime(130_000);
+  expect(lost).toHaveBeenCalledTimes(1);
+});
+
 it("cancels startup and ignores late callbacks when a viewer leaves", () => {
   vi.useFakeTimers();
   const { receiver, pc } = connection();
   const lost = vi.fn();
-  monitorVideo(receiver, lost)();
+  monitorVideo(observeVideo(receiver), lost).stop();
   pc.connectionState = "failed";
   pc.dispatchEvent(new Event("connectionstatechange"));
   vi.runAllTimers();

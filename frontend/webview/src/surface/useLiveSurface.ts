@@ -310,6 +310,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         source.available &&
         surfaceFrameFits({ width, height }, source, source.kind !== "desktop")
       ) {
+        if (!media.ready) watch.videoDecoded?.(stream);
         if (!media.ready || media.width !== width || media.height !== height)
           update({ snapshotError: undefined, media: { ...media, ready: true, width, height } });
       } else if (media.ready || media.width !== undefined || media.height !== undefined) {

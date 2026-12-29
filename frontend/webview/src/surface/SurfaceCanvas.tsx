@@ -228,8 +228,15 @@ export function SurfaceCanvas({
   useEffect(() => {
     if (!videoActive || !mediaStream || mediaReady) return;
     const video = videoRef.current;
-    if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
-    reportVideoRef.current?.(mediaStream, video.videoWidth, video.videoHeight);
+    if (!video || video.srcObject !== mediaStream) return;
+    const decoded = () => {
+      if (video.srcObject === mediaStream && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
+        reportVideoRef.current?.(mediaStream, video.videoWidth, video.videoHeight);
+    };
+    decoded();
+    if (typeof video.requestVideoFrameCallback !== "function") return;
+    const handle = video.requestVideoFrameCallback(decoded);
+    return () => video.cancelVideoFrameCallback(handle);
   }, [videoActive, mediaStream, mediaReady, mediaGeneration, width, height]);
 
   useEffect(() => {
@@ -258,7 +265,10 @@ export function SurfaceCanvas({
       : (frame?.meta ?? size);
   const empty = videoActive ? !media?.ready : !frame;
   const reportVideo = (video: HTMLVideoElement) => {
-    if (mediaStream) videoReady?.(mediaStream, video.videoWidth, video.videoHeight);
+    if (!mediaStream || video.srcObject !== mediaStream) return;
+    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
+      videoReady?.(mediaStream, video.videoWidth, video.videoHeight);
+    else if (mediaReady) videoReady?.(mediaStream, 0, 0);
   };
   return (
     <div
