@@ -1,6 +1,6 @@
 import type { SurfacePeerBinding } from "agent-team-wire/protocol/surface";
 import type { DeviceLink } from "agent-team-wire/transport/device-pool";
-import type { DesktopVideoBinding } from "../desktop/video";
+import type { BlockChannel } from "agent-team-wire/transport/peer";
 
 type SurfaceStream = ReturnType<DeviceLink["stream"]>;
 
@@ -12,20 +12,17 @@ export class SurfaceMedia {
   private readonly deadline: ReturnType<typeof setTimeout>;
   private readonly ready: SurfaceStream["ready"];
 
-  private video?: DesktopVideoBinding;
-  get hasVideo() {
-    return !!this.video?.active;
-  }
+  private readonly lifetime = new AbortController();
   constructor(
     private readonly stream: SurfaceStream,
     private readonly binding: SurfacePeerBinding,
-    startVideo: () => DesktopVideoBinding | undefined,
+    startVideo?: (channel: BlockChannel, signal: AbortSignal) => Promise<void>,
   ) {
     this.deadline = setTimeout(() => this.close(), 6000);
     this.deadline.unref();
-    this.ready = stream.ready.then((channel) => {
+    this.ready = stream.ready.then(async (channel) => {
       clearTimeout(this.deadline);
-      if (!this.closed) this.video = startVideo();
+      if (!this.closed && startVideo) await startVideo(channel, this.lifetime.signal);
       return channel;
     });
     void this.ready.catch(() => this.close());
@@ -36,7 +33,7 @@ export class SurfaceMedia {
   }
 
   push(packet: Uint8Array, frame: boolean) {
-    if (this.closed || (frame && this.hasVideo)) return;
+    if (this.closed) return;
     if (frame) this.frame = packet;
     else this.overlay = packet;
     if (!this.sending) void this.flush();
@@ -47,7 +44,7 @@ export class SurfaceMedia {
     this.closed = true;
     clearTimeout(this.deadline);
     this.frame = this.overlay = undefined;
-    this.video?.close();
+    this.lifetime.abort();
     this.stream.close();
   }
 

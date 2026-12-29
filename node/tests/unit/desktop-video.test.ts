@@ -1,22 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
 import { receivePeerPacket } from "agent-team-wire/transport/peer-packet";
 import { LiveSurface } from "../../src/surface/live";
-import { DesktopDriver, type PixelFrame } from "../../src/desktop/driver";
+import { DesktopDriver } from "../../src/desktop/driver";
 import type { NativeDesktop, NativeRequest } from "../../src/desktop/native";
 import { nodeRtc } from "../../src/transport/rtc";
 
-// For the optional Windows smoke test, exercise the real process, binary pipe,
-// GDI+ scaler and libyuv without capturing any private desktop pixels.
-vi.mock("../../src/desktop/windows", async (original) => {
-  const { windowsHelper } = await original<typeof import("../../src/desktop/windows")>();
-  const source = windowsHelper.replace(/g\.CopyFromScreen\([^\n]+;/, "g.Clear(Color.Red);");
-  if (source === windowsHelper || source.includes("CopyFromScreen"))
-    throw Error("Unexpected screen capture path");
-  return { windowsHelper: source };
-});
+import {
+  desktopSignalOffset,
+  readVideoSignal,
+  videoBlock,
+} from "agent-team-wire/transport/desktop-video";
+const offerSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n";
+const answerSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly\r\n";
 
 const lifetime = new Set<() => void>();
 afterEach(() => {
@@ -29,14 +26,14 @@ const target = { hostId: "host-desktop", surfaceId: "desktop:primary" };
 const owner = "browser:" + "d".repeat(64);
 const jpeg = Buffer.from([0xff, 0xd8, 42, 1, 0xff, 0xd9]);
 
-function surfaceFixture(native = false) {
+function surfaceFixture() {
   const events: object[] = [];
   const operations: NativeRequest[] = [];
   const controller = new AbortController();
   const stop = vi.fn();
   let emergency!: () => void;
   const closed = vi.fn();
-  if (!native) {
+  {
     const open = DesktopDriver.open.bind(DesktopDriver);
     vi.spyOn(DesktopDriver, "open").mockImplementation((options) =>
       open(options, (disconnect): NativeDesktop => {
@@ -49,13 +46,8 @@ function surfaceFixture(native = false) {
                 header: { width: 640, height: 480 },
                 data: Buffer.alloc(0),
               });
-            if (command.op === "rgba") {
-              const { width, height } = command;
-              return Promise.resolve({
-                header: { width, height },
-                data: Buffer.alloc(width * height * 4, Buffer.from([255, 0, 0, 255])),
-              });
-            }
+            if (command.op === "video")
+              return Promise.resolve({ header: { sdp: answerSdp }, data: Buffer.alloc(0) });
             if (command.op === "capture")
               return Promise.resolve({ header: { width: 320, height: 240 }, data: jpeg });
             return Promise.resolve({ header: {}, data: Buffer.alloc(0) });
@@ -95,7 +87,7 @@ function surfaceFixture(native = false) {
 async function viewer(surface: LiveSurface, video: boolean) {
   const link = randomUUID(),
     channel = randomUUID();
-  const frames: { width: number; height: number; u: number; v: number }[] = [];
+  const signals: string[] = [];
   const packets: (string | ArrayBuffer)[] = [];
   const offer = await surface.signal(owner, {
     op: "offer",
@@ -106,49 +98,28 @@ async function viewer(surface: LiveSurface, video: boolean) {
   });
   if (offer.op !== "description") throw Error("Expected SDP offer");
   const rtc = await nodeRtc();
-  const { nonstandard } = (await import("@roamhq/wrtc")).default as unknown as {
-    nonstandard: {
-      RTCVideoSink: new (track: MediaStreamTrack) => {
-        onframe: (event: { frame: PixelFrame }) => void;
-        stop(): void;
-      };
-    };
-  };
-  const peer = new MultiplexPeer(
-    (config) => {
-      const connection = rtc(config);
-      const pc = connection as unknown as RTCPeerConnection;
-      pc.ontrack = ({ track }) => {
-        const sink = new nonstandard.RTCVideoSink(track);
-        lifetime.add(() => sink.stop());
-        sink.onframe = ({ frame: { width, height, data } }) => {
-          const pixels = width * height;
-          frames.push({
-            width,
-            height,
-            u: data[pixels + pixels / 8],
-            v: data[pixels + (pixels * 3) / 8],
-          });
-        };
-      };
-      return connection;
-    },
-    "direct",
-    [],
-    () => {},
-  );
+  const peer = new MultiplexPeer(rtc, "direct", [], () => {});
   lifetime.add(() => peer.close());
   const answer = await peer.describe(offer.sdp);
   const accepted = await surface.signal(owner, { op: "accept", link, sdp: answer });
   expect(accepted.op).toBe("ok");
   await peer.ready();
+  const receive = receivePeerPacket((packet) => packets.push(packet));
   const remote = peer.open(
     channel,
     () => {},
-    receivePeerPacket((packet) => packets.push(packet)),
+    async (block) => {
+      if (block.offset !== desktopSignalOffset) return receive(block);
+      const signal = readVideoSignal(block);
+      signals.push(signal.type);
+      if (signal.type === "start") return videoBlock({ type: "offer", sdp: offerSdp });
+      if (signal.type !== "answer" || signal.sdp !== answerSdp)
+        throw Error("Unexpected video signal");
+      return videoBlock({ type: "ready" });
+    },
   );
   await remote.ready();
-  return { frames, packets, binding: { owner, link, channel } };
+  return { signals, packets, binding: { owner, link, channel } };
 }
 
 describe("desktop video authorization and transport", () => {
@@ -193,71 +164,97 @@ describe("desktop video authorization and transport", () => {
     expect(f.operations.map((item) => item.op)).toEqual(["size", "capture"]);
   });
 
-  it("negotiates real WebRTC video, feeds only the bound peer, keeps JPEG peers and stops on unwatch", async () => {
+  it("dismisses pending desktop consent when the last viewer leaves", async () => {
+    const { surface, events } = surfaceFixture();
+    const aborted = vi.fn();
+    const open = vi.mocked(DesktopDriver.open).mockImplementationOnce(
+      (options) =>
+        new Promise((_, reject) => {
+          options?.signal?.addEventListener(
+            "abort",
+            () => {
+              aborted();
+              reject(Error("Cancelled"));
+            },
+            { once: true },
+          );
+        }),
+    );
+    await surface.handle({ ...target, type: "surface_watch", tier: "direct" });
+    await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+    await surface.handle({ ...target, type: "surface_unwatch" });
+    await vi.waitFor(() => expect(aborted).toHaveBeenCalledOnce());
+    expect(events).not.toContainEqual(
+      expect.objectContaining({ surface: expect.objectContaining({ available: false }) }),
+    );
+  });
+
+  it("does not prompt again when the OS declines desktop access", async () => {
+    const { surface, events } = surfaceFixture();
+    const open = vi.mocked(DesktopDriver.open).mockRejectedValueOnce(Error("Denied"));
+    await surface.handle({ ...target, type: "surface_watch", tier: "direct" });
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ surface: { available: false } }));
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  it("negotiates on two authorized control channels only, and releases each producer on unwatch", async () => {
     const f = surfaceFixture();
-    const watched = await viewer(f.surface, true);
+    const first = await viewer(f.surface, true);
+    const second = await viewer(f.surface, true);
     const idle = await viewer(f.surface, true);
-    const legacy = await viewer(f.surface, false);
+    const still = await viewer(f.surface, false);
     expect(f.operations).toEqual([]);
-    await f.surface.handle({
-      ...target,
-      type: "surface_watch",
-      tier: "direct",
-      peers: [watched.binding, legacy.binding],
-    });
+    const watch = (peers: Array<typeof first.binding>) =>
+      f.surface.handle({ ...target, type: "surface_watch", tier: "direct", peers });
+    await watch([first.binding, second.binding, still.binding]);
     await vi.waitFor(
       () => {
-        expect(watched.frames.length).toBeGreaterThan(1);
+        expect(first.signals).toEqual(["start", "answer"]);
+        expect(second.signals).toEqual(["start", "answer"]);
         expect(
-          legacy.packets.some(
+          still.packets.some(
             (packet) => typeof packet !== "string" && Buffer.from(packet).equals(jpeg),
           ),
         ).toBe(true);
       },
       { timeout: 6000 },
     );
-    expect(watched.frames.at(-1)?.v).toBeGreaterThan(200);
-    expect(watched.frames.at(-1)?.u).toBeLessThan(110);
-    expect(idle.frames).toEqual([]);
-    await f.surface.handle({
-      ...target,
-      type: "surface_watch",
-      tier: "direct",
-      peers: [legacy.binding],
+    expect(still.signals).toEqual([]);
+    expect(idle.signals).toEqual([]);
+    const videos = f.operations.filter((item) => item.op === "video");
+    expect(videos).toHaveLength(2);
+    expect(videos[0].offer).toEqual({
+      route: "direct",
+      servers: [],
+      sdp: offerSdp,
+      width: 640,
+      height: 480,
+      fps: 30,
     });
-    await delay(250);
-    const count = f.operations.filter((item) => item.op === "rgba").length;
-    const before = f.operations.filter((item) => item.op === "capture").length;
-    await delay(450);
-    expect(f.operations.filter((item) => item.op === "rgba")).toHaveLength(count);
-    expect(f.operations.filter((item) => item.op === "capture").length).toBeGreaterThan(before);
-    expect(idle.frames).toEqual([]);
+    await watch([second.binding]);
+    await vi.waitFor(() =>
+      expect(f.operations.filter((item) => item.op === "unwatch")).toHaveLength(1),
+    );
     await f.surface.handle({ ...target, type: "surface_unwatch" });
     await vi.waitFor(() => expect(f.closed).toHaveBeenCalled());
+    expect(
+      f.operations
+        .filter((item) => item.op === "unwatch")
+        .map((item) => item.viewer)
+        .sort(),
+    ).toEqual(videos.map((item) => item.viewer).sort());
+    expect(idle.signals).toEqual([]);
   }, 25000);
 
-  it.runIf(process.platform === "win32" && process.env.YOKE_TEST_DESKTOP_WINDOWS === "1")(
-    "streams a generated GDI image through the Windows helper into a real remote RTCVideoSink",
-    async () => {
-      const f = surfaceFixture(true);
-      const live = await viewer(f.surface, true);
-      await f.surface.handle({
-        ...target,
-        type: "surface_watch",
-        tier: "direct",
-        peers: [live.binding],
-      });
-      await vi.waitFor(() => expect(live.frames.length).toBeGreaterThan(2), { timeout: 10000 });
-      const frame = live.frames.at(-1)!;
-      expect(frame.v).toBeGreaterThan(200);
-      expect(frame.u).toBeLessThan(110);
-      expect(frame.width).toBeGreaterThan(0);
-      await f.surface.handle({ ...target, type: "surface_unwatch" });
-      await delay(300);
-      const count = live.frames.length;
-      await delay(450);
-      expect(live.frames.length).toBe(count);
-    },
-    20000,
-  );
+  it("rejects negotiation with a data or audio section in the video-only description", () => {
+    expect(() =>
+      videoBlock({
+        type: "offer",
+        sdp: offerSdp + "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+      }),
+    ).toThrow();
+    expect(() =>
+      videoBlock({ type: "answer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 96\r\n" }),
+    ).toThrow();
+  });
 });

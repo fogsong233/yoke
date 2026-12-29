@@ -73,10 +73,6 @@ export class MultiplexPeer {
     return this.link.describe(offer);
   }
 
-  addVideoTrack(track: unknown) {
-    this.link.addVideoTrack(track);
-  }
-
   accept(sdp: string) {
     return this.link.accept(sdp);
   }

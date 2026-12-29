@@ -26,6 +26,7 @@ export class LiveSurface {
   private readonly media = new Map<string, SurfaceMedia>();
   private readonly video?: DesktopVideo;
   private driver?: Promise<BrowserDriver | DesktopDriver>;
+  private desktopLifetime?: AbortController;
   private readonly lifetime = new AbortController();
   private idleTimer?: ReturnType<typeof setTimeout>;
   private readonly idleMs: number;
@@ -73,13 +74,15 @@ export class LiveSurface {
     const get = (signal: AbortSignal) => {
       signal.throwIfAborted();
       if (!this.driver) {
+        const desktopLifetime = desktop ? new AbortController() : undefined;
+        this.desktopLifetime = desktopLifetime;
         const opening: Promise<DesktopDriver | BrowserDriver> = this.closing.then<
           DesktopDriver | BrowserDriver
         >(() => {
           if (this.driver !== opening) throw Error("Surface disconnected");
-          if (desktop)
+          if (desktop && desktopLifetime)
             return DesktopDriver.open({
-              signal: this.lifetime.signal,
+              signal: desktopLifetime.signal,
               onEmergencyStop: () => resource.onEmergencyStop(),
             });
           return BrowserDriver.open({ ...options, restrictDirectory });
@@ -97,6 +100,8 @@ export class LiveSurface {
           },
           () => {
             if (this.driver === opening) {
+              // A declined portal picker must not reopen through snapshot fallback.
+              if (desktop) return this.disable();
               this.driver = undefined;
               for (const stream of this.media.values()) stream.close();
             }
@@ -106,7 +111,7 @@ export class LiveSurface {
       return untilAborted(this.driver, signal);
     };
     if (desktop) {
-      this.video = new DesktopVideo(this.pool, this.registration.id, async (signal) => {
+      this.video = new DesktopVideo(async (signal) => {
         const host = await get(signal);
         if (!(host instanceof DesktopDriver)) throw Error("Desktop driver unavailable");
         return host;
@@ -162,13 +167,6 @@ export class LiveSurface {
       captureFrame: async (profile, signal) => (await get(signal)).captureFrame(profile, signal),
       startScreencast: async (profile, deliver, signal) => {
         const host = await get(signal);
-        if (host instanceof DesktopDriver)
-          return host.startScreencast(
-            profile,
-            deliver,
-            signal,
-            () => !this.media.size || [...this.media.values()].some((stream) => !stream.hasVideo),
-          );
         return host.startScreencast(profile, deliver, signal);
       },
     };
@@ -315,7 +313,14 @@ export class LiveSurface {
             if (holder.entry) this.handlePeerInput(channel, holder.entry, data);
           },
         );
-        holder.entry = new SurfaceMedia(stream, binding, () => this.video?.bind(peer));
+        const video = this.video;
+        holder.entry = new SurfaceMedia(
+          stream,
+          binding,
+          video && peer.media === "video" && peer.videoSurface === this.registration.id
+            ? (channel, signal) => video.start(peer, channel, signal)
+            : undefined,
+        );
         this.media.set(channel, holder.entry);
       } catch {
         // A peer may have closed before the device receives its watch update.
@@ -327,13 +332,14 @@ export class LiveSurface {
     if (!this.driver) return;
     this.closing = this.driver.then((driver) => driver.close()).catch(() => {});
     this.driver = undefined;
+    this.desktopLifetime?.abort();
+    this.desktopLifetime = undefined;
   }
 
   close() {
     clearTimeout(this.idleTimer);
     this.manager.close();
     this.reconcile([]);
-    this.video?.close();
     this.closeDriver();
     this.lifetime.abort();
   }

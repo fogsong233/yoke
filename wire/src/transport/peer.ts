@@ -18,7 +18,6 @@ export interface Channel {
 }
 interface Connection {
   createDataChannel(name: string, options: object): Channel;
-  addTrack?(track: unknown): unknown;
   createOffer(): Promise<Description>;
   createAnswer(): Promise<Description>;
   setLocalDescription(description: Description): Promise<void>;
@@ -99,11 +98,6 @@ export class RtcLink {
 
   incoming(receive: (channel: Channel) => void) {
     this.pc.ondatachannel = ({ channel }) => receive(channel);
-  }
-
-  addVideoTrack(track: unknown) {
-    if (this.closed || !this.pc.addTrack) throw new LinkLost();
-    this.pc.addTrack(track);
   }
 
   async describe(offer?: string) {

@@ -1,11 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { surfaceCaptureProfiles, type SurfaceLease } from "agent-team-wire/protocol/surface";
 import { desktopAction, DesktopDriver } from "../../src/desktop/driver";
-import { linuxHelper } from "../../src/desktop/linux";
-import { windowsHelper } from "../../src/desktop/windows";
 import type { NativeReply, NativeRequest } from "../../src/desktop/native";
 import { SurfaceManager, type SurfaceActionContext } from "../../src/surface/manager";
 
@@ -34,11 +31,6 @@ function fixture(hook?: (request: NativeRequest) => Promise<void> | void) {
       async exchange(command: NativeRequest): Promise<NativeReply> {
         sent.push(command);
         await hook?.(command);
-        if (command.op === "rgba")
-          return {
-            header: { width: command.width, height: command.height },
-            data: Buffer.alloc(command.width * command.height * 4, 255),
-          };
         if (command.op === "capture")
           return {
             header: { width: 640, height: 360, ...(command.semantics && { elements: [element] }) },
@@ -91,23 +83,13 @@ describe("DesktopDriver", () => {
     expect(sent[2]).toMatchObject({ op: "capture", semantics: false, maxWidth: 640 });
   });
 
-  it("converts tight RGBA into even-sized I420 once at the requested network tier", async () => {
+  it("sends a single poster, with no continuous frames crossing the JS boundary", async () => {
     const f = fixture();
     const driver = await f.open();
-    for (const [relay, width, height] of [
-      [false, 1280, 720],
-      [true, 848, 476],
-    ] as const) {
-      const video = await driver.captureVideo(relay, operation().signal, (rgba, i420) => {
-        expect(rgba.data.byteLength).toBe(width * height * 4);
-        expect(i420.data.byteLength).toBe(width * height * 1.5);
-        i420.data[0] = 235;
-      });
-      expect(video.width).toBe(width);
-      expect(video.height).toBe(height);
-      expect(video.data[0]).toBe(235);
-    }
-    expect(f.sent.map((item) => item.op)).toEqual(["size", "rgba", "rgba"]);
+    const deliver = vi.fn();
+    await driver.startScreencast(surfaceCaptureProfiles.direct, deliver, operation().signal);
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(f.sent.map((item) => item.op)).toEqual(["size", "capture"]);
   });
 
   it("rejects invalid coordinates and URL actions before injecting input", async () => {
@@ -267,32 +249,6 @@ describe("DesktopDriver", () => {
 });
 
 describe("native desktop helpers", () => {
-  it.runIf(process.platform === "win32")(
-    "compiles the Windows host without taking control",
-    () => {
-      const exe = join(
-        process.env.SystemRoot ?? "C:\\Windows",
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe",
-      );
-      const script = [
-        "$ErrorActionPreference='Stop'",
-        "$wpf=Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) WPF",
-        "Add-Type -TypeDefinition ([Console]::In.ReadToEnd()) -ReferencedAssemblies 'System.Drawing','System.Web.Extensions',(Join-Path $wpf 'WindowsBase.dll'),(Join-Path $wpf 'UIAutomationClient.dll'),(Join-Path $wpf 'UIAutomationTypes.dll')",
-      ].join("; ");
-      const result = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-Command", script], {
-        input: windowsHelper,
-        windowsHide: true,
-        encoding: "utf8",
-        timeout: 20000,
-      });
-      expect(result.status, result.stderr).toBe(0);
-    },
-    25000,
-  );
-
   // Never inject events into the developer's current display. xvfb-run creates
   // a private display and an authorization cookie for the test process.
   it.runIf(process.platform === "linux" && process.env.YOKE_TEST_DESKTOP_X11 === "1")(
@@ -310,7 +266,6 @@ describe("native desktop helpers", () => {
       const commands = [
         { op: "size" },
         { op: "capture", maxWidth: 320, quality: 70, semantics: false },
-        { op: "rgba", width: 320, height: 240 },
         { op: "move", x: 5, y: 7 },
         { op: "click", button: "right", x: 12, y: 15 },
         { op: "scroll", x: 9, y: 20, dx: 0, dy: 100 },
@@ -323,19 +278,12 @@ describe("native desktop helpers", () => {
       ];
       const result = spawnSync(
         tool,
-        [
-          "-a",
-          "-s",
-          "-screen 0 640x480x24 -nolisten tcp",
-          "/usr/bin/python3",
-          "-I",
-          "-u",
-          "-c",
-          linuxHelper,
-        ],
+        ["-a", "-s", "-screen 0 640x480x24 -nolisten tcp", process.env.YOKE_DESKTOP_NATIVE!],
         {
           env,
-          input: commands.map((c) => JSON.stringify(c) + "\n").join(""),
+          input: commands
+            .map((request, i) => JSON.stringify({ id: i + 1, request }) + "\n")
+            .join(""),
           timeout: 18000,
         },
       );
@@ -348,14 +296,12 @@ describe("native desktop helpers", () => {
         data = data.subarray(i + 1);
         return value;
       };
-      expect(read()).toEqual({ width: 640, height: 480 });
+      expect(read()).toMatchObject({ width: 640, height: 480 });
       const frame = read();
       expect(frame).toMatchObject({ width: 320, height: 240 });
       expect(data.readUInt16BE(0)).toBe(0xffd8);
       data = data.subarray(Number(frame.bytes));
-      expect(read()).toMatchObject({ width: 320, height: 240, bytes: 320 * 240 * 4 });
-      data = data.subarray(320 * 240 * 4);
-      for (let i = 3; i < commands.length - 1; i++) expect(read()).toEqual({});
+      for (let i = 2; i < commands.length - 1; i++) expect(read()).toEqual({ id: i + 1, bytes: 0 });
       expect(read()).toMatchObject({ stop: true });
     },
     22000,

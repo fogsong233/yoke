@@ -2,7 +2,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
   sanitizeSurfaceHumanInput,
-  surfaceTakeoverIdleMs,
   type SurfaceCaptureProfile,
   type SurfaceHumanInput,
   type SurfaceSize,
@@ -31,10 +30,6 @@ export type DesktopSnapshot = CapturedSurfaceFrame &
   z.infer<typeof frameSchema> & {
     sourceSize: SurfaceSize;
   };
-
-export interface PixelFrame extends SurfaceSize {
-  data: Uint8Array;
-}
 
 export interface DesktopOptions {
   signal?: AbortSignal;
@@ -84,7 +79,6 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
   private cleanup?: () => void;
   private inputTail = Promise.resolve();
   private ioTail = Promise.resolve();
-  private highRateUntil = 0;
 
   private constructor(
     private readonly helper: NativeDesktop,
@@ -199,64 +193,26 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
     return this.capture(profile, { signal, check: () => signal.throwIfAborted() }, false);
   }
 
-  async captureVideo(
-    relay: boolean,
-    signal: AbortSignal,
-    convert: (rgba: PixelFrame, i420: PixelFrame) => void,
-  ): Promise<PixelFrame> {
-    const { width: w, height: h } = this.size;
-    const scale = Math.min(
-      1,
-      (relay ? 848 : 1280) / Math.max(w, h),
-      (relay ? 480 : 800) / Math.min(w, h),
-    );
-    const width = Math.max(2, Math.floor(w * scale) & ~1);
-    const height = Math.max(2, Math.floor(h * scale) & ~1);
-    const { header, data } = await this.send(
-      { op: "rgba", width, height },
-      { signal, check: () => signal.throwIfAborted() },
-    );
-    signal.throwIfAborted();
-    const frame = sizeSchema.parse(header);
-    if (frame.width !== width || frame.height !== height || data.length !== width * height * 4)
-      throw Error("Invalid desktop video frame");
-    const i420 = { width, height, data: new Uint8Array((width * height * 3) / 2) };
-    convert({ width, height, data }, i420);
-    return i420;
-  }
-
-  videoFps(relay: boolean) {
-    if (performance.now() < this.highRateUntil) return relay ? 10 : 20;
-    return relay ? 4 : 8;
-  }
-
   async startScreencast(
     profile: SurfaceCaptureProfile,
     deliver: (frame: CapturedSurfaceFrame) => void,
     signal: AbortSignal,
-    needsJpeg = () => true,
   ) {
-    let first = true;
-    try {
-      while (!signal.aborted && !this.closed) {
-        // Always publish initial geometry. Once all peers have active video
-        // tracks, only explicit snapshot requests need the JPEG encoder.
-        if (!first && !needsJpeg()) {
-          await delay(100, undefined, { signal });
-          continue;
-        }
-        first = false;
-        const started = performance.now();
-        const frame = await this.captureFrame(profile, signal);
-        if (signal.aborted || this.closed) return;
-        deliver(frame);
-        const fps = started < this.highRateUntil ? profile.takeoverFps : profile.watchFps;
-        if (!fps) return;
-        await delay(Math.max(1, started + 1000 / fps - performance.now()), undefined, { signal });
-      }
-    } catch (error) {
-      if (!signal.aborted && !this.closed) throw error;
-    }
+    // One still supplies source geometry and a poster while ICE connects.
+    const initial = await this.captureFrame(profile, signal);
+    if (!this.closed && !signal.aborted) deliver(initial);
+  }
+
+  async negotiate(viewer: number, offer: import("./native").VideoOffer, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.closed) throw Error("Desktop disconnected");
+    const leave = () => {
+      void this.helper.exchange({ op: "unwatch", viewer }).catch(() => {});
+    };
+    signal.addEventListener("abort", leave, { once: true });
+    const { header } = await this.helper.exchange({ op: "video", viewer, offer }, signal);
+    signal.throwIfAborted();
+    return z.object({ sdp: z.string().max(65536) }).parse(header).sdp;
   }
 
   execute(action: DesktopAction, operation: SurfaceActionContext) {
@@ -279,7 +235,6 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
       const input = sanitizeSurfaceHumanInput(value, this.size);
       const step = describe(input);
       overlay?.(step);
-      this.highRateUntil = performance.now() + surfaceTakeoverIdleMs;
       await this.dispatch(input, op);
       op.signal.throwIfAborted();
       op.check();
