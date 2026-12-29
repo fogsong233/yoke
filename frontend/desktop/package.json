@@ -1,0 +1,22 @@
+{
+  "name": "yoke-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "node ../../scripts/desktop/build.mjs",
+    "smoke": "node ../../scripts/desktop/smoke.mjs",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "jsqr": "1.4.0"
+  },
+  "optionalDependencies": {
+    "node-linux-x64": "26.14.0",
+    "node-win-x64": "26.14.0"
+  }
+}

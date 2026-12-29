@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Yoke Desktop</title>
+    <link rel="stylesheet" href="setup.css" />
+    <script src="setup.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="yoke-icon.svg" width="30" alt="" />Yoke Desktop <span id="version"></span>
+      </header>
+      <h1 id="title">正在启动…</h1>
+      <form id="setup" hidden>
+        <div class="choice">
+          <label><input type="radio" name="mode" value="join" checked /> 加入已有中心</label>
+          <label><input type="radio" name="mode" value="local" /> 创建本地中心</label>
+        </div>
+        <fieldset id="join">
+          <p>在信任的 Studio 中注册设备。加入后，中心可以在本机安排任务。请先核对中心地址。</p>
+          <div class="row">
+            <button type="button" id="camera">扫码</button>
+            <button type="button" id="image">读取二维码图片</button>
+            <input id="file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+            <input id="paste" type="password" placeholder="粘贴完整配对码" autocomplete="off" />
+          </div>
+          <video id="video" muted playsinline hidden></video>
+          <label
+            >中心地址<input type="url" name="url" required placeholder="https://example.com"
+          /></label>
+          <label>设备 ID<input name="id" required maxlength="64" autocomplete="off" /></label>
+          <label
+            >设备令牌<input name="token" required type="password" autocomplete="off" minlength="43"
+          /></label>
+        </fieldset>
+        <fieldset id="local" hidden disabled>
+          <p>中心仅监听本机回环地址。首次打开 Studio 时请用下方账号登录。</p>
+          <label
+            >用户名<input name="username" required autocomplete="username" maxlength="100"
+          /></label>
+          <label
+            >登录密码<input
+              name="password"
+              type="password"
+              autocomplete="new-password"
+              required
+              minlength="12"
+              maxlength="512"
+              placeholder="至少 12 个字符"
+          /></label>
+          <label><input type="checkbox" name="execute" checked /> 同时在本机执行 Agent 任务</label>
+        </fieldset>
+        <label id="allow">
+          <input type="checkbox" name="desktop" /> 允许按 Studio 授权投屏和控制整个桌面
+        </label>
+        <p>桌面控制期间按 Ctrl + Shift + F11 可在本机急停。</p>
+        <button class="primary" type="submit">保存并启动</button>
+      </form>
+      <section id="status" hidden>
+        <p id="summary"></p>
+        <p id="detail"></p>
+        <div class="row">
+          <button id="studio" class="primary">打开 Studio</button>
+          <button id="toggle">停止</button>
+          <button id="reset">重新配置</button>
+        </div>
+        <p>权限、审批和操作记录在 Studio 中管理。关闭窗口后服务仍可在托盘运行。</p>
+        <label id="screen" hidden>
+          <input type="checkbox" id="desktop" /> 允许投屏和控制整个桌面。按 Ctrl + Shift + F11 急停
+        </label>
+        <p id="folder"></p>
+        <label id="login" hidden
+          ><input type="checkbox" id="service" /> 登录 Linux 桌面时启动用户服务</label
+        >
+      </section>
+      <p role="alert" id="error"></p>
+      <footer>
+        <button id="updates">检查更新</button><span id="release"></span>
+        <button id="quit">退出 Yoke</button>
+      </footer>
+    </main>
+    <dialog id="confirm">
+      <h2>重新配置此设备？</h2>
+      <p>所有本机任务将停止，原配置和工作区将移到数据目录下的独立归档中。请在原中心撤销旧令牌。</p>
+      <form method="dialog" class="row">
+        <button value="cancel">取消</button>
+        <button value="archive" class="primary">归档并重新配置</button>
+      </form>
+    </dialog>
+  </body>
+</html>

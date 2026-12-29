@@ -1,0 +1,47 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Yoke Desktop",
+  "identifier": "fogsong.yoke.desktop",
+  "version": "../../../package.json",
+  "build": { "frontendDist": "../dist/setup" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "setup",
+        "create": false,
+        "title": "Yoke Desktop",
+        "width": 740,
+        "height": 690,
+        "minWidth": 440,
+        "minHeight": 550,
+        "center": true,
+        "visible": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src ipc: http://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [{ "identifier": "setup", "windows": ["setup"], "permissions": [] }]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "useLocalToolsDir": true,
+    "publisher": "Yoke",
+    "category": "DeveloperTool",
+    "shortDescription": "Yoke Studio and execution node",
+    "resources": { "../dist/runtime/": "runtime/" },
+    "icon": [
+      "../dist/icons/32x32.png",
+      "../dist/icons/128x128.png",
+      "../dist/icons/128x128@2x.png",
+      "../dist/icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": { "installMode": "currentUser", "compression": "zlib" },
+      "webviewInstallMode": { "type": "embedBootstrapper" }
+    },
+    "linux": { "deb": { "depends": ["libwebkit2gtk-4.1-0", "libayatana-appindicator3-1"] } }
+  }
+}

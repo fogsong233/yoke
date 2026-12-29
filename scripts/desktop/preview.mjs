@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { headless } from "../../frontend/webview/tests/headless-drivers.mjs";
+
+const root = resolve(import.meta.dirname, "../..");
+const setup = join(root, "frontend/desktop/dist/setup");
+const screenshots = join(root, ".agent-team/desktop/screenshots");
+
+test("desktop onboarding and status with a simulated local command bridge", async (t) => {
+  const browser = await headless(process.env.YOKE_DESKTOP_BROWSER ?? "Edge", t);
+  await mkdir(screenshots, { recursive: true });
+  await browser.viewport(740, 690);
+  const fixture = join(root, ".agent-team/desktop/preview");
+  await mkdir(fixture, { recursive: true });
+  for (const file of ["index.html", "setup.css", "yoke-icon.svg"])
+    await copyFile(join(setup, file), join(fixture, file));
+  const page = (fn) => browser.value(`(${fn})()`);
+  function mock() {
+    const state = {
+      phase: "setup",
+      version: "0.1.0 · 模拟数据",
+      configured: false,
+      running: false,
+    };
+    window.__TAURI__ = {
+      core: {
+        invoke(command, options) {
+          if (command === "status") return { ...state };
+          if (command === "start") {
+            window.requested = options.setup;
+            Object.assign(state, {
+              phase: "online",
+              origin: options.setup.url,
+              id: options.setup.id,
+              execute: true,
+              desktop: false,
+              running: true,
+              configured: true,
+              folder: "Yoke Desktop / data",
+            });
+          }
+          if (command === "stop") Object.assign(state, { phase: "stopped", running: false });
+        },
+      },
+    };
+  }
+  await writeFile(
+    join(fixture, "setup.js"),
+    `(${mock})();\n${await readFile(join(setup, "setup.js"), "utf8")}`,
+  );
+  await browser.navigate(pathToFileURL(join(fixture, "index.html")).href);
+  for (
+    let i = 0;
+    i < 60 && !(await page(() => document.getElementById("setup")?.hidden === false));
+    i++
+  )
+    await delay(100);
+  async function snapshot(name) {
+    assert.equal(await page(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    assert.equal(
+      await page(() => document.documentElement.scrollHeight <= window.innerHeight),
+      true,
+    );
+    await writeFile(join(screenshots, name + ".png"), await browser.screenshot());
+  }
+  assert.equal(await page(() => document.getElementById("setup").hidden), false);
+  await snapshot("join");
+  await page(() => document.querySelector('input[value="local"]').click());
+  await snapshot("local");
+  await page(() => {
+    document.querySelector('input[value="join"]').click();
+    const paste = document.getElementById("paste");
+    paste.value = JSON.stringify({
+      url: "https://studio.example",
+      id: "workstation",
+      token: "x".repeat(43),
+    });
+    paste.dispatchEvent(new Event("input"));
+    document.getElementById("setup").requestSubmit();
+  });
+  await delay(100);
+  assert.equal(await page(() => window.requested?.desktop), false);
+  assert.equal(await page(() => document.querySelector('[name="token"]').value), "");
+  assert.equal(await page(() => document.querySelector("h1").textContent), "服务在线");
+  assert.equal(await page(() => document.getElementById("login").offsetHeight), 0);
+  await snapshot("online");
+  await page(() => document.getElementById("toggle").click());
+  await delay(100);
+  assert.equal(await page(() => document.querySelector("h1").textContent), "已停止");
+});

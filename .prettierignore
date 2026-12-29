@@ -21,6 +21,9 @@ wire/src/kernel/bindings.ts
 wire/src/kernel/machines.ts
 wire/src/kernel/embedded.ts
 wire/rust/target/
+node/desktop-native/target/
+frontend/desktop/src-tauri/target/
+frontend/desktop/src-tauri/gen/
 frontend/webview/src/panels/vscode-icons.json
 frontend/webview/public/file-icons/
 frontend/webview/src/fonts/
