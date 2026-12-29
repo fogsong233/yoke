@@ -65,7 +65,7 @@ it("migrates saved color modes and writes the neutral preference", () => {
   stop();
 });
 
-it("persists panel order, active page, widths and per-project folds independently", () => {
+it("restores arrangement, sizes and folds per project while keeping the active panel", () => {
   const { result, rerender, unmount } = renderHook((id: string) => useDock(id), {
     initialProps: "one",
   });
@@ -77,25 +77,44 @@ it("persists panel order, active page, widths and per-project folds independentl
   expect(result.current.folded).toEqual(["sessions"]);
   rerender("two");
   expect(result.current.folded).toEqual([]);
-  expect(result.current.config.first).toBe("sessions");
-  expect(result.current.width).toBe(460);
+  expect(result.current.config).toMatchObject({
+    mode: "rows",
+    first: "files",
+    active: "sessions",
+    width: 250,
+    columns: 474,
+    x: 0.5,
+    y: 0.52,
+  });
   act(() => result.current.place("sessions", "merge"));
+  act(() => result.current.patch({ width: 310, columns: 620, x: 0.66, y: 0.3 }));
   act(() => result.current.select("files"));
   rerender("one");
   expect(result.current.config.active).toBe("files");
-  expect(result.current.width).toBe(560);
+  expect(result.current.width).toBe(460);
   expect(result.current.folded).toEqual(["sessions"]);
   unmount();
-  const restored = renderHook(() => useDock("one")).result.current;
-  expect(restored.config).toMatchObject({
-    mode: "merged",
+  const restored = renderHook((id: string) => useDock(id), { initialProps: "one" });
+  expect(restored.result.current.config).toMatchObject({
+    mode: "columns",
     active: "files",
     first: "sessions",
     width: 560,
     columns: 460,
     x: 0.57,
   });
-  expect(restored.folded).toEqual(["sessions"]);
+  expect(restored.result.current.folded).toEqual(["sessions"]);
+  restored.rerender("two");
+  expect(restored.result.current.config).toMatchObject({
+    mode: "merged",
+    first: "files",
+    active: "files",
+    width: 310,
+    columns: 620,
+    x: 0.66,
+    y: 0.3,
+  });
+  expect(restored.result.current.folded).toEqual([]);
 });
 
 it("previews a resize, cancels without saving and commits the final ratio", () => {
@@ -125,7 +144,7 @@ it("previews a resize, cancels without saving and commits the final ratio", () =
   begin();
   fireEvent.pointerUp(grip, { pointerId: 7, clientY: 228 });
   unmount();
-  expect(renderHook(() => useDock("one")).result.current.config.y).toBe(0.38);
+  expect(renderHook(() => useDock("a")).result.current.config.y).toBe(0.38);
 });
 
 it("merges on header drops, detaches either grip and keeps the existing DOM and scrolling", () => {
@@ -175,7 +194,9 @@ it("keeps drag cancellation and invalid drops from changing the active panel", (
 });
 
 it("retains the selected page and restores separate positions for files, changes and project lists", () => {
-  const { rerender } = render(<Panels />);
+  const { rerender } = render(<Panels scope="b" />);
+  menu("Files", "Merge as tabs");
+  rerender(<Panels scope="a" />);
   const scroll = screen.getByTestId("tree").parentElement!;
   scroll.scrollTop = 122;
   fireEvent.scroll(scroll);

@@ -14,6 +14,7 @@ export default defineConfig({
     css: {
       include: [
         /(?:project\/board|ui\/(?:design|surface|YokeLogo))\.css/,
+        /(?:devices\/device-picker|plugin\/plugin|panels\/previews|usage\/usage)\.css/,
         /sarasa-mono-sc\/[\w-]+\/result\.css/,
       ],
     },

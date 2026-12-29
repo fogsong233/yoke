@@ -478,15 +478,6 @@ body {
   color: var(--text-primary);
 }
 
-.appearance-settings select {
-  padding: 4px 7px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
-  color: inherit;
-  font: inherit;
-}
-
 .appearance-shortcuts {
   display: grid;
   grid-template-columns: 1fr auto;

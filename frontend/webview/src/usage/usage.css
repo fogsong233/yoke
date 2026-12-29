@@ -123,7 +123,7 @@
   }
 }
 
-.usage-details {
+.ui-popover.usage-details {
   width: 310px;
   padding: 10px 12px 12px;
   font-size: var(--fs-meta);

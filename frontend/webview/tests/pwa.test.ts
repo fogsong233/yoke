@@ -1,38 +1,49 @@
 /// <reference types="vite/client" />
+import { runInNewContext } from "node:vm";
 import { describe, it, expect } from "vitest";
 import html from "../index.html?raw";
 import { brandPage, manifest } from "../manifest";
 import { BRAND_NAME } from "../src/core/brand";
-import { PHONE } from "../src/viewport/viewport";
+import palette from "../src/ui/design.css?raw";
 
 // The install-to-home-screen path is all static metadata; keep it from
 // silently regressing.
 const icons = import.meta.glob(["../public/icons/*.png", "../public/yoke-icon.svg"]);
 
 describe("PWA metadata", () => {
-  it("paints the device default only while the app root is empty", () => {
+  it.each([
+    [390, '{"theme":"dark"}', true, "dark"],
+    [1440, '{"theme":"light"}', false, "light"],
+    [390, '{"theme":"bloom","night":true}', true, "dark"],
+    [1440, '{"theme":"bloom"}', false, "light"],
+    [390, null, false, "dark"],
+    [1440, "broken", true, "light"],
+  ] as const)("paints the Studio rail at %dpx for preference %s", (width, stored, light, theme) => {
     const page = new DOMParser().parseFromString(html, "text/html");
     const css = page.querySelector("style")!.textContent;
-    expect(css).toContain(`@media ${PHONE}`);
-    const paint = (mobile: boolean) =>
+    const script = page.querySelector("script")!.textContent;
+    const browser = {
+      innerWidth: width,
+      matchMedia: (query: string) => ({
+        matches: query === "(prefers-color-scheme: light)" && light,
+      }),
+    };
+    const settings = {
+      getItem: (key: string) => (key === "agent-team.appearance" ? stored : null),
+    };
+    runInNewContext(script, { window: browser, document: page, localStorage: settings });
+    const color = theme === "light" ? "#eef2f7" : "#101319";
+    expect(palette).toContain(["--bg-rail:", color].join(" "));
+    expect(page.documentElement.dataset.theme).toBe(theme);
+    expect(page.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content).toBe(color);
+    expect(css).not.toContain("@media");
+    const paint = () =>
       Array.from(css.matchAll(/([^{}]+)\{\s*background:\s*(#[\da-f]+);\s*\}/g))
-        .filter((m) => mobile || m.index < css.indexOf("@media"))
         .filter((m) => page.documentElement.matches(m[1].trim()))
         .at(-1)?.[2];
-    expect(paint(false)).toBe("#181818");
-    expect(paint(true)).toBe("#f5f5fd");
-    page.documentElement.dataset.tone = "4";
-    page.documentElement.dataset.night = "0";
-    expect(paint(true)).toBe("#f7f7f7");
-    page.documentElement.dataset.night = "1";
-    expect(paint(true)).toBe("#191919");
-    delete page.documentElement.dataset.tone;
-    delete page.documentElement.dataset.night;
-    page.documentElement.dataset.theme = "workbench";
-    expect(paint(true)).toBe("#f5f5fd");
+    expect(paint()).toBe(color);
     page.getElementById("root")!.append(page.createElement("main"));
-    expect(paint(false)).toBeUndefined();
-    expect(paint(true)).toBeUndefined();
+    expect(paint()).toBeUndefined();
   });
 
   it("uses one name for the browser title and both installation paths", () => {

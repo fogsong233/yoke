@@ -522,21 +522,6 @@
   font-weight: 400;
 }
 
-.plugin-workspace-mark {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-}
-
-.plugin-workspace-mark > .icon {
-  width: 14px;
-  height: 14px;
-}
-
-[data-plugin-layout="fullscreen"] .workspace-info-bar {
-  display: none;
-}
-
 .plugin-chat-embed {
   display: grid;
   gap: 8px;

@@ -580,13 +580,19 @@ async function usage(browser) {
   assert.equal(
     await evaluate(browser, () => {
       const bar = document.querySelector(".usage-toggle").getBoundingClientRect();
-      const details = document.querySelector(".usage-details").getBoundingClientRect();
+      const popover = document.querySelector(".usage-details");
+      const details = popover.getBoundingClientRect();
+      const padding = getComputedStyle(popover);
       const tracks = [...document.querySelectorAll(".usage-summary .usage-track")];
       return (
         bar.height >= 26 &&
         bar.height <= 28 &&
         tracks.length === 2 &&
         tracks.every((track) => track.offsetWidth > 5 && track.offsetHeight === 3) &&
+        padding.paddingTop === "10px" &&
+        padding.paddingRight === "12px" &&
+        padding.paddingBottom === "12px" &&
+        padding.paddingLeft === "12px" &&
         details.left >= 0 &&
         details.right <= innerWidth &&
         details.bottom < bar.top &&

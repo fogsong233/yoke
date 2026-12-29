@@ -4,29 +4,31 @@ import { readSetting, writeSetting } from "../core/settings";
 
 const pane = z.enum(["files", "sessions"]);
 export type Pane = z.infer<typeof pane>;
-const config = z.object({
+const arrangement = z.object({
   mode: z.enum(["rows", "columns", "merged"]),
   first: pane,
-  active: pane,
   width: z.number().min(196).max(560),
   columns: z.number().min(396).max(850),
   x: z.number().min(0.2).max(0.8),
   y: z.number().min(0.1).max(0.9),
-  folded: z.array(z.tuple([z.string(), z.array(pane)])),
-  hidden: z.boolean(),
+  folded: z.array(pane),
 });
-type Config = z.infer<typeof config>;
+const preferences = z.object({
+  active: pane,
+  hidden: z.boolean(),
+  projects: z.array(z.tuple([z.string(), arrangement])),
+});
+type Preferences = z.infer<typeof preferences>;
+type Config = z.infer<typeof arrangement> & Pick<Preferences, "active" | "hidden">;
 export type Drop = "top" | "right" | "bottom" | "left" | "merge";
-export const initial: Config = {
+const initial: z.infer<typeof arrangement> = {
   mode: "rows",
   first: "files",
-  active: "files",
   width: 250,
   columns: 474,
   x: 0.5,
   y: 0.52,
   folded: [],
-  hidden: false,
 };
 const key = "studio.dock";
 export const other = (p: Pane): Pane => (p === "files" ? "sessions" : "files");
@@ -51,11 +53,15 @@ export function zone(bounds: DOMRect, x: number, y: number, narrow = false): Dro
   if (vertical < 0.32) return "top";
   return "merge";
 }
-function load() {
+function projectConfig({ active, hidden, projects }: Preferences, scope: string): Config {
+  const layout = projects.find(([id]) => id === scope)?.[1];
+  return { ...(layout ?? initial), active, hidden };
+}
+function load(): Preferences {
   try {
-    return config.parse(JSON.parse(readSetting(key) ?? "null"));
+    return preferences.parse(JSON.parse(readSetting(key) ?? "null"));
   } catch {
-    return initial;
+    return { active: "files", hidden: false, projects: [] };
   }
 }
 const media = "(width < 900px)";
@@ -66,42 +72,36 @@ function subscribe(listener: () => void) {
 }
 export function useDock(scope: string) {
   const narrow = useSyncExternalStore(subscribe, () => window.matchMedia?.(media).matches ?? false);
-  const [config, set] = useState(load);
+  const [saved, set] = useState(load);
+  const config = projectConfig(saved, scope);
   const [index, showIndex] = useState(false);
   const [files, showFiles] = useState<"files" | "changes">("files");
   const [queries, setQueries] = useState<Map<string, Partial<Record<Pane, string>>>>(
     () => new Map(),
   );
-  const folded = new Map(config.folded).get(scope) ?? [];
+  const { folded } = config;
   const columns = config.mode === "columns" && !index && !narrow && folded.length < 2;
   const queriesHere = queries.get(scope) ?? {};
-  function patch(change: Partial<Config>) {
+  function update(change: (current: Config) => Partial<Config>) {
     set((value) => {
-      const next = { ...value, ...change };
-      return {
+      const current = projectConfig(value, scope);
+      const { active, hidden, ...next } = { ...current, ...change(current) };
+      const projects = new Map(value.projects);
+      projects.set(scope, {
         ...next,
         width: Math.max(196, Math.min(560, next.width)),
         columns: Math.max(396, Math.min(850, next.columns)),
         x: Math.max(0.2, Math.min(0.8, next.x)),
         y: Math.max(0.1, Math.min(0.9, next.y)),
-      };
-    });
-  }
-  function update(
-    change: (current: Config, closed: Pane[]) => { next: Pane[]; config?: Partial<Config> },
-  ) {
-    set((current) => {
-      const folds = new Map(current.folded);
-      const result = change(current, folds.get(scope) ?? []);
-      if (result.next.length) folds.set(scope, result.next);
-      else folds.delete(scope);
-      return { ...current, ...result.config, folded: [...folds] };
+      });
+      return { active, hidden, projects: [...projects] };
     });
   }
   function select(pane: Pane, show = false) {
-    update((current, closed) => ({
-      next: current.mode === "merged" ? [] : closed.filter((p) => p !== pane),
-      config: { active: pane, ...(show && { hidden: false }) },
+    update((current) => ({
+      folded: current.mode === "merged" ? [] : current.folded.filter((p) => p !== pane),
+      active: pane,
+      hidden: show ? false : current.hidden,
     }));
   }
   function reveal(mode: "files" | "changes") {
@@ -110,8 +110,8 @@ export function useDock(scope: string) {
     select("files", true);
   }
   useEffect(() => {
-    writeSetting(key, JSON.stringify(config));
-  }, [config]);
+    writeSetting(key, JSON.stringify(saved));
+  }, [saved]);
   return {
     config,
     narrow,
@@ -122,7 +122,7 @@ export function useDock(scope: string) {
     showFiles,
     reveal,
     folded,
-    patch,
+    patch: (change: Partial<Config>) => update(() => change),
     width: columns ? config.columns : config.width,
     queries: queriesHere,
     filter: (pane: Pane, value?: string) =>
@@ -130,11 +130,11 @@ export function useDock(scope: string) {
         new Map(current).set(scope, { ...current.get(scope), [pane]: value }),
       ),
     place: (pane: Pane, drop: Drop) =>
-      update((current) => ({ next: [], config: arrange(current, pane, drop) })),
+      update((current) => ({ ...arrange(current, pane, drop), folded: [] })),
     toggle: (pane: Pane) =>
-      update((current, closed) => ({
-        next:
-          current.mode === "merged"
+      update(({ mode, folded: closed }) => ({
+        folded:
+          mode === "merged"
             ? closed.includes(pane)
               ? []
               : ["files", "sessions"]

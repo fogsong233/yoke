@@ -10,48 +10,29 @@
     <!-- Installable as a home-screen app: standalone display hides the browser
          chrome, the status bar overlays the page (safe-area insets in CSS). -->
     <link rel="manifest" href="manifest.webmanifest" />
-    <meta name="theme-color" content="#181818" />
+    <meta name="theme-color" content="#101319" />
     <style>
       :root:has(#root:empty) {
-        background: #181818;
+        background: #101319;
       }
-      :root[data-theme="bloom"]:not([data-night="1"]):has(#root:empty) {
-        background: #f5f5fd;
-      }
-      :root[data-theme="bloom"][data-tone="4"][data-night="0"]:has(#root:empty) {
-        background: #f7f7f7;
-      }
-      :root[data-theme="bloom"][data-tone="4"][data-night="1"]:has(#root:empty) {
-        background: #191919;
-      }
-      @media (max-width: 768px), (max-height: 500px) {
-        :root:not(
-            [data-theme="one-dark"],
-            [data-theme="lagoon"],
-            [data-theme="ember"],
-            [data-night="1"]
-          ):has(#root:empty) {
-          background: #f5f5fd;
-        }
-        :root:not([data-theme])[data-tone="4"][data-night="0"]:has(#root:empty) {
-          background: #f7f7f7;
-        }
-        :root:not([data-theme])[data-tone="4"][data-night="1"]:has(#root:empty) {
-          background: #191919;
-        }
+      :root[data-theme="light"]:has(#root:empty) {
+        background: #eef2f7;
       }
     </style>
     <script>
-      // Select the palette before the stylesheet paints, even while the app bundle loads.
-      try {
-        const prefs = JSON.parse(localStorage.getItem("agent-team.appearance"));
-        const data = document.documentElement.dataset;
-        if (typeof prefs?.theme === "string") data.theme = prefs.theme;
-        if (prefs) {
-          data.tone = [0, 1, 2, 3, 4].includes(prefs.tone) ? prefs.tone : 0;
-          data.night = prefs.night === true ? 1 : 0;
-        }
-      } catch {}
+      // Paint the same rail as ui/colorMode before the bundle loads.
+      {
+        let prefs;
+        try {
+          prefs = JSON.parse(localStorage.getItem("agent-team.appearance"));
+        } catch {}
+        const light =
+          prefs && typeof prefs === "object"
+            ? prefs.theme === "light" || (prefs.theme === "bloom" && prefs.night !== true)
+            : window.matchMedia?.("(prefers-color-scheme: light)").matches;
+        document.documentElement.dataset.theme = light ? "light" : "dark";
+        document.querySelector('meta[name="theme-color"]').content = light ? "#eef2f7" : "#101319";
+      }
     </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />

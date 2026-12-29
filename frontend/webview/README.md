@@ -31,8 +31,8 @@ Run `npm ci` at the repository root, then `npm run dev:frontend -- --host 127.0.
 
 ## State and refresh
 
-- The browser saves pinned and recent projects, sidebar order, sizes and arrangement. Each project keeps its own folded panels. Sidebar filters and scroll positions stay in memory while switching projects.
-- The workspace and each followed agent have separate layouts within the project. The layout stores validated content references, pinned and selected tabs, group focus, split ratios and maximization. File contents, plugin state, trace output, search results and screen control leases stay out of layout storage.
+- The browser saves pinned and recent projects. Each project keeps its own sidebar arrangement, panel order, widths, split ratios and folded panels. New projects start with Files above Sessions. Switching projects preserves the active panel in merged layouts and the Files or Changes page. Sidebar filters and scroll positions stay in memory per project.
+- The workspace and each followed agent have separate layouts within the project. The layout stores validated content references, pinned and selected tabs, group focus, split ratios and maximization. The in-memory reader in panels/reading.ts retains a file or diff, scroll position and selected lines by perspective and open tab. A changed source invalidates the selection. Closing the tab releases the reader. File contents, plugin state, trace output, search results and screen control leases stay out of layout storage.
 - Draft text, recipient and quote use local storage per workspace. Draft images use IndexedDB. The [shared runtime](../../wire/rust/README.md) and [center](../../server/core/panel-clients.ts) handle device state and permissions independently of the layout.
 - Reconnects, completed turns and manual refreshes reuse existing rows while new data arrives. Reconcile sessions by workspace ID and tree entries within their resource scope. Keep stable React keys so unchanged nodes retain expansion, selection and scroll position. Show initial loading feedback only when no cached data exists.
 
