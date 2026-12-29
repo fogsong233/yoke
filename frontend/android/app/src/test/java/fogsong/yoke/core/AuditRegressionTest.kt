@@ -1,5 +1,8 @@
 package fogsong.yoke.core
 
+import fogsong.yoke.surface.PeerRoute
+import fogsong.yoke.surface.SurfacePeerViewer
+
 import fogsong.yoke.runtime.http
 import fogsong.yoke.surface.PeerPacketCodec
 
@@ -1097,7 +1100,8 @@ class AuditRegressionTest {
             channel.send(packet.toString())
             awaitCondition { client.state.value.surfaceFrameSeq == 77L }
             assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(1, 2, 3)))
-            client.bindSurface("h1", "s1", "direct", JSONObject().put("link", "test"))
+            val viewer = SurfacePeerViewer(client, "h1", "s1", PeerRoute.DIRECT)
+            client.bindSurface("h1", "s1", "direct", JSONObject().put("link", "test"), viewer)
             meta.put("tier", "direct").put("seq", 78)
             val binary = PeerPacketCodec.encode(packet, byteArrayOf(4, 5, 6))!!
             val decoded = PeerPacketCodec.decode(0, binary)
@@ -1106,7 +1110,7 @@ class AuditRegressionTest {
             client.receiveSurfacePacket("h2", "s1", packet.put("hostId", "h2"), byteArrayOf(7, 8, 9))
             assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
             channel.send(JSONObject().put("type", "surface_error").put("operation", "surface_watch")
-                .put("hostId", "h1").put("surfaceId", "s1").toString())
+                .put("code", "media").put("hostId", "h1").put("surfaceId", "s1").toString())
             awaitCondition { received.count { it.optString("type") == "surface_snapshot" } == 3 }
             assertEquals("server", received.last { it.optString("type") == "surface_watch" }.getString("tier"))
             assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(4, 5, 6)))
@@ -1125,6 +1129,7 @@ class AuditRegressionTest {
             awaitCondition { received.any { it.optString("type") == "surface_human_input" } }
             val inputMsg = received.first { it.optString("type") == "surface_human_input" }
             assertEquals(7L, inputMsg.getLong("geometryEpoch"))
+            assertEquals(1L, inputMsg.getLong("inputSeq"))
             channel.send(JSONObject().put("type", "surface_state").put("geometryEpoch", 8)
                 .put("surface", JSONObject().put("hostId", "h1").put("id", "s1")
                     .put("width", 1920).put("height", 1080).put("geometryEpoch", 8)).toString())

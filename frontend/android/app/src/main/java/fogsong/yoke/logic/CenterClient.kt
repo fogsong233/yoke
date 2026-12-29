@@ -1008,10 +1008,19 @@ internal class CenterClient(
                     pendingSnapshot = null
                 }
                 val op = msg.optString("operation")
-                if (op == "surface_watch" && peerBound) {
+                val viewer = activePeer.value
+                if (op == "surface_watch" && viewer != null) {
                     val mediaFailure = msg.optString("code") == "media"
-                    activePeer.value?.rejectWatch(permissionDenied = !mediaFailure)
-                    if (mediaFailure) return
+                    viewer.rejectWatch(permissionDenied = !mediaFailure)
+                    if (mediaFailure) {
+                        // The desktop negotiation owns its TURN trial. A rejected
+                        // data-only binding resumes the existing snapshot view.
+                        if (!viewer.desktop) {
+                            bindSurface(viewer.host, viewer.surface, "server")
+                            requestSurfaceSnapshot(viewer.host, viewer.surface)
+                        }
+                        return
+                    }
                 }
                 val err = msg.optStringOrNull("message") ?:
                     if (op == "surface_lease_grant") UiText.takeover_denied else UiText.connection_failed
@@ -1522,14 +1531,13 @@ internal class CenterClient(
 
     private var pendingSnapshot: String? = null
     private var snapshotStarted = 0L
-    private var peerBound = false
+    private val peerBound: Boolean get() = activePeer.value != null
     private val activePeer = MutableStateFlow<SurfacePeerViewer?>(null)
     val surfacePeer = activePeer.asStateFlow()
 
     private fun resetSurfacePeer() {
         val old = activePeer.value
         activePeer.value = null
-        peerBound = false
         old?.stop()
         if (old?.desktop == true && old.video.receivedFrame()) {
             pendingSnapshot = null
@@ -1572,11 +1580,12 @@ internal class CenterClient(
                     viewer: SurfacePeerViewer? = null) {
         val cur = mutableState.value
         if (!cur.connected || cur.activeSurfaceId != surfaceId || cur.activeSurfaceHostId != hostId) return
+        require((peer == null) == (viewer == null))
+        require(viewer == null || (viewer.host == hostId && viewer.surface == surfaceId && viewer.route.wire == tier))
         if (activePeer.value !== viewer) resetSurfacePeer()
         pendingSnapshot = null
         if (sendJson(JSONObject().put("type", "surface_watch").put("hostId", hostId)
                 .put("surfaceId", surfaceId).put("tier", tier).put("peer", peer))) {
-            peerBound = peer != null
             activePeer.value = viewer
         }
     }
