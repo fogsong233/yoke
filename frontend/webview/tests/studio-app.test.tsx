@@ -603,6 +603,12 @@ it.each([30, 34])(
     fireEvent.pointerUp(bar, { pointerId: 9 });
     fireEvent.click(workspace, { detail: 1 });
     expect(workspace.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.pointerDown(workspace, { pointerId: 10, button: 0, clientX: 100 });
+    act(() => {
+      fireEvent.pointerMove(bar, { pointerId: 10, buttons: 1, clientX: 130 });
+      fireEvent.pointerUp(bar, { pointerId: 10, clientX: 130 });
+    });
+    expect(actor.getAttribute("aria-pressed")).toBe("true");
   },
 );
 

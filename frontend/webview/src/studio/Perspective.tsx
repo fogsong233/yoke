@@ -171,19 +171,18 @@ export function Perspective({
     x: number;
     start: number;
     slot: number;
-    moved: boolean;
+    target?: number;
   }>(null);
   const suppressClick = useRef(false);
   const bar = useRef<HTMLDivElement>(null);
   const index = preview ?? active;
-  const selected = list[index];
   function finish(pointerId: number, commit: boolean) {
     const gesture = drag.current;
     if (!gesture || gesture.pointerId !== pointerId) return;
     drag.current = null;
-    suppressClick.current = gesture.moved || !commit;
+    suppressClick.current = gesture.target !== undefined || !commit;
     setPreview(undefined);
-    if (commit && gesture.moved) choose(selected);
+    if (commit && gesture.target !== undefined) choose(list[gesture.target]);
   }
   useLayoutEffect(() => {
     bar.current?.children[active]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -215,21 +214,17 @@ export function Perspective({
         onPointerMove={(e) => {
           const start = drag.current;
           if (
-            start?.pointerId !== e.pointerId ||
+            !start ||
+            start.pointerId !== e.pointerId ||
             !e.buttons ||
-            (!start.moved && Math.abs(e.clientX - start.x) < 5)
+            (start.target === undefined && Math.abs(e.clientX - start.x) < 5)
           )
             return;
-          start.moved = true;
-          setPreview(
-            Math.max(
-              0,
-              Math.min(
-                list.length - 1,
-                start.start + Math.round((e.clientX - start.x) / start.slot),
-              ),
-            ),
+          start.target = Math.max(
+            0,
+            Math.min(list.length - 1, start.start + Math.round((e.clientX - start.x) / start.slot)),
           );
+          setPreview(start.target);
         }}
         onPointerUp={(e) => finish(e.pointerId, true)}
         onPointerCancel={(e) => finish(e.pointerId, false)}
@@ -260,7 +255,6 @@ export function Perspective({
                   x: e.clientX,
                   start: i,
                   slot,
-                  moved: false,
                 };
               }}
               onClick={(e) => {
