@@ -541,6 +541,16 @@ function watchRemote(
       )
         return false;
       if (action.type === "surface_list") return queryState(receive);
+      // Large, explicitly pasted payloads share the authenticated data path.
+      // Keyboard events keep the low-latency channel and the same lease.
+      if (
+        action.type === "surface_human_input" &&
+        action.input.type === "text" &&
+        action.input.source === "clipboard"
+      )
+        return write(
+          controlRequest(target, { ...action, input: { type: "text", text: action.input.text } }),
+        );
       if (
         action.type === "surface_human_input" &&
         tier &&

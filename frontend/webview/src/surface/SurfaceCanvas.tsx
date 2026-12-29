@@ -363,7 +363,7 @@ export function SurfaceCanvas({
       }}
       onPaste={(event) => {
         const text = event.clipboardData.getData("text/plain");
-        if (leaseId && text && sendInput({ type: "text", text }, leaseId)) {
+        if (leaseId && text && sendInput({ type: "text", text, source: "clipboard" }, leaseId)) {
           event.preventDefault();
           event.stopPropagation();
         }

@@ -56,7 +56,7 @@ export type SurfaceHumanInput =
   | { type: "move"; x: number; y: number }
   | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
   | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number }
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; source?: "clipboard" }
   | { type: "key"; key: string; code?: string; modifiers?: string[] }
   | { type: "nav"; action: "back" | "forward" | "reload" | "home" | "recents" };
 

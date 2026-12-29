@@ -386,10 +386,17 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
     input: { type: "click" },
   });
 
+  fireEvent.paste(stage, { clipboardData: { getData: () => "Pasted text" } });
+  expect(peerInputs).toHaveLength(1);
+  expect(wsSent.at(-1)).toMatchObject({
+    type: "surface_human_input",
+    input: { type: "text", text: "Pasted text" },
+  });
+  const beforeFallback = wsSent.length;
   // When DataChannel returns false, input seamlessly falls back to Center WS.
   peerAccepts = false;
   tap(stage, 135, 240, 3);
-  expect(wsSent.some((p) => p.type === "surface_human_input")).toBe(true);
+  expect(wsSent.slice(beforeFallback).some((p) => p.type === "surface_human_input")).toBe(true);
 
   // Rotate to landscape: clicks immediately re-gate until fresh video resize matches!
   peerAccepts = true;
