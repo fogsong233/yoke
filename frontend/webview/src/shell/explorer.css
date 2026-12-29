@@ -382,6 +382,32 @@
   text-align: center;
 }
 
+.explorer-group-action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--icon-muted);
+  cursor: pointer;
+}
+
+.explorer-group-action:hover:not(:disabled),
+.explorer-group-action:focus-visible {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.explorer-group-action:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
 .explorer-group summary::-webkit-details-marker {
   display: none;
 }

@@ -162,6 +162,7 @@ function Group({
   open,
   onToggle,
   icon,
+  action,
 }: {
   title: string;
   children: ReactNode;
@@ -169,6 +170,7 @@ function Group({
   open: boolean;
   onToggle: (open: boolean) => void;
   icon?: string;
+  action?: ReactNode;
 }) {
   return (
     <details className="explorer-group" open={open}>
@@ -184,6 +186,7 @@ function Group({
           {title}
         </span>
         {size !== undefined && <span className="explorer-count">{size}</span>}
+        {action}
       </summary>
       <div className="explorer-group-body">{children}</div>
     </details>
@@ -291,6 +294,7 @@ function Projects({
   online,
   row,
   openBoard,
+  onNewInProject,
   groups,
 }: {
   workspaces: Workspace[];
@@ -299,6 +303,7 @@ function Projects({
   online: boolean;
   row: Rows;
   openBoard: (id: string) => void;
+  onNewInProject: (project: Project) => void;
   groups: ExplorerGroups;
 }) {
   function byDevice(entries: Workspace[]) {
@@ -350,6 +355,24 @@ function Projects({
             open={groups.isOpen(groupId, false)}
             onToggle={(open) => groups.setOpen(groupId, open)}
             icon="folder"
+            action={
+              project.archivedAt == null ? (
+                <button
+                  type="button"
+                  className="explorer-group-action"
+                  aria-label={`New conversation in ${project.name}`}
+                  title={`New conversation in ${project.name}`}
+                  disabled={!online}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onNewInProject(project);
+                  }}
+                >
+                  <ShellIcon name="plus" size={13} />
+                </button>
+              ) : undefined
+            }
           >
             {byDevice(live)}
             {!all.length && (
@@ -397,6 +420,7 @@ type ExplorerProps = ShellProps & {
   onOpenFile: (path: string) => void;
   onOpenDiff: (changes: Changes, file: ChangedFile) => void;
   onOpenBoard: (id: string) => void;
+  onNewInProject: (project: Project) => void;
   onBindFolder?: (id: string) => void;
   onOpenScreen: (hostId: string, title: string) => void;
   onDeviceFiles: () => void;
@@ -561,6 +585,7 @@ export function Explorer({
   onOpenFile,
   onOpenDiff,
   onOpenBoard,
+  onNewInProject,
   onBindFolder,
   onOpenScreen,
   onDeviceFiles,
@@ -669,14 +694,33 @@ export function Explorer({
       return entries.length ? (
         [...groups].map(([key, members]) => {
           const groupId = `open:${key}`;
+          const project = key.startsWith("project:") ? projects.get(key.slice(8)) : undefined;
           return (
             <Group
               key={key}
-              title={key === "chats" ? "Chats" : (projects.get(key.slice(8))?.name ?? "Workspaces")}
+              title={key === "chats" ? "Chats" : (project?.name ?? "Workspaces")}
               size={members.length}
               open={groupStates.isOpen(groupId, true)}
               onToggle={(open) => groupStates.setOpen(groupId, open)}
-              icon={key.startsWith("project:") ? "folder" : undefined}
+              icon={project ? "folder" : undefined}
+              action={
+                project && project.archivedAt == null ? (
+                  <button
+                    type="button"
+                    className="explorer-group-action"
+                    aria-label={`New conversation in ${project.name}`}
+                    title={`New conversation in ${project.name}`}
+                    disabled={!connected}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onNewInProject(project);
+                    }}
+                  >
+                    <ShellIcon name="plus" size={13} />
+                  </button>
+                ) : undefined
+              }
             >
               {conversationRows(members)}
             </Group>
@@ -695,6 +739,7 @@ export function Explorer({
           online={connected}
           row={row}
           openBoard={onOpenBoard}
+          onNewInProject={onNewInProject}
           groups={groupStates}
         />
       );
@@ -816,6 +861,18 @@ export function Explorer({
               title="New chat"
               disabled={!connected || !tree.canCreateConversation}
               onClick={tree.startConversation}
+            >
+              <ShellIcon name="plus" size={14} />
+            </button>
+          )}
+          {panel === "Projects" && (
+            <button
+              type="button"
+              className="shell-icon"
+              aria-label="New project"
+              title="New project"
+              disabled={!connected}
+              onClick={tree.startProject}
             >
               <ShellIcon name="plus" size={14} />
             </button>

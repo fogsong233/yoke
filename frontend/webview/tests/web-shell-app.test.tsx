@@ -600,3 +600,89 @@ it("collapses all Projects groups by default and persists Explorer group toggles
   expect(groupDetails("Yoke project").open).toBe(false);
   third.unmount();
 });
+
+it("adds conversations directly inside a project from ChatHeader, Open, and Projects without toggling collapse", () => {
+  const taskProj: Project = {
+    id: "tp",
+    name: "Task project",
+    root: "",
+    hostId: "local",
+    createdAt: 3,
+    leadWorkspaceId: "tp-lead",
+    objectives: [],
+    taskProject: true,
+  };
+  const customWorkspaces: Workspace[] = [
+    ...workspaces,
+    workspace("tp-lead", {
+      name: "Task project · lead",
+      cwd: "",
+      task: true,
+      projectLink: { projectId: "tp", role: "lead" },
+    }),
+  ];
+  history.replaceState(null, "", "#/workspace/lead");
+  render(<App />);
+  const socket = FakeSocket.instances.at(-1)!;
+  act(() => socket.open());
+  act(() =>
+    socket.receive({
+      type: "init",
+      workspaces: customWorkspaces,
+      projects: [project, taskProj],
+      hosts: hosts.map((h) => ({ ...h, taskChat: true })),
+      config: {
+        capabilities: { projectPlugins: true },
+        presets: [],
+        models: [{ id: "claude-opus-5-5", label: "Claude Opus", backend: "claude" }],
+        commands: [],
+      },
+    }),
+  );
+
+  // 1. ChatHeader "+" creates a workspace inside the active folder project with explicit projectId
+  fireEvent.click(chat().getByRole("button", { name: "New conversation in Yoke project" }));
+  const headerForm = screen.getByText("New workspace · Yoke project").closest("form")!;
+  fireEvent.change(within(headerForm).getByLabelText("Name"), {
+    target: { value: "Review" },
+  });
+  fireEvent.click(within(headerForm).getByRole("button", { name: "Create" }));
+  expect(socket.frames().at(-1)).toMatchObject({
+    type: "create_workspace",
+    name: "Review",
+    path: "/repo",
+    hostId: "local",
+    projectId: "p",
+  });
+
+  // 2. Open tab project group "+" opens dialog without collapsing the open group
+  const openGroup = explorer()
+    .getByText("Yoke project", { selector: "summary .explorer-label" })
+    .closest("details")!;
+  expect(openGroup.open).toBe(true);
+  fireEvent.click(explorer().getByRole("button", { name: "New conversation in Yoke project" }));
+  expect(openGroup.open).toBe(true);
+  const openForm = screen.getByText("New workspace · Yoke project").closest("form")!;
+  fireEvent.click(within(openForm).getByRole("button", { name: "Cancel" }));
+
+  // 3. Projects tab project group "+" opens dialog without expanding the collapsed project
+  fireEvent.click(rail().getByRole("button", { name: "Projects" }));
+  const projGroup = explorer()
+    .getByText("Yoke project", { selector: "summary .explorer-label" })
+    .closest("details")!;
+  expect(projGroup.open).toBe(false);
+  fireEvent.click(explorer().getByRole("button", { name: "New conversation in Yoke project" }));
+  expect(projGroup.open).toBe(false);
+  const projForm = screen.getByText("New workspace · Yoke project").closest("form")!;
+  fireEvent.click(within(projForm).getByRole("button", { name: "Cancel" }));
+
+  // 4. Task project "+" opens TaskDialog scoped to that task project
+  fireEvent.click(explorer().getByRole("button", { name: "New conversation in Task project" }));
+  const taskDialog = within(screen.getByRole("dialog", { name: "New conversation" }));
+  expect(taskDialog.getByText("New worker")).toBeTruthy();
+  fireEvent.click(taskDialog.getByRole("button", { name: "Cancel" }));
+
+  // 5. Projects header "+" opens New project dialog
+  fireEvent.click(explorer().getByRole("button", { name: "New project" }));
+  expect(screen.getByText("New project", { selector: ".dialog-title" })).toBeTruthy();
+});

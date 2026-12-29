@@ -12,6 +12,7 @@ import type { ShellProps } from "./types";
 export function ChatHeader({
   onNavigation,
   onShowStage,
+  onNewConversation,
   onBoard,
   onBindFolder,
   onPlugin,
@@ -21,6 +22,7 @@ export function ChatHeader({
 }: {
   onNavigation: () => void;
   onShowStage?: () => void;
+  onNewConversation?: () => void;
   onBoard?: () => void;
   onBindFolder?: () => void;
   onPlugin?: () => void;
@@ -112,6 +114,18 @@ export function ChatHeader({
           )}
           {!temporary && (
             <>
+              {onNewConversation && activeProject && activeProject.archivedAt == null && (
+                <button
+                  type="button"
+                  className="shell-icon chat-stage-chip"
+                  aria-label={`New conversation in ${activeProject.name}`}
+                  title={`New conversation in ${activeProject.name}`}
+                  disabled={!server.connected}
+                  onClick={onNewConversation}
+                >
+                  <ShellIcon name="plus" size={15} />
+                </button>
+              )}
               {onBindFolder && activeProject?.taskProject && activeProject.archivedAt == null && (
                 <button
                   type="button"

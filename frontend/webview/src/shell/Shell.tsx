@@ -287,13 +287,20 @@ export function Shell(props: ShellProps) {
   }, []);
 
   const operable = server.connected && server.initialized;
+  function startInProject(project: (typeof tree.projects)[number]) {
+    const fallbackHost =
+      project.hostId ??
+      server.workspaces.find((entry) => entry.projectLink?.projectId === project.id)?.hostId ??
+      ws?.hostId;
+    tree.onCreateWorkspaceIn(
+      project.taskProject || !project.root ? "" : project.root,
+      fallbackHost,
+      project.id,
+    );
+  }
   function startWorker() {
     if (!activeProject) return;
-    tree.onCreateWorkspaceIn(
-      activeProject.taskProject ? "" : activeProject.root,
-      activeProject.hostId ?? ws?.hostId,
-      activeProject.id,
-    );
+    startInProject(activeProject);
   }
 
   const commands: QuickCommand[] = [
@@ -555,6 +562,7 @@ export function Shell(props: ShellProps) {
               onOpenFile={(path) => openFile({ path })}
               onOpenDiff={openDiff}
               onOpenBoard={openBoard}
+              onNewInProject={startInProject}
               onBindFolder={(id) => setOperation({ kind: "bind-folder", id })}
               onOpenScreen={(hostId, title) => openStage({ kind: "screen", hostId, title })}
               onDeviceFiles={() => openStage({ kind: "devices" })}
@@ -569,6 +577,11 @@ export function Shell(props: ShellProps) {
                 pluginTitle={pluginTitle}
                 onNavigation={showNavigation}
                 onShowStage={selection ? () => setMobileStage(scope) : undefined}
+                onNewConversation={
+                  !temporary && activeProject && activeProject.archivedAt == null
+                    ? () => startInProject(activeProject)
+                    : undefined
+                }
                 onBoard={
                   !temporary && activeProject ? () => openBoard(activeProject.id) : undefined
                 }
