@@ -10,6 +10,50 @@ fn direct() -> Offer {
     .unwrap()
 }
 
+#[tokio::test]
+async fn disconnected_peer_can_recover_but_failure_and_timeout_are_terminal() {
+    let (tx, mut states) = watch::channel(State::Connected);
+    assert!(connected(&mut states, RECONNECT_GRACE).await);
+    tx.send(State::Disconnected).unwrap();
+    let reconnect = async {
+        sleep(Duration::from_millis(20)).await;
+        tx.send(State::Connecting).unwrap();
+        tokio::task::yield_now().await;
+        tx.send(State::Connected).unwrap();
+    };
+    let (resumed, ()) = tokio::join!(connected(&mut states, RECONNECT_GRACE), reconnect);
+    assert!(resumed);
+    tx.send(State::Disconnected).unwrap();
+    assert!(!connected(&mut states, Duration::from_millis(10)).await);
+    for terminal in [State::Failed, State::Closed] {
+        tx.send(terminal).unwrap();
+        let result = timeout(
+            Duration::from_millis(100),
+            connected(&mut states, RECONNECT_GRACE),
+        )
+        .await;
+        assert_eq!(result.unwrap(), false);
+    }
+}
+
+#[tokio::test]
+async fn revocation_interrupts_the_reconnect_wait() {
+    let (_tx, mut states) = watch::channel(State::Disconnected);
+    let stop = AtomicBool::new(false);
+    let wait = async {
+        tokio::select! {
+            _ = revoked(&stop) => {},
+            _ = connected(&mut states, RECONNECT_GRACE) => panic!("ignored revocation"),
+        }
+    };
+    let revoke = async {
+        tokio::task::yield_now().await;
+        stop.store(true, Ordering::Release);
+    };
+    let (result, ()) = tokio::join!(timeout(Duration::from_millis(250), wait), revoke);
+    result.unwrap();
+}
+
 #[test]
 fn relay_never_silently_uses_direct_ice() {
     let mut offer = direct();

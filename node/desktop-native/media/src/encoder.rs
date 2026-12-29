@@ -115,6 +115,7 @@ impl Codec {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Encoders(&'static [Codec]);
 
 impl Encoders {

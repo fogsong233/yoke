@@ -139,12 +139,23 @@ fn run(desktop: Arc<dyn Capture>, stop: Arc<AtomicBool>) -> io::Result<()> {
 }
 
 pub fn serve(desktop: impl Capture, stop: Arc<AtomicBool>) {
+    let notify = Arc::new(std::sync::Once::new());
+    let background = notify.clone();
     let emergency = stop.clone();
     tokio::spawn(async move {
         while !emergency.load(Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(8)).await;
         }
-        send(0, Ok((json!({"stop":true}), Vec::new())));
+        background.call_once(send_emergency);
     });
-    let _ = run(Arc::new(desktop), stop);
+    let _ = run(Arc::new(desktop), stop.clone());
+    // A request may wake stdin before the watchdog. Do not let the runtime
+    // exit until the parent has been told to retire this desktop.
+    if stop.load(Ordering::Acquire) {
+        notify.call_once(send_emergency);
+    }
+}
+
+fn send_emergency() {
+    send(0, Ok((json!({"stop":true}), Vec::new())));
 }

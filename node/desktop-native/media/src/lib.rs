@@ -11,10 +11,10 @@ use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
 use webrtc::media::Sample;
-use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState as State;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 
@@ -116,6 +116,20 @@ impl Drop for Stream {
     }
 }
 
+const RECONNECT_GRACE: Duration = Duration::from_millis(6500);
+
+async fn connected(states: &mut watch::Receiver<State>, grace: Duration) -> bool {
+    let next =
+        states.wait_for(|state| matches!(state, State::Connected | State::Failed | State::Closed));
+    matches!(timeout(grace, next).await, Ok(Ok(state)) if *state == State::Connected)
+}
+
+async fn revoked(stop: &AtomicBool) {
+    while !stop.load(Ordering::Acquire) {
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
 pub async fn answer(
     offer: Offer,
     capture: Capture,
@@ -134,6 +148,12 @@ pub async fn answer(
     let remote = RTCSessionDescription::offer(offer.sdp).map_err(|_| "Invalid desktop SDP")?;
     let mut encoders = Encoders::configured()?;
     let peer = Peer::new(&remote, config, &mut video).await?;
+    let (changes, mut states) = watch::channel(peer.connection.connection_state());
+    peer.connection
+        .on_peer_connection_state_change(Box::new(move |state| {
+            let _ = changes.send(state);
+            Box::pin(async {})
+        }));
     let (send, receive) = oneshot::channel::<Result<String, String>>();
     tokio::spawn(async move {
         let run = async {
@@ -156,36 +176,25 @@ pub async fn answer(
             if send.send(Ok(sdp)).is_err() {
                 return;
             }
-            let connected = async {
-                while peer.connection.connection_state() != RTCPeerConnectionState::Connected {
-                    sleep(Duration::from_millis(20)).await;
-                }
-            };
-            if timeout(Duration::from_secs(15), connected).await.is_err() {
-                return;
-            }
             let rate = Mutex::new(Rate::new(video.max_kbps()));
-            tokio::select! {
-                _ = rate::feedback(&sender, &rate) => {},
-                _ = publish(&peer.track, video, encoders, encoder, capture, &stop, &rate) => {},
-            }
-        };
-        let revoked = async {
-            while !stop.load(Ordering::Acquire)
-                && !matches!(
-                    peer.connection.connection_state(),
-                    RTCPeerConnectionState::Disconnected
-                        | RTCPeerConnectionState::Failed
-                        | RTCPeerConnectionState::Closed
-                )
-            {
-                sleep(Duration::from_millis(10)).await;
+            let mut warmed = Some(encoder);
+            let mut grace = Duration::from_secs(15);
+            while connected(&mut states, grace).await {
+                grace = RECONNECT_GRACE;
+                // Pause capture during an ICE outage. A new encoder starts the recovered
+                // connection with a keyframe, independent of any packets lost in transit.
+                tokio::select! {
+                    biased;
+                    _ = states.wait_for(|state| *state != State::Connected) => {},
+                    _ = rate::feedback(&sender, &rate) => break,
+                    _ = publish(&peer.track, video, encoders, warmed.take(), capture.clone(), &stop, &rate) => break,
+                }
             }
         };
         tokio::select! {
             biased;
             _ = cancelled => {},
-            _ = revoked => {},
+            _ = revoked(&stop) => {},
             _ = run => {},
         }
         stop.store(true, Ordering::Release);
@@ -202,7 +211,7 @@ async fn publish(
     track: &TrackLocalStaticSample,
     video: Video,
     mut encoders: Encoders,
-    encoder: Encoder,
+    mut warmed: Option<Encoder>,
     capture: Capture,
     stop: &Arc<AtomicBool>,
     rate: &Mutex<Rate>,
@@ -212,7 +221,6 @@ async fn publish(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut previous = None;
     let mut kbps = video.max_kbps();
-    let mut warmed = Some(encoder);
     'restart: loop {
         let mut encoder = match warmed.take() {
             Some(encoder) => encoder,
