@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { abortable } from "../../lifetime";
 import { bridgeMcpServers, type McpBridge } from "../../mcp/bridge";
@@ -365,13 +366,16 @@ export class NativeSession implements Session {
     const policyError = unsupportedPolicy(patch.policy);
     if (policyError) return Promise.reject(policyError);
     const { env, goal, ...rest } = patch;
-    this.spec = {
+    const next = {
       ...this.spec,
       ...rest,
       ...(env !== undefined && { env: env ?? undefined }),
       ...(goal !== undefined && { goal: goal ?? undefined }),
     };
-    this.reset = true;
+    if (!isDeepStrictEqual(this.spec, next)) {
+      this.spec = next;
+      this.reset = true;
+    }
     return Promise.resolve({ applied: "next_turn" });
   }
 

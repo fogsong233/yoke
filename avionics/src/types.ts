@@ -109,6 +109,21 @@ export interface TurnInput {
   readonly inputId?: string;
 }
 
+/**
+ * Milliseconds since the handle was created, including any startup it waits for.
+ * A milestone stays absent until it occurs. Scheduler wait before send is excluded.
+ */
+export interface TurnMetrics {
+  /** First event of any kind, including notices and terminal events. */
+  readonly firstEventMs?: number;
+  /** First non-whitespace text or text_delta from the main agent. */
+  readonly firstTextMs?: number;
+  /** First tool_use from the main agent. */
+  readonly firstToolMs?: number;
+  /** Time to completion, interruption or failure. */
+  readonly durationMs?: number;
+}
+
 export interface ContextUsage {
   readonly tokens: number;
   readonly window: number;
