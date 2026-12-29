@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { createAcpDriver, createAvionics } from "avionics";
+import { createAcpDriver, createAvionics, createClaudeDriver } from "avionics";
+
+// An executable alone cannot replace the SDK used by the Claude adapter.
+process.env.AGENT_TEAM_CLAUDE_EXECUTABLE = process.execPath;
+assert.equal((await createClaudeDriver().probe()).available, false);
 
 const driver = createAcpDriver({
   id: "fixture",
