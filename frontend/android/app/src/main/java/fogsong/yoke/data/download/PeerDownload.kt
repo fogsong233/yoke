@@ -109,13 +109,23 @@ internal class TransferFailure(
     message: String, val retryRoute: Boolean = false, val code: FailureCode? = null,
 ) : IOException(message) {
     companion object {
+        private val peers = setOf(
+            FailureCode.LINK_LOST, FailureCode.CHANNEL_LOST, FailureCode.OFFLINE,
+            FailureCode.CHANNEL_USED, FailureCode.LINK_EXISTS, FailureCode.RELAY_UNAVAILABLE, FailureCode.CAPACITY,
+        )
+
         fun http(status: Int, data: JSONObject?): TransferFailure {
             val raw = data?.opt("code")
-            val code = if (status == 401 || status == 403) FailureCode.DENIED
-                else FailureCode.entries.firstOrNull { it.wire == raw }
+            val reported = FailureCode.entries.firstOrNull { it.wire == raw }
+            val code = when (status) {
+                401, 403 -> FailureCode.DENIED
+                410 -> reported?.takeUnless { it in peers } ?: FailureCode.EXPIRED
+                else -> reported
+            }
             val retry = when (code) {
-                FailureCode.LINK_LOST, FailureCode.CHANNEL_LOST,
-                FailureCode.CAPACITY, FailureCode.RELAY_UNAVAILABLE -> true
+                FailureCode.LINK_LOST, FailureCode.CHANNEL_LOST -> status == 502
+                FailureCode.CAPACITY -> status == 429
+                FailureCode.RELAY_UNAVAILABLE -> status == 503
                 null -> data == null && status in listOf(502, 503, 504)
                 else -> false
             }

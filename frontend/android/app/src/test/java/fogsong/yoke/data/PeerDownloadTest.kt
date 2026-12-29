@@ -41,7 +41,22 @@ class PeerDownloadTest {
             val retry = code in setOf(FailureCode.LINK_LOST, FailureCode.CHANNEL_LOST,
                 FailureCode.RELAY_UNAVAILABLE, FailureCode.CAPACITY)
             assertEquals(code.wire, retry, failure.retryRoute)
-            assertFalse(TransferFailure.http(403, data).retryRoute)
+            for (status in listOf(401, 403)) {
+                val terminal = TransferFailure.http(status, data)
+                assertEquals(FailureCode.DENIED, terminal.code)
+                assertFalse(terminal.retryRoute)
+            }
+            for (status in listOf(200, 409, 410, 429, 500, 502, 503, 504)) {
+                val result = TransferFailure.http(status, data)
+                assertEquals("HTTP $status / ${code.wire}", retry && cases.getInt(code.wire) == status, result.retryRoute)
+            }
+        }
+        assertEquals(FailureCode.EXPIRED, TransferFailure.http(410, null).code)
+        for (code in listOf("link_lost", "capacity", "unknown")) {
+            assertEquals(FailureCode.EXPIRED, TransferFailure.http(410, json("code" to code)).code)
+        }
+        for (code in listOf(FailureCode.CHECKSUM, FailureCode.DENIED, FailureCode.SOURCE_CHANGED)) {
+            assertEquals(code, TransferFailure.http(410, json("code" to code.wire)).code)
         }
         assertTrue(TransferFailure.http(502, null).retryRoute)
         for (code in listOf("denied", "unknown", "offline", "checksum", null)) {
