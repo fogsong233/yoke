@@ -1,6 +1,7 @@
 package fogsong.yoke.surface
 
 import fogsong.yoke.core.json
+import fogsong.yoke.kernel.DeviceKernel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -19,7 +20,7 @@ class DesktopVideoTest {
     private fun block(body: JSONObject) = PeerBlock(1, body.toString().toByteArray())
 
     @Test fun aCachedLayoutCannotHideAStalledStream() {
-        val video = SurfaceVideo { 4L }
+        val video = SurfaceVideo { VideoLayout(1920, 1080, 4L) }
         val started = System.nanoTime()
         assertFalse(video.stalled(started, started + 17_000_000_000L))
         assertTrue(video.stalled(started, started + 18_000_000_000L))
@@ -44,6 +45,39 @@ class DesktopVideoTest {
         video.onFrame(frame)
         assertEquals(0, retained)
         assertNull(video.layout.value)
+    }
+
+    @Test fun mismatchedFramesCannotSuppressSnapshotsOrResetTheRetryDeadline() {
+        val video = SurfaceVideo { VideoLayout(1920, 1980, 7L) }
+        val started = System.nanoTime()
+        var height = 740
+        val frame = VideoFrame(object : VideoFrame.Buffer {
+            override fun getWidth() = 720
+            override fun getHeight() = height
+            override fun retain() {}
+            override fun release() {}
+            override fun toI420(): VideoFrame.I420Buffer = error("unexpected conversion")
+            override fun cropAndScale(x: Int, y: Int, w: Int, h: Int, outW: Int, outH: Int): VideoFrame.Buffer =
+                error("unexpected resize")
+        }, 0, 1L)
+        repeat(4) { video.onFrame(frame) }
+        assertTrue(video.incompatible)
+        assertNull(video.layout.value)
+        assertFalse(video.receivedFrame())
+        assertTrue(video.stalled(started, started + 18_000_000_000L))
+        assertEquals(720, DeviceKernel.videoExtent(1920, 1980, 0, 31, 0))
+        height = DeviceKernel.videoExtent(1920, 1980, 0, 31, 1)
+        assertEquals(742, height)
+        video.onFrame(frame)
+        assertTrue(video.receivedFrame())
+        assertEquals(VideoLayout(720, 742, 7L), video.layout.value)
+        assertFalse(video.incompatible)
+        assertFalse(video.layout.value!!.matches(1920, 1980, 8L))
+        height = 740
+        repeat(3) { video.onFrame(frame) }
+        assertTrue(video.stalled(started, System.nanoTime() + 6_500_000_000L))
+        assertNull(video.layout.value)
+        video.close()
     }
 
     @Test fun exchangesOneOfferAndAnswerOnTheConfirmedChannel() = runBlocking {
@@ -122,5 +156,17 @@ class DesktopVideoTest {
         job.join()
         assertTrue(job.isCancelled)
         assertTrue(handshake.submit(block(json("type" to "answer", "sdp" to answer))).isCancelled)
+    }
+
+    @Test fun mixedChannelsOnlyCommitContiguousInputUntilRevoked() {
+        val order = OrderedInput()
+        val seen = mutableListOf<String>()
+        order.accept(2) { if (it) seen.add("enter") }
+        assertTrue(seen.isEmpty())
+        order.accept(1) { if (it) seen.add("paste") }
+        order.accept(4) { seen.add(if (it) "stale" else "cleared") }
+        order.close()
+        assertEquals(listOf("paste", "enter", "cleared"), seen)
+        assertTrue(runCatching { order.accept(3) {} }.isFailure)
     }
 }

@@ -95,6 +95,15 @@ type RegisteredSurface = {
   pendingHuman?: { owner: Client; cancelled: boolean };
 };
 
+export class SurfaceWatchFailure extends Error {
+  constructor(
+    readonly code: "denied" | "media",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export class SurfaceRouter {
   private readonly clients = new Set<Client>();
   private readonly devices = new Map<string, Device>();
@@ -646,7 +655,8 @@ export class SurfaceRouter {
         );
       }
       case "surface_watch":
-        if (!client.access.canWatch(entry.info)) throw Error("Surface watch access denied");
+        if (!client.access.canWatch(entry.info))
+          throw new SurfaceWatchFailure("denied", "Surface watch access denied");
         if (!this.clients.has(client)) throw Error("Surface client disconnected");
         const current = entry.viewers.get(client);
         // A denied phone prompt leaves other viewers subscribed at the same tier.
@@ -663,7 +673,8 @@ export class SurfaceRouter {
           message.peer && message.tier !== "server"
             ? client.access.bindPeer?.(entry.target, message.peer, message.tier)
             : undefined;
-        if (message.peer && !peer) throw Error("Surface peer is unavailable");
+        if (message.peer && !peer)
+          throw new SurfaceWatchFailure("media", "Surface peer is unavailable");
         this.removeWatch(entry, client);
         entry.viewers.set(client, { tier: message.tier, peer });
         if (!this.syncTier(entry, retryProjection || message.tier !== "server" || !!current?.peer))

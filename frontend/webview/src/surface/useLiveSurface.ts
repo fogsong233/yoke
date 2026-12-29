@@ -174,7 +174,11 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     if (stopped) return;
     switch (event.type) {
       case "error":
-        if (event.operation === "surface_snapshot") {
+        if (event.operation === "surface_watch") {
+          update({
+            error: event.code === "denied" ? "Screen access denied." : "Screen unavailable.",
+          });
+        } else if (event.operation === "surface_snapshot") {
           clearInFlight();
           update({ snapshotError: "Could not get a snapshot. Refresh and try again." });
           schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
@@ -304,7 +308,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         Number.isFinite(width) &&
         Number.isFinite(height) &&
         source.available &&
-        surfaceFrameFits({ width, height }, source, true)
+        surfaceFrameFits({ width, height }, source, source.kind !== "desktop")
       ) {
         if (!media.ready || media.width !== width || media.height !== height)
           update({ snapshotError: undefined, media: { ...media, ready: true, width, height } });
@@ -325,7 +329,11 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
             media.generation !== generation ||
             !media.width ||
             !media.height ||
-            !surfaceFrameFits({ width: media.width, height: media.height }, source, true)
+            !surfaceFrameFits(
+              { width: media.width, height: media.height },
+              source,
+              source.kind !== "desktop",
+            )
           )
             return false;
         } else {

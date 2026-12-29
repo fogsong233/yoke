@@ -1,4 +1,5 @@
-import { SurfaceRouter, type SurfaceClientAccess } from "./router";
+import { LinkLost, PeerFailure } from "agent-team-wire/transport/route";
+import { SurfaceRouter, SurfaceWatchFailure, type SurfaceClientAccess } from "./router";
 
 type Send = (message: unknown) => void | Promise<void>;
 type Session = ReturnType<SurfaceRouter["connectClient"]> & { send: Send };
@@ -35,7 +36,12 @@ export class SurfaceSessions<Socket> {
         state: send,
         media: send,
         grantFailed: (target) =>
-          send({ type: "surface_error", operation: "surface_lease_grant", ...target }),
+          send({
+            type: "surface_error",
+            operation: "surface_lease_grant",
+            code: "denied",
+            ...target,
+          }),
       }),
       send,
     });
@@ -62,6 +68,14 @@ export class SurfaceSessions<Socket> {
       void session.send({
         type: "surface_error",
         operation: raw.type,
+        code:
+          error instanceof SurfaceWatchFailure
+            ? error.code
+            : error instanceof LinkLost
+              ? "media"
+              : error instanceof PeerFailure && error.code === "denied"
+                ? "denied"
+                : "unavailable",
         hostId: "hostId" in raw ? raw.hostId : undefined,
         surfaceId: "surfaceId" in raw ? raw.surfaceId : undefined,
         requestId:

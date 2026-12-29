@@ -1,4 +1,6 @@
+import { VIDEO_STALL_MS } from "agent-team-wire/kernel/bindings";
 import {
+  DesktopHandshake,
   readVideoSignal,
   videoBlock,
   desktopSignalOffset,
@@ -32,7 +34,7 @@ function gathering(pc: RTCPeerConnection) {
   });
 }
 
-function localOffer(pc: RTCPeerConnection) {
+function localOffer(pc: RTCPeerConnection, handshake: DesktopHandshake) {
   const sdp = pc.localDescription?.sdp;
   if (!sdp || !/^a=candidate:/m.test(sdp)) throw new LinkLost();
   if (
@@ -40,22 +42,23 @@ function localOffer(pc: RTCPeerConnection) {
     !/^a=candidate:.* typ relay\b/m.test(sdp)
   )
     throw new LinkLost();
-  return videoBlock({ type: "offer", sdp });
+  return videoBlock(handshake.accept({ type: "offer", sdp }));
 }
 
 export function desktopReceiver(pc: RTCPeerConnection, receive: Respond): Respond {
+  const handshake = new DesktopHandshake();
   return async (block) => {
     if (block.offset !== desktopSignalOffset) return receive(block);
-    const message = readVideoSignal(block);
+    const message = handshake.accept(readVideoSignal(block));
     if (message.type === "start" && !pc.localDescription) {
       pc.addTransceiver("video", { direction: "recvonly" });
       await pc.setLocalDescription(await pc.createOffer());
       await gathering(pc);
-      return localOffer(pc);
+      return localOffer(pc, handshake);
     }
     if (message.type === "answer" && pc.signalingState === "have-local-offer") {
       await pc.setRemoteDescription({ type: "answer", sdp: message.sdp });
-      return videoBlock({ type: "ready" });
+      return videoBlock(handshake.accept({ type: "ready" }));
     }
     throw new LinkLost();
   };
@@ -75,7 +78,7 @@ export function monitorVideo(pc: RTCPeerConnection, lost: () => void) {
   }
   function pending() {
     clearTimeout(deadline);
-    deadline = setTimeout(fail, 6500);
+    deadline = setTimeout(fail, VIDEO_STALL_MS);
   }
   pc.addEventListener(
     "connectionstatechange",

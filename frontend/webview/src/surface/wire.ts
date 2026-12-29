@@ -1,3 +1,4 @@
+import { kernel } from "agent-team-wire/kernel/runtime";
 import type {
   SurfaceEvent,
   SurfaceFrameMeta,
@@ -26,10 +27,15 @@ export function surfaceFrameFits(
   source: Pick<SurfaceInfo, "width" | "height">,
   video = false,
 ) {
-  const tolerance = video
-    ? Math.max(16 * Math.max(source.width, source.height), 0.05 * frame.width * source.height)
-    : 2 * Math.max(source.width, source.height);
-  return Math.abs(frame.width * source.height - frame.height * source.width) <= tolerance;
+  return (
+    kernel().frameCompatible(
+      frame.width,
+      frame.height,
+      source.width,
+      source.height,
+      Number(video),
+    ) === 1
+  );
 }
 
 function record(value: unknown): value is Record<string, unknown> {

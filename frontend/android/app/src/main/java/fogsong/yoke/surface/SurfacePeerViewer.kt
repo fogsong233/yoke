@@ -1,6 +1,8 @@
 package fogsong.yoke.surface
 
 import android.content.Context
+import fogsong.yoke.kernel.DeviceKernel as K
+import fogsong.yoke.kernel.MediaRecovery
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.logic.CenterClient
 import kotlinx.coroutines.*
@@ -23,40 +25,47 @@ internal suspend fun watchRemoteSurface(context: Context, client: CenterClient, 
             client.requestSurfaceSnapshot(target.hostId, target.id)
             // Only the native video sender provides continuous desktop frames.
             // A data-only route could leave a still image looking like a live session.
-            val delays = listOf(1000L, 3000L, 9000L)
-            var retry: Int? = null
-            do {
-                for (route in PeerRoute.entries) {
-                    val state = client.state.value
-                    if (client.currentOrigin == null || !state.connected ||
-                        state.activeSurfaceHostId != target.hostId || state.activeSurfaceId != target.id ||
-                        state.surfaces.none { it.hostId == target.hostId && it.id == target.id && it.available }
-                    ) return@coroutineScope
-                    val viewer = SurfacePeerViewer(client, target.hostId, target.id, route, desktop = true)
-                    try {
-                        viewer.stream(context, wantVideo = true)
-                    } catch (failure: Exception) {
-                        currentCoroutineContext().ensureActive()
-                        android.util.Log.w("SurfaceViewer", "Desktop ${route.wire} failed: ${failure.javaClass.simpleName}")
-                    } catch (_: LinkageError) {
-                        retry = null
-                        break
-                    }
-                    if (viewer.released) return@coroutineScope
-                    if (viewer.video.receivedFrame()) {
-                        retry = 0
-                        break
-                    }
+            val recovery = MediaRecovery()
+            var action = recovery.step(K.VIDEO_OPEN)
+            while (isActive) {
+                val state = client.state.value
+                if (client.currentOrigin == null || !state.connected ||
+                    state.activeSurfaceHostId != target.hostId || state.activeSurfaceId != target.id ||
+                    state.surfaces.none { it.hostId == target.hostId && it.id == target.id && it.available }
+                ) return@coroutineScope
+                val route = when (action) {
+                    K.VIDEO_DIAL -> PeerRoute.DIRECT
+                    K.VIDEO_TURN -> PeerRoute.RELAY
+                    else -> return@coroutineScope
                 }
+                val viewer = SurfacePeerViewer(client, target.hostId, target.id, route, desktop = true)
+                try {
+                    viewer.stream(context, wantVideo = true)
+                } catch (failure: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    android.util.Log.w("SurfaceViewer", "Desktop ${route.wire} failed: ${failure.javaClass.simpleName}")
+                } catch (_: LinkageError) {
+                    client.bindSurface(target.hostId, target.id, "server")
+                    return@coroutineScope
+                }
+                if (viewer.released || viewer.denied) {
+                    recovery.step(if (viewer.denied) K.VIDEO_DENIED else K.VIDEO_CLOSE)
+                    return@coroutineScope
+                }
+                if (viewer.video.receivedFrame()) recovery.step(K.VIDEO_FRAME)
+                action = recovery.step(
+                    if (viewer.video.incompatible) K.VIDEO_MISMATCH else K.VIDEO_FAILED,
+                    if (route == PeerRoute.RELAY) 1L else 0L,
+                )
+                if (action == K.VIDEO_TURN) continue
                 client.bindSurface(target.hostId, target.id, "server")
-                if (retry == 0 || (retry == null && client.state.value.surfaceFrameBytes == null)) {
+                if (viewer.video.receivedFrame() || client.state.value.surfaceFrameBytes == null) {
                     client.requestSurfaceSnapshot(target.hostId, target.id)
                 }
-                val next = retry ?: break
-                if (next >= delays.size) break
-                delay(delays[next])
-                retry = next + 1
-            } while (isActive)
+                if (action != K.VIDEO_WAIT) break
+                delay(recovery.delayMs)
+                action = recovery.step(K.VIDEO_TIMER)
+            }
             return@coroutineScope
         }
         launch {
@@ -69,8 +78,9 @@ internal suspend fun watchRemoteSurface(context: Context, client: CenterClient, 
         val modes = if (target.stream != null) listOf(true, false) else listOf(false)
         routes@ for (video in modes) {
             for (route in PeerRoute.entries) {
+                val viewer = SurfacePeerViewer(client, target.hostId, target.id, route)
                 try {
-                    SurfacePeerViewer(client, target.hostId, target.id, route).stream(context, video)
+                    viewer.stream(context, video)
                 } catch (failure: Exception) {
                     currentCoroutineContext().ensureActive()
                     android.util.Log.w("SurfaceViewer", "Route " + route.wire + " failed: " + failure.javaClass.simpleName)
@@ -79,6 +89,7 @@ internal suspend fun watchRemoteSurface(context: Context, client: CenterClient, 
                     client.bindSurface(target.hostId, target.id, "server")
                     break@routes
                 }
+                if (viewer.denied || viewer.released) return@coroutineScope
                 client.bindSurface(target.hostId, target.id, "server")
             }
         }
@@ -92,7 +103,12 @@ internal class SurfacePeerViewer(
     val route: PeerRoute,
     val desktop: Boolean = false,
 ) {
-    val video = SurfaceVideo { client.state.value.surfaceGeometryEpoch }
+    val video = SurfaceVideo {
+        val state = client.state.value
+        state.surfaces.firstOrNull { it.hostId == host && it.id == surface && it.available }?.let {
+            VideoLayout(it.width, it.height, state.surfaceGeometryEpoch, padded = !desktop)
+        }
+    }
     @Volatile private var input: PeerBlockChannel? = null
     @Volatile var released = false
         private set
@@ -102,6 +118,14 @@ internal class SurfacePeerViewer(
     private val label = UUID.randomUUID().toString()
     private val packets = Channel<DecodedPeerPacket>(Channel.CONFLATED)
     private val http = client.httpClient.newBuilder().callTimeout(17, TimeUnit.SECONDS).build()
+
+    @Volatile var denied = false
+        private set
+
+    fun rejectWatch(permissionDenied: Boolean) {
+        denied = permissionDenied
+        packets.close()
+    }
 
     fun stop() {
         if (input != null) released = true
@@ -126,6 +150,7 @@ internal class SurfacePeerViewer(
             .post(body.put("op", op).put("link", link).toString().toRequestBody("application/json".toMediaType()))
             .build()
         http.newCall(req).execute().use {
+            if (op != "close" && (it.code == 401 || it.code == 403)) denied = true
             check(it.isSuccessful) { "Surface signaling HTTP " + it.code }
             JSONObject(requireNotNull(it.body).string())
         }

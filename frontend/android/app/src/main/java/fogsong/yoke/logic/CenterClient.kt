@@ -1,5 +1,8 @@
 package fogsong.yoke.logic
 
+import fogsong.yoke.kernel.InputOrder
+import fogsong.yoke.kernel.DeviceKernel
+
 import fogsong.yoke.core.UiText
 import fogsong.yoke.data.model.SharedFile
 import fogsong.yoke.data.model.FileDiff
@@ -1005,14 +1008,10 @@ internal class CenterClient(
                     pendingSnapshot = null
                 }
                 val op = msg.optString("operation")
-                // A rejected channel binding affects only the peer route. Resume
-                // snapshots immediately instead of waiting for the peer timeout.
                 if (op == "surface_watch" && peerBound) {
-                    val host = cur.activeSurfaceHostId ?: return
-                    val id = cur.activeSurfaceId ?: return
-                    bindSurface(host, id, "server")
-                    requestSurfaceSnapshot(host, id)
-                    return
+                    val mediaFailure = msg.optString("code") == "media"
+                    activePeer.value?.rejectWatch(permissionDenied = !mediaFailure)
+                    if (mediaFailure) return
                 }
                 val err = msg.optStringOrNull("message") ?:
                     if (op == "surface_lease_grant") UiText.takeover_denied else UiText.connection_failed
@@ -1673,6 +1672,10 @@ internal class CenterClient(
                 .apply { leaseId?.let { put("leaseId", it) } },
         )
 
+    private var inputLease: String? = null
+    private var inputOrder = InputOrder()
+
+    @Synchronized
     fun sendHumanInput(
         hostId: String,
         surfaceId: String,
@@ -1684,15 +1687,22 @@ internal class CenterClient(
         if (!foreground || !current.connected || current.activeSurfaceHostId != hostId ||
             current.activeSurfaceId != surfaceId ||
             (geometryEpoch != null && current.surfaceGeometryEpoch != geometryEpoch)) return false
+        if (inputLease != leaseId) {
+            inputLease = leaseId
+            inputOrder = InputOrder()
+        }
+        val seq = inputOrder.through + 1
         val packet = JSONObject()
                 .put("type", "surface_human_input")
+                .put("inputSeq", seq)
                 .put("hostId", hostId)
                 .put("surfaceId", surfaceId)
                 .put("leaseId", leaseId)
                 .put("input", input)
                 .apply { if (geometryEpoch != null) put("geometryEpoch", geometryEpoch) }
-        if (peerBound && activePeer.value?.sendInput(packet) == true) return true
-        return sendJson(packet)
+        val sent = (peerBound && activePeer.value?.sendInput(packet) == true) || sendJson(packet)
+        if (sent) inputOrder.step(DeviceKernel.INPUT_SENT, seq)
+        return sent
     }
 
     val contentCache: WorkspaceContentCache = WorkspaceContentCache()

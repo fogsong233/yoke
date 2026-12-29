@@ -10,7 +10,7 @@ afterEach(() => {
 function connection() {
   const track = Object.assign(new EventTarget(), { kind: "video", muted: false });
   const sdp =
-    "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=candidate:1 1 UDP 1 127.0.0.1 5000 typ host\r\n";
+    "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\na=candidate:1 1 UDP 1 127.0.0.1 5000 typ host\r\n";
   const pc = Object.assign(new EventTarget(), {
     getConfiguration: () => ({ iceTransportPolicy: "all" }),
     connectionState: "new",
@@ -39,11 +39,13 @@ it("keeps input separate and negotiates exactly one receive-only video track", a
   const receive = desktopReceiver(receiver, control);
   const packet = { offset: 0, data: new Uint8Array([3]) };
   expect(await receive(packet)).toBe(packet);
-  await expect(receive(videoBlock({ type: "answer", sdp }))).rejects.toThrow();
+  const answer = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly\r\n";
+  expect(() => videoBlock({ type: "answer", sdp })).toThrow();
+  await expect(receive(videoBlock({ type: "answer", sdp: answer }))).rejects.toThrow();
   const offer = readVideoSignal(await receive(videoBlock({ type: "start" })));
   expect(offer).toEqual({ type: "offer", sdp });
   expect(pc.addTransceiver).toHaveBeenCalledWith("video", { direction: "recvonly" });
-  expect(readVideoSignal(await receive(videoBlock({ type: "answer", sdp })))).toEqual({
+  expect(readVideoSignal(await receive(videoBlock({ type: "answer", sdp: answer })))).toEqual({
     type: "ready",
   });
   await expect(receive(videoBlock({ type: "start" }))).rejects.toThrow();

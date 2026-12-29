@@ -4,22 +4,23 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
-import kotlin.math.abs
+import fogsong.yoke.kernel.DeviceKernel
 
-internal data class VideoLayout(val width: Int, val height: Int, val epoch: Long) {
+internal data class VideoLayout(val width: Int, val height: Int, val epoch: Long, val padded: Boolean = false) {
     fun matches(w: Int, h: Int, expectedEpoch: Long): Boolean =
-        epoch == expectedEpoch && w > 0 && h > 0 && width > 0 && height > 0 &&
-            abs(width.toLong() * h - height.toLong() * w) <= 2L * maxOf(w, h)
+        epoch == expectedEpoch && DeviceKernel.frameCompatible(width, height, w, h, if (padded) 1 else 0) == 1
 }
 
 /** Only size changes cross into Compose. Decoded buffers stay on WebRTC's render path. */
-internal class SurfaceVideo(private val epoch: () -> Long) : VideoSink, AutoCloseable {
+internal class SurfaceVideo(private val source: () -> VideoLayout?) : VideoSink, AutoCloseable {
     private val current = MutableStateFlow<VideoLayout?>(null)
     val layout = current.asStateFlow()
     private var sink: VideoSink? = null
     private var waiting: VideoFrame? = null
     private var closed = false
     private var lastFrameNanos = 0L
+    @Volatile var incompatible = false
+        private set
 
     @Synchronized
     fun receivedFrame() = lastFrameNanos != 0L
@@ -27,14 +28,22 @@ internal class SurfaceVideo(private val epoch: () -> Long) : VideoSink, AutoClos
     @Synchronized
     fun stalled(started: Long, now: Long = System.nanoTime()): Boolean {
         return if (lastFrameNanos == 0L) now - started >= 18_000_000_000L
-        else now - lastFrameNanos >= 6_500_000_000L
+        else now - lastFrameNanos >= DeviceKernel.VIDEO_STALL_MS * 1_000_000L
     }
 
     @Synchronized
     override fun onFrame(frame: VideoFrame) {
         if (closed) return
+        val expected = source() ?: return
+        val size = VideoLayout(frame.rotatedWidth, frame.rotatedHeight, expected.epoch, expected.padded)
+        incompatible = !size.matches(expected.width, expected.height, expected.epoch)
+        if (incompatible) {
+            waiting?.release()
+            waiting = null
+            current.value = null
+            return
+        }
         lastFrameNanos = System.nanoTime()
-        val size = VideoLayout(frame.rotatedWidth, frame.rotatedHeight, epoch())
         current.value = size
         val output = sink
         if (output != null) {

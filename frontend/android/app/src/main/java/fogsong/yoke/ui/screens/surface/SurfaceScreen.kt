@@ -404,10 +404,10 @@ internal fun LiveViewportPane(
     val semantic = LocalSemanticColors.current
     val viewer by client.surfacePeer.collectAsState()
     val peer = viewer?.takeIf { it.host == surface.hostId && it.surface == surface.id && state.connected }
-    val layout = peer?.video?.layout?.collectAsState()?.value
-    val video = peer?.video?.takeIf {
-        layout?.matches(surface.width, surface.height, state.surfaceGeometryEpoch) == true
+    val layout = peer?.video?.layout?.collectAsState()?.value?.takeIf {
+        it.matches(surface.width, surface.height, state.surfaceGeometryEpoch)
     }
+    val video = peer?.video?.takeIf { layout != null }
     val bitmap = remember(layout != null, state.surfaceFrameBytes) {
         if (layout != null) return@remember null
         state.surfaceFrameBytes?.let { bytes ->
@@ -435,7 +435,7 @@ internal fun LiveViewportPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StatusPill(
-                label = if (video != null && peer != null) peer.route.wire + " · Video"
+                label = if (video != null) peer.route.wire + " · Video"
                     else if (state.surfaceFrameTier == "server") UiText.snapshot_mode else state.surfaceFrameTier,
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,

@@ -14,7 +14,13 @@ import { PeerPool, untilAborted } from "agent-team-wire/transport/pool";
 import { channelClient, peerId } from "agent-team-wire/transport/pooled-client";
 import { peerClientHeader, parsePeerReply } from "agent-team-wire/transport/peer-reply";
 import type { PeerRequest } from "agent-team-wire/transport/pool-signal";
-import { LinkLost, type Route, type StatusCallback } from "agent-team-wire/transport/route";
+import {
+  LinkLost,
+  PeerFailure,
+  readPeerFailure,
+  type Route,
+  type StatusCallback,
+} from "agent-team-wire/transport/route";
 import { connectPooledSurface, type ConnectSurfacePeer } from "../surface/transport";
 
 type BrowserPath = Pick<MultiplexPeer, "route" | "available" | "open" | "close"> & {
@@ -120,26 +126,23 @@ async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, 
       throw new SignalingOffline("Peer signaling unavailable");
     throw error;
   });
-  if (response.type === "opaqueredirect") throw Error("Sign in again.");
-  const raw = await response.text();
+  if (response.type === "opaqueredirect") throw new PeerFailure("denied", "Sign in again.");
+  const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    if (
-      request.op === "offer" &&
-      ((response.status === 404 && raw === "Not found") ||
-        (response.status === 405 && raw === "Method not allowed"))
-    )
-      throw new PeerUnsupported();
-    const message = /^\{"error":"([^"\\]+)"\}$/.exec(raw)?.[1];
-    if (response.status === 502 && message === "WebRTC connection lost")
-      throw new StaleConnection();
-    if (response.status === 502 && message === "WebRTC channel lost") throw new LinkLost();
-    if ((response.status === 503 || response.status === 504) && message?.startsWith("Device "))
-      throw new SignalingOffline(message);
-    throw Error(
-      message ?? (response.status === 401 ? "Sign in again." : "Peer negotiation failed"),
-    );
+    const failure = readPeerFailure(response.status, payload);
+    if (failure instanceof PeerFailure) {
+      switch (failure.code) {
+        case "link_lost":
+          throw new StaleConnection();
+        case "channel_lost":
+          throw new LinkLost();
+        case "offline":
+          throw new SignalingOffline(failure.message);
+      }
+    }
+    throw failure;
   }
-  const reply = parsePeerReply(JSON.parse(raw), request.op === "offer" && Boolean(request.media));
+  const reply = parsePeerReply(payload, request.op === "offer" && Boolean(request.media));
   if (reply.op === "unsupported" && request.op === "offer") throw new PeerUnsupported();
   if (reply.op === "lost") throw new StaleConnection();
   return reply;
@@ -381,12 +384,12 @@ async function connectSurfaceMedia(
   disconnected: Parameters<ConnectSurfacePeer>[2],
   signal: AbortSignal,
   mediaOffer: MediaOffer,
+  forceRelay = false,
 ) {
   const mediaPool = new PeerPool<string, BrowserPath>();
-  const lease = mediaPool.acquire(
-    target.hostId,
-    dial({ surfaceHost: target.hostId }, target.hostId, mediaOffer),
-  );
+  const openPath = dial({ surfaceHost: target.hostId }, target.hostId, mediaOffer);
+  const lease = forceRelay ? undefined : mediaPool.acquire(target.hostId, openPath);
+  let relay: BrowserPath | undefined;
   let closed = false;
   let offMedia: (() => void) | undefined;
   let channel: ReturnType<BrowserPath["open"]> | undefined;
@@ -395,14 +398,19 @@ async function connectSurfaceMedia(
     closed = true;
     signal.removeEventListener("abort", close);
     channel?.close();
-    lease.close();
+    lease?.close();
+    relay?.close();
     mediaPool.close();
     offMedia?.();
     offMedia = undefined;
   };
   signal.addEventListener("abort", close, { once: true });
   try {
-    const path = await lease.ready(undefined, signal);
+    const path = lease
+      ? await lease.ready(undefined, signal)
+      : (relay = await openPath("relay", signal, () => {}));
+    if (closed) relay?.close();
+    signal.throwIfAborted();
     const label = peerId();
     channel = path.open(
       label,
@@ -446,11 +454,18 @@ export const connectSurfacePeer: ConnectSurfacePeer = (target, receive, lost, si
   const wantsMedia =
     Boolean(options?.stream) || (options?.kind === "android" && mediaDevices.has(target.hostId));
   if (wantsMedia)
-    return connectSurfaceMedia(target, receive, lost, signal, {
-      media: options?.stream ?? "av",
-      surfaceId: target.surfaceId,
-      desktop: options?.kind === "desktop",
-    }).catch((error: unknown) => {
+    return connectSurfaceMedia(
+      target,
+      receive,
+      lost,
+      signal,
+      {
+        media: options?.stream ?? "av",
+        surfaceId: target.surfaceId,
+        desktop: options?.kind === "desktop",
+      },
+      options?.route === "relay",
+    ).catch((error: unknown) => {
       signal.throwIfAborted();
       if (!(error instanceof LinkLost || error instanceof PeerUnsupported)) throw error;
       if (options?.kind === "desktop") throw error;

@@ -95,6 +95,7 @@ it("uses the pooled input channel for a browser on a device that also has a vide
   const input = {
     ...target,
     type: "surface_human_input",
+    inputSeq: 1,
     leaseId: "human-1",
     geometryEpoch: 7,
     input: { type: "click", x: 7, y: 8 },
@@ -167,7 +168,9 @@ it("reports only a live path on the authorized device, and leaves an idle relay 
     if (q.op === "offer") {
       offers.push(q.route);
       if (q.route === "direct")
-        return Promise.resolve(Response.json({ error: "WebRTC connection lost" }, { status: 502 }));
+        return Promise.resolve(
+          Response.json({ code: "link_lost", error: "Any localized reason" }, { status: 502 }),
+        );
       return Promise.resolve(Response.json({ op: "description", sdp, servers: [] }));
     }
     return Promise.resolve(Response.json({ op: "ok" }));
@@ -204,3 +207,30 @@ it("reports only a live path on the authorized device, and leaves an idle relay 
     leave?.();
   }
 });
+
+it.each([401, 403])(
+  "never offers TURN for an authorization failure, even with stale link text (%s)",
+  async (status) => {
+    const routes: unknown[] = [];
+    vi.stubGlobal("RTCPeerConnection", class {});
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      if (typeof init.body !== "string") throw Error("Expected a signaling request");
+      const q = JSON.parse(init.body) as { op: string; route?: string };
+      if (q.op === "offer") routes.push(q.route);
+      return Promise.resolve(
+        Response.json({ error: "WebRTC connection lost", code: "denied" }, { status }),
+      );
+    });
+    syncPeerWorkspaces([], [{ id: "desktop", connected: true, peerMedia: true }], true);
+    await expect(
+      connectSurfacePeer(
+        { hostId: "desktop", surfaceId: "screen" },
+        vi.fn(),
+        vi.fn(),
+        new AbortController().signal,
+        { kind: "desktop", stream: "video" },
+      ),
+    ).rejects.toMatchObject({ code: "denied" });
+    expect(routes).toEqual(["direct"]);
+  },
+);

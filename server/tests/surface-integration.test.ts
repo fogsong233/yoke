@@ -205,6 +205,7 @@ it("reports declined Android control only to the requester without leaking the d
     await vi.waitFor(() =>
       expect(ask).toHaveBeenLastCalledWith({
         type: "surface_error",
+        code: "denied",
         ...target,
         operation: "surface_lease_grant",
       }),

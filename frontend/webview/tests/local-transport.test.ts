@@ -165,7 +165,7 @@ it("routes a matching native host through its bridge and pairs binary frames on 
   watch.close();
   expect(localNode.packets().slice(1)).toEqual([
     { type: "surface_lease_grant", ...local, holder: "human", ttlMs: 60_000 },
-    { type: "surface_human_input", ...local, leaseId: "test", input },
+    { type: "surface_human_input", inputSeq: 1, ...local, leaseId: "test", input },
     { type: "surface_lease_revoke", ...local, leaseId: "test", reason: "preview-closed" },
     { type: "surface_unwatch", ...local },
   ]);
@@ -385,7 +385,10 @@ it("unwatches a local bridge that throws during an input before starting the fal
   watch.takeOver();
   localNode.receive(JSON.stringify(humanState()));
   localNode.node.postMessage.mockImplementation((payload) => {
-    if (typeof payload === "string" && payload.includes('"type":"surface_human_input"'))
+    if (
+      typeof payload === "string" &&
+      (JSON.parse(payload) as { type?: string }).type === "surface_human_input"
+    )
       throw new Error("Native bridge rejected the payload");
   });
   expect(watch.input("test", { type: "text", text: "discarded" })).toBe(false);
@@ -588,8 +591,12 @@ it.each(["offline", "unavailable", "denied", "never started", "exhausted"])(
     if (reason === "unavailable")
       central.receive({ type: "surface_state", surface: { ...desktop, available: false } });
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(connectPeer).toHaveBeenCalledTimes(reason === "exhausted" ? 4 : 1);
-    expect(central.packets().filter(({ type }) => type === "surface_snapshot")).toHaveLength(1);
+    expect(connectPeer).toHaveBeenCalledTimes(
+      reason === "exhausted" ? 4 : reason === "never started" ? 2 : 1,
+    );
+    expect(central.packets().filter(({ type }) => type === "surface_snapshot")).toHaveLength(
+      reason === "denied" ? 0 : 1,
+    );
     watch.close();
   },
 );
@@ -872,5 +879,40 @@ it.each([
     });
     expect(central.packets().filter((packet) => packet.type === "surface_unwatch")).toEqual([]);
     observer.close();
+  },
+);
+
+it.each(["media", "denied"] as const)(
+  "recovers the selected direct desktop by failure code (%s)",
+  async (code) => {
+    vi.useFakeTimers();
+    const central = center();
+    const close = vi.fn();
+    const connectPeer = vi
+      .fn<ConnectSurfacePeer>()
+      .mockResolvedValueOnce({ route: "direct", close })
+      .mockResolvedValueOnce({ route: "relay", media: desktopMedia, close: vi.fn() });
+    const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(
+      monitor,
+      vi.fn(),
+      { surface: desktop, onControl: vi.fn() },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    central.receive({
+      type: "surface_error",
+      operation: "surface_watch",
+      ...monitor,
+      code,
+      message: "Same display text",
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(close).toHaveBeenCalledOnce();
+    expect(connectPeer).toHaveBeenCalledTimes(code === "media" ? 2 : 1);
+    if (code === "media") {
+      expect(connectPeer.mock.calls[1][4]?.route).toBe("relay");
+      expect(central.packets().at(-1)).toMatchObject({ type: "surface_watch", tier: "relay" });
+    }
+    expect(central.packets().some((p) => p.type === "surface_snapshot")).toBe(false);
+    watch.close();
   },
 );

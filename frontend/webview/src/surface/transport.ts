@@ -1,3 +1,6 @@
+import { MediaRecovery } from "agent-team-wire/kernel/machines";
+import * as K from "agent-team-wire/kernel/bindings";
+import { PeerFailure } from "agent-team-wire/transport/route";
 import type { PeerPool, PooledPath } from "agent-team-wire/transport/pool";
 import {
   RetiredSurfaceLeases,
@@ -100,7 +103,7 @@ export type ConnectSurfacePeer = (
   receive: ReceivePacket,
   disconnected: () => void,
   signal: AbortSignal,
-  options?: { stream?: "av" | "video"; kind?: SurfaceInfo["kind"] },
+  options?: { stream?: "av" | "video"; kind?: SurfaceInfo["kind"]; route?: "relay" },
 ) => Promise<SurfacePeer>;
 
 export function connectPooledSurface<Path extends PooledPath>(
@@ -238,8 +241,6 @@ function mediaEvent(stream: MediaStream | null): Extract<SurfaceEvent, { type: "
   return { type: "media", stream: hasVideo || hasAudio ? stream : null, hasVideo, hasAudio };
 }
 
-const desktopRetryDelays = [1000, 3000, 9000];
-
 function watchRemote(
   { center, connectPeer, connection }: RouteOptions,
   target: SurfaceTarget,
@@ -251,7 +252,7 @@ function watchRemote(
     controller: AbortController;
     connection?: SurfacePeer;
     offMedia?: () => void;
-    lost(denied?: boolean): void;
+    lost(failure?: "denied" | "media" | "unavailable"): void;
   };
   const { receive, acceptsState } = events;
   const { deduper: control } = connection.control(target);
@@ -265,8 +266,7 @@ function watchRemote(
   let peer: Attempt | undefined;
   let decodeCenter: ReceivePacket | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  // A failed initial permission prompt must not turn into repeated desktop opens.
-  let retryCount: number | undefined;
+  const recovery = new MediaRecovery();
 
   function stopPeer() {
     clearTimeout(retryTimer);
@@ -320,6 +320,7 @@ function watchRemote(
   function markOffline() {
     if (online === false) return;
     online = false;
+    recovery.step(K.VIDEO_CLOSE);
     invalidateReplies();
     tier = undefined;
     decodeCenter = undefined;
@@ -413,6 +414,7 @@ function watchRemote(
     available = packet.surface.available;
     if (available !== wasAvailable) invalidateReplies();
     if (!available && wasAvailable) {
+      recovery.step(K.VIDEO_CLOSE);
       tier = undefined;
       stopPeer();
       media.resetEpoch();
@@ -422,32 +424,19 @@ function watchRemote(
     if (available && !wasAvailable && online && !closed) negotiate();
   }
 
-  function retryDesktop() {
-    const { kind, stream } = events.snapshotState();
-    if (
-      closed ||
-      !online ||
-      !available ||
-      tier !== "server" ||
-      kind !== "desktop" ||
-      stream !== "video" ||
-      retryCount === undefined ||
-      retryCount >= desktopRetryDelays.length
-    )
-      return;
-    retryTimer = setTimeout(negotiate, desktopRetryDelays[retryCount++]);
-  }
-
-  function negotiate() {
+  function negotiate(route?: "relay") {
+    if (closed || !available || !online) return;
     if (!connectPeer) {
       advertise("server");
       return;
     }
-    if (!tier) {
-      retryCount = undefined;
+    if (!tier && !route) {
+      recovery.step(K.VIDEO_OPEN);
       receive({ type: "connected" });
     }
-    const attempt: Attempt = { controller: new AbortController(), lost: (denied) => lost(denied) };
+    const { kind, stream = initialStream } = events.snapshotState();
+    const desktop = kind === "desktop" && stream === "video";
+    const attempt: Attempt = { controller: new AbortController(), lost: (reason) => lost(reason) };
     peer = attempt;
     const decodePeer = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
       if (
@@ -460,33 +449,57 @@ function watchRemote(
       )
         deliverMedia(packet, msgId, seq, timestamp);
     });
-    const lost = (denied = false) => {
+    const lost = (failure: "denied" | "media" | "unavailable" = "media") => {
       if (peer !== attempt) return;
+      // Before selection, the connection pool itself exhausts the routes.
+      // Once selected, a direct control path can still lose the media leg.
+      const action =
+        failure !== "media"
+          ? recovery.step(K.VIDEO_DENIED)
+          : desktop
+            ? recovery.step(K.VIDEO_FAILED, Number(attempt.connection?.route !== "direct"))
+            : K.VIDEO_STILL;
       stopPeer();
-      // A failed background dial must leave the snapshot watch and its lease intact.
-      if (tier === "server") {
-        if (!denied) retryDesktop();
+      const background = tier === "server";
+      if (!background || action === K.VIDEO_STOP) {
+        invalidateReplies();
+        media.switchMediaRoute();
+        if (tier) {
+          receive({ type: "disconnected" });
+          if (!closed && online && !unwatch()) {
+            disconnect();
+            return;
+          }
+          tier = undefined;
+        }
+      }
+      if (closed || !online) return;
+      if (failure !== "media") {
+        receive({ type: "error", operation: "surface_watch", code: failure });
         return;
       }
-      invalidateReplies();
-      media.switchMediaRoute();
-      if (tier) {
-        receive({ type: "disconnected" });
-        if (!closed && online && !unwatch()) {
-          disconnect();
-          return;
-        }
-        tier = undefined;
+      if (action === K.VIDEO_STOP) return;
+      if (action === K.VIDEO_TURN) {
+        if (!background) receive({ type: "connected" });
+        negotiate("relay");
+        return;
       }
-      if (!closed && online) advertise("server");
-      if (!denied) retryDesktop();
+      if (!background) advertise("server");
+      if (action === K.VIDEO_WAIT && online) {
+        retryTimer = setTimeout(() => {
+          if (recovery.step(K.VIDEO_TIMER) === K.VIDEO_DIAL) negotiate();
+        }, recovery.delayMs);
+      }
     };
     const { signal } = attempt.controller;
     void Promise.resolve()
       .then(() => {
         signal.throwIfAborted();
-        const { kind, stream = initialStream } = events.snapshotState();
-        return connectPeer(target, decodePeer, lost, signal, { kind, stream });
+        return connectPeer(target, decodePeer, lost, signal, {
+          kind,
+          stream,
+          ...(route && { route }),
+        });
       })
       .then((connection) => {
         if (peer !== attempt) {
@@ -497,7 +510,7 @@ function watchRemote(
         const forward = (stream: MediaStream | null) => {
           if (peer !== attempt || closed) return;
           const event = mediaEvent(stream);
-          if (event.hasVideo) retryCount = 0;
+          if (event.hasVideo) recovery.step(K.VIDEO_FRAME);
           receive(event);
         };
         if (connection.onMedia) {
@@ -509,7 +522,9 @@ function watchRemote(
         if (tier === "server") media.switchMediaRoute();
         advertise(connection.route);
       })
-      .catch(() => lost());
+      .catch((error: unknown) =>
+        lost(error instanceof PeerFailure && error.code === "denied" ? "denied" : "media"),
+      );
   }
 
   const unsubscribe = connection.subscribe((packet) => {
@@ -527,7 +542,17 @@ function watchRemote(
       packet.surfaceId === target.surfaceId
     ) {
       clearTimeout(retryTimer);
-      peer?.lost(true);
+      const reason =
+        "code" in packet && (packet.code === "media" || packet.code === "denied")
+          ? packet.code
+          : "unavailable";
+      if (peer) peer.lost(reason);
+      else if (reason !== "media") {
+        recovery.step(K.VIDEO_DENIED);
+        receive({ type: "disconnected" });
+        tier = undefined;
+        receive({ type: "error", operation: "surface_watch", code: reason });
+      }
     } else decodeCenter?.(packet);
   }, connectionChanged);
   connectionChanged(center.connected());
@@ -577,6 +602,7 @@ function watchRemote(
     close() {
       if (closed) return;
       closed = true;
+      recovery.step(K.VIDEO_CLOSE);
       unsubscribe();
       tier = undefined;
       stopPeer();
