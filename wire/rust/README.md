@@ -15,6 +15,8 @@
 
 传输窗口与边界计算在 [transfer.rs](src/transfer.rs)，路径选择在 [routing.rs](src/routing.rs)，工作区候选排序在 [workspace.rs](src/workspace.rs)。这些计算也供只需要单步判断的调用者使用。中心授权、项目生命周期与派发集中在 [server/core](../../server/core/)。连接池与信令由 [Wire transport](../src/transport/) 管理其 TypeScript 实现。WebRTC、WebSocket、文件和进程的具体接口按运行环境适配。
 
+[storage.rs](src/storage.rs) 按 `--config`、`--data-dir`、`YOKE_CONFIG`、`YOKE_DATA_DIR`、`AGENT_TEAM_BASE_DIR`、`bootstrap.toml` 的 `config_path`、默认配置的顺序选择配置文件。宿主负责把目录参数换成配置文件路径、校验及读取文件。[storagePlan](../src/kernel/storage.ts) 只把候选项是否存在传给 Rust。数据与安装目录由宿主根据选中的配置文件解析。
+
 ## 重连示例
 
 1. 宿主识别连接双方的 epoch，提交握手事件。只有双方仍认识对方且游标有效，才允许从已确认位置继续。

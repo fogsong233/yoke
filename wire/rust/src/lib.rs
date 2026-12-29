@@ -35,6 +35,7 @@ pub mod node;
 pub mod peer;
 pub mod routing;
 pub mod session;
+pub mod storage;
 pub mod transfer;
 pub mod workspace;
 

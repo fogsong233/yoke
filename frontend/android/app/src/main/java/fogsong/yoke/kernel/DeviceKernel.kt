@@ -164,6 +164,7 @@ internal object DeviceKernel {
     external fun recoverRoute(route: Int, retryable: Int, resumable: Int, reopen: Int, peerOnly: Int): Int
     external fun retryDelay(attempt: Int): Int
     external fun cooldownMs(): Int
+    external fun configSource(config: Int, explicit: Int, yokeConfig: Int, yoke: Int, legacy: Int, bootstrap: Int): Int
     external fun frameSize(): Int
     external fun blockSize(): Int
     external fun maxWindow(): Int
