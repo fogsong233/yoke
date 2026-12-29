@@ -508,6 +508,7 @@ export function pooledTransfer(
     typeof ws === "string" ? (workspaces.get(ws) ?? hostId ?? "workspace:" + ws) : ws.device;
   const lease = pool.acquire(host, dial(ws, host));
   let previous: ReturnType<typeof legacy> | undefined;
+  const terminal = new AbortController();
   const client = channelClient(
     lease,
     async (link, channel, active, end) => {
@@ -528,9 +529,11 @@ export function pooledTransfer(
             void post(ws, { op: "keep", link: link.id, channel }, active).then(
               keep,
               (error: unknown) => {
+                if (active.aborted) return;
                 if (error instanceof SignalingOffline) keep();
                 else if (error instanceof StaleConnection) link.close();
-                else end();
+                else if (error instanceof LinkLost) end();
+                else terminal.abort(error);
               },
             );
           }, 6500);
@@ -538,7 +541,7 @@ export function pooledTransfer(
       keep();
       active.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
     },
-    signal,
+    AbortSignal.any([signal, terminal.signal]),
     changed,
   );
 
