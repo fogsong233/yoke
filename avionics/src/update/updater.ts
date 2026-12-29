@@ -15,6 +15,8 @@ export interface UpdatePolicy {
   readonly intervalMs?: number;
   readonly channel?: string;
   readonly maxDrainMs?: number;
+  /** Timed updates and automatic recovery. Manual apply/rollback still drain by deadline. */
+  readonly background?: "drain" | "idle";
 }
 
 export interface HarnessUpdater {
@@ -102,8 +104,13 @@ export interface HarnessUpdaterOptions {
 
 export interface UpdateSession {
   readonly driver: DriverId;
-  switchVersion(slot: HarnessSlot | undefined, drainTimeoutMs: number): Promise<void>;
+  canSwitch?(): boolean;
+  switchVersion(slot: HarnessSlot | undefined, drain: number | "idle"): Promise<void | "deferred">;
 }
+
+type SwitchOutcome = PromiseSettledResult<void | "deferred">;
+const switched = (result: SwitchOutcome) =>
+  result.status === "fulfilled" && result.value !== "deferred";
 
 const DEFAULT_DRAIN = 30_000;
 const DEFAULT_INTERVAL = 6 * 60 * 60_000;
@@ -128,7 +135,7 @@ async function download(release: HarnessRelease, file: string, signal: AbortSign
 async function sha256(file: string, signal: AbortSignal): Promise<string> {
   if (!(await lstat(file)).isFile()) throw new Error("Harness artifact is not a regular file");
   const hash = createHash("sha256");
-  await pipeline(createReadStream(file), hash, { signal });
+  await pipeline(createReadStream(file, { highWaterMark: 1024 * 1024 }), hash, { signal });
   return hash.digest("hex");
 }
 
@@ -165,7 +172,7 @@ export class BackgroundUpdater implements HarnessUpdater {
         .then(async (plans) => {
           for (const plan of plans) {
             if (plan.updateAvailable && !this.lifetime.signal.aborted)
-              await this.apply(plan.driver);
+              await this.applyRelease(plan.driver, this.backgroundDrain);
           }
         })
         .catch(() => {})
@@ -193,6 +200,16 @@ export class BackgroundUpdater implements HarnessUpdater {
 
   manages(driver: DriverId): boolean {
     return this.policy.enabled && Object.hasOwn(this.options.harnesses, driver);
+  }
+
+  get backgroundDrain() {
+    return this.policy.background === "idle" ? "idle" : (this.policy.maxDrainMs ?? DEFAULT_DRAIN);
+  }
+
+  private canSwitch(driver: DriverId): boolean {
+    for (const session of this.sessions)
+      if (session.driver === driver && !session.canSwitch?.()) return false;
+    return true;
   }
 
   track(session: UpdateSession): () => void {
@@ -300,11 +317,27 @@ export class BackgroundUpdater implements HarnessUpdater {
   }
 
   apply(driver: DriverId, opts: { readonly drainTimeoutMs?: number } = {}): Promise<UpdateResult> {
+    return this.applyRelease(
+      driver,
+      opts.drainTimeoutMs ?? this.policy.maxDrainMs ?? DEFAULT_DRAIN,
+    );
+  }
+
+  private applyRelease(driver: DriverId, drain: number | "idle"): Promise<UpdateResult> {
     if (!this.manages(driver))
       return Promise.resolve({ driver, applied: false, reason: "Auto-update disabled" });
     return this.serial(driver, async () => {
       const from = this.options.store.load(driver);
-      const timeout = opts.drainTimeoutMs ?? this.policy.maxDrainMs ?? DEFAULT_DRAIN;
+      const busy = () => drain === "idle" && !this.canSwitch(driver);
+      const deferred = () => {
+        this.setStatus(driver, { state: "idle" });
+        return {
+          driver,
+          applied: false,
+          fromVersion: from.current?.version,
+          reason: "Harness busy",
+        };
+      };
       try {
         const source = this.options.harnesses[driver]!;
         if (!this.releases.has(driver)) await this.latest(driver, source);
@@ -318,6 +351,7 @@ export class BackgroundUpdater implements HarnessUpdater {
             reason: "No new release",
           };
         }
+        if (busy()) return deferred();
         this.setStatus(driver, { state: "staging", targetVersion: release.version });
         const slot = await this.stage(driver, source, release);
         const slots = {
@@ -327,6 +361,11 @@ export class BackgroundUpdater implements HarnessUpdater {
           rejectedVersion: from.rejectedVersion,
         };
         try {
+          this.lifetime.signal.throwIfAborted();
+          if (busy()) {
+            await this.removeSlot(driver, slot);
+            return deferred();
+          }
           if (this.current(driver)?.directory !== from.current?.directory) {
             throw new Error("Harness slots changed during staging");
           }
@@ -335,10 +374,11 @@ export class BackgroundUpdater implements HarnessUpdater {
           await this.removeSlot(driver, slot);
           throw error;
         }
-        this.emit({ type: "staged", driver, version: slot.version });
         this.setStatus(driver, { state: "draining" }, slots);
-        const outcomes = await this.swap(driver, slot, timeout);
-        if (await this.started(driver, slot, outcomes, timeout)) {
+        const switching = this.swap(driver, slot, drain);
+        this.emit({ type: "staged", driver, version: slot.version });
+        const outcomes = await switching;
+        if (await this.started(driver, slot, outcomes, drain)) {
           return {
             driver,
             applied: false,
@@ -355,8 +395,7 @@ export class BackgroundUpdater implements HarnessUpdater {
           fromVersion: from.current?.version,
           toVersion: slot.version,
         });
-        if (from.previous && outcomes.every((result) => result.status === "fulfilled"))
-          await this.removeSlot(driver, from.previous);
+        if (from.previous && outcomes.every(switched)) await this.removeSlot(driver, from.previous);
         return {
           driver,
           applied: true,
@@ -385,7 +424,7 @@ export class BackgroundUpdater implements HarnessUpdater {
       const result: PromiseSettledResult<void> = error
         ? { status: "rejected", reason: error }
         : { status: "fulfilled", value: undefined };
-      await this.started(driver, slot, [result], this.policy.maxDrainMs ?? DEFAULT_DRAIN);
+      await this.started(driver, slot, [result], this.backgroundDrain);
     });
   }
 
@@ -478,18 +517,26 @@ export class BackgroundUpdater implements HarnessUpdater {
   private async swap(
     driver: DriverId,
     slot: HarnessSlot | undefined,
-    timeout: number,
-  ): Promise<PromiseSettledResult<void>[]> {
-    const results: PromiseSettledResult<void>[] = [];
+    drain: number | "idle",
+  ): Promise<SwitchOutcome[]> {
+    const results: SwitchOutcome[] = [];
+    const signal = this.lifetime.signal;
     await Promise.all(
       [...this.sessions]
         .filter((session) => session.driver === driver)
         .map(async (session) => {
           try {
-            await session.switchVersion(slot, timeout);
-            results.push({ status: "fulfilled", value: undefined });
+            if (drain === "idle" && !session.canSwitch?.()) {
+              results.push({ status: "fulfilled", value: "deferred" });
+              return;
+            }
+            const switching = session.switchVersion(slot, drain);
+            const value = drain === "idle" ? await abortable(switching, signal) : await switching;
+            results.push({ status: "fulfilled", value });
           } catch (error) {
-            results.push({ status: "rejected", reason: error });
+            if (drain === "idle" && signal.aborted)
+              results.push({ status: "fulfilled", value: "deferred" });
+            else results.push({ status: "rejected", reason: error });
           }
         }),
     );
@@ -499,17 +546,18 @@ export class BackgroundUpdater implements HarnessUpdater {
   private async started(
     driver: DriverId,
     slot: HarnessSlot,
-    results: readonly PromiseSettledResult<void>[],
-    timeout: number,
+    results: readonly SwitchOutcome[],
+    drain: number | "idle",
   ): Promise<boolean> {
     if (!results.length) return false;
     const state = this.options.store.load(driver);
     if (state.current?.directory !== slot.directory) return false;
     let failures = state.failures ?? 0;
     for (const result of results) {
-      if (result.status === "fulfilled") failures = 0;
-      else if (++failures >= (this.options.failureThreshold ?? 2)) {
-        await this.revert(driver, errorMessage(result.reason), timeout);
+      if (result.status === "fulfilled") {
+        if (switched(result)) failures = 0;
+      } else if (++failures >= (this.options.failureThreshold ?? 2)) {
+        await this.revert(driver, errorMessage(result.reason), drain);
         return true;
       }
     }
@@ -517,7 +565,7 @@ export class BackgroundUpdater implements HarnessUpdater {
     return false;
   }
 
-  private async revert(driver: DriverId, reason: string, timeout: number): Promise<void> {
+  private async revert(driver: DriverId, reason: string, drain: number | "idle"): Promise<void> {
     const state = this.options.store.load(driver);
     const previous = state.previous;
     if (!state.current) return;
@@ -528,15 +576,14 @@ export class BackgroundUpdater implements HarnessUpdater {
     };
     this.options.store.save(driver, restored);
     this.releases.delete(driver);
-    const outcomes = await this.swap(driver, previous, timeout);
+    const outcomes = await this.swap(driver, previous, drain);
     this.setStatus(
       driver,
       { state: "rolled_back", targetVersion: undefined, error: reason },
       restored,
     );
     this.emit({ type: "rolled_back", driver, toVersion: previous?.version, reason });
-    if (outcomes.every((result) => result.status === "fulfilled"))
-      await this.removeSlot(driver, state.current);
+    if (outcomes.every(switched)) await this.removeSlot(driver, state.current);
   }
 
   private removeSlot(driver: DriverId, slot: HarnessSlot): Promise<void> {

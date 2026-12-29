@@ -29,7 +29,7 @@ export class ManagedSession implements Session, UpdateSession {
   private events = new Set<(event: AvionicsEvent) => void>();
   private active?: ActiveTurn;
   private queued?: ActiveTurn;
-  private switching?: Promise<void>;
+  private switching?: Promise<void | "deferred">;
   private readiness?: Promise<void>;
   private verified?: { session: Session; epoch?: number };
   private closed = false;
@@ -63,6 +63,16 @@ export class ManagedSession implements Session, UpdateSession {
     return this.inner.startupEpoch;
   }
 
+  private hasWork(): boolean {
+    if (this.active || this.readiness) return true;
+    const state = this.inner.state();
+    return state.isRunning || state.backgroundTasks.length > 0 || !!state.wake;
+  }
+
+  canSwitch(): boolean {
+    return !this.closed && !this.switching && !this.queued && !this.hasWork();
+  }
+
   send(input: TurnInput): BaseTurnHandle {
     if (this.closed) throw new Error("Session is closed");
     if (this.queued || (this.active && !this.switching)) throw new Error("Session is busy");
@@ -76,9 +86,12 @@ export class ManagedSession implements Session, UpdateSession {
       const target = this.updater.current(this.driver);
       if (target?.directory !== this.slot?.directory) {
         this.queued = turn;
-        void this.switchVersion(target, 0)
+        void this.switchVersion(target, this.updater.backgroundDrain === "idle" ? "idle" : 0)
           .then(
-            () => target && this.updater.launchResult(this.driver, target),
+            (result) => {
+              if (target && result !== "deferred")
+                return this.updater.launchResult(this.driver, target);
+            },
             (error: unknown) =>
               target &&
               this.updater.launchResult(this.driver, target, new Error(errorMessage(error))),
@@ -168,14 +181,16 @@ export class ManagedSession implements Session, UpdateSession {
     };
   }
 
-  switchVersion(slot: HarnessSlot | undefined, drainTimeoutMs: number): Promise<void> {
+  switchVersion(slot: HarnessSlot | undefined, drain: number | "idle"): Promise<void | "deferred"> {
     const previous = this.switching;
     const isTarget = () => this.updater.current(this.driver)?.directory === slot?.directory;
-    const switcher = async () => {
+    const switcher = async (): Promise<void | "deferred"> => {
       await previous?.catch(() => {});
       if (this.closed || this.slot?.directory === slot?.directory || !isTarget()) return;
-      const deadline = Date.now() + Math.max(0, drainTimeoutMs);
-      while (!this.closed && (this.active || this.inner.state().isRunning)) {
+      // A driver can wake after the updater checked the entire group.
+      if (drain === "idle" && this.hasWork()) return "deferred";
+      const deadline = Date.now() + (drain === "idle" ? 0 : Math.max(0, drain));
+      while (drain !== "idle" && !this.closed && (this.active || this.inner.state().isRunning)) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) {
           await this.abortActive("swap");

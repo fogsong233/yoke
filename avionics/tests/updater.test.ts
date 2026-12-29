@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, readFileSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import {
   SlotStore,
   type DriverCapabilities,
   type SmokeProbe,
+  type UpdatePolicy,
   type UpdaterEvent,
 } from "../src";
 import { AcpConnection } from "../src/acp/connection";
@@ -45,7 +46,13 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function scenario(options: { smokeTimeoutMs?: number; stageTimeoutMs?: number } = {}) {
+async function scenario(
+  options: {
+    smokeTimeoutMs?: number;
+    stageTimeoutMs?: number;
+    policy?: UpdatePolicy;
+  } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), "avionics-update-test-"));
   cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 4 }));
   const store = new SlotStore(join(root, "updates"));
@@ -77,6 +84,7 @@ async function scenario(options: { smokeTimeoutMs?: number; stageTimeoutMs?: num
   });
   const updater = createHarnessUpdater({
     store,
+    policy: options.policy,
     failureThreshold: 2,
     smokeTimeoutMs: options.smokeTimeoutMs ?? 1_500,
     stageTimeoutMs: options.stageTimeoutMs,
@@ -141,6 +149,140 @@ async function scenario(options: { smokeTimeoutMs?: number; stageTimeoutMs?: num
   };
 }
 
+async function idleScenario() {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => Promise.resolve(vi.useRealTimers()));
+  const intervalMs = 60_000;
+  const test = await scenario({
+    policy: { enabled: true, background: "idle", maxDrainMs: 0, intervalMs },
+  });
+  test.smoke.mockResolvedValue(undefined);
+  await test.updater.apply(test.id);
+  test.release("v2");
+  const swapped = deferred();
+  test.updater.on(({ type }) => {
+    if (type === "swapped") swapped.resolve();
+  });
+  return { ...test, swapped: swapped.promise, tick: () => vi.advanceTimersByTimeAsync(intervalMs) };
+}
+
+it("retries a busy driver at the next idle tick and preserves explicit drain deadlines", async () => {
+  const test = await idleScenario();
+  const session = test.open();
+  const turn = session.send({ text: "slow" });
+  await test.tick();
+  expect(test.updater.status()[test.id]).toMatchObject({
+    state: "idle",
+    currentVersion: "v1",
+    targetVersion: "v2",
+  });
+  expect(test.smoke).toHaveBeenCalledTimes(1);
+  await writeFile(test.gate, "complete");
+  expect(await turn.result).toMatchObject({ content: "v1:slow", interrupted: false });
+  await test.tick();
+  await test.swapped;
+  expect(session.state().driverVersion).toBe("v2");
+
+  test.release("v3");
+  const hold = session.send({ text: "hold" });
+  for await (const event of hold) {
+    if (event.kind === "text_delta") break;
+  }
+  expect(await test.updater.apply(test.id, { drainTimeoutMs: 0 })).toMatchObject({ applied: true });
+  expect(await hold.result).toMatchObject({ interrupted: true });
+});
+
+it("discards staging when a turn begins during the smoke probe", async () => {
+  const test = await idleScenario();
+  const prior = await readdir(test.store.directory(test.id));
+  const session = test.open();
+  const entered = deferred();
+  const finish = deferred();
+  test.smoke.mockImplementationOnce(() => {
+    entered.resolve();
+    return finish.promise;
+  });
+  await test.tick();
+  await entered.promise;
+  const turn = session.send({ text: "slow" });
+  finish.resolve();
+  await vi.waitFor(() => expect(test.updater.status()[test.id]?.state).toBe("idle"));
+  expect(await readdir(test.store.directory(test.id))).toEqual(prior);
+  expect(test.updater.current(test.id)?.version).toBe("v1");
+  await writeFile(test.gate, "complete");
+  expect(await turn.result).toMatchObject({ content: "v1:slow", interrupted: false });
+});
+
+it("keeps a wake and queued sends on the original session if work appears after commit", async () => {
+  const test = await idleScenario();
+  const open = vi.spyOn(test.driver, "open");
+  const session = test.open();
+  const result = open.mock.results[0];
+  if (result.type !== "return") throw new Error("Driver did not open a session");
+  const inner = result.value;
+  const state = inner.state.bind(inner);
+  const abort = vi.spyOn(inner, "abort");
+  let waking = false;
+  vi.spyOn(inner, "state").mockImplementation(() => ({
+    ...state(),
+    wake: waking ? { at: Date.now() + 1000, reason: "continue" } : null,
+  }));
+  let queued: ReturnType<typeof session.send> | undefined;
+  test.updater.on((event) => {
+    if (event.type === "staged") {
+      waking = true;
+      queued = session.send({ text: "queued" });
+    }
+  });
+  await test.tick();
+  await test.swapped;
+  expect(await queued?.result).toMatchObject({ content: "v1:queued", interrupted: false });
+  expect(await session.send({ text: "later" }).result).toMatchObject({ content: "v1:later" });
+  expect(abort).not.toHaveBeenCalled();
+  waking = false;
+  expect(await session.send({ text: "next" }).result).toMatchObject({ content: "v2:next" });
+});
+
+it("rolls back the active slot without interrupting another turn on the rejected release", async () => {
+  const test = await idleScenario();
+  await test.updater.apply(test.id);
+  const session = test.open();
+  const turn = session.send({ text: "slow" });
+  for await (const event of turn) {
+    if (event.kind === "text_delta") break;
+  }
+  const slot = test.updater.current(test.id)!;
+  await test.updater.launchResult(test.id, slot, new Error("first failure"));
+  await test.updater.launchResult(test.id, slot, new Error("second failure"));
+  expect(test.updater.current(test.id)?.version).toBe("v1");
+  expect(await readFile(test.store.executable(test.id, slot), "utf8")).toBe("v2");
+  await writeFile(test.gate, "complete");
+  expect(await turn.result).toMatchObject({ content: "v2:slow", interrupted: false });
+  expect(await session.send({ text: "next" }).result).toMatchObject({ content: "v1:next" });
+});
+
+it("can stop while a background handshake is pending", async () => {
+  const test = await idleScenario();
+  const pending = deferred();
+  const started = deferred();
+  test.updater.track({
+    driver: test.id,
+    canSwitch: () => true,
+    switchVersion: () => {
+      started.resolve();
+      return pending.promise;
+    },
+  });
+  try {
+    await test.tick();
+    await started.promise;
+    await test.updater.stop();
+    expect(test.store.load(test.id).failures).toBe(0);
+  } finally {
+    pending.resolve();
+  }
+});
+
 it("runs the default ACP smoke handshake with the staged executable and isolated environment", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "avionics-smoke-test-"));
   cleanup.push(() => rm(cwd, { recursive: true, force: true }));
@@ -159,8 +301,8 @@ it("starts the final version slot directly and keeps an explicit executable befo
   const cwd = await mkdtemp(join(tmpdir(), "avionics-executable-test-"));
   cleanup.push(() => rm(cwd, { recursive: true, force: true, maxRetries: 4 }));
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(process.execPath) as AsyncIterable<Buffer>)
-    hash.update(chunk);
+  const executable = createReadStream(process.execPath, { highWaterMark: 1024 * 1024 });
+  for await (const chunk of executable as AsyncIterable<Buffer>) hash.update(chunk);
   const digest = hash.digest("hex");
   const updater = createHarnessUpdater({
     store: new SlotStore(join(cwd, "updates")),
