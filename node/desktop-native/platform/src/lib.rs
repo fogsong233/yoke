@@ -127,9 +127,19 @@ impl Inspection {
         Some(Self { rx, started })
     }
 
-    fn finish(self) -> Vec<Element> {
-        let remaining = Duration::from_millis(180).saturating_sub(self.started.elapsed());
-        self.rx.recv_timeout(remaining).unwrap_or_default()
+    fn finish(self, stop: &AtomicBool) -> Result<Vec<Element>> {
+        while !stop.load(Ordering::Acquire) {
+            let remaining = Duration::from_millis(180).saturating_sub(self.started.elapsed());
+            match self
+                .rx
+                .recv_timeout(remaining.min(Duration::from_millis(8)))
+            {
+                Ok(elements) => return Ok(elements),
+                Err(RecvTimeoutError::Timeout) if !remaining.is_zero() => continue,
+                Err(_) => return Ok(Vec::new()),
+            }
+        }
+        Err(UNAVAILABLE.into())
     }
 }
 
@@ -339,7 +349,10 @@ impl Desktop {
                 };
                 let ((width, height), data) =
                     self.read(|pixels| image::jpeg(pixels, self.size, max_width, quality))?;
-                let elements = inspection.map(Inspection::finish).unwrap_or_default();
+                let elements = inspection
+                    .map(|i| i.finish(&self.stop))
+                    .transpose()?
+                    .unwrap_or_default();
                 self.size()?;
                 Ok((
                     json!({ "width": width, "height": height, "bytes": data.len(), "elements": elements }),

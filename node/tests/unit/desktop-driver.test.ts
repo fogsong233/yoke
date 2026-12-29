@@ -31,6 +31,7 @@ function fixture(hook?: (request: NativeRequest) => Promise<void> | void) {
       async exchange(command: NativeRequest): Promise<NativeReply> {
         sent.push(command);
         await hook?.(command);
+        if (command.op === "video") return { header: { sdp: "v=0\r\n" }, data: Buffer.alloc(0) };
         if (command.op === "capture")
           return {
             header: { width: 640, height: 360, ...(command.semantics && { elements: [element] }) },
@@ -64,6 +65,69 @@ function operation(controller = new AbortController()) {
 }
 
 describe("DesktopDriver", () => {
+  const offer = {
+    route: "direct" as const,
+    servers: [],
+    width: 640,
+    height: 360,
+    fps: 15,
+    sdp: "v=0\r\n",
+  };
+
+  it("revokes only the affected viewer even while a snapshot is blocked", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const f = fixture((req) => (req.op === "capture" ? held : undefined));
+    const driver = await f.open();
+    const first = new AbortController();
+    const other = new AbortController();
+    await driver.negotiate(1, offer, first.signal);
+    await driver.negotiate(2, offer, other.signal);
+    const snapshot = driver.snapshot(operation());
+    try {
+      await vi.waitFor(() => expect(f.sent.at(-1)?.op).toBe("capture"));
+      first.abort();
+      expect(f.sent.at(-1)).toEqual({ op: "unwatch", viewer: 1 });
+      expect(f.close).not.toHaveBeenCalled();
+      expect(other.signal.aborted).toBe(false);
+    } finally {
+      release();
+    }
+    await snapshot;
+    other.abort();
+    expect(f.sent.filter((command) => command.op === "unwatch")).toEqual([
+      { op: "unwatch", viewer: 1 },
+      { op: "unwatch", viewer: 2 },
+    ]);
+  });
+
+  it("retires the native desktop when a viewer cancellation cannot be acknowledged", async () => {
+    const f = fixture((req) => {
+      if (req.op === "unwatch") throw Error("helper failed");
+    });
+    const driver = await f.open();
+    const viewer = new AbortController();
+    await driver.negotiate(1, offer, viewer.signal);
+    viewer.abort();
+    await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
+    await expect(driver.snapshot(operation())).rejects.toThrow("disconnected");
+  });
+
+  it("cancels a failed negotiation exactly once", async () => {
+    const f = fixture((req) => {
+      if (req.op === "video") throw Error("negotiation failed");
+    });
+    const driver = await f.open();
+    const viewer = new AbortController();
+    await expect(driver.negotiate(1, offer, viewer.signal)).rejects.toThrow("negotiation failed");
+    viewer.abort();
+    expect(f.sent.filter((command) => command.op === "unwatch")).toEqual([
+      { op: "unwatch", viewer: 1 },
+    ]);
+  });
+
   it("observes foreground controls in physical screen coordinates and strips semantics from preview", async () => {
     const { open, sent } = fixture();
     const driver = await open();

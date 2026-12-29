@@ -32,6 +32,16 @@ const CODECS: &[Codec] = &[
 ];
 
 impl Codec {
+    fn budget(self, mut video: Video) -> Video {
+        if self == Self::X264 {
+            // Bound per-viewer CPU cost without another geometry conversion.
+            let pixels_per_second = 1280 * 720 * 15;
+            let fps = (pixels_per_second / (video.width * video.height)).clamp(1, 15);
+            video.fps = video.fps.min(fps);
+        }
+        video
+    }
+
     fn options(self) -> &'static [&'static str] {
         match self {
             Self::Nvenc => &[
@@ -115,7 +125,6 @@ impl Codec {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(crate) struct Encoders(&'static [Codec]);
 
 impl Encoders {
@@ -132,8 +141,16 @@ impl Encoders {
     pub async fn start(&mut self, video: Video, kbps: u32) -> Result<Encoder, String> {
         let black = vec![0; video.bytes()];
         while let Some(&codec) = self.0.first() {
-            let mut encoder = Encoder::new(codec, video, kbps)?;
-            if encoder.encode(&black).await.is_ok() {
+            let video = codec.budget(video);
+            let mut encoder = Encoder::new(codec, video, kbps.min(video.max_kbps()))?;
+            // The 12 s negotiation deadline must leave time for software
+            // even when every hardware driver stalls on its first frame.
+            let budget = if codec != Codec::X264 && self.0.contains(&Codec::X264) {
+                Duration::from_millis(1700)
+            } else {
+                Duration::from_secs(3)
+            };
+            if matches!(timeout(budget, encoder.encode(&black)).await, Ok(Ok(_))) {
                 return Ok(encoder);
             }
             self.failed();
@@ -147,6 +164,7 @@ impl Encoders {
 }
 
 pub(crate) struct Encoder {
+    pub video: Video,
     _child: Child,
     input: ChildStdin,
     output: ChildStdout,
@@ -205,6 +223,7 @@ impl Encoder {
             .spawn()
             .map_err(|e| format!("Unable to launch FFmpeg: {e}"))?;
         Ok(Self {
+            video,
             input: child.stdin.take().unwrap(),
             output: child.stdout.take().unwrap(),
             metadata: BufReader::new(child.stderr.take().unwrap()).lines(),
@@ -237,5 +256,36 @@ impl Encoder {
             return Ok(data);
         }
         Err(std::io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Route;
+
+    #[test]
+    fn software_fallback_keeps_geometry_and_bounds_pixel_rate() {
+        for (w, h, fps, expected) in [
+            (1920, 1080, 30, 6),
+            (1080, 1920, 30, 6),
+            (1280, 720, 30, 15),
+            (720, 740, 30, 15),
+            (320, 180, 8, 8),
+        ] {
+            let video = Video {
+                width: w,
+                height: h,
+                route: Route::Direct,
+                fps,
+            };
+            let software = Codec::X264.budget(video);
+            assert_eq!(
+                (software.width, software.height, software.fps),
+                (w, h, expected)
+            );
+            assert!(software.max_kbps() <= video.max_kbps());
+            assert_eq!(Codec::Nvenc.budget(video).fps, fps);
+        }
     }
 }

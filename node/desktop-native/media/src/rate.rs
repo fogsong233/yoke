@@ -23,6 +23,12 @@ impl Rate {
         }
     }
 
+    pub fn limit(&mut self, max: u32) {
+        self.max = self.max.min(max);
+        self.estimate = self.estimate.min(self.max);
+        self.target = self.target.min(self.max);
+    }
+
     fn loss(&mut self, lost: u8) {
         // RTCP fraction_lost is an unsigned fraction in units of 1/256.
         self.target = match lost {
@@ -79,5 +85,11 @@ mod tests {
         assert_eq!(rate.next(1500, Duration::from_secs(5)), Some(2000));
         rate.estimate = 500;
         assert_eq!(rate.next(2000, Duration::from_secs(1)), Some(500));
+        rate.limit(400);
+        for _ in 0..40 {
+            rate.loss(0);
+        }
+        assert_eq!(rate.next(400, Duration::from_secs(60)), None);
+        assert_eq!((rate.target, rate.max, rate.estimate), (400, 400, 400));
     }
 }

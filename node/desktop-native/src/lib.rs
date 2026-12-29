@@ -5,8 +5,9 @@ use std::{
     io::{self, BufRead, Read, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        mpsc, Arc,
     },
+    thread,
     time::Duration,
 };
 use yoke_platform::Request;
@@ -24,7 +25,7 @@ impl Capture for yoke_platform::Desktop {
         self.frame(width, height)
     }
 }
-use yoke_media::{Offer, Stream};
+use yoke_media::{Cancellation, Offer, Stream};
 
 #[derive(Deserialize)]
 struct Command {
@@ -45,6 +46,7 @@ enum Media {
 }
 
 type Reply = Result<(Value, Vec<u8>), String>;
+type Output = Arc<dyn Fn(u32, Reply) + Send + Sync>;
 
 fn send(id: u32, result: Reply) {
     let (mut header, bytes) = match result {
@@ -67,44 +69,49 @@ fn send(id: u32, result: Reply) {
 }
 
 struct Watch {
-    cancelled: Arc<AtomicBool>,
+    stop: Arc<Cancellation>,
     task: tokio::task::JoinHandle<Option<Stream>>,
 }
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.stop.revoke();
         self.task.abort();
     }
 }
 
-fn answer(id: u32, offer: Offer, desktop: Arc<dyn Capture>, stop: Arc<AtomicBool>) -> Watch {
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let cancelled_task = cancelled.clone();
+fn answer(
+    id: u32,
+    offer: Offer,
+    desktop: Arc<dyn Capture>,
+    stop: Arc<AtomicBool>,
+    reply: Output,
+) -> Watch {
+    let stop = Cancellation::new(stop);
+    let cancel = stop.clone();
     let task = tokio::spawn(async move {
-        let capture_stop = cancelled_task.clone();
-        let capture = Arc::new(move |width, height| {
-            if stop.load(Ordering::Acquire) || capture_stop.load(Ordering::Acquire) {
-                return Err("Capture stopped".into());
-            }
-            desktop.frame(width, height)
-        });
-        match yoke_media::answer(offer, capture, cancelled_task).await {
+        let capture = Arc::new(move |width, height| desktop.frame(width, height));
+        match yoke_media::answer(offer, capture, cancel).await {
             Ok((stream, sdp)) => {
-                send(id, Ok((json!({"sdp":sdp}), Vec::new())));
+                reply(id, Ok((json!({"sdp":sdp}), Vec::new())));
                 Some(stream)
             }
             Err(error) => {
-                send(id, Err(error));
+                reply(id, Err(error));
                 None
             }
         }
     });
-    Watch { task, cancelled }
+    Watch { task, stop }
 }
 
-fn run(desktop: Arc<dyn Capture>, stop: Arc<AtomicBool>) -> io::Result<()> {
+fn read_commands(
+    mut input: impl BufRead,
+    desktop: Arc<dyn Capture>,
+    stop: &Arc<AtomicBool>,
+    output: &Output,
+    requests: mpsc::SyncSender<(u32, Request)>,
+) -> io::Result<()> {
     let mut viewers = HashMap::new();
-    let mut input = io::stdin().lock();
     loop {
         let mut bytes = Vec::new();
         if input
@@ -120,42 +127,151 @@ fn run(desktop: Arc<dyn Capture>, stop: Arc<AtomicBool>) -> io::Result<()> {
         }
         let Command { id, request } = serde_json::from_slice(&bytes)?;
         match request {
-            Action::Input(request) => send(id, desktop.request(request)),
+            Action::Input(request) => {
+                if requests.try_send((id, request)).is_err() {
+                    output(id, Err("Native request queue busy".into()));
+                }
+            }
             Action::Media(Media::Unwatch { viewer }) => {
                 viewers.remove(&viewer);
-                send(id, Ok((json!({}), Vec::new())));
+                output(id, Ok((json!({}), Vec::new())));
             }
             Action::Media(Media::Video { viewer, offer }) => {
-                viewers.retain(|_, watch: &mut Watch| !watch.cancelled.load(Ordering::Acquire));
+                viewers.retain(|_, watch: &mut Watch| !watch.stop.stopped());
                 if viewers.len() >= 12 || viewers.contains_key(&viewer) {
-                    send(id, Err("Viewer limit".into()));
+                    output(id, Err("Viewer limit".into()));
                     continue;
                 }
-                viewers.insert(viewer, answer(id, offer, desktop.clone(), stop.clone()));
+                viewers.insert(
+                    viewer,
+                    answer(id, offer, desktop.clone(), stop.clone(), output.clone()),
+                );
             }
         }
     }
     Ok(())
 }
 
-pub fn serve(desktop: impl Capture, stop: Arc<AtomicBool>) {
+fn run(input: impl BufRead, desktop: Arc<dyn Capture>, stop: Arc<AtomicBool>, output: Output) {
     let notify = Arc::new(std::sync::Once::new());
     let background = notify.clone();
     let emergency = stop.clone();
+    let alert = output.clone();
     tokio::spawn(async move {
         while !emergency.load(Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(8)).await;
         }
-        background.call_once(send_emergency);
+        background.call_once(|| alert(0, Ok((json!({"stop":true}), Vec::new()))));
     });
-    let _ = run(Arc::new(desktop), stop.clone());
-    // A request may wake stdin before the watchdog. Do not let the runtime
-    // exit until the parent has been told to retire this desktop.
-    if stop.load(Ordering::Acquire) {
-        notify.call_once(send_emergency);
-    }
+    thread::scope(|scope| {
+        // Only the driver submits ordinary commands and it waits for each
+        // reply. Never queue an unwatch behind a blocking native request.
+        let (tx, rx) = mpsc::sync_channel(1);
+        scope.spawn(|| {
+            for (id, request) in rx {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let result = desktop.request(request);
+                if !stop.load(Ordering::Acquire) {
+                    output(id, result);
+                }
+            }
+        });
+        let _ = read_commands(input, desktop.clone(), &stop, &output, tx);
+        // EOF also retires pending captures. Only a platform stop should
+        // present an emergency to the caller, including one racing EOF.
+        notify.call_once(|| {
+            if stop.load(Ordering::Acquire) {
+                output(0, Ok((json!({"stop":true}), Vec::new())));
+            }
+        });
+        stop.store(true, Ordering::Release);
+    });
 }
 
-fn send_emergency() {
-    send(0, Ok((json!({"stop":true}), Vec::new())));
+pub fn serve(desktop: impl Capture, stop: Arc<AtomicBool>) {
+    run(io::stdin().lock(), Arc::new(desktop), stop, Arc::new(send));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Blocked {
+        started: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Capture for Blocked {
+        fn frame(&self, _: u32, _: u32) -> Result<Vec<u8>, String> {
+            panic!("unexpected frame");
+        }
+
+        fn request(&self, request: Request) -> Reply {
+            assert!(matches!(request, Request::Capture { .. }));
+            self.started.send(()).unwrap();
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            Ok((json!({}), vec![1]))
+        }
+    }
+
+    struct Commands(mpsc::Receiver<Value>);
+    impl Read for Commands {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let Ok(value) = self.0.recv() else {
+                return Ok(0);
+            };
+            let len = bytes.len();
+            let mut dst = bytes;
+            writeln!(dst, "{value}")?;
+            Ok(len - dst.len())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unwatch_and_emergency_do_not_wait_for_an_inflight_snapshot() {
+        let (start, started) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let desktop = Arc::new(Blocked {
+            started: start,
+            release: Mutex::new(blocked),
+        });
+        let (sender, input) = mpsc::channel();
+        let (output, replies) = mpsc::channel();
+        let emergency = Arc::new(AtomicBool::new(false));
+        let stop = emergency.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            run(
+                io::BufReader::new(Commands(input)),
+                desktop,
+                stop,
+                Arc::new(move |id, reply| {
+                    let (header, _) = reply.unwrap();
+                    output.send((id, header)).unwrap();
+                }),
+            )
+        });
+        let deadline = Duration::from_secs(2);
+        sender.send(json!({"id":1,"request":{"op":"capture","maxWidth":320,"quality":85,"semantics":true}})).unwrap();
+        started.recv_timeout(deadline).unwrap();
+        sender
+            .send(json!({"id":2,"request":{"op":"unwatch","viewer":7}}))
+            .unwrap();
+        assert_eq!(replies.recv_timeout(deadline).unwrap(), (2, json!({})));
+        emergency.store(true, Ordering::Release);
+        assert_eq!(
+            replies.recv_timeout(deadline).unwrap(),
+            (0, json!({"stop":true}))
+        );
+        release.send(()).unwrap();
+        drop(sender);
+        task.await.unwrap();
+        assert!(replies.try_recv().is_err());
+    }
 }

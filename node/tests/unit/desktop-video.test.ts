@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 const target = { hostId: "host-desktop", surfaceId: "desktop:primary" };
-const owner = "browser:" + "d".repeat(64);
+const owner = { kind: "browser", id: "d".repeat(64) } as const;
 const jpeg = Buffer.from([0xff, 0xd8, 42, 1, 0xff, 0xd9]);
 
 function surfaceFixture() {

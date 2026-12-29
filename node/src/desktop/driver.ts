@@ -206,13 +206,25 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
   async negotiate(viewer: number, offer: import("./native").VideoOffer, signal: AbortSignal) {
     signal.throwIfAborted();
     if (this.closed) throw Error("Desktop disconnected");
+    let revoked = false;
     const leave = () => {
-      void this.helper.exchange({ op: "unwatch", viewer }).catch(() => {});
+      if (revoked) return;
+      revoked = true;
+      signal.removeEventListener("abort", leave);
+      // Never wait for ioTail. A lost revocation must retire the helper.
+      void this.helper.exchange({ op: "unwatch", viewer }).catch(() => {
+        if (!this.closed) return this.close();
+      });
     };
     signal.addEventListener("abort", leave, { once: true });
-    const { header } = await this.helper.exchange({ op: "video", viewer, offer }, signal);
-    signal.throwIfAborted();
-    return z.object({ sdp: z.string().max(65536) }).parse(header).sdp;
+    try {
+      const { header } = await this.helper.exchange({ op: "video", viewer, offer }, signal);
+      signal.throwIfAborted();
+      return z.object({ sdp: z.string().min(1).max(65536) }).parse(header).sdp;
+    } catch (error) {
+      leave();
+      throw error;
+    }
   }
 
   execute(action: DesktopAction, operation: SurfaceActionContext) {

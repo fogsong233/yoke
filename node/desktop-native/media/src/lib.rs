@@ -3,15 +3,20 @@ mod negotiation;
 mod rate;
 #[cfg(test)]
 mod tests;
+#[path = "../../../../wire/rust/src/video_size.rs"]
+mod video_size;
 
 use encoder::{Encoder, Encoders};
 use negotiation::Peer;
 use rate::Rate;
 use serde::Deserialize;
+use std::future::{poll_fn, Future};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Notify};
 use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
 use webrtc::media::Sample;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState as State;
@@ -54,16 +59,10 @@ struct Video {
 
 impl Video {
     fn from_offer(offer: &Offer) -> Result<Self, String> {
-        let (long, short, max_fps) = match offer.route {
-            Route::Direct => (1920, 1080, 30),
-            Route::Relay => (1280, 720, 15),
-        };
+        let max_fps = if offer.route == Route::Relay { 15 } else { 30 };
         let (width, height, fps) = (offer.width, offer.height, offer.fps);
-        if width.max(height) > long
-            || width.min(height) > short
-            || width.min(height) < 2
-            || width % 2 != 0
-            || height % 2 != 0
+        if !(2..=16384).contains(&width)
+            || !(2..=16384).contains(&height)
             || !(1..=max_fps).contains(&fps)
         {
             return Err("Unsupported desktop video dimensions or frame rate".into());
@@ -81,16 +80,8 @@ impl Video {
     }
 
     fn fit_level(&mut self, level: u8) {
-        if level >= 40 {
-            return;
-        }
-        let (long, short) = if level == 30 { (640, 360) } else { (1280, 720) };
-        let scale = (long as f64 / self.width.max(self.height) as f64)
-            .min(short as f64 / self.width.min(self.height) as f64)
-            .min(1.0);
-        let resize = |side: u32| ((side as f64 * scale) as u32 & !1).max(2);
-        self.width = resize(self.width);
-        self.height = resize(self.height);
+        (self.width, self.height) =
+            video_size::fit(self.width, self.height, self.route == Route::Relay, level);
     }
 
     fn max_kbps(self) -> u32 {
@@ -105,14 +96,61 @@ impl Video {
 
 pub type Capture = Arc<dyn Fn(u32, u32) -> Result<Vec<u8>, String> + Send + Sync>;
 
+pub struct Cancellation {
+    desktop: Arc<AtomicBool>,
+    viewer: AtomicBool,
+    wake: Notify,
+}
+
+impl Cancellation {
+    pub fn new(desktop: Arc<AtomicBool>) -> Arc<Self> {
+        Arc::new(Self {
+            desktop,
+            viewer: AtomicBool::new(false),
+            wake: Notify::new(),
+        })
+    }
+
+    pub fn revoke(&self) {
+        self.viewer.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.viewer.load(Ordering::Acquire) || self.desktop.load(Ordering::Acquire)
+    }
+
+    async fn revoked(&self) {
+        while !self.stopped() {
+            tokio::select! {
+                _ = self.wake.notified() => {},
+                _ = sleep(Duration::from_millis(8)) => {},
+            }
+        }
+    }
+
+    // The track may wait for a transport lock before writing. Recheck both
+    // permissions on every poll, even before the emergency watchdog wakes.
+    async fn send_if_live<F: Future>(&self, send: F) -> Option<F::Output> {
+        let mut send = pin!(send);
+        poll_fn(|cx| {
+            if self.stopped() {
+                Poll::Ready(None)
+            } else {
+                send.as_mut().poll(cx).map(Some)
+            }
+        })
+        .await
+    }
+}
+
 pub struct Stream {
-    stop: Arc<AtomicBool>,
-    _cancel: oneshot::Sender<()>,
+    stop: Arc<Cancellation>,
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.revoke();
     }
 }
 
@@ -124,25 +162,15 @@ async fn connected(states: &mut watch::Receiver<State>, grace: Duration) -> bool
     matches!(timeout(grace, next).await, Ok(Ok(state)) if *state == State::Connected)
 }
 
-async fn revoked(stop: &AtomicBool) {
-    while !stop.load(Ordering::Acquire) {
-        sleep(Duration::from_millis(10)).await;
-    }
-}
-
 pub async fn answer(
     offer: Offer,
     capture: Capture,
-    stop: Arc<AtomicBool>,
+    stop: Arc<Cancellation>,
 ) -> Result<(Stream, String), String> {
-    if stop.load(Ordering::Acquire) {
+    if stop.stopped() {
         return Err("Desktop sharing stopped".into());
     }
-    let (cancel, cancelled) = oneshot::channel();
-    let stream = Stream {
-        stop: stop.clone(),
-        _cancel: cancel,
-    };
+    let stream = Stream { stop: stop.clone() };
     let mut video = Video::from_offer(&offer)?;
     let config = negotiation::config(&offer)?;
     let remote = RTCSessionDescription::offer(offer.sdp).map_err(|_| "Invalid desktop SDP")?;
@@ -173,7 +201,7 @@ pub async fn answer(
                     return;
                 }
             };
-            if send.send(Ok(sdp)).is_err() {
+            if stop.stopped() || send.send(Ok(sdp)).is_err() {
                 return;
             }
             let rate = Mutex::new(Rate::new(video.max_kbps()));
@@ -187,21 +215,20 @@ pub async fn answer(
                     biased;
                     _ = states.wait_for(|state| *state != State::Connected) => {},
                     _ = rate::feedback(&sender, &rate) => break,
-                    _ = publish(&peer.track, video, encoders, warmed.take(), capture.clone(), &stop, &rate) => break,
+                    _ = publish(&peer.track, video, &mut encoders, warmed.take(), capture.clone(), &stop, &rate) => break,
                 }
             }
         };
         tokio::select! {
             biased;
-            _ = cancelled => {},
-            _ = revoked(&stop) => {},
+            _ = stop.revoked() => {},
             _ = run => {},
         }
-        stop.store(true, Ordering::Release);
+        stop.revoke();
         let _ = peer.connection.close().await;
     });
     let sdp = receive.await.map_err(|_| "Desktop sharing stopped")??;
-    if stream.stop.load(Ordering::Acquire) {
+    if stream.stop.stopped() {
         return Err("Desktop sharing stopped".into());
     }
     Ok((stream, sdp))
@@ -209,23 +236,26 @@ pub async fn answer(
 
 async fn publish(
     track: &TrackLocalStaticSample,
-    video: Video,
-    mut encoders: Encoders,
+    requested: Video,
+    encoders: &mut Encoders,
     mut warmed: Option<Encoder>,
     capture: Capture,
-    stop: &Arc<AtomicBool>,
+    stop: &Arc<Cancellation>,
     rate: &Mutex<Rate>,
 ) -> Result<(), String> {
-    let period = Duration::from_secs_f64(1. / video.fps as f64);
-    let mut ticks = interval(period);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut previous = None;
-    let mut kbps = video.max_kbps();
+    let mut kbps = requested.max_kbps();
     'restart: loop {
         let mut encoder = match warmed.take() {
             Some(encoder) => encoder,
-            None => encoders.start(video, kbps).await?,
+            None => encoders.start(requested, kbps).await?,
         };
+        let video = encoder.video;
+        kbps = kbps.min(video.max_kbps());
+        rate.lock().unwrap().limit(video.max_kbps());
+        let period = Duration::from_secs_f64(1. / video.fps as f64);
+        let mut ticks = interval(period);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let started = Instant::now();
         let mut first = true;
         loop {
@@ -238,14 +268,14 @@ async fn publish(
             let source = capture.clone();
             let revoked = stop.clone();
             let rgba = tokio::task::spawn_blocking(move || {
-                if revoked.load(Ordering::Acquire) {
+                if revoked.stopped() {
                     return Err("Desktop sharing stopped".into());
                 }
                 source(video.width, video.height)
             })
             .await
             .map_err(|e| e.to_string())??;
-            if stop.load(Ordering::Acquire) {
+            if stop.stopped() {
                 return Ok(());
             }
             if rgba.len() != video.bytes() {
@@ -258,7 +288,7 @@ async fn publish(
                 encoders.failed();
                 continue 'restart;
             };
-            if stop.load(Ordering::Acquire) {
+            if stop.stopped() {
                 return Ok(());
             }
             // A skipped encoded frame breaks the prediction chain. Start a fresh GOP.
@@ -277,10 +307,14 @@ async fn publish(
                 duration,
                 ..Default::default()
             };
-            timeout(Duration::from_millis(500), track.write_sample(&frame))
-                .await
-                .map_err(|_| "Desktop video send timed out")?
-                .map_err(|e| e.to_string())?;
+            let sent = timeout(
+                Duration::from_millis(500),
+                stop.send_if_live(track.write_sample(&frame)),
+            )
+            .await
+            .map_err(|_| "Desktop video send timed out")?;
+            let Some(sent) = sent else { return Ok(()) };
+            sent.map_err(|e| e.to_string())?;
         }
     }
 }

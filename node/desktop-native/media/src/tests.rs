@@ -39,16 +39,16 @@ async fn disconnected_peer_can_recover_but_failure_and_timeout_are_terminal() {
 #[tokio::test]
 async fn revocation_interrupts_the_reconnect_wait() {
     let (_tx, mut states) = watch::channel(State::Disconnected);
-    let stop = AtomicBool::new(false);
+    let stop = Cancellation::new(Arc::new(AtomicBool::new(false)));
     let wait = async {
         tokio::select! {
-            _ = revoked(&stop) => {},
+            _ = stop.revoked() => {},
             _ = connected(&mut states, RECONNECT_GRACE) => panic!("ignored revocation"),
         }
     };
     let revoke = async {
         tokio::task::yield_now().await;
-        stop.store(true, Ordering::Release);
+        stop.revoke();
     };
     let (result, ()) = tokio::join!(timeout(Duration::from_millis(250), wait), revoke);
     result.unwrap();
@@ -95,7 +95,14 @@ fn video_bounds_cover_both_orientations_before_allocating() {
     assert!(Video::from_offer(&offer).is_err());
     offer.fps = 15;
     assert_eq!(Video::from_offer(&offer).unwrap().max_kbps(), 1500);
-    for width in [0, 317, 1282, u32::MAX] {
+    for width in [317, 1282, 16384] {
+        offer.width = width;
+        let mut output = Video::from_offer(&offer).unwrap();
+        output.fit_level(40);
+        assert!(output.width.max(output.height) <= 960 && output.width.min(output.height) <= 540);
+        assert_eq!((output.width % 2, output.height % 2), (0, 0));
+    }
+    for width in [0, 1, 16385, u32::MAX] {
         offer.width = width;
         assert!(Video::from_offer(&offer).is_err());
     }
@@ -103,6 +110,19 @@ fn video_bounds_cover_both_orientations_before_allocating() {
 
 #[test]
 fn profile_level_caps_keep_portrait_and_landscape_aspect_ratio() {
+    for (width, height, expected) in [
+        (1920, 1980, (720, 742)),
+        (1980, 1920, (742, 720)),
+        (3841, 2161, (1278, 720)),
+    ] {
+        let mut offer = direct();
+        offer.width = width;
+        offer.height = height;
+        let mut output = Video::from_offer(&offer).unwrap();
+        output.fit_level(31);
+        assert_eq!((output.width, output.height), expected);
+        assert!((output.width * height).abs_diff(output.height * width) <= 2 * width.max(height));
+    }
     let mut video = Video::from_offer(&direct()).unwrap();
     video.fit_level(40);
     assert_eq!((video.width, video.height), (1080, 1920));
@@ -117,9 +137,51 @@ fn profile_level_caps_keep_portrait_and_landscape_aspect_ratio() {
 #[tokio::test]
 async fn rejected_or_revoked_offer_never_captures_and_releases_the_viewer() {
     for revoked in [false, true] {
-        let stop = Arc::new(AtomicBool::new(revoked));
+        let stop = Cancellation::new(Arc::new(AtomicBool::new(revoked)));
         let capture = Arc::new(|_, _| panic!("unexpected capture"));
         assert!(answer(direct(), capture, stop.clone()).await.is_err());
-        assert!(stop.load(Ordering::Acquire));
+        assert!(stop.stopped());
     }
+}
+
+#[tokio::test]
+async fn cancellation_after_encode_or_during_send_suppresses_the_frame() {
+    for global in [false, true] {
+        for queued in [false, true] {
+            let emergency = Arc::new(AtomicBool::new(false));
+            let stop = Cancellation::new(emergency.clone());
+            let cancel = || {
+                if global {
+                    emergency.store(true, Ordering::Release)
+                } else {
+                    stop.revoke()
+                }
+            };
+            if !queued {
+                cancel();
+            }
+            let mut polls = 0;
+            let write = poll_fn(|cx| {
+                polls += 1;
+                if polls == 1 && queued {
+                    cancel();
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            });
+            assert_eq!(stop.send_if_live(write).await, None);
+            assert_eq!(polls, u8::from(queued));
+        }
+    }
+}
+
+#[test]
+fn dropping_a_stream_cancels_only_its_own_viewer() {
+    let emergency = Arc::new(AtomicBool::new(false));
+    let stop = Cancellation::new(emergency.clone());
+    drop(Stream { stop: stop.clone() });
+    assert!(stop.stopped());
+    assert!(!emergency.load(Ordering::Acquire));
 }

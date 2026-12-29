@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn inspection_abandons_a_stalled_accessibility_provider_on_stop() {
+    let (_tx, rx) = mpsc::sync_channel(1);
+    let inspection = Inspection {
+        rx,
+        started: Instant::now(),
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = stop.clone();
+    let worker = thread::spawn(move || inspection.finish(&signal));
+    stop.store(true, Ordering::Release);
+    assert_eq!(worker.join().unwrap().err().as_deref(), Some(UNAVAILABLE));
+}
+
+#[test]
 fn desktop_is_thread_safe_and_only_typed_requests_cross_the_boundary() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Desktop>();

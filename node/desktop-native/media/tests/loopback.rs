@@ -1,7 +1,7 @@
 use std::env;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -17,17 +17,16 @@ use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
 use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
 use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
 use webrtc::track::track_remote::TrackRemote;
-use yoke_media::{answer, Offer, Stream};
+use yoke_media::{answer, Cancellation, Capture, Offer, Stream};
 
 struct Viewer {
     peer: RTCPeerConnection,
     stream: Stream,
-    stop: Arc<AtomicBool>,
-    captures: Arc<AtomicUsize>,
+    stop: Arc<Cancellation>,
     video: Arc<TrackRemote>,
 }
 
-async fn viewer() -> Viewer {
+async fn viewer(source: Capture, emergency: Arc<AtomicBool>) -> Viewer {
     let mut engine = MediaEngine::default();
     engine.register_default_codecs().unwrap();
     let peer = APIBuilder::new()
@@ -62,15 +61,14 @@ async fn viewer() -> Viewer {
     }))
     .unwrap();
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let captures = Arc::new(AtomicUsize::new(0));
-    let count = captures.clone();
+    let stop = Cancellation::new(emergency);
+    let authorized = Arc::new(AtomicBool::new(false));
+    let ready = authorized.clone();
     let capture = Arc::new(move |w, h| {
-        count.fetch_add(1, Ordering::SeqCst);
-        Ok([255u8, 0, 0, 255].repeat((w * h) as usize))
+        assert!(ready.load(Ordering::Acquire), "captured before SDP answer");
+        source(w, h)
     });
     let (stream, sdp) = answer(offer, capture, stop.clone()).await.unwrap();
-    assert_eq!(captures.load(Ordering::SeqCst), 0);
     let answer = RTCSessionDescription::answer(sdp).unwrap();
     let parsed = answer.unmarshal().unwrap();
     assert_eq!(parsed.media_descriptions.len(), 1);
@@ -78,16 +76,16 @@ async fn viewer() -> Viewer {
     assert!(video.has_attribute("sendonly"));
     assert!(video.has_attribute("candidate"));
     assert!(video.has_attribute("end-of-candidates"));
+    authorized.store(true, Ordering::Release);
     peer.set_remote_description(answer).await.unwrap();
     let video = timeout(Duration::from_secs(18), rx.recv())
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "no track, state={:?}, ice={:?}, captures={}, stopped={}",
+                "no track, state={:?}, ice={:?}, stopped={}",
                 peer.connection_state(),
                 peer.ice_connection_state(),
-                captures.load(Ordering::SeqCst),
-                stop.load(Ordering::Acquire)
+                stop.stopped()
             )
         })
         .unwrap();
@@ -95,7 +93,6 @@ async fn viewer() -> Viewer {
         peer,
         stream,
         stop,
-        captures,
         video,
     }
 }
@@ -151,24 +148,101 @@ async fn decode(track: &TrackRemote) {
     );
 }
 
+#[derive(Default)]
+struct Source {
+    paused: Mutex<bool>,
+    ready: Condvar,
+    active: AtomicUsize,
+    reads: AtomicUsize,
+}
+
+impl Source {
+    fn read(&self, w: u32, h: u32) -> Result<Vec<u8>, String> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let lock = self.paused.lock().unwrap();
+        if *lock {
+            self.active.fetch_add(1, Ordering::SeqCst);
+            let (_guard, result) = self
+                .ready
+                .wait_timeout_while(lock, Duration::from_secs(3), |paused| *paused)
+                .unwrap();
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            assert!(!result.timed_out(), "test did not resume capture");
+        }
+        Ok([255u8, 0, 0, 255].repeat((w * h) as usize))
+    }
+
+    async fn pause(&self, viewers: usize) {
+        *self.paused.lock().unwrap() = true;
+        wait_for(&self.active, viewers).await;
+        // Let packets already in flight drain while every capture is held.
+        sleep(Duration::from_millis(55)).await;
+    }
+
+    fn resume(&self) {
+        *self.paused.lock().unwrap() = false;
+        self.ready.notify_all();
+    }
+}
+
+fn received(track: Arc<TrackRemote>) -> Arc<AtomicUsize> {
+    let count = Arc::new(AtomicUsize::new(0));
+    let frames = count.clone();
+    tokio::spawn(async move {
+        while let Ok((packet, _)) = track.read_rtp().await {
+            if packet.header.marker {
+                frames.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    count
+}
+
+async fn wait_for(counter: &AtomicUsize, minimum: usize) {
+    timeout(Duration::from_secs(2), async {
+        while counter.load(Ordering::SeqCst) < minimum {
+            sleep(Duration::from_millis(4)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_local_viewers_decode_and_stop_independently() {
+async fn two_local_viewers_decode_one_source_and_stop_independently() {
     timeout(Duration::from_secs(40), async {
-        let (left, right) = tokio::join!(viewer(), viewer());
+        let source = Arc::new(Source::default());
+        let shared = source.clone();
+        let capture: Capture = Arc::new(move |w,h| shared.read(w,h));
+        let emergency = Arc::new(AtomicBool::new(false));
+        let (left, right) = tokio::join!(
+            viewer(capture.clone(), emergency.clone()),
+            viewer(capture, emergency.clone()),
+        );
         tokio::join!(decode(&left.video), decode(&right.video));
-        left.stop.store(true, Ordering::Release);
-        sleep(Duration::from_millis(100)).await;
-        let paused = left.captures.load(Ordering::SeqCst);
-        let active = right.captures.load(Ordering::SeqCst);
-        sleep(Duration::from_millis(350)).await;
-        assert_eq!(paused, left.captures.load(Ordering::SeqCst));
-        assert!(right.captures.load(Ordering::SeqCst) > active);
-        drop(right.stream);
-        assert!(right.stop.load(Ordering::Acquire));
-        sleep(Duration::from_millis(100)).await;
-        let count = right.captures.load(Ordering::SeqCst);
-        sleep(Duration::from_millis(150)).await;
-        assert_eq!(count, right.captures.load(Ordering::SeqCst));
+        let first = received(left.video);
+        let second = received(right.video);
+        tokio::join!(wait_for(&first,3),wait_for(&second,3));
+        source.pause(2).await;
+        let stopped = first.load(Ordering::SeqCst);
+        let live = second.load(Ordering::SeqCst);
+        left.stop.revoke();
+        source.resume();
+        wait_for(&second, live + 5).await;
+        assert_eq!(first.load(Ordering::SeqCst), stopped);
+        assert!(!right.stop.stopped());
+        source.pause(1).await;
+        let last = second.load(Ordering::SeqCst);
+        let reads = source.reads.load(Ordering::SeqCst);
+        emergency.store(true, Ordering::Release);
+        source.resume();
+        sleep(Duration::from_millis(400)).await;
+        assert_eq!(first.load(Ordering::SeqCst), stopped);
+        assert_eq!(second.load(Ordering::SeqCst), last);
+        assert_eq!(source.reads.load(Ordering::SeqCst), reads);
+        assert!(right.stop.stopped());
+        println!("RTP frames before unwatch [{stopped},{live}], before emergency [{stopped},{last}], after [{},{}]", first.load(Ordering::SeqCst), second.load(Ordering::SeqCst));
+        drop((left.stream, right.stream));
         left.peer.close().await.unwrap();
         right.peer.close().await.unwrap();
     })
