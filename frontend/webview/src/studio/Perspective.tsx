@@ -83,10 +83,10 @@ export function usePerspective(
   function hold() {
     set((prev) => (prev && !prev.paused ? { ...prev, paused: true } : prev));
   }
-  function leave(next?: string) {
+  function leave(next?: string, target: "chat" | "layout" = "layout") {
     if (lens) selectMember(null);
     set(undefined);
-    if (next && next !== activeWs?.id) session.openWorkspace(next);
+    if (next && next !== activeWs?.id) session.openWorkspace(next, target);
   }
   function choose(actor?: Actor, keep?: Content) {
     if (!actor) {
@@ -102,7 +102,7 @@ export function usePerspective(
       origin: lens?.origin ?? activeWs?.id ?? workspace.id,
       paused: false,
     });
-    if (workspace.id !== activeWs?.id) session.openWorkspace(workspace.id);
+    if (workspace.id !== activeWs?.id) session.openWorkspace(workspace.id, "layout");
   }
   const watching = !!following;
   useLayoutEffect(() => {

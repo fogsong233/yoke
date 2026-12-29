@@ -32,7 +32,7 @@ export function Navigation({
   projects: ReturnType<typeof useProjects>;
   canvas: CanvasController;
   open: (content: Content) => void;
-  openSession: (id: string) => void;
+  openSession: (id: string, target?: "layout") => void;
   startWorker: (project: Project) => void;
   bind: () => void;
   hide: () => void;
@@ -95,7 +95,7 @@ export function Navigation({
             back={() => dock.showIndex(false)}
             open={(group) => {
               dock.showIndex(false);
-              openSession(projects.destination(group));
+              openSession(projects.destination(group), "layout");
             }}
             create={tree.startProject}
             start={startWorker}

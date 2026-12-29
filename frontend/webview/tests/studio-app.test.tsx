@@ -123,6 +123,7 @@ beforeEach(() => {
 afterEach(() => {
   setHideAgentCommands(false);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const tools = () => within(screen.getByRole("navigation", { name: "Primary navigation" }));
@@ -386,6 +387,100 @@ it("switches projects without moving the merged panel, losing tabs, or borrowing
   fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
   expect(input().value).toBe("local draft");
 });
+
+it("restores a project's focused file but reveals a specific chat requested from another project", async () => {
+  boot();
+  fireEvent.click(sessions().getByRole("button", { name: /Remote workspace/ }));
+  fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
+  fireEvent.click(await dock().findByText("test.ts"));
+  const file = () => screen.getByRole("tab", { name: "test.ts", selected: true });
+  fireEvent.doubleClick(file());
+  expect(screen.queryByRole("region", { name: "Chat" })).toBeNull();
+  choose("Temporary chats");
+  choose("Yoke project");
+  expect(file()).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Chat" })).toBeNull();
+
+  choose("Temporary chats");
+  fireEvent.click(tools().getByRole("button", { name: "Quick open" }));
+  fireEvent.click(screen.getByRole("option", { name: /Remote workspace/ }));
+  expect(location.hash).toBe("#/workspace/worker");
+  expect(screen.getByRole("tab", { name: "Remote workspace", selected: true })).toBeTruthy();
+  expect(chat().getByRole("textbox", { name: "Message" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Restore groups" }));
+  expect(file()).toBeTruthy();
+  expect(screen.getAllByRole("tab", { name: "Remote workspace" })).toHaveLength(1);
+});
+
+async function readReceipts(socket: FakeSocket) {
+  await act(async () => {
+    await Promise.resolve();
+  });
+  return socket.frames().filter((frame) => frame.type === "mark_seen");
+}
+
+it("only acknowledges messages while the active transcript is visible in an attended window", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const { receive, socket } = boot();
+  const clear = () => receive({ type: "workspace_seen", workspaceId: "lead" });
+  const reply = (id: string) =>
+    receive({
+      type: "new_message",
+      workspaceId: "lead",
+      message: { id, kind: "agent", agentId: "a", content: id, timestamp: 1, status: "done" },
+    });
+  expect(await readReceipts(socket)).toHaveLength(1);
+  fireEvent.click(await dock().findByText("test.ts"));
+  reply("visible next to a file");
+  expect(await readReceipts(socket)).toHaveLength(2);
+  clear();
+  fireEvent.doubleClick(screen.getByRole("tab", { name: "test.ts" }));
+  reply("behind a maximized file");
+  expect(await readReceipts(socket)).toHaveLength(2);
+  focus.mockReturnValue(false);
+  fireEvent(window, new Event("blur"));
+  fireEvent.click(screen.getByRole("button", { name: "Restore groups" }));
+  expect(await readReceipts(socket)).toHaveLength(2);
+  focus.mockReturnValue(true);
+  fireEvent(window, new Event("focus"));
+  expect(await readReceipts(socket)).toHaveLength(3);
+  clear();
+  vi.stubGlobal("innerWidth", 520);
+  fireEvent.resize(window);
+  reply("behind a compact file");
+  expect(await readReceipts(socket)).toHaveLength(3);
+  fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
+  expect(await readReceipts(socket)).toHaveLength(4);
+  clear();
+  fireEvent.click(screen.getByRole("button", { name: "Close tab 实现会话" }));
+  reply("after closing the chat");
+  expect(await readReceipts(socket)).toHaveLength(4);
+  expect(sessions().getByLabelText("1 unread")).toBeTruthy();
+});
+
+it("acknowledges only the active chat when two conversations are visible", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const { receive, socket } = boot();
+  fireEvent.click(sessions().getByRole("button", { name: /Remote workspace/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Split right" }));
+  expect(screen.getAllByRole("region", { name: "Chat" })).toHaveLength(2);
+  const before = (await readReceipts(socket)).length;
+  for (const ws of workspaces.slice(0, 2))
+    receive({ type: "workspace_updated", workspace: { ...ws, unread: 1 } });
+  expect((await readReceipts(socket)).slice(before)).toEqual([
+    { type: "mark_seen", workspaceId: "worker" },
+  ]);
+  fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
+  expect((await readReceipts(socket)).at(-1)).toEqual({ type: "mark_seen", workspaceId: "lead" });
+});
+
+it("does not acknowledge a chat while opening a maximized file link", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const { socket } = boot(workspaces, "#/workspace/lead/files/test.ts?max=1");
+  expect(screen.queryByRole("region", { name: "Chat" })).toBeNull();
+  expect(await readReceipts(socket)).toHaveLength(0);
+});
+
 it("disambiguates identical session names while showing unread activity and device actions separately", () => {
   boot([
     workspaces[0],

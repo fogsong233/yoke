@@ -109,12 +109,18 @@ export function useSessionController(
       ),
     [nav],
   );
+  // A direct session link should reveal the chat even when its project has a saved layout.
+  const requestedChat = useRef<typeof nav.route>(null);
   const openWorkspace = useCallback(
-    (id: string) => {
-      if (workspacesRef.current.some((w) => w.id === id)) onSelectWorkspace(id);
-      else notify("That session no longer exists.");
+    (id: string, target: "chat" | "layout" = "chat") => {
+      if (!workspacesRef.current.some((w) => w.id === id)) {
+        notify("That session no longer exists.");
+        return;
+      }
+      onSelectWorkspace(id);
+      requestedChat.current = target === "chat" ? nav.route : null;
     },
-    [onSelectWorkspace, notify],
+    [onSelectWorkspace, notify, nav],
   );
   const onDeleteWorkspace = useCallback(
     (id: string) => {
@@ -193,12 +199,13 @@ export function useSessionController(
   const attended = usePageAttended();
   const showingSent = !!nav.route.sent;
   const setShowingSent = useFlag(nav, "sent");
-  const fullConversation = !!activeWs && !memberId && !showingSent && !nav.route.board;
+  const fullConversation =
+    !!activeWs && !memberId && !showingSent && !nav.route.drawer && !nav.route.settings;
   const activeBusy = activeWs?.agents.some((a) => a.busy) ?? false;
   const needsMark = (activeWs?.unread ?? 0) > 0;
   const marked = useRef<{ generation: number; id: string; busy: boolean } | null>(null);
   const [finishedStatus, setFinishedStatus] = useState<Record<string, "done" | "failed">>({});
-  useEffect(() => {
+  const markVisibleConversation = useCallback(() => {
     // mark_seen acknowledges the entire workspace, including any hidden replies.
     if (!activeWsId || !fullConversation || !attended || !connected || portableOffline) {
       marked.current = null;
@@ -446,6 +453,8 @@ export function useSessionController(
     sessionLinks,
     onSelectWorkspace,
     openWorkspace,
+    requestedChat,
+    markVisibleConversation,
     onDeleteWorkspace,
     member,
     thread,

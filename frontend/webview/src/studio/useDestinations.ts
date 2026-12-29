@@ -61,6 +61,8 @@ export function useDestinations(
     };
     const switched = previous?.scope !== view.scope;
     const changed = previous?.owner !== ws?.id;
+    const requested = session.requestedChat.current === route;
+    session.requestedChat.current = null;
     routed.current = current;
     if (view.following && chat && view.resource) {
       const target = { scope: view.scope, resource: view.resource };
@@ -84,7 +86,7 @@ export function useDestinations(
     }
     if (chat && (changed || switched) && !view.carry && !view.resource) {
       const present = canvas.tabs.some((tab) => matches(tab, chat));
-      if (!present || (!switched && changed)) canvas.open(chat);
+      if (!present || (changed && (!switched || requested))) canvas.open(chat);
     }
     if (
       ws &&

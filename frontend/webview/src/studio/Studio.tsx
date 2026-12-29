@@ -80,13 +80,15 @@ export function Studio(app: StudioProps) {
     canvas.open(content);
     if (drawer) setDrawer(false);
   }
-  function openSession(id: string) {
+  function openSession(id: string, target: "chat" | "layout" = "chat") {
     if (id === ws?.id) {
-      if (standalone && plugin) open(plugin);
+      if (target === "layout") {
+        if (drawer) setDrawer(false);
+      } else if (standalone && plugin) open(plugin);
       else open({ kind: "chat", owner: id });
       return;
     }
-    view.leave(id);
+    view.leave(id, target);
   }
   function activate(tab: Tab) {
     view.hold();

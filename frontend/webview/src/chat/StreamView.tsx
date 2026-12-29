@@ -29,7 +29,18 @@ function ConversationStream({
   const { quoteMessage, textareaRef } = composer;
   const active = session.activeWs?.id === workspace.id;
   const { member, memberId, showingSent, pendingJump, jumpTarget } = active ? session : {};
-  const { loadEarlier, finishJump } = session;
+  const { loadEarlier, finishJump, markVisibleConversation } = session;
+  useLayoutEffect(() => {
+    if (!active) return;
+    // Routing and pane measurements can hide the initial chat before the first paint.
+    let visible = true;
+    queueMicrotask(() => {
+      if (visible) markVisibleConversation();
+    });
+    return () => {
+      visible = false;
+    };
+  }, [active, markVisibleConversation]);
   const messages = active ? (session.thread?.messages ?? NO_MESSAGES) : workspace.messages;
   const turns = useMemo(() => messages.filter((message) => message.kind === "user"), [messages]);
   const models = session.conversationModels;

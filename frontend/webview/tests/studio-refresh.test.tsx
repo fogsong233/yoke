@@ -1,4 +1,4 @@
-import { createRef } from "react";
+import { createRef, useEffect } from "react";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { catalog } from "../src/core/catalog";
@@ -472,6 +472,8 @@ it("preserves structured names, membership, history, draft and identity when met
       controllers: { session, inspector },
       drafts,
     } = useWorkspaceControllers(server, nav, true, false);
+    const { markVisibleConversation } = session;
+    useEffect(() => markVisibleConversation(), [markVisibleConversation]);
     const revision = useTreeRevision(session.activeWs, server.connectionGeneration, 0);
     return { server, session, inspector, drafts, revision };
   });
