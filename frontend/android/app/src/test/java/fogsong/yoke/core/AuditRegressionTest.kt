@@ -68,6 +68,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.webrtc.VideoFrame
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -1142,6 +1143,70 @@ class AuditRegressionTest {
             assertNull(client.state.value.surfaceFrameBytes)
             client.receiveSurfacePacket("h1", "s1", packet.put("geometryEpoch", 8), byteArrayOf(3, 2, 1))
             assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(3, 2, 1)))
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun desktopSnapshotSurvivesRouteBindingUntilTheFirstDisplayableFrame() {
+        val server = MockWebServer()
+        val requests = CopyOnWriteArrayList<JSONObject>()
+        lateinit var channel: WebSocket
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                channel = webSocket
+                webSocket.send(baseInitJson())
+                webSocket.send(JSONObject().put("type", "surface_state").put("surface", JSONObject()
+                    .put("hostId", "h1").put("id", "s1").put("available", true)
+                    .put("width", 1920).put("height", 1080).put("geometryEpoch", 7)).toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val msg = JSONObject(text)
+                if (msg.optString("type") == "surface_snapshot") requests.add(msg)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }))
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        try {
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.surfaces.any { it.id == "s1" } }
+            for (decoded in listOf(false, true)) {
+                client.watchSurface("h1", "s1")
+                client.requestSurfaceSnapshot("h1", "s1")
+                awaitCondition { requests.size == if (decoded) 2 else 1 }
+                val viewer = SurfacePeerViewer(client, "h1", "s1", PeerRoute.DIRECT, desktop = true)
+                client.bindSurface("h1", "s1", "direct", JSONObject().put("link", "test"), viewer)
+                viewer.video.onFrame(VideoFrame(object : VideoFrame.Buffer {
+                    override fun getWidth() = 640
+                    override fun getHeight() = if (decoded) 360 else 480
+                    override fun retain() {}
+                    override fun release() {}
+                    override fun toI420(): VideoFrame.I420Buffer = error("unexpected conversion")
+                    override fun cropAndScale(x: Int, y: Int, w: Int, h: Int, outW: Int, outH: Int): VideoFrame.Buffer =
+                        error("unexpected resize")
+                }, 0, 1L))
+                assertEquals(decoded, viewer.video.receivedFrame())
+                channel.send(JSONObject().put("type", "surface_frame").put("hostId", "h1")
+                    .put("requestId", requests.last().getString("requestId")).put("data", "AQID")
+                    .put("geometryEpoch", 7).put("meta", JSONObject().put("surfaceId", "s1")
+                        .put("tier", "server").put("seq", 77).put("bytes", 3)).toString())
+                val barrier = if (decoded) "video" else "still"
+                channel.send(JSONObject().put("type", "surface_error").put("operation", "surface_lease_grant")
+                    .put("message", barrier).toString())
+                awaitCondition { client.state.value.surfaceError == barrier }
+                if (decoded) assertNull(client.state.value.surfaceFrameBytes)
+                else assertTrue(client.state.value.surfaceFrameBytes!!.contentEquals(byteArrayOf(1, 2, 3)))
+                client.unwatchSurface("h1", "s1")
+                viewer.video.close()
+            }
         } finally {
             client.close()
             shadowOf(Looper.getMainLooper()).idle()

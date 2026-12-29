@@ -141,6 +141,7 @@ internal class CenterClient(
 
     private fun cancelSends() {
         readySocket = null
+        pendingSnapshot = null
         val pending = pendingSends.values.toList()
         pendingSends.clear()
         pending.forEach { it.accepted.complete(false) }
@@ -992,12 +993,13 @@ internal class CenterClient(
                 val host = msg.optString("hostId")
                 val id = msg.optJSONObject("meta")?.optString("surfaceId")
                     ?: msg.optJSONObject("overlay")?.optString("surfaceId") ?: return
-                if (msg.optString("type") == "surface_frame") {
+                val snapshot = msg.optString("type") == "surface_frame"
+                if (snapshot) {
                     if (pendingSnapshot != msg.optString("requestId") || host != state.value.activeSurfaceHostId ||
                         id != state.value.activeSurfaceId) return
                     pendingSnapshot = null
                 }
-                receiveSurfacePacket(host, id, msg, null)
+                receiveSurfacePacket(host, id, msg, null, snapshot)
             }
             "surface_error" -> {
                 val cur = mutableState.value
@@ -1006,9 +1008,11 @@ internal class CenterClient(
                 if (msg.optString("operation") == "surface_snapshot") {
                     if (pendingSnapshot != msg.optString("requestId")) return
                     pendingSnapshot = null
+                    if (activePeer.value?.video?.receivedFrame() == true) return
                 }
                 val op = msg.optString("operation")
                 val viewer = activePeer.value
+                if (op == "surface_watch" && msg.optString("code") != "media") pendingSnapshot = null
                 if (op == "surface_watch" && viewer != null) {
                     val mediaFailure = msg.optString("code") == "media"
                     viewer.rejectWatch(permissionDenied = !mediaFailure)
@@ -1535,6 +1539,12 @@ internal class CenterClient(
     private val activePeer = MutableStateFlow<SurfacePeerViewer?>(null)
     val surfacePeer = activePeer.asStateFlow()
 
+    fun desktopFrameReady(viewer: SurfacePeerViewer) {
+        main.post {
+            if (activePeer.value === viewer) pendingSnapshot = null
+        }
+    }
+
     private fun resetSurfacePeer() {
         val old = activePeer.value
         activePeer.value = null
@@ -1562,6 +1572,7 @@ internal class CenterClient(
     }
 
     fun watchSurface(hostId: String, surfaceId: String, tier: String = "server") {
+        pendingSnapshot = null
         mutableState.update {
             it.copy(
                 activeSurfaceHostId = hostId, activeSurfaceId = surfaceId,
@@ -1583,14 +1594,14 @@ internal class CenterClient(
         require((peer == null) == (viewer == null))
         require(viewer == null || (viewer.host == hostId && viewer.surface == surfaceId && viewer.route.wire == tier))
         if (activePeer.value !== viewer) resetSurfacePeer()
-        pendingSnapshot = null
+        if (viewer != null && !viewer.desktop) pendingSnapshot = null
         if (sendJson(JSONObject().put("type", "surface_watch").put("hostId", hostId)
                 .put("surfaceId", surfaceId).put("tier", tier).put("peer", peer))) {
             activePeer.value = viewer
         }
     }
 
-    fun receiveSurfacePacket(host: String, id: String, msg: JSONObject, payload: ByteArray?) {
+    fun receiveSurfacePacket(host: String, id: String, msg: JSONObject, payload: ByteArray?, snapshot: Boolean = false) {
         val cur = mutableState.value
         if (!cur.connected || cur.activeSurfaceHostId != host || cur.activeSurfaceId != id ||
             msg.optString("hostId") != host) return
@@ -1604,7 +1615,11 @@ internal class CenterClient(
         }
         if (msg.optString("type") != "surface_frame") return
         val meta = msg.optJSONObject("meta") ?: return
-        if (meta.optString("surfaceId") != id || (meta.optString("tier") == "server") == peerBound) return
+        if (meta.optString("surfaceId") != id) return
+        val viewer = activePeer.value
+        if (meta.optString("tier") == "server") {
+            if (viewer != null && (!snapshot || !viewer.desktop || viewer.video.receivedFrame())) return
+        } else if (snapshot || viewer == null) return
         val epoch = msg.optLong("geometryEpoch", cur.surfaceGeometryEpoch)
         if (epoch < cur.surfaceGeometryEpoch) return
         val bytes = payload ?: runCatching { java.util.Base64.getDecoder().decode(msg.getString("data")) }.getOrNull() ?: return
@@ -1619,8 +1634,10 @@ internal class CenterClient(
     }
 
     fun unwatchSurface(hostId: String, surfaceId: String) {
-        if (state.value.activeSurfaceHostId == hostId && state.value.activeSurfaceId == surfaceId)
+        if (state.value.activeSurfaceHostId == hostId && state.value.activeSurfaceId == surfaceId) {
+            pendingSnapshot = null
             resetSurfacePeer()
+        }
         sendJson(JSONObject().put("type", "surface_unwatch").put("hostId", hostId).put("surfaceId", surfaceId))
         mutableState.update {
             if (it.activeSurfaceHostId == hostId && it.activeSurfaceId == surfaceId) {

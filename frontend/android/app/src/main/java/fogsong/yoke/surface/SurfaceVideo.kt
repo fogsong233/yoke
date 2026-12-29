@@ -12,7 +12,10 @@ internal data class VideoLayout(val width: Int, val height: Int, val epoch: Long
 }
 
 /** Only size changes cross into Compose. Decoded buffers stay on WebRTC's render path. */
-internal class SurfaceVideo(private val source: () -> VideoLayout?) : VideoSink, AutoCloseable {
+internal class SurfaceVideo(
+    private val onFirstFrame: () -> Unit = {},
+    private val source: () -> VideoLayout?,
+) : VideoSink, AutoCloseable {
     private val current = MutableStateFlow<VideoLayout?>(null)
     val layout = current.asStateFlow()
     private var sink: VideoSink? = null
@@ -43,8 +46,10 @@ internal class SurfaceVideo(private val source: () -> VideoLayout?) : VideoSink,
             current.value = null
             return
         }
+        val first = lastFrameNanos == 0L
         lastFrameNanos = System.nanoTime()
         current.value = size
+        if (first) onFirstFrame()
         val output = sink
         if (output != null) {
             output.onFrame(frame)

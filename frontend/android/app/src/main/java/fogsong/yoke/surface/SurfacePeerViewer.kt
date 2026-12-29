@@ -103,7 +103,7 @@ internal class SurfacePeerViewer(
     val route: PeerRoute,
     val desktop: Boolean = false,
 ) {
-    val video = SurfaceVideo {
+    val video = SurfaceVideo(onFirstFrame = { if (desktop) client.desktopFrameReady(this) }) {
         val state = client.state.value
         state.surfaces.firstOrNull { it.hostId == host && it.id == surface && it.available }?.let {
             VideoLayout(it.width, it.height, state.surfaceGeometryEpoch, padded = !desktop)
