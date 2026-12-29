@@ -1,6 +1,8 @@
 package fogsong.yoke.runtime
 
 import fogsong.yoke.core.json
+import fogsong.yoke.core.CodedFailure
+import fogsong.yoke.core.FailureCode
 import fogsong.yoke.surface.AndroidPeerPool
 import fogsong.yoke.surface.PEER_BLOCK_SIZE
 import fogsong.yoke.surface.PEER_CONTROL_LABEL
@@ -206,9 +208,12 @@ class AndroidTransfersTest {
         for (bytes in listOf(PEER_BLOCK_SIZE + 1, PEER_BLOCK_SIZE + 2)) {
             val error = assertThrows(IllegalArgumentException::class.java) { write(bytes) }
             assertEquals("Invalid transfer chunk", error.message)
+            assertEquals(FailureCode.INVALID_CHUNK, (error as CodedFailure).code)
         }
         assertEquals(PEER_BLOCK_SIZE, write(PEER_BLOCK_SIZE).getInt("offset"))
         request(json("op" to "cancel", "id" to writer))
+        val expired = assertThrows(IllegalStateException::class.java) { write(1) }
+        assertEquals(FailureCode.EXPIRED, (expired as CodedFailure).code)
     }
 
     @Test fun replaysAWholeWindowOnTheSameGrantWithoutHashingOrWritingTwice() {
@@ -310,6 +315,7 @@ class AndroidTransfersTest {
             transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to json("op" to "commit", "id" to id, "sha256" to "0".repeat(64))))
         }
         assertEquals("Transfer checksum mismatch", err.message)
+        assertEquals(FailureCode.CHECKSUM, (err as CodedFailure).code)
         assertFalse("Empty inbox uuid dir must be removed on failure", File(ws, inboxDir).exists())
 
         // Cancel removes staging and is idempotent.
@@ -355,6 +361,7 @@ class AndroidTransfersTest {
             transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to json("op" to "read", "id" to openMut.getString("id"), "offset" to 0)))
         }
         assertEquals("Source changed", changedErr.message)
+        assertEquals(FailureCode.SOURCE_CHANGED, (changedErr as CodedFailure).code)
     }
 
     @Test fun replacingPendingBindFencesLateChannelEvenWhenTwoLinksShareALabel() {

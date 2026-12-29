@@ -1,0 +1,22 @@
+{
+  "denied": 403,
+  "channel_used": 409,
+  "link_exists": 409,
+  "relay_unavailable": 503,
+  "capacity": 429,
+  "file_exists": 409,
+  "busy": 409,
+  "invalid_offset": 409,
+  "expired": 410,
+  "invalid_chunk": 400,
+  "incomplete": 409,
+  "source_changed": 409,
+  "checksum": 422,
+  "too_large": 413,
+  "too_many": 429,
+  "not_regular": 400,
+  "invalid_name": 400,
+  "invalid_directory": 403,
+  "private_workspace": 403,
+  "raw_too_large": 413
+}

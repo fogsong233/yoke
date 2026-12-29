@@ -1,5 +1,8 @@
 package fogsong.yoke.surface
 
+import fogsong.yoke.core.FailedOperation
+import fogsong.yoke.core.FailureCode
+import fogsong.yoke.core.InvalidRequest
 import fogsong.yoke.kernel.DeviceKernel
 import fogsong.yoke.kernel.PeerStream
 import fogsong.yoke.core.decodeUtf8
@@ -695,7 +698,7 @@ internal class PeerBlockChannel(
     }
 }
 
-internal class ChannelAlreadyUsed : IllegalStateException("Channel already used")
+internal class ChannelAlreadyUsed : FailedOperation(FailureCode.CHANNEL_USED)
 
 internal class PeerMultiplexLink(
     private val pc: PeerConnectionAdapter,
@@ -1133,14 +1136,14 @@ internal class AndroidPeerPool(
             }
             is PeerPoolCommand.Offer -> {
                 if (command.route == PeerRoute.RELAY && command.servers.isEmpty()) {
-                    return failedFuture(IllegalStateException("Direct connection failed. TURN is not configured."))
+                    return failedFuture(FailedOperation(FailureCode.RELAY_UNAVAILABLE))
                 }
                 if (links.containsKey(command.link)) {
-                    return failedFuture(IllegalArgumentException("Peer connection already exists"))
+                    return failedFuture(InvalidRequest(FailureCode.LINK_EXISTS))
                 }
                 val ownerCount = links.values.count { it.owner == owner }
                 if (links.size >= PEER_MAX_LINKS || ownerCount >= PEER_MAX_LINKS_PER_OWNER) {
-                    return failedFuture(IllegalStateException("Too many peer connections"))
+                    return failedFuture(FailedOperation(FailureCode.CAPACITY))
                 }
                 val media = command.media
                 val wantAudio = media == PeerMediaMode.AV && audioEnabled() && factory.isAudioStreamingAvailable()
@@ -1182,14 +1185,14 @@ internal class AndroidPeerPool(
             }
             is PeerPoolCommand.Answer -> {
                 if (command.route == PeerRoute.RELAY && command.servers.isEmpty()) {
-                    return failedFuture(IllegalStateException("Direct connection failed. TURN is not configured."))
+                    return failedFuture(FailedOperation(FailureCode.RELAY_UNAVAILABLE))
                 }
                 if (links.containsKey(command.link)) {
-                    return failedFuture(IllegalArgumentException("Peer connection already exists"))
+                    return failedFuture(InvalidRequest(FailureCode.LINK_EXISTS))
                 }
                 val ownerCount = links.values.count { it.owner == owner }
                 if (links.size >= PEER_MAX_LINKS || ownerCount >= PEER_MAX_LINKS_PER_OWNER) {
-                    return failedFuture(IllegalStateException("Too many peer connections"))
+                    return failedFuture(FailedOperation(FailureCode.CAPACITY))
                 }
                 val pc = runCatching {
                     factory.createConnection(command.route, command.servers, null, null, false)

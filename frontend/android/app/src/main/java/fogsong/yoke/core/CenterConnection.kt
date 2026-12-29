@@ -128,7 +128,7 @@ internal class CenterConnection(
     private val main: Handler,
     private val capabilities: () -> JSONObject,
     private val changed: (CenterStatus) -> Unit,
-    private val incoming: (CenterCall, CenterReply) -> Unit,
+    private val incoming: (CenterCall, CenterResponder) -> Unit,
     private val onLinkLost: () -> Unit = {},
     private val newSocket: (OkHttpClient, Request, WebSocketListener) -> WebSocket = OkHttpClient::newWebSocket,
 ) : AutoCloseable {
@@ -355,23 +355,23 @@ internal class CenterConnection(
 
     private fun dispatch(source: ActiveSocket, call: CenterCall) {
         var answered = false
-        fun reply(value: Any?, error: String?) {
+        fun reply(value: Any?, error: String?, code: FailureCode?) {
             val id = call.id ?: return
             val ws = source.ws ?: return
             if (answered || active !== source || !source.alive.get()) return
             answered = true
-            runCatching { transmit(ws, channel.reply(id, value, error)) }
+            runCatching { transmit(ws, channel.reply(id, value, error, code)) }
                 .onFailure { failed(UiText.could_not_send_response_reconnecting) }
         }
+        val responder = CenterResponder(::reply)
         try {
             // A send reply must never overtake its initial "working" snapshot.
             if (call.method == "action" && call.payload?.string("action") == "send") {
                 check(channel.canStream && events.isEmpty()) { "Center event stream is busy" }
             }
-            incoming(call.copy(live = { active === source && source.alive.get() }), ::reply)
+            incoming(call.copy(live = { active === source && source.alive.get() }), responder)
         } catch (error: Exception) {
-            reply(null, if (error is IllegalArgumentException || error is IllegalStateException) error.message
-                ?: "Invalid Android node request" else "Android node request failed")
+            responder.fail(error, "Android node request failed")
         }
     }
 

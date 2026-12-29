@@ -59,7 +59,7 @@ private fun guessMimeType(file: File): String {
 // A narrower scope (one workspace) cannot follow links into its siblings.
 internal class DocumentScope(val root: File, private val hasAccess: () -> Boolean) {
     fun checkAccess() {
-        check(hasAccess()) { UiText.enable_all_files_access_in_local_settings }
+        if (!hasAccess()) throw FailedOperation(FailureCode.DENIED, UiText.enable_all_files_access_in_local_settings)
         require(root.isDirectory && root.toPath().toRealPath().toFile() == root) { "Invalid storage root" }
     }
 
@@ -120,11 +120,11 @@ internal class DocumentScope(val root: File, private val hasAccess: () -> Boolea
         val output = ByteBuffer.allocate(minOf(size, limit.toLong()).toInt())
         Files.newByteChannel(path, READ, NOFOLLOW_LINKS).use { channel ->
             check(channel.size() == size)
-            while (output.hasRemaining()) check(channel.read(output) > 0) { "Source changed" }
+            while (output.hasRemaining()) FailureCode.SOURCE_CHANGED.check(channel.read(output) > 0)
             check(channel.size() == size)
         }
         val after = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-        check(before.fileKey() == after.fileKey() && path.toRealPath() == path) { "Source changed" }
+        FailureCode.SOURCE_CHANGED.check(before.fileKey() == after.fileKey() && path.toRealPath() == path)
         checkAccess()
         return output.array()
     }
@@ -135,7 +135,7 @@ internal class ScopedDocuments private constructor(private val currentScope: () 
     constructor(scope: DocumentScope) : this({ scope })
 
     constructor(rootDir: () -> File?, hasAccess: () -> Boolean) : this({
-        check(hasAccess()) { UiText.enable_all_files_access_in_local_settings }
+        if (!hasAccess()) throw FailedOperation(FailureCode.DENIED, UiText.enable_all_files_access_in_local_settings)
         val root = requireNotNull(rootDir()?.takeIf { it.isDirectory }) { "External shared storage is unavailable" }
         DocumentScope(root.toPath().toRealPath().toFile(), hasAccess)
     })

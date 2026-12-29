@@ -42,8 +42,11 @@ internal class CenterChannel(private val epoch: String = UUID.randomUUID().toStr
 
     fun probe() = send(json("payload" to null))
 
-    fun reply(id: String, value: Any?, error: String?) = send(json("id" to id).apply {
-        if (error == null) put("payload", value ?: JSONObject.NULL) else put("error", error)
+    fun reply(id: String, value: Any?, error: String?, code: FailureCode? = null) = send(json("id" to id).apply {
+        if (error == null) put("payload", value ?: JSONObject.NULL) else {
+            put("error", error)
+            code?.let { put("code", it.wire) }
+        }
     })
 
     fun receive(packet: JSONObject, capabilities: () -> JSONObject): CenterReceipt {

@@ -1,5 +1,8 @@
 package fogsong.yoke.runtime
 
+import fogsong.yoke.core.FailedOperation
+import fogsong.yoke.core.FailureCode
+import fogsong.yoke.core.InvalidRequest
 import fogsong.yoke.kernel.DeviceKernel as K
 import fogsong.yoke.kernel.FileSession
 import fogsong.yoke.kernel.FileDelivery
@@ -256,9 +259,7 @@ internal class AndroidTransfers(
     ) {
         val lock = Any()
         val flow = FileSession().also {
-            require(it.step(K.FILE_OPEN, size, if (target != null) 1L else 0L) == K.FILE_READY) {
-                "File exceeds transfer limit"
-            }
+            FailureCode.TOO_LARGE.require(it.step(K.FILE_OPEN, size, if (target != null) 1L else 0L) == K.FILE_READY)
         }
         var timer: PeerCancellable? = null
         var binding: PoolBinding? = null // guarded by lock
@@ -271,7 +272,7 @@ internal class AndroidTransfers(
         val pooled: Boolean get() = synchronized(flow) { flow.mode == K.FILE_POOL.toLong() }
 
         fun attach(mode: Int) {
-            check(flow.step(K.FILE_ATTACH, mode.toLong()) == K.FILE_READY) { "Unknown or expired transfer" }
+            FailureCode.EXPIRED.check(flow.step(K.FILE_ATTACH, mode.toLong()) == K.FILE_READY)
         }
 
         fun scheduleExpiry() {
@@ -348,7 +349,7 @@ internal class AndroidTransfers(
         return runCatching {
             val rawCwd = params.requiredString("cwd", 4096)
             val principal = params.string("principal")
-                ?: throw IllegalStateException("Unknown or expired transfer")
+                ?: throw FailedOperation(FailureCode.EXPIRED)
             require(HEX64_REGEX.matches(principal)) { "Invalid transfer principal" }
             val op = command.requiredString("op", 16)
             val linkId = command.requiredString("link", 64).also {
@@ -362,9 +363,9 @@ internal class AndroidTransfers(
                 ?: return@runCatching CompletableFuture.completedFuture(json("op" to "lost"))
             val cwdKey = canonicalCwdKey(rawCwd)
             val t = findTransfer(transferId, cwdKey, principal)
-                ?: throw IllegalStateException("Unknown or expired transfer")
+                ?: throw FailedOperation(FailureCode.EXPIRED)
             if (!t.rtc || (op != "bind" && !t.pooled)) {
-                throw IllegalStateException("Unknown or expired transfer")
+                throw FailedOperation(FailureCode.EXPIRED)
             }
             val browser = owner.kind == PeerOwner.Kind.BROWSER
             if (browser && owner.id != principal) {
@@ -399,7 +400,7 @@ internal class AndroidTransfers(
             val transferId = command.requiredString("id", 64)
             val cwdKey = canonicalCwdKey(rawCwd)
             val t = findTransfer(transferId, cwdKey, principal)
-                ?: throw IllegalStateException("Unknown or expired transfer")
+                ?: throw FailedOperation(FailureCode.EXPIRED)
             if (op == "local") {
                 val targetId = command.requiredString("target", 64)
                 val offset = requireNotNull(command.integer("offset")) { "Invalid transfer offset" }
@@ -426,7 +427,7 @@ internal class AndroidTransfers(
                 "offer" -> {
                     val servers = PeerIceServer.parseList(command.optJSONArray("servers"))
                     if (route == PeerRoute.RELAY && servers.isEmpty()) {
-                        throw IllegalStateException("Direct connection failed. TURN is not configured.")
+                        throw FailedOperation(FailureCode.RELAY_UNAVAILABLE)
                     }
                     val link = openLegacyLink(t, route, servers, responder = true)
                     link.offer()
@@ -440,7 +441,7 @@ internal class AndroidTransfers(
                     if (t.writing) throw IllegalStateException("Invalid peer negotiation")
                     val servers = PeerIceServer.parseList(command.optJSONArray("servers"))
                     if (route == PeerRoute.RELAY && servers.isEmpty()) {
-                        throw IllegalStateException("Direct connection failed. TURN is not configured.")
+                        throw FailedOperation(FailureCode.RELAY_UNAVAILABLE)
                     }
                     val offerSdp = command.requiredString("sdp", 32_768)
                     val link = openLegacyLink(t, route, servers, responder = false)
@@ -551,7 +552,7 @@ internal class AndroidTransfers(
                 val lease = BoundChannel(owner, linkId, channelId, sender, link, ch, scheduler)
                 try {
                     synchronized(t.lock) {
-                        check(t.binding === binding && t.pooled && active[t.id] === t) { "Unknown or expired transfer" }
+                        FailureCode.EXPIRED.check(t.binding === binding && t.pooled && active[t.id] === t)
                         lease.renew()
                         binding.lease = lease
                         t.scheduleExpiry()
@@ -668,32 +669,30 @@ internal class AndroidTransfers(
     }
 
     private fun startOpen(rawCwd: String, principal: String?, rawPath: String): JSONObject {
-        check(starting.incrementAndGet() + active.size <= MAX_TRANSFERS) {
+        if (starting.incrementAndGet() + active.size > MAX_TRANSFERS) {
             starting.decrementAndGet()
-            "Too many transfers"
+            throw FailedOperation(FailureCode.TOO_MANY)
         }
         try {
             val (cwdKey, scope, root, relPath) = resolveForOpen(rawCwd, rawPath)
             val segments = relPath.split('/')
-            require(segments.isNotEmpty() && segments.all(::isValidName)) { "Invalid or private transfer name" }
+            FailureCode.INVALID_NAME.require(segments.isNotEmpty() && segments.all(::isValidName))
             val name = segments.last()
             val dir = if (segments.size > 1) segments.dropLast(1).joinToString("/") else "."
             val (folder, _) = resolveDirectory(root, dir, create = false)
             val dest = File(folder, name).toPath()
-            require(!Files.isSymbolicLink(dest)) { "Expected an unlinked regular file" }
+            FailureCode.NOT_REGULAR.require(!Files.isSymbolicLink(dest))
             val attrs = runCatching {
                 Files.readAttributes(dest, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-            }.getOrElse { throw IllegalArgumentException("Expected an unlinked regular file") }
-            require(attrs.isRegularFile && dest.toRealPath() == dest) {
-                "Expected an unlinked regular file"
-            }
-            require(attrs.size() <= TRANSFER_LIMIT) { "File exceeds transfer limit" }
+            }.getOrElse { throw InvalidRequest(FailureCode.NOT_REGULAR) }
+            FailureCode.NOT_REGULAR.require(attrs.isRegularFile && dest.toRealPath() == dest)
+            FailureCode.TOO_LARGE.require(attrs.size() <= TRANSFER_LIMIT)
             scope.checkAccess()
             val channel = FileChannel.open(dest, StandardOpenOption.READ, NOFOLLOW_LINKS)
             val id = UUID.randomUUID().toString()
             val handle = try {
                 val openedSize = channel.size()
-                require(openedSize == attrs.size()) { "Source changed" }
+                FailureCode.SOURCE_CHANGED.require(openedSize == attrs.size())
                 TransferHandle(
                     id = id,
                     cwdKey = cwdKey,
@@ -727,11 +726,11 @@ internal class AndroidTransfers(
         name: String,
         size: Long,
     ): JSONObject {
-        require(size in 0L..TRANSFER_LIMIT) { "File exceeds transfer limit" }
-        require(isValidName(name)) { "Invalid or private transfer name" }
-        check(starting.incrementAndGet() + active.size <= MAX_TRANSFERS) {
+        FailureCode.TOO_LARGE.require(size in 0L..TRANSFER_LIMIT)
+        FailureCode.INVALID_NAME.require(isValidName(name))
+        if (starting.incrementAndGet() + active.size > MAX_TRANSFERS) {
             starting.decrementAndGet()
-            "Too many transfers"
+            throw FailedOperation(FailureCode.TOO_MANY)
         }
         try {
             val (scope, root) = workspaces.transferRoot(rawCwd)
@@ -740,7 +739,7 @@ internal class AndroidTransfers(
             val dest = File(folder, name).toPath()
             if (Files.exists(dest, NOFOLLOW_LINKS)) {
                 removeEmptyDir(createdInbox)
-                throw IllegalStateException("File already exists")
+                throw FailedOperation(FailureCode.FILE_EXISTS)
             }
             val stagingDir = File(folder, ".transfer-${UUID.randomUUID()}")
             if (!stagingDir.mkdir()) {
@@ -785,16 +784,16 @@ internal class AndroidTransfers(
     }
 
     private fun result(action: Int): Int = when (action) {
-        K.FILE_BUSY -> error("Transfer busy")
+        K.FILE_BUSY -> throw FailedOperation(FailureCode.BUSY)
         K.FILE_OPERATION -> error("Unexpected transfer operation")
-        K.FILE_CHUNK -> throw IllegalArgumentException("Invalid transfer chunk")
+        K.FILE_CHUNK -> throw InvalidRequest(FailureCode.INVALID_CHUNK)
         K.FILE_MISMATCH -> error("Transfer retry mismatch")
-        K.FILE_OFFSET -> error("Unexpected transfer offset")
-        K.FILE_INCOMPLETE -> error("Incomplete transfer")
-        K.FILE_BAD_CHECKSUM -> error("Transfer checksum mismatch")
+        K.FILE_OFFSET -> throw FailedOperation(FailureCode.INVALID_OFFSET)
+        K.FILE_INCOMPLETE -> throw FailedOperation(FailureCode.INCOMPLETE)
+        K.FILE_BAD_CHECKSUM -> throw FailedOperation(FailureCode.CHECKSUM)
         K.FILE_LOST -> throw TransferLinkLost()
         K.FILE_FAILED, K.FILE_CANCELLED -> error("Transfer cancelled")
-        K.FILE_DONE -> error("Unknown or expired transfer")
+        K.FILE_DONE -> throw FailedOperation(FailureCode.EXPIRED)
         K.FILE_READY, K.FILE_READ, K.FILE_WRITE, K.FILE_REPLAY, K.FILE_DIGEST, K.FILE_PUBLISH -> action
         else -> error("Unexpected transfer operation")
     }
@@ -821,7 +820,7 @@ internal class AndroidTransfers(
         rawCwd: String, principal: String?, id: String, offset: Long, data: String?, resume: Boolean,
     ): JSONObject {
         val t = findTransfer(id, canonicalCwdKey(rawCwd), principal)
-            ?: throw IllegalStateException("Unknown or expired transfer")
+            ?: throw FailedOperation(FailureCode.EXPIRED)
         val writing = if (data == null) 0L else 1L
         if (resume) {
             result(t.flow.step(K.FILE_ATTACH, K.FILE_RELAY.toLong(), writing))
@@ -851,7 +850,7 @@ internal class AndroidTransfers(
         expectedSha: String?,
     ): JSONObject {
         val t = findTransfer(id, canonicalCwdKey(rawCwd), principal)
-            ?: throw IllegalStateException("Unknown or expired transfer")
+            ?: throw FailedOperation(FailureCode.EXPIRED)
         if (expectedSha != null) require(HEX64_REGEX.matches(expectedSha)) { "Invalid file transfer request." }
         return perform(t, { t.flow.step(K.FILE_COMMIT) }) {
             val target = requireNotNull(t.target)
@@ -881,26 +880,26 @@ internal class AndroidTransfers(
     }
 
     private fun publishStagedFile(tmp: Path, dest: Path) {
-        if (Files.exists(dest, NOFOLLOW_LINKS)) throw IllegalStateException("File already exists")
+        if (Files.exists(dest, NOFOLLOW_LINKS)) throw FailedOperation(FailureCode.FILE_EXISTS)
         try {
             Files.createLink(dest, tmp)
             return
         } catch (_: FileAlreadyExistsException) {
-            throw IllegalStateException("File already exists")
+            throw FailedOperation(FailureCode.FILE_EXISTS)
         } catch (_: UnsupportedOperationException) {
             // Android /storage/emulated/0 FUSE/sdcardfs does not support hard links; fall through to atomic move.
         } catch (_: IOException) {
-            if (Files.exists(dest, NOFOLLOW_LINKS)) throw IllegalStateException("File already exists")
+            if (Files.exists(dest, NOFOLLOW_LINKS)) throw FailedOperation(FailureCode.FILE_EXISTS)
         }
         try {
             Files.move(tmp, dest, StandardCopyOption.ATOMIC_MOVE)
         } catch (_: FileAlreadyExistsException) {
-            throw IllegalStateException("File already exists")
+            throw FailedOperation(FailureCode.FILE_EXISTS)
         } catch (_: AtomicMoveNotSupportedException) {
             try {
                 Files.move(tmp, dest)
             } catch (_: FileAlreadyExistsException) {
-                throw IllegalStateException("File already exists")
+                throw FailedOperation(FailureCode.FILE_EXISTS)
             }
         }
     }
@@ -964,7 +963,7 @@ internal class AndroidTransfers(
             current.lastModifiedTime() != src.mtime || current.fileKey() != src.fileKey ||
             src.path.toRealPath() != src.path
         ) {
-            throw IllegalStateException("Source changed")
+            throw FailedOperation(FailureCode.SOURCE_CHANGED)
         }
     }
 
@@ -1002,7 +1001,7 @@ internal class AndroidTransfers(
         val parts = dir.split('/')
         for ((index, name) in parts.withIndex()) {
             if (!(delivery && index == 0)) {
-                require(isValidName(name)) { "Invalid or private transfer name" }
+                FailureCode.INVALID_NAME.require(isValidName(name))
             }
             val next = File(folder, name)
             val nextPath = next.toPath()
@@ -1011,10 +1010,10 @@ internal class AndroidTransfers(
                 if (next.mkdir()) made = true
             }
             if (Files.isSymbolicLink(nextPath) || !Files.isDirectory(nextPath, NOFOLLOW_LINKS)) {
-                throw IllegalStateException("Linked or invalid transfer directory")
+                throw FailedOperation(FailureCode.INVALID_DIRECTORY)
             }
             if (nextPath.toRealPath() != nextPath || !nextPath.startsWith(root.toPath())) {
-                throw IllegalStateException("Linked or invalid transfer directory")
+                throw FailedOperation(FailureCode.INVALID_DIRECTORY)
             }
             if (made && index == parts.lastIndex) createdLeaf = next
             folder = next
@@ -1032,9 +1031,9 @@ internal class AndroidTransfers(
     private fun resolveForOpen(rawCwd: String, rawPath: String): OpenResolution {
         if (rawCwd == "/") {
             val (sharedScope, sharedDir) = workspaces.sharedRootOrNull()
-                ?: throw IllegalStateException("Private or linked workspace")
+                ?: throw FailedOperation(FailureCode.PRIVATE_WORKSPACE)
             val sharedPrefix = sharedDir.invariantSeparatorsPath.removePrefix("/") + "/"
-            require(rawPath.startsWith(sharedPrefix)) { "Private or linked workspace" }
+            FailureCode.PRIVATE_WORKSPACE.require(rawPath.startsWith(sharedPrefix))
             return OpenResolution("/", sharedScope, sharedDir, rawPath.removePrefix(sharedPrefix))
         }
         val (scope, root) = workspaces.transferRoot(rawCwd)

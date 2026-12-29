@@ -4,13 +4,36 @@ import fogsong.yoke.control.LeaseHolder
 import fogsong.yoke.runtime.CodexSelection
 import fogsong.yoke.surface.CenterLeaseOffer
 
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.CompletionException
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class CenterChannelTest {
     private val hostEpoch = UUID.randomUUID().toString()
     private val nodeEpoch = UUID.randomUUID().toString()
+
+    @Test fun deviceFailureCodesSurviveAsyncRejectionAndDisplayTextChanges() {
+        val expected = JSONObject(File(requireNotNull(System.getProperty("yoke.device.failures"))).readText())
+        val channel = CenterChannel(nodeEpoch)
+        channel.open()
+        channel.receive(json("epoch" to hostEpoch, "received" to 0)) { json() }
+        channel.receive(json("ack" to 1)) { json() }
+        val sent = mutableListOf<JSONObject>()
+        val responder = CenterResponder { value, error, code ->
+            sent.add(channel.reply(UUID.randomUUID().toString(), value, error, code))
+        }
+        for (code in FailureCode.entries) {
+            responder.fail(CompletionException(FailedOperation(code, "Transfer access revoked.")), "failed")
+            assertEquals("Transfer access revoked.", sent.last().getString("error"))
+            assertFalse(sent.last().has("payload"))
+        }
+        assertEquals(expected.keys().asSequence().toSet(), sent.map { it.getString("code") }.toSet())
+        responder.fail(IllegalStateException("Transfer access revoked"), "failed")
+        assertFalse(sent.last().has("code"))
+    }
 
     @Test fun duplicateAcknowledgementAndLargeSequenceGapSurviveKernelNarrowing() {
         val channel = CenterChannel(nodeEpoch)

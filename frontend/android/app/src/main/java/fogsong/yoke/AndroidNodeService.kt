@@ -20,7 +20,7 @@ import fogsong.yoke.core.CenterConfig
 import fogsong.yoke.core.CenterConnection
 import fogsong.yoke.core.CenterPhase
 import fogsong.yoke.core.CenterPowerProfile
-import fogsong.yoke.core.CenterReply
+import fogsong.yoke.core.CenterResponder
 import fogsong.yoke.core.CenterStatus
 import fogsong.yoke.core.DevicePermissions
 import fogsong.yoke.core.KeepAliveController
@@ -887,7 +887,7 @@ internal class AndroidNodeService(
         publishSettings()
     }
 
-    private fun centerCall(call: CenterCall, reply: CenterReply) {
+    private fun centerCall(call: CenterCall, reply: CenterResponder) {
         val request = requireNotNull(call.payload) { "Invalid Android node request" }
         when (call.method) {
             "surface_watch", "surface_unwatch", "surface_lease_grant", "surface_lease_revoke",
@@ -899,13 +899,7 @@ internal class AndroidNodeService(
                     main.post {
                         if (destroyed || !call.live()) return@post
                         if (result != null) reply(result, null)
-                        else {
-                            val cause = (error as? java.util.concurrent.CompletionException)?.cause ?: error
-                            reply(null, when (cause) {
-                                is IllegalArgumentException, is IllegalStateException -> cause.message ?: "Peer pool error"
-                                else -> "Peer pool unavailable"
-                            })
-                        }
+                        else reply.fail(error, "Peer pool unavailable")
                     }
                 }
             }
@@ -935,13 +929,7 @@ internal class AndroidNodeService(
                     main.post {
                         if (destroyed || !call.live()) return@post
                         if (result != null) reply(result, null)
-                        else {
-                            val cause = (error as? java.util.concurrent.CompletionException)?.cause ?: error
-                            reply(null, when (cause) {
-                                is IllegalArgumentException, is IllegalStateException -> cause.message ?: "Peer pool error"
-                                else -> "Peer pool unavailable"
-                            })
-                        }
+                        else reply.fail(error, "Peer pool unavailable")
                     }
                 }
             }
@@ -950,13 +938,7 @@ internal class AndroidNodeService(
                     main.post {
                         if (destroyed || !call.live()) return@post
                         if (result != null) reply(result, null)
-                        else {
-                            val cause = (error as? java.util.concurrent.CompletionException)?.cause ?: error
-                            reply(null, when (cause) {
-                                is IllegalArgumentException, is IllegalStateException -> cause.message ?: "Transfer RTC error"
-                                else -> "Transfer RTC unavailable"
-                            })
-                        }
+                        else reply.fail(error, "Transfer RTC unavailable")
                     }
                 }
             }
@@ -970,11 +952,8 @@ internal class AndroidNodeService(
                     main.post {
                         if (destroyed || !call.live()) return@post
                         val error = result.exceptionOrNull()
-                        reply(result.getOrNull(), when (error) {
-                            null -> null
-                            is IllegalArgumentException, is IllegalStateException -> error.message ?: "Invalid transfer request"
-                            else -> "File transfer failed"
-                        })
+                        if (error == null) reply(result.getOrNull(), null)
+                        else reply.fail(error, "File transfer failed")
                     }
                 }
             }
@@ -995,11 +974,8 @@ internal class AndroidNodeService(
                             publishSettings()
                         }
                         val error = result.exceptionOrNull()
-                        reply(result.getOrNull(), when (error) {
-                            null -> null
-                            is IllegalArgumentException, is IllegalStateException -> error.message ?: "Invalid workspace request"
-                            else -> "Android workspace unavailable"
-                        })
+                        if (error == null) reply(result.getOrNull(), null)
+                        else reply.fail(error, "Android workspace unavailable")
                     }
                 }
             }

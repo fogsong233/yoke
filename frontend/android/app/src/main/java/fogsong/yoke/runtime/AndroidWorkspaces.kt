@@ -1,5 +1,6 @@
 package fogsong.yoke.runtime
 
+import fogsong.yoke.core.FailureCode
 import fogsong.yoke.kernel.DeviceKernel.RAW_LIMIT
 
 import fogsong.yoke.core.DocumentScope
@@ -71,9 +72,7 @@ internal class AndroidWorkspaces(
         if (input.startsWith(tasksPrefix)) {
             val rest = input.removePrefix(tasksPrefix).removeSuffix("/")
             val parts = rest.split('/')
-            require(parts.size == 2 && HEX64.matches(parts[0]) && parts[1] == "workspace") {
-                "Private or linked workspace"
-            }
+            FailureCode.PRIVATE_WORKSPACE.require(parts.size == 2 && HEX64.matches(parts[0]) && parts[1] == "workspace")
             val dir = privateScope().directory("tasks/${parts[0]}/workspace", false)
             return DocumentScope(dir) { true } to dir
         }
@@ -190,7 +189,7 @@ internal class AndroidWorkspaces(
         val view = when {
             op.endsWith("/raw") -> {
                 val size = target.length()
-                require(size < RAW_LIMIT) { "Files of 10 MB or more require a peer download." }
+                FailureCode.RAW_TOO_LARGE.require(size < RAW_LIMIT)
                 json("raw" to Base64.getEncoder().encodeToString(workspace.bytes(target, size, RAW_LIMIT)))
             }
             target.isDirectory -> {

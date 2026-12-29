@@ -65,6 +65,9 @@ tasks.withType<Test>().configureEach {
     val scenarios = kernelSource.resolve("scenarios.json")
     inputs.file(scenarios)
     systemProperty("yoke.kernel.scenarios", scenarios.absolutePath)
+    val failures = rootProject.file("../../wire/tests/device-failures.json")
+    inputs.file(failures)
+    systemProperty("yoke.device.failures", failures.absolutePath)
 }
 
 val webview = rootProject.projectDir.resolveSibling("webview")
