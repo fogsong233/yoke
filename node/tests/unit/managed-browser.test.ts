@@ -70,6 +70,7 @@ it.skipIf(!available)(
       await device.handle({
         ...target,
         type: "surface_human_input",
+        inputSeq: 1,
         leaseId: human,
         input: { type: "navigate", url: "http://127.0.0.1:" + address.port },
       });

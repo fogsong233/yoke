@@ -79,7 +79,9 @@ internal class RemoteSurface(
         val disconnectOnDeny: Boolean, val reply: CenterReply,
     )
 
-    private data class Approved(val id: String, val permit: LeasePermit, val delegated: Boolean = false)
+    private class Approved(val id: String, val permit: LeasePermit, val delegated: Boolean = false) {
+        val order = OrderedInput()
+    }
 
     @Volatile private var link: Link? = null
     private var lastSurface: String? = null
@@ -253,6 +255,7 @@ internal class RemoteSurface(
         val previous = approved ?: return
         if (lease?.permit == previous.permit) return
         approved = null
+        previous.order.close()
         endLease(previous.id)
     }
 
@@ -285,8 +288,10 @@ internal class RemoteSurface(
     }
 
     private fun removePermit() {
-        val permit = approved?.permit ?: return
+        val current = approved ?: return
+        val permit = current.permit
         approved = null
+        current.order.close()
         leases.revoke(permit.owner, permit.leaseId)
     }
 
@@ -328,14 +333,22 @@ internal class RemoteSurface(
         val version = geometry()
         require(!request.has("geometryEpoch") || request.integer("geometryEpoch") == version) { "Surface geometry changed" }
         val action = ScreenAction.parse(requireNotNull(request.optJSONObject("input")), human = true)
-        active.inputs++
-        driver.act(permit, action) {
-            active.open && center.isLinkAlive && extraLive() &&
-                active.viewer.watch === watch && geometry() == version && sharing()
-        }.whenComplete { ok, error ->
-            main.post {
-                active.inputs--
-                reply(null, if (ok == true && error == null) null else "Android did not accept the input")
+        current.order.accept(requireNotNull(request.integer("inputSeq"))) { committed ->
+            if (!committed || approved !== current || !leases.permits(permit) ||
+                !active.open || !extraLive() || geometry() != version || active.viewer.watch !== watch ||
+                active.inputs >= 32) {
+                reply(null, "Control ended or input no longer valid")
+                return@accept
+            }
+            active.inputs++
+            driver.act(permit, action) {
+                active.open && center.isLinkAlive && extraLive() &&
+                    active.viewer.watch === watch && geometry() == version && sharing()
+            }.whenComplete { ok, error ->
+                main.post {
+                    active.inputs--
+                    reply(null, if (ok == true && error == null) null else "Android did not accept the input")
+                }
             }
         }
     }

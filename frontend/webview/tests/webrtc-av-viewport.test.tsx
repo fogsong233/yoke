@@ -214,6 +214,7 @@ it("creates an isolated RTCPeerConnection for media surfaces with ontrack aggreg
   expect(
     surfacePeer.sendInput?.({
       type: "surface_human_input",
+      inputSeq: 1,
       hostId: "phone",
       surfaceId: "android:screen",
       leaseId: "lease-1",
@@ -382,6 +383,7 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   expect(peerInputs).toHaveLength(1);
   expect(peerInputs[0]).toMatchObject({
     type: "surface_human_input",
+    inputSeq: 1,
     geometryEpoch: 1,
     input: { type: "click" },
   });
@@ -390,6 +392,7 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   expect(peerInputs).toHaveLength(1);
   expect(wsSent.at(-1)).toMatchObject({
     type: "surface_human_input",
+    inputSeq: 2,
     input: { type: "text", text: "Pasted text" },
   });
   const beforeFallback = wsSent.length;

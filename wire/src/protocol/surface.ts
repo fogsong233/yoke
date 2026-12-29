@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { browserOwner } from "../transport/peer-owner";
 
 export type SurfaceKind = "browser" | "android" | "desktop";
 export type SurfaceRouteTier = "direct" | "relay" | "server";
@@ -195,7 +196,7 @@ const requestId = z.string().min(1).max(256).optional();
 const geometryEpoch = z.int().nonnegative().optional();
 export const surfacePeerRef = z.object({ page: z.uuid(), link: z.uuid(), channel: z.uuid() });
 const surfacePeerBinding = surfacePeerRef.omit({ page: true }).extend({
-  owner: z.string().regex(/^browser:[0-9a-f]{64}$/),
+  owner: browserOwner,
 });
 const watch = z.object({ type: z.literal("surface_watch"), ...target, tier });
 const unwatch = z.object({ type: z.literal("surface_unwatch"), ...target });
@@ -214,6 +215,7 @@ const revoke = z.object({
 });
 const input = z.object({
   type: z.literal("surface_human_input"),
+  inputSeq: z.number().int().min(1).max(0x7fffffff),
   ...target,
   leaseId: id,
   geometryEpoch,

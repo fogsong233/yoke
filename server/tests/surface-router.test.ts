@@ -79,6 +79,7 @@ function input(lease: SurfaceLease) {
   return {
     ...target,
     type: "surface_human_input",
+    inputSeq: 1,
     leaseId: lease.leaseId,
     input: { type: "click", x: 10, y: 20 },
   };

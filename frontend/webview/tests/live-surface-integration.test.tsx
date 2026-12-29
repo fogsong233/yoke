@@ -277,6 +277,7 @@ it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, 
   await waitFor(() =>
     expect(socket.frames()).toContainEqual({
       type: "surface_human_input",
+      inputSeq: 1,
       hostId: "desktop",
       surfaceId: "browser:default",
       leaseId: "lease-human-1",

@@ -367,11 +367,11 @@ class WebRtcIntegrationTest {
                 return CompletableFuture.completedFuture(ok)
             }
         }
-        val owner = "browser:" + "a".repeat(64)
+        val owner = PeerOwner(PeerOwner.Kind.BROWSER, "a".repeat(64))
         val linkId = UUID.randomUUID().toString()
         val channelId = UUID.randomUUID().toString()
         val boundPeer = PeerBinding(owner, linkId, channelId)
-        val roguePeer = PeerBinding("browser:" + "b".repeat(64), linkId, channelId)
+        val roguePeer = PeerBinding(PeerOwner(PeerOwner.Kind.BROWSER, "b".repeat(64)), linkId, channelId)
         val boundEvents = mutableListOf<List<PeerBinding>>()
 
         try {
@@ -416,7 +416,7 @@ class WebRtcIntegrationTest {
                 "hostId" to "android-1",
                 "surfaceId" to SCREEN_ID,
                 "tier" to "direct",
-                "peers" to JSONArray().put(json("owner" to owner, "link" to linkId, "channel" to channelId)),
+                "peers" to JSONArray().put(json("owner" to owner.wire(), "link" to linkId, "channel" to channelId)),
             )
             remote.handle(CenterCall("surface_watch", watchReq, "w1"), watchReq) { _, _ -> }
             assertEquals(listOf(boundPeer), boundEvents.last())
@@ -431,7 +431,7 @@ class WebRtcIntegrationTest {
             assertNull(grantErr)
 
             fun inputPacket(leaseId: String = "lease-dc", epoch: Int = 3) = json(
-                "type" to "surface_human_input", "hostId" to "android-1", "surfaceId" to SCREEN_ID,
+                "type" to "surface_human_input", "inputSeq" to 1, "hostId" to "android-1", "surfaceId" to SCREEN_ID,
                 "leaseId" to leaseId, "geometryEpoch" to epoch,
                 "input" to json("type" to "move", "x" to 100, "y" to 200),
             )
@@ -499,10 +499,10 @@ class WebRtcIntegrationTest {
             assertEquals("video", streamMode)
 
             // surface_peer_pool offer with media="av" succeeds BEFORE MediaProjection is granted!
-            val owner = "browser:" + "c".repeat(64)
+            val owner = PeerOwner(PeerOwner.Kind.BROWSER, "c".repeat(64))
             val linkId = UUID.randomUUID().toString()
             val offerReq = json(
-                "owner" to owner,
+                "owner" to owner.wire(),
                 "command" to json(
                     "op" to "offer",
                     "link" to linkId,
@@ -667,7 +667,7 @@ class WebRtcIntegrationTest {
             val (poolObj, poolErr) = callRpc(
                 "peer_pool",
                 json(
-                    "owner" to ("device:" + "e".repeat(64)),
+                    "owner" to PeerOwner(PeerOwner.Kind.DEVICE, "e".repeat(64)).wire(),
                     "command" to json(
                         "op" to "offer",
                         "link" to UUID.randomUUID().toString(),

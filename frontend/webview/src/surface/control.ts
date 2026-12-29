@@ -1,3 +1,5 @@
+import { InputOrder } from "agent-team-wire/kernel/machines";
+import { INPUT_SENT } from "agent-team-wire/kernel/bindings";
 import type {
   SurfaceAction,
   SurfaceControlMode,
@@ -62,7 +64,7 @@ export interface SurfaceControlView {
 
 export class SurfaceControl {
   private surface?: SurfaceInfo;
-  private owner?: { viewer: ControlViewer; leaseId: string };
+  private owner?: { viewer: ControlViewer; leaseId: string; order: InputOrder };
   private pending?: Pending;
   private confirmation?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
@@ -229,7 +231,7 @@ export class SurfaceControl {
       !this.retiredLeases.rejects(lease) &&
       lease.workspaceId === pending.viewer.workspaceId
     ) {
-      this.owner = { viewer: pending.viewer, leaseId: lease.leaseId };
+      this.owner = { viewer: pending.viewer, leaseId: lease.leaseId, order: new InputOrder() };
       this.error = undefined;
       this.setPending();
     } else if (pending?.kind === "release") {
@@ -325,13 +327,18 @@ export class SurfaceControl {
   }
 
   input(viewer: ControlViewer, leaseId: string, input: SurfaceHumanInput, geometryEpoch?: number) {
-    if (this.heldBy(viewer)?.leaseId !== leaseId) return false;
-    return this.send({
+    if (!this.owner || this.heldBy(viewer)?.leaseId !== leaseId) return false;
+    const { order } = this.owner;
+    const inputSeq = order.through + 1;
+    const sent = this.send({
       type: "surface_human_input",
+      inputSeq,
       leaseId,
       input,
       ...(geometryEpoch === undefined ? {} : { geometryEpoch }),
     });
+    if (sent) order.step(INPUT_SENT, inputSeq);
+    return sent;
   }
 
   leave(viewer: ControlViewer) {

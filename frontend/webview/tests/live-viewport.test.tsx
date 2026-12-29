@@ -1213,6 +1213,7 @@ it("keeps the Center lease sequence watermark through a peer downgrade", async (
   expect(live.inputs()).toEqual([
     {
       type: "surface_human_input",
+      inputSeq: 1,
       ...target,
       leaseId: "fresh",
       input: { type: "text", text: "x" },

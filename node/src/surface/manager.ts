@@ -1,3 +1,4 @@
+import { OrderedInput } from "./ordered-input";
 import {
   maxSurfaceLeaseMs,
   sanitizeSurfaceHumanInput,
@@ -76,6 +77,7 @@ type Control = {
   busy?: boolean;
   postFrame?: AbortController;
   humanRunning?: boolean;
+  order: OrderedInput;
   queued: number;
 };
 
@@ -287,10 +289,14 @@ export class SurfaceManager<Action, Snapshot, Result> {
         this.rememberLease(message.leaseId);
         if (this.control?.lease.leaseId === message.leaseId) this.release();
         return;
-      case "surface_human_input":
+      case "surface_human_input": {
         if (message.geometryEpoch !== undefined && message.geometryEpoch !== this.epoch())
           throw Error("Surface geometry changed");
-        return this.humanInput(message.leaseId, message.input);
+        const lease = this.requireControl("human", message.leaseId);
+        return lease.order.accept(message.inputSeq, () =>
+          this.humanInput(message.leaseId, message.input),
+        );
+      }
       case "surface_snapshot":
         return this.snapshot();
     }
@@ -314,6 +320,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
       cancel: new AbortController(),
       deadline:
         performance.now() + Math.min(lease.expiresAt - now, lease.expiresAt - lease.grantedAt),
+      order: new OrderedInput(),
       queued: 0,
     };
     this.rememberLease(lease.leaseId);
@@ -352,6 +359,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
       this.watch.change ??= this.keyframes.at(-1);
     }
     this.keyframes.length = 0;
+    control.order.close();
     control.cancel.abort(Error("Surface control lease ended"));
     this.syncStream();
   }

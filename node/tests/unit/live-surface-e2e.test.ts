@@ -308,6 +308,7 @@ it.each([
 
       client.send({
         type: "surface_human_input",
+        inputSeq: 1,
         hostId,
         surfaceId,
         leaseId,

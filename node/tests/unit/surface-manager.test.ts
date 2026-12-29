@@ -59,6 +59,7 @@ function harness() {
   const manager = new SurfaceManager(info, driver, output);
   const link = manager.connect();
   const grant = (holder: SurfaceLease["holder"] = "ai", ttlMs = 20_000, connection = link) => {
+    seq = 0;
     const grantedAt = Date.now();
     const lease = {
       holder,
@@ -74,10 +75,12 @@ function harness() {
     void link.handle({ ...target, type: "surface_watch", tier });
     await vi.advanceTimersByTimeAsync(0);
   };
+  let seq = 0;
   const humanInput = (id: string) =>
     link.handle({
       ...target,
       type: "surface_human_input",
+      inputSeq: ++seq,
       leaseId: id,
       input: { type: "click", x: 1, y: 1 },
     });
@@ -689,4 +692,36 @@ describe("SurfaceManager", () => {
     );
     await expect(manager.executeAi(lease.leaseId, "click")).rejects.toThrow("lease required");
   });
+});
+
+it("orders a 40ms clipboard paste before a 3ms direct Enter and discards gaps on revoke", async () => {
+  const { link, grant, driver } = harness();
+  const { lease } = grant("human");
+  const send = (inputSeq: number, input: object) =>
+    link.handle({
+      ...target,
+      type: "surface_human_input",
+      leaseId: lease.leaseId,
+      inputSeq,
+      input,
+    });
+  const paste = { type: "text", text: "pasted" };
+  const enter = { type: "key", key: "Enter" };
+  setTimeout(() => void send(1, paste), 40);
+  setTimeout(() => void send(2, enter), 3);
+  await vi.advanceTimersByTimeAsync(39);
+  expect(driver.humanInput).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(driver.humanInput.mock.calls.map(([input]) => input)).toEqual([paste, enter]);
+  await expect(send(2, enter)).rejects.toThrow("Duplicate");
+  const pending = expect(send(4, enter)).rejects.toThrow("lease ended");
+  await link.handle({
+    ...target,
+    type: "surface_lease_revoke",
+    leaseId: lease.leaseId,
+    reason: "hand-back",
+  });
+  await pending;
+  expect(() => send(3, paste)).toThrow("lease required");
+  expect(driver.humanInput).toHaveBeenCalledTimes(2);
 });

@@ -75,6 +75,7 @@ export type SurfaceAction =
   | { type: "surface_lease_revoke"; leaseId?: string; reason: string }
   | {
       type: "surface_human_input";
+      inputSeq: number;
       leaseId: string;
       input: SurfaceHumanInput;
       geometryEpoch?: number;
@@ -94,6 +95,7 @@ export type SurfaceRequest =
   | { type: "surface_list"; hostId?: string; requestId?: string };
 
 export type SurfaceEvent =
+  | { type: "error"; operation: "surface_watch"; code: "denied" | "unavailable" }
   | { type: "error"; operation: "surface_lease_grant" | "surface_snapshot" }
   | { type: "connected" }
   | { type: "listed"; surface: SurfaceInfo; geometryEpoch?: number; requestId?: string }
